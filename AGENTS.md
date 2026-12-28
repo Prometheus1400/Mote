@@ -25,7 +25,9 @@ Mote is a terminal coding agent: a Rust core with Lua 5.4 extensions. Read the [
 ## Commands
 
 ```sh
-cargo fmt
+cargo fmt && stylua .                       # CI checks both; stylua.toml has the Lua style
+cargo clippy --locked --all-targets --features bench -- -D warnings   # as in CI
+git config core.hooksPath .githooks         # once per clone: check the format before a commit
 cargo test --locked --lib                   # unit tests, fastest while iterating
 cargo test --locked --test ui themes::      # one file of one suite
 MOTE_LUA_TESTS=todo/ cargo test --locked --test plugins plugin_tests   # one plugin's Lua tests
@@ -41,6 +43,7 @@ Test files compile into four suites, so few binaries are linked: `agent` and `ui
 - **No backward compatibility.** Mote is in active development: no aliases, no migrations, no readers for old data. Change the contract, update every caller and delete the old path.
 - **Bundled Lua gets no private API.** Anything `bundled/` or `plugins/` can do, a user's plugin can do.
 - **Rust provides capabilities and enforces invariants. Lua decides how those capabilities become features.** Rust owns execution, cancellation and the terminal. You should be able to explain a new extension API in terms of Mote even if you delete the plugin that motivated it.
+- **Errors are `anyhow::Error`, or a `thiserror` type where code tells them apart.** Do not return a `String` as an error. Print an `anyhow::Error` with `{error:#}`, because `{error}` leaves out its causes. A library error whose text already has its cause, such as one from `mlua` or `image`, goes in as text, or the cause shows twice.
 - **Rust must not name a plugin** beyond its entry in `src/extensions/assets.rs`.
 - **Core tests must pass without optional plugins.** Test the engine and public API contracts in Rust, using fixture Lua where needed. Test plugin behaviour in Lua. Use integration and end-to-end tests to verify that real plugins work with Mote and each other.
 - **Keep native scrollback.** Finished output leaves the live area, and routine redraws never revisit it.

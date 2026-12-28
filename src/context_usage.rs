@@ -263,12 +263,12 @@ mod tests {
                 cached_tokens: Some(input / 2),
                 ..Usage::default()
             }),
-            metadata: Some(ProviderMetadata {
+            metadata: Some(Box::new(ProviderMetadata {
                 provider: "p".into(),
                 model: "m".into(),
                 connection: "c".into(),
                 response_id: None,
-            }),
+            })),
         }
     }
 

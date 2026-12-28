@@ -1973,6 +1973,7 @@ dependencies = [
 name = "mote"
 version = "0.0.0"
 dependencies = [
+ "anyhow",
  "base64 0.22.1",
  "clap",
  "crossterm",
@@ -1995,6 +1996,7 @@ dependencies = [
  "siwc",
  "syntect",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "unicode-segmentation",
  "unicode-width",

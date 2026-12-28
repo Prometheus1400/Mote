@@ -468,7 +468,6 @@ impl Drop for GateGuard {
 impl ContextAdapter {
     /// Adapter over the host: the selected manager owner (if any) runs
     /// through `LuaContextManager` with this adapter's model info.
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         host: HostHandle,
         manager_owner: Option<String>,
@@ -501,7 +500,6 @@ impl ContextAdapter {
     }
 
     /// Adapter with an explicit manager (tests, or alternative wiring).
-    #[allow(clippy::too_many_arguments)]
     pub fn with_manager(
         model: String,
         connection: String,
@@ -763,10 +761,10 @@ impl ContextAdapter {
         tools: Vec<Definition>,
     ) -> ResultOf<Option<Pos>> {
         let _guard = GateGuard::acquire(&self.gate)?;
-        if let Some(check) = &self.idle_check {
-            if !check() {
-                return Err(Fault::Busy);
-            }
+        if let Some(check) = &self.idle_check
+            && !check()
+        {
+            return Err(Fault::Busy);
         }
         let Some(manager) = &self.manager else {
             return Ok(None);

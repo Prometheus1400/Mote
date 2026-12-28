@@ -25,7 +25,15 @@ test("a message is queued, steered and sent while the terminal changes size", fu
 	eq(p:asked(), { "begin", "sooner", "later" })
 
 	local at, all = 1, p:quit()
-	for _, text in ipairs({ "begin", "The start of an answer", "The rest of it.", "sooner", "Answered sooner.", "later", "Answered later." }) do
+	for _, text in ipairs({
+		"begin",
+		"The start of an answer",
+		"The rest of it.",
+		"sooner",
+		"Answered sooner.",
+		"later",
+		"Answered later.",
+	}) do
 		local from, to = all:find(text, at, true)
 		if not from then error(("%s is not after the others in\n%s"):format(text, all)) end
 		at = to + 1

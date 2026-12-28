@@ -120,6 +120,13 @@ impl QueueInput {
     pub fn len(&self) -> usize {
         self.events.lock().expect("queue input lock poisoned").len()
     }
+
+    pub fn is_empty(&self) -> bool {
+        self.events
+            .lock()
+            .expect("queue input lock poisoned")
+            .is_empty()
+    }
 }
 
 impl InputSource for QueueInput {
@@ -195,6 +202,12 @@ impl InputSource for SharedQueueInput {
 pub struct CrosstermInput {
     /// `None` while another program owns the terminal.
     stream: Option<EventStream>,
+}
+
+impl Default for CrosstermInput {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl CrosstermInput {

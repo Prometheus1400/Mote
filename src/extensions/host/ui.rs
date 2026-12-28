@@ -119,19 +119,19 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                 let object = json.as_object().ok_or_else(|| {
                     runtime_err("mote.ui.register_theme: definition must be a table")
                 })?;
-                if let Some(extends) = object.get("extends") {
-                    if !extends.is_string() {
-                        return Err(runtime_err(
-                            "mote.ui.register_theme: extends must be a string",
-                        ));
-                    }
+                if let Some(extends) = object.get("extends")
+                    && !extends.is_string()
+                {
+                    return Err(runtime_err(
+                        "mote.ui.register_theme: extends must be a string",
+                    ));
                 }
-                if let Some(colors) = object.get("colors") {
-                    if !colors.is_object() {
-                        return Err(runtime_err(
-                            "mote.ui.register_theme: colors must be a table",
-                        ));
-                    }
+                if let Some(colors) = object.get("colors")
+                    && !colors.is_object()
+                {
+                    return Err(runtime_err(
+                        "mote.ui.register_theme: colors must be a table",
+                    ));
                 }
                 c.register(|regs| regs.themes.push((name, json)));
                 Ok(())

@@ -7,7 +7,9 @@ local EXPIRY = 600000
 local function copy(value)
 	if type(value) ~= "table" then return value end
 	local result = {}
-	for key, child in pairs(value) do result[key] = copy(child) end
+	for key, child in pairs(value) do
+		result[key] = copy(child)
+	end
 	return result
 end
 
@@ -24,9 +26,7 @@ local function canonical_tiers(by_tier)
 	return result
 end
 
-local function elapsed(now, then_at)
-	return math.max(0, (tonumber(now) or 0) - (tonumber(then_at) or 0))
-end
+local function elapsed(now, then_at) return math.max(0, (tonumber(now) or 0) - (tonumber(then_at) or 0)) end
 
 local function clear_suppression(state)
 	state.ignored = 0
@@ -46,7 +46,9 @@ end
 local function lower_stamps(state, used)
 	if state.base ~= nil then state.base = math.min(state.base, used) end
 	if state.shown ~= nil then state.shown = math.min(state.shown, used) end
-	for tier, stamp in pairs(state.by_tier) do state.by_tier[tier] = math.min(stamp, used) end
+	for tier, stamp in pairs(state.by_tier) do
+		state.by_tier[tier] = math.min(stamp, used)
+	end
 end
 
 local function normalize(state, facts)
@@ -63,9 +65,7 @@ local function normalize(state, facts)
 	return out
 end
 
-local function pending(candidates, tier)
-	return tonumber((candidates.pending or {})[tier]) or 0
-end
+local function pending(candidates, tier) return tonumber((candidates.pending or {})[tier]) or 0 end
 
 local function spans_for(candidates, tier)
 	local result = {}
@@ -83,32 +83,35 @@ local function decision(action, reason, meter)
 	return { action = action, reason = reason, targets = {}, urgent = false, rescue = false, meter = copy(meter) }
 end
 
-local function hold(reason, meter)
-	return decision("hold", reason, meter)
-end
+local function hold(reason, meter) return decision("hold", reason, meter) end
 
-local function recover(meter)
-	return decision("recover", "budget", meter)
-end
+local function recover(meter) return decision("recover", "budget", meter) end
 
-local function rounded(value)
-	return math.floor(value + 0.5)
-end
+local function rounded(value) return math.floor(value + 0.5) end
 
 local function choose_largest(candidates, pool)
 	local tier, mass
 	for _, candidate in ipairs(pool) do
 		local value = pending(candidates, candidate)
-		if mass == nil or value > mass then tier, mass = candidate, value end
+		if mass == nil or value > mass then
+			tier, mass = candidate, value
+		end
 	end
 	return tier, mass or 0
 end
 
 function M.initial()
 	return {
-		by_tier = {}, stalled = false, estimates = 0, ignored = 0,
-		failures = 0, rescued = false, invalidated = false, revision = 0,
-		aborts = 0, debt = 0,
+		by_tier = {},
+		stalled = false,
+		estimates = 0,
+		ignored = 0,
+		failures = 0,
+		rescued = false,
+		invalidated = false,
+		revision = 0,
+		aborts = 0,
+		debt = 0,
 	}
 end
 
@@ -153,13 +156,19 @@ function M.observe(state, event)
 		local ref = out.shown or out.base or tonumber(event.used) or 0
 		out.debt = out.debt + math.max(0, (tonumber(event.used) or ref) - ref)
 		out.aborts = out.aborts + 1
-		if out.shown ~= nil then out.shown = event.used else out.base = event.used end
+		if out.shown ~= nil then
+			out.shown = event.used
+		else
+			out.base = event.used
+		end
 	elseif kind == "scale" then
 		local had_base, had_shown = out.base ~= nil, out.shown ~= nil
 		out.debt, out.estimates = 0, 0
 		out.base = had_base and event.used or nil
 		out.shown = had_shown and event.used or nil
-		for tier in pairs(out.by_tier) do out.by_tier[tier] = event.used end
+		for tier in pairs(out.by_tier) do
+			out.by_tier[tier] = event.used
+		end
 	end
 	if event.id ~= nil then out.last_event = event.id end
 	return out
@@ -173,23 +182,33 @@ function M.render(decision_value, candidates)
 		"Batch only the completed, eligible numeric ranges below. Keep protected or active work verbatim; do not include it in a compression call.",
 	}
 	if decision_value.urgent then
-		lines[#lines + 1] = "Urgent context pressure: prioritize a useful fold now, without including protected or active work."
+		lines[#lines + 1] =
+			"Urgent context pressure: prioritize a useful fold now, without including protected or active work."
 	end
 	local shown = math.min(#targets, 12)
 	for index = 1, shown do
 		local span = targets[index]
 		local ids = span.ids or (span.block_id and { span.block_id }) or {}
-		local label = string.format("- T%d positions %d–%d (%d estimated tokens)", span.tier, span.first, span.last, span.tokens or 0)
+		local label = string.format(
+			"- T%d positions %d–%d (%d estimated tokens)",
+			span.tier,
+			span.first,
+			span.last,
+			span.tokens or 0
+		)
 		if #ids > 0 then label = label .. "; blocks " .. table.concat(ids, ", ") end
 		lines[#lines + 1] = label
 	end
-	if #targets > shown then lines[#lines + 1] = string.format("- and %d more eligible ranges in this tier", #targets - shown) end
+	if #targets > shown then
+		lines[#lines + 1] = string.format("- and %d more eligible ranges in this tier", #targets - shown)
+	end
 	local protected = candidates.protected or {}
 	if #protected > 0 then
 		local labels = {}
 		for index = 1, math.min(#protected, 6) do
 			local span = protected[index]
-			labels[#labels + 1] = string.format("%d–%d (%s)", span.first, span.last, tostring(span.reason or "protected"))
+			labels[#labels + 1] =
+				string.format("%d–%d (%s)", span.first, span.last, tostring(span.reason or "protected"))
 		end
 		lines[#lines + 1] = "Protected: " .. table.concat(labels, ", ") .. (#protected > 6 and ", …" or "")
 	else
@@ -198,14 +217,21 @@ function M.render(decision_value, candidates)
 	local example = targets[1]
 	if example then
 		local block_id = example.block_id and string.format(',"block_id":"%s"', tostring(example.block_id)) or ""
-		lines[#lines + 1] = string.format('Example arguments: {"ranges":[{"first":%d,"last":%d,"topic":"working-memory","summary":"<facts, decisions, identifiers and evidence from this range>"%s}]}', example.first, example.last, block_id)
+		lines[#lines + 1] = string.format(
+			'Example arguments: {"ranges":[{"first":%d,"last":%d,"topic":"working-memory","summary":"<facts, decisions, identifiers and evidence from this range>"%s}]}',
+			example.first,
+			example.last,
+			block_id
+		)
 	end
-	lines[#lines + 1] = "Use T1 for originals, T2 for adjacent T1 blocks, or T3 for adjacent T2 blocks. Preserve exact evidence and open objectives; use memory_search before memory_recall."
+	lines[#lines + 1] =
+		"Use T1 for originals, T2 for adjacent T1 blocks, or T3 for adjacent T2 blocks. Preserve exact evidence and open objectives; use memory_search before memory_recall."
 	if decision_value.rescue then
 		if decision_value.short_rescue then
 			lines[#lines + 1] = "One attempt: compress only the exact range(s) above. Stop on failure; do not retry."
 		else
-			lines[#lines + 1] = "One recovery attempt is available for the exact range(s) above. Stop if compression is rejected or fails; do not retry the same work."
+			lines[#lines + 1] =
+				"One recovery attempt is available for the exact range(s) above. Stop if compression is rejected or fails; do not retry the same work."
 		end
 	end
 	return table.concat(lines, "\n")
@@ -226,9 +252,7 @@ function M.decide(state, facts)
 	local bank = current.aborts >= 2 and current.debt or 0
 	local drain = bank > 0 and current.shown == nil and used * 100 >= window * 45 and maximum >= 2 * GROWTH
 	local ready = first or drain or used - ref + bank >= FLOOR
-	local function pace(tier)
-		return current.by_tier[tier] == nil or used - current.by_tier[tier] >= FLOOR
-	end
+	local function pace(tier) return current.by_tier[tier] == nil or used - current.by_tier[tier] >= FLOOR end
 
 	local tier, reason, urgent
 	local utilization75 = used * 4 >= window * 3
@@ -254,9 +278,17 @@ function M.decide(state, facts)
 				local c2 = tonumber((candidates.counts or {})[2]) or 0
 				local c3 = tonumber((candidates.counts or {})[3]) or 0
 				if c2 >= 1000 or (p2 >= 75000 and p2 > p1) then
-					if pace(2) then tier, reason = 2, "growth" else tier_blocked = true end
+					if pace(2) then
+						tier, reason = 2, "growth"
+					else
+						tier_blocked = true
+					end
 				elseif c3 >= 2000 or (p3 >= 75000 and p3 > math.max(p1, p2)) then
-					if pace(3) then tier, reason = 3, "growth" else tier_blocked = true end
+					if pace(3) then
+						tier, reason = 3, "growth"
+					else
+						tier_blocked = true
+					end
 				end
 			end
 		end
@@ -264,11 +296,19 @@ function M.decide(state, facts)
 			tier = p3 >= p2 and 3 or 2
 			reason, urgent = "escalation", true
 		end
-		if tier == nil and used * 10 >= window * 7 and #spans_for(candidates, 1) > 0
-			and maximum >= math.max(5000, rounded(meter.judging / 100)) then
+		if
+			tier == nil
+			and used * 10 >= window * 7
+			and #spans_for(candidates, 1) > 0
+			and maximum >= math.max(5000, rounded(meter.judging / 100))
+		then
 			local fallback = current.fallback
-			if fallback == nil or fallback.revision ~= current.revision
-				or used - fallback.used >= GROWTH or elapsed(facts.now_ms, fallback.at) >= EXPIRY then
+			if
+				fallback == nil
+				or fallback.revision ~= current.revision
+				or used - fallback.used >= GROWTH
+				or elapsed(facts.now_ms, fallback.at) >= EXPIRY
+			then
 				tier, reason = 1, "fallback"
 			else
 				return hold("cooldown", meter)
@@ -307,7 +347,9 @@ function M.commit(state, facts, delivered)
 		current.by_tier[delivered.tier] = facts.meter.used
 		if delivered.tier == 1 then
 			local offered = 0
-			for _, span in ipairs(delivered.targets or {}) do offered = offered + (span.tokens or 0) end
+			for _, span in ipairs(delivered.targets or {}) do
+				offered = offered + (span.tokens or 0)
+			end
 			current.offered_t1 = offered
 		end
 		if delivered.reason == "fallback" then

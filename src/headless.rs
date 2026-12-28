@@ -845,7 +845,7 @@ impl HeadlessCore {
         };
         let outcome = crate::plugins::command(&args, init, paths)
             .await
-            .map_err(Fault::Invalid)?;
+            .map_err(|error| Fault::Invalid(format!("{error:#}")))?;
         let mut text = outcome.text;
         if outcome.changed {
             text.push_str("\nRun /reload to use the new versions.");
@@ -971,10 +971,10 @@ impl HeadlessCore {
         let defs = loaded.tool_definitions().to_vec();
         let mut selected: Vec<(String, String)> = Vec::new();
         for def in &defs {
-            if !selected.iter().any(|(name, _)| name == &def.name) {
-                if let Some(owner) = loaded.selected(&format!("tool.{}", def.name)) {
-                    selected.push((def.name.clone(), owner.to_string()));
-                }
+            if !selected.iter().any(|(name, _)| name == &def.name)
+                && let Some(owner) = loaded.selected(&format!("tool.{}", def.name))
+            {
+                selected.push((def.name.clone(), owner.to_string()));
             }
         }
         CheckedTools::new_with_options(
@@ -2369,7 +2369,7 @@ impl HeadlessCore {
         let effort = match run.effort {
             Some(effort) => Some(
                 crate::commands::parse_effort_choice(&effort)
-                    .map_err(|error| Fault::Invalid(format!("`effort`: {error}")))?,
+                    .map_err(|error| Fault::Invalid(format!("`effort`: {error:#}")))?,
             ),
             // What the next request here would use. Another model may not have
             // that level, and has a default of its own.
@@ -2819,10 +2819,10 @@ impl HeadlessCore {
             .as_ref()
             .and_then(|r| r.key.clone());
         if let Some(actions) = self.provider_actions() {
-            if let Some(key) = key {
-                if let Some(choice) = actions.model_effort(&key)? {
-                    return Ok(choice);
-                }
+            if let Some(key) = key
+                && let Some(choice) = actions.model_effort(&key)?
+            {
+                return Ok(choice);
             }
             if let Some(choice) = actions.effort_default()? {
                 return Ok(choice);
@@ -3264,7 +3264,8 @@ impl HeadlessCore {
         use crate::commands::{
             EffortCommand, effort_choice_label, effort_status_report, parse_effort_command,
         };
-        let command = parse_effort_command(&arguments).map_err(Fault::Invalid)?;
+        let command = parse_effort_command(&arguments)
+            .map_err(|error| Fault::Invalid(format!("{error:#}")))?;
         match command {
             EffortCommand::Show => Ok(effort_status_report(&self.effort_status().await?)),
             EffortCommand::Set(choice) => {

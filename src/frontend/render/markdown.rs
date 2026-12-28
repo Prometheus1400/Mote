@@ -19,6 +19,7 @@ mod render;
 mod stream;
 
 use crate::terminal::frontend::styled::{Attributes, Token, tokens};
+use anyhow::Context as _;
 
 pub use render::{render, render_with_stats};
 pub use stream::{MarkdownStream, StreamUpdate};
@@ -158,11 +159,11 @@ pub fn render_markdown_with_stats(
     render_with_stats(source, width, style)
 }
 
-fn nonempty_token(value: &serde_json::Value, label: &str) -> Result<Token, String> {
+fn nonempty_token(value: &serde_json::Value, label: &str) -> anyhow::Result<Token> {
     let token = value
         .as_str()
         .filter(|token| !token.trim().is_empty())
-        .ok_or_else(|| format!("{label} must be a non-empty token string"))?;
+        .with_context(|| format!("{label} must be a non-empty token string"))?;
     Ok(Token::new(token))
 }
 
@@ -170,10 +171,10 @@ fn parse_attributes_value(
     value: &serde_json::Value,
     default: Attributes,
     label: &str,
-) -> Result<Attributes, String> {
+) -> anyhow::Result<Attributes> {
     let object = value
         .as_object()
-        .ok_or_else(|| format!("{label} must be an object"))?;
+        .with_context(|| format!("{label} must be an object"))?;
     let mut attributes = default;
     for (key, field) in [
         ("bold", &mut attributes.bold),
@@ -184,7 +185,7 @@ fn parse_attributes_value(
         if let Some(value) = object.get(key) {
             *field = value
                 .as_bool()
-                .ok_or_else(|| format!("{label}.{key} must be a boolean"))?;
+                .with_context(|| format!("{label}.{key} must be a boolean"))?;
         }
     }
     Ok(attributes)
@@ -194,7 +195,7 @@ fn parse_role_style(
     value: &serde_json::Value,
     default: &TextStyle,
     label: &str,
-) -> Result<TextStyle, String> {
+) -> anyhow::Result<TextStyle> {
     match value {
         serde_json::Value::String(token) => Ok(TextStyle {
             token: nonempty_token(&serde_json::Value::String(token.clone()), label)?,
@@ -225,16 +226,18 @@ fn parse_role_style(
                 background,
             })
         }
-        _ => Err(format!("{label} must be a style object or token string")),
+        _ => Err(anyhow::anyhow!(
+            "{label} must be a style object or token string"
+        )),
     }
 }
 
-fn parse_marker_glyph(value: &serde_json::Value, label: &str) -> Result<String, String> {
+fn parse_marker_glyph(value: &serde_json::Value, label: &str) -> anyhow::Result<String> {
     let glyph = value
         .as_str()
-        .ok_or_else(|| format!("{label} must be a string"))?;
+        .with_context(|| format!("{label} must be a string"))?;
     if glyph.is_empty() || glyph.contains(['\n', '\r']) {
-        return Err(format!("{label} must be a non-empty single-line glyph"));
+        anyhow::bail!("{label} must be a non-empty single-line glyph");
     }
     Ok(glyph.to_string())
 }
@@ -243,10 +246,10 @@ fn parse_syntax_styles(
     value: &serde_json::Value,
     style: &mut MarkdownStyle,
     label: &str,
-) -> Result<(), String> {
+) -> anyhow::Result<()> {
     let object = value
         .as_object()
-        .ok_or_else(|| format!("{label} must be an object"))?;
+        .with_context(|| format!("{label} must be an object"))?;
     for (key, target) in [
         ("keyword", &mut style.syntax_keyword),
         ("string", &mut style.syntax_string),
@@ -267,10 +270,10 @@ fn parse_syntax_styles(
 /// Missing fields keep the readable semantic defaults; malformed typed
 /// fields are reported so the caller can retain the fallback and surface a
 /// style diagnostic. Unknown future keys are ignored.
-pub fn parse_style_choices(value: &serde_json::Value) -> Result<MarkdownStyle, String> {
+pub fn parse_style_choices(value: &serde_json::Value) -> anyhow::Result<MarkdownStyle> {
     let object = value
         .as_object()
-        .ok_or_else(|| "markdown UI component must be an object".to_string())?;
+        .context("markdown UI component must be an object")?;
     let mut style = MarkdownStyle::default();
     for (key, target) in [
         ("body", &mut style.body),
@@ -316,9 +319,9 @@ pub fn parse_style_choices(value: &serde_json::Value) -> Result<MarkdownStyle, S
     if let Some(value) = object.get("code_indent") {
         let indent = value
             .as_u64()
-            .ok_or_else(|| "code_indent must be a non-negative integer".to_string())?;
+            .context("code_indent must be a non-negative integer")?;
         if indent > 32 {
-            return Err("code_indent must be at most 32".to_string());
+            anyhow::bail!("code_indent must be at most 32");
         }
         style.code_indent = indent as usize;
     }

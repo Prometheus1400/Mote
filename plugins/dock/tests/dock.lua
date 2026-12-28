@@ -1,7 +1,8 @@
 -- The dock with the processes in it.
 
 test("the dock lists, opens and stops a process", function()
-	local s = open({ plugins = "{ 'mote.processes', opts = { grace_ms = 0 } }, { 'mote.dock', opts = { marker = '> ' } }" })
+	local s =
+		open({ plugins = "{ 'mote.processes', opts = { grace_ms = 0 } }, { 'mote.dock', opts = { marker = '> ' } }" })
 	local t = s:terminal()
 	t:handled()
 	t:hides("process")

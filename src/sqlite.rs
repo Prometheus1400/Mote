@@ -205,12 +205,12 @@ fn db_table(lua: &Lua, database: Arc<Database>) -> mlua::Result<Table> {
                                 .prepare_cached(&sql)
                                 .and_then(|mut stmt| stmt.execute(params_from_iter(p)))
                                 .map_err(|e| e.to_string())?;
-                            if let Some(expected) = expected {
-                                if expected != n as u64 {
-                                    return Err(format!(
-                                        "expect_changes mismatch: expected {expected}, got {n}"
-                                    ));
-                                }
+                            if let Some(expected) = expected
+                                && expected != n as u64
+                            {
+                                return Err(format!(
+                                    "expect_changes mismatch: expected {expected}, got {n}"
+                                ));
                             }
                             counts.push(n);
                         }

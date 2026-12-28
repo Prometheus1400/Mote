@@ -1179,12 +1179,9 @@ async fn a_look_restyles_somebody_elses_plugin_until_the_next_switch() {
     let clock = async || {
         let ctx = json!({ "width": 80, "height": 24, "now_ms": 0, "focused": false, "data": {} });
         let host = hl.ui_host().unwrap();
-        let owner = host
-            .owners()
-            .into_iter()
-            .find(|owner| owner.contains("clock"));
+        let owner = host.owners().iter().find(|owner| owner.contains("clock"));
         let drawn = host
-            .refresh_view(&owner.unwrap(), "clock", vec![ctx], None)
+            .refresh_view(owner.unwrap(), "clock", vec![ctx], None)
             .await;
         parse_ui_lines(&drawn.unwrap().tree).unwrap()[0].plain_text()
     };

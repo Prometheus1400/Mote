@@ -28,20 +28,42 @@ local function start(opts, more)
 end
 
 local FACTS = {
-	surface = "status", height = 24, theme = "default-dark", now_ms = 5000, active = false, phase = "idle",
-	step = 0, attempt = 1, queued_count = 0, cwd = "~/mote", branch = "main", provider = "openai",
-	model = "gpt-5", effort = "medium", effort_effective = "medium", context_window = 200000, context_used = 50000,
+	surface = "status",
+	height = 24,
+	theme = "default-dark",
+	now_ms = 5000,
+	active = false,
+	phase = "idle",
+	step = 0,
+	attempt = 1,
+	queued_count = 0,
+	cwd = "~/mote",
+	branch = "main",
+	provider = "openai",
+	model = "gpt-5",
+	effort = "medium",
+	effort_effective = "medium",
+	context_window = 200000,
+	context_used = 50000,
 }
 
 -- `false` in `fields` is a fact that is not known.
 local function draw(s, width, fields)
 	local ctx = { width = width }
-	for key, value in pairs(FACTS) do ctx[key] = value end
+	for key, value in pairs(FACTS) do
+		ctx[key] = value
+	end
 	for key, value in pairs(fields or {}) do
-		if value == false then ctx[key] = nil else ctx[key] = value end
+		if value == false then
+			ctx[key] = nil
+		else
+			ctx[key] = value
+		end
 	end
 	local rows, spans = s:draw("status", ctx)
-	for _, row in ipairs(rows) do eq(utf8.len(row) <= width, true, row) end
+	for _, row in ipairs(rows) do
+		eq(utf8.len(row) <= width, true, row)
+	end
 	return rows, spans
 end
 
@@ -116,11 +138,14 @@ test("rows, items and their settings can be chosen", function()
 end)
 
 test("an item can be hidden or drawn by the user, and so can the footer", function()
-	local rows = draw(start([[{ items = {
+	local rows = draw(
+		start([[{ items = {
 		context = false,
 		['me.files/behind'] = false,
 		model = { render = function(default) return default.spans[1].text:upper() end },
-	} }]]), 90)
+	} }]]),
+		90
+	)
 	eq(rows[1]:find(" ~/mote · on main · +3 -1  ", 1, true), 1)
 	eq(rows[1]:sub(-#" GPT-5 · medium"), " GPT-5 · medium")
 	eq((draw(start("{ render = function(default) return 'own ' .. #default.lines end }"), 90)), { "own 1" })

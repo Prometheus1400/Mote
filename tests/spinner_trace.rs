@@ -49,7 +49,7 @@ use wait::{wait_for, within};
 // ---------------------------------------------------------------------
 
 fn seed_store(store_root: &Path, work: &Path, entries: usize) {
-    assert!(entries >= 2 && entries % 2 == 0);
+    assert!(entries >= 2 && entries.is_multiple_of(2));
     std::fs::create_dir_all(store_root).unwrap();
     let mut text = String::new();
     text.push_str(

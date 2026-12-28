@@ -149,7 +149,7 @@ async fn run_inner(
             Raced::Cancelled => return interrupt_turn(turn, Vec::new()).await,
             Raced::Done(definitions) => definitions,
         };
-        let resolved = match prepare.resolve_effort(boundary.requested.clone()) {
+        let resolved = match prepare.resolve_effort(boundary.requested) {
             Ok(resolved) => resolved,
             Err(fault) => return fail_or_interrupt(turn, cancel, Vec::new(), fault).await,
         };

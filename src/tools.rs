@@ -171,7 +171,6 @@ impl CheckedTools {
     /// exposure `filters`, selected plugin tools, and embedder
     /// [`ToolOptions`] (configured availability/hidden names,
     /// discovered MCP servers, Code Mode engine).
-    #[allow(clippy::too_many_arguments)]
     pub fn new_with_options(
         inner: Arc<dyn Tools>,
         host: Option<HostHandle>,
@@ -662,7 +661,7 @@ impl Tools for CheckedTools {
         // otherwise look fresh. `run_ctx` refuses retired contexts
         // before any check or tool runs.
         let generation = self.shared.generation.unwrap_or(0);
-        let cancel = self.shared.cancel.clone().unwrap_or_else(CancelToken::new);
+        let cancel = self.shared.cancel.clone().unwrap_or_default();
         let ctx = ToolContext {
             scope: crate::contracts::ToolScope::OutsideCodeMode,
             call_id: call.id.clone(),
@@ -798,18 +797,17 @@ impl CheckedTools {
         if call.args.trim().is_empty() {
             call.args = "{}".to_string();
         }
-        if !resolved.schema.trim().is_empty() {
-            if let Err(message) =
+        if !resolved.schema.trim().is_empty()
+            && let Err(error) =
                 crate::contracts::validate_against_schema(&resolved.schema, &call.args)
-            {
-                return Outcome {
-                    children: Vec::new(),
-                    images: Vec::new(),
-                    id: call.id.clone(),
-                    status: Status::Rejected,
-                    content: message,
-                };
-            }
+        {
+            return Outcome {
+                children: Vec::new(),
+                images: Vec::new(),
+                id: call.id.clone(),
+                status: Status::Rejected,
+                content: format!("{error:#}"),
+            };
         }
         // Dynamic filters rechecked at dispatch; denial runs no check/tool.
         if !self.filters_allow(&resolved, &ctx).await {
@@ -2091,26 +2089,27 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(listed, vec!["read", "codemode", "srv__edit"]);
         // Every filter/serving invoke carried no tool authority.
-        let seen = calls.lock().unwrap();
-        assert!(seen.iter().all(|c| !c["tools"].as_bool().unwrap_or(true)));
-        assert!(seen.iter().all(|c| !c["direct"].as_bool().unwrap_or(true)));
-        assert!(
-            seen.iter()
-                .all(|c| !c["appender"].as_bool().unwrap_or(true))
-        );
-        let info_for = |name: &str| {
-            seen.iter()
-                .find(|c| c["info"]["name"].as_str() == Some(name))
-                .map(|c| c["info"].clone())
-        };
-        assert_eq!(info_for("read").unwrap()["source"], "native");
-        assert_eq!(info_for("codemode").unwrap()["source"], "code_mode");
-        let mcp_info = info_for("srv__edit").unwrap();
-        assert_eq!(mcp_info["source"], "mcp");
-        assert_eq!(mcp_info["server"], "srv");
-        assert_eq!(mcp_info["original_name"], "edit");
-        assert_eq!(mcp_info["scope"], "outside_code_mode");
-        drop(seen);
+        {
+            let seen = calls.lock().unwrap();
+            assert!(seen.iter().all(|c| !c["tools"].as_bool().unwrap_or(true)));
+            assert!(seen.iter().all(|c| !c["direct"].as_bool().unwrap_or(true)));
+            assert!(
+                seen.iter()
+                    .all(|c| !c["appender"].as_bool().unwrap_or(true))
+            );
+            let info_for = |name: &str| {
+                seen.iter()
+                    .find(|c| c["info"]["name"].as_str() == Some(name))
+                    .map(|c| c["info"].clone())
+            };
+            assert_eq!(info_for("read").unwrap()["source"], "native");
+            assert_eq!(info_for("codemode").unwrap()["source"], "code_mode");
+            let mcp_info = info_for("srv__edit").unwrap();
+            assert_eq!(mcp_info["source"], "mcp");
+            assert_eq!(mcp_info["server"], "srv");
+            assert_eq!(mcp_info["original_name"], "edit");
+            assert_eq!(mcp_info["scope"], "outside_code_mode");
+        }
         // Denying the name afterwards re-gates dispatch: no tool runs.
         allow.lock().unwrap().remove("read");
         let denied = tools.run(call("d1", "read", json!({}))).await;

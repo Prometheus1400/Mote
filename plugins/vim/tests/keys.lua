@@ -9,25 +9,25 @@ local cases = {}
 local NAMES = { Esc = "escape", CR = "enter", ["C-r"] = "ctrl+r", BS = "backspace", Del = "delete", Tab = "tab" }
 
 local function split_keys(text)
-    local keys = {}
-    local at = 1
-    while at <= #text do
-        local name = text:match("^<([%w%-+]+)>", at)
-        if name then
-            keys[#keys + 1] = (name == "timers" or name == "submit") and "<" .. name .. ">" or NAMES[name] or name
-            at = at + #name + 2
-        else
-            local char = text:match("^" .. utf8.charpattern, at)
-            keys[#keys + 1] = char
-            at = at + #char
-        end
-    end
-    return keys
+	local keys = {}
+	local at = 1
+	while at <= #text do
+		local name = text:match("^<([%w%-+]+)>", at)
+		if name then
+			keys[#keys + 1] = (name == "timers" or name == "submit") and "<" .. name .. ">" or NAMES[name] or name
+			at = at + #name + 2
+		else
+			local char = text:match("^" .. utf8.charpattern, at)
+			keys[#keys + 1] = char
+			at = at + #char
+		end
+	end
+	return keys
 end
 
 local function split_cursor(text)
-    local at = assert(text:find("|", 1, true), "no cursor in " .. text)
-    return text:sub(1, at - 1) .. text:sub(at + 1), utf8.len(text, 1, at - 1)
+	local at = assert(text:find("|", 1, true), "no cursor in " .. text)
+	return text:sub(1, at - 1) .. text:sub(at + 1), utf8.len(text, 1, at - 1)
 end
 
 ---@param name string
@@ -36,30 +36,36 @@ end
 ---@param to string? the draft and cursor afterwards
 ---@param extra table? further case fields; `want` is merged in
 local function add(name, from, keys, to, extra)
-    local case = { name = name, want = {} }
-    for key, value in pairs(extra or {}) do case[key] = value end
-    local want = {}
-    for key, value in pairs(case.want) do want[key] = value end
-    case.want = want
-    case.draft, case.cursor = split_cursor(from)
-    case.keys = type(keys) == "table" and keys or split_keys(keys)
-    if to then want.draft, want.cursor = split_cursor(to) end
-    cases[#cases + 1] = case
+	local case = { name = name, want = {} }
+	for key, value in pairs(extra or {}) do
+		case[key] = value
+	end
+	local want = {}
+	for key, value in pairs(case.want) do
+		want[key] = value
+	end
+	case.want = want
+	case.draft, case.cursor = split_cursor(from)
+	case.keys = type(keys) == "table" and keys or split_keys(keys)
+	if to then
+		want.draft, want.cursor = split_cursor(to)
+	end
+	cases[#cases + 1] = case
 end
 
 ---A case that starts in Normal mode, with the cursor on the marked character.
 local function normal(from, keys, to, extra)
-    local draft, cursor = split_cursor(from)
-    local offset = utf8.offset(draft, cursor + 1)
-    local here = draft:sub(offset, offset)
-    -- Escape steps back, so start Insert mode one character further on.
-    if here ~= "" and here ~= "\n" then
-        local after = utf8.offset(draft, cursor + 2)
-        from = draft:sub(1, after - 1) .. "|" .. draft:sub(after)
-    end
-    local list = split_keys(keys)
-    table.insert(list, 1, "escape")
-    add(from:gsub("\n", "⏎") .. "  " .. keys, from, list, to, extra)
+	local draft, cursor = split_cursor(from)
+	local offset = utf8.offset(draft, cursor + 1)
+	local here = draft:sub(offset, offset)
+	-- Escape steps back, so start Insert mode one character further on.
+	if here ~= "" and here ~= "\n" then
+		local after = utf8.offset(draft, cursor + 2)
+		from = draft:sub(1, after - 1) .. "|" .. draft:sub(after)
+	end
+	local list = split_keys(keys)
+	table.insert(list, 1, "escape")
+	add(from:gsub("\n", "⏎") .. "  " .. keys, from, list, to, extra)
 end
 
 local NORMAL = { want = { block = true, label = "NORMAL" } }

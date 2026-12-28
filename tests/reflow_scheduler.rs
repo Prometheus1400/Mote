@@ -1390,13 +1390,13 @@ async fn streaming_acceptance_during_held_replacement_commits_once_and_replays_l
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Arrival {
     /// Both after the first history page: the ordinary case.
-    AfterReplay,
+    After,
     /// The call is in history. Its result comes while the page is read.
-    ResultDuringReplay,
+    ResultDuring,
     /// Both come while the page is read.
-    BothDuringReplay,
+    BothDuring,
     /// Both, and the end of the turn as well.
-    TurnDuringReplay,
+    TurnDuring,
 }
 
 /// The transcript of a turn with one call, for one order of events. A `result`
@@ -1438,7 +1438,7 @@ async fn attach_to_a_running_call(arrival: Arrival) -> Vec<String> {
     };
     let accepted = |record: Record| LiveEvent::Accepted { turn: TURN, record };
 
-    let in_history = matches!(arrival, Arrival::AfterReplay | Arrival::ResultDuringReplay);
+    let in_history = matches!(arrival, Arrival::After | Arrival::ResultDuring);
     let mut history = vec![record(1, "look for it")];
     let mut calls = Vec::new();
     if in_history {
@@ -1465,7 +1465,7 @@ async fn attach_to_a_running_call(arrival: Arrival) -> Vec<String> {
     ));
     wait_until("initial page requested", || state.requests().len() == 1).await;
 
-    if arrival == Arrival::AfterReplay {
+    if arrival == Arrival::After {
         state.set_page_open(true);
         wait_until("history committed", || {
             committed_count(&trace(&trace_handle)) == 1
@@ -1495,7 +1495,7 @@ async fn attach_to_a_running_call(arrival: Arrival) -> Vec<String> {
             through: 4,
         },
     ];
-    if arrival == Arrival::TurnDuringReplay {
+    if arrival == Arrival::TurnDuring {
         answer.into_iter().for_each(|event| state.push_live(event));
     } else {
         // The loop has buffered the result before the page arrives.
@@ -1558,14 +1558,14 @@ async fn attach_to_a_running_call(arrival: Arrival) -> Vec<String> {
 /// used to be a second row, labelled `tool`.
 #[tokio::test]
 async fn a_result_that_arrives_during_the_first_replay_joins_its_call() {
-    let ordinary = attach_to_a_running_call(Arrival::AfterReplay).await;
+    let ordinary = attach_to_a_running_call(Arrival::After).await;
     let rows = |text: &str| ordinary.iter().filter(|row| row.contains(text)).count();
     assert_eq!((rows("probe"), rows("tool")), (1, 0), "{ordinary:#?}");
     assert_eq!(rows("some/file"), 1, "with its argument: {ordinary:#?}");
     for arrival in [
-        Arrival::ResultDuringReplay,
-        Arrival::BothDuringReplay,
-        Arrival::TurnDuringReplay,
+        Arrival::ResultDuring,
+        Arrival::BothDuring,
+        Arrival::TurnDuring,
     ] {
         let shown = attach_to_a_running_call(arrival).await;
         assert_eq!(shown, ordinary, "{arrival:?}");

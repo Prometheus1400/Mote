@@ -15,7 +15,8 @@ test("Enter queues, then steers, then stops the turn", function()
 	local s, t = start()
 	t:send("first")
 	t:send("second\nline")
-	local live = t:shows({ "↳ 2 queued", "queue first", "queue second line", "enter to steer · up to manage" }, "1. first")
+	local live =
+		t:shows({ "↳ 2 queued", "queue first", "queue second line", "enter to steer · up to manage" }, "1. first")
 	eq(select(2, live:gsub("first", "")), 1, live)
 	-- While something is typed, Enter is about that.
 	t:write("x")
@@ -50,7 +51,9 @@ end)
 
 test("messages are selected, edited and removed", function()
 	local s, t = start("{ keys = { remove = 'x' } }")
-	for _, text in ipairs({ "one", "two", "three" }) do t:send(text) end
+	for _, text in ipairs({ "one", "two", "three" }) do
+		t:send(text)
+	end
 	t:shows("↳ 3 queued")
 	t:press("up", "up")
 	t:shows({ "▸ queue two", "x remove" })
@@ -117,7 +120,8 @@ for look, case in pairs({
 end
 
 test("the user chooses how it looks", function()
-	local _, t = start([[{ max_rows = 1, hints = false, words = { follow_up = '' }, render = function(items, ctx, default)
+	local _, t =
+		start([[{ max_rows = 1, hints = false, words = { follow_up = '' }, render = function(items, ctx, default)
 		default.lines[#default.lines + 1] = 'own row for ' .. #items
 		return default
 	end }]])
@@ -127,7 +131,10 @@ test("the user chooses how it looks", function()
 end)
 
 test("any plugin hears of the queue and can send the draft", function()
-	local s, t = start("{}", "", [[
+	local s, t = start(
+		"{}",
+		"",
+		[[
 		mote.on('queue_changed', function(event)
 			local texts = {}
 			for i, item in ipairs(event.items) do texts[i] = item.kind .. ' ' .. item.text end
@@ -136,7 +143,8 @@ test("any plugin hears of the queue and can send the draft", function()
 		mote.ui.register_action('good', function() return { draft = 'from a key', submit = 'follow_up' } end,
 			{ scope = 'global', shortcut = 'ctrl+x' })
 		mote.ui.register_action('bad', function() return { submit = 'later' } end, { scope = 'global', shortcut = 'ctrl+l' })
-	]])
+	]]
+	)
 	t:press("ctrl+x")
 	t:shows("queue from a key")
 	t:press("ctrl+l")
@@ -151,7 +159,10 @@ end)
 -- The rows for work in progress come from one place, whatever is installed.
 for _, look in ipairs({ "claude-code", "codex", "quiet", "mote" }) do
 	test("the working row is that of the activity plugin in the look " .. look, function()
-		local s, t = start("{}", (", 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = '%s' } }"):format(look))
+		local s, t = start(
+			"{}",
+			(", 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = '%s' } }"):format(look)
+		)
 		t:send("idea")
 		t:shows("idea")
 		-- The row comes once the plugin has heard of the turn.
@@ -159,7 +170,9 @@ for _, look in ipairs({ "claude-code", "codex", "quiet", "mote" }) do
 		t:handled()
 		local live, working = t:shows("idea"), 0
 		for row in live:gmatch("[^\n]+") do
-			if not row:find("while [", 1, true) and (row:find("shell") or row:lower():find("working")) then working = working + 1 end
+			if not row:find("while [", 1, true) and (row:find("shell") or row:lower():find("working")) then
+				working = working + 1
+			end
 		end
 		eq(working, 1, live)
 	end)

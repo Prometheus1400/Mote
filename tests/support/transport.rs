@@ -216,7 +216,7 @@ impl StrictTransport {
                 ));
             }
         }
-        self.inner.check()
+        self.inner.check().map_err(|error| error.to_string())
     }
 
     /// [`StrictTransport::check`] as a test assertion.

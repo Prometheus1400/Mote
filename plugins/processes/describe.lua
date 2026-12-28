@@ -10,13 +10,13 @@ local VERBS = {
 	list = { "Listing", "Listed", "Could not list" },
 }
 
-local function one_line(text)
-	return (tostring(text or ""):gsub("%s+", " "):match("^%s*(.-)%s*$"))
-end
+local function one_line(text) return (tostring(text or ""):gsub("%s+", " "):match("^%s*(.-)%s*$")) end
 
 local function quoted(texts)
 	local out = {}
-	for index, text in ipairs(type(texts) == "table" and texts or {}) do out[index] = ("%q"):format(one_line(text)) end
+	for index, text in ipairs(type(texts) == "table" and texts or {}) do
+		out[index] = ("%q"):format(one_line(text))
+	end
 	return table.concat(out, ", ")
 end
 

@@ -56,12 +56,12 @@ impl Model for Metered {
                     cached_tokens: Some(input / 2),
                     ..Usage::default()
                 }),
-                metadata: Some(ProviderMetadata {
+                metadata: Some(Box::new(ProviderMetadata {
                     provider: req.connection.clone(),
                     model: req.model.clone(),
                     connection: req.connection.clone(),
                     response_id: None,
-                }),
+                })),
             })
         })
     }

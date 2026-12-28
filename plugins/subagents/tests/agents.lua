@@ -2,16 +2,20 @@
 
 local function read(files)
 	local s = open({ plugins = "", inside = "mote.subagents", files = files })
-	return s:inside([[
+	return s:inside(
+		[[
 		local found = require("../agents.lua")(mote)({ "agents" }, ...)
 		local problems = {}
 		for _, problem in ipairs(found.problems) do problems[#problems + 1] = problem:match("([^/]+)$") end
 		return { names = found.names, by_name = found.by_name, problems = problems }
-	]], s:work())
+	]],
+		s:work()
+	)
 end
 
 test("a header with every field", function()
-	local found = read({ ["agents/reviewer.md"] = [[
+	local found = read({
+		["agents/reviewer.md"] = [[
 ---
 name: critic
 description: 'Finds: bugs # in it' # really
@@ -25,11 +29,14 @@ tools:
 ---
 
 Review only the diff.
-]] })
+]],
+	})
 	eq(found.names, { "critic", "general" })
 	local agent = found.by_name.critic
-	eq({ agent.description, agent.model, agent.effort, agent.color, agent.hidden },
-		{ "Finds: bugs # in it", "small", "high", "warning", false })
+	eq(
+		{ agent.description, agent.model, agent.effort, agent.color, agent.hidden },
+		{ "Finds: bugs # in it", "small", "high", "warning", false }
+	)
 	eq({ agent.tools, agent.prompt }, { { "read", "shell" }, "Review only the diff." })
 end)
 
@@ -43,9 +50,15 @@ test("long descriptions, lists on one line and Windows line ends", function()
 	eq(found.by_name.b.description, "one\ntwo")
 end)
 
-test("a file of the project replaces the agent that comes with the plugin", function()
-	eq(read({ ["agents/general.md"] = "---\ndescription: mine\n---\nMy words." }).by_name.general.prompt, "My words.")
-end)
+test(
+	"a file of the project replaces the agent that comes with the plugin",
+	function()
+		eq(
+			read({ ["agents/general.md"] = "---\ndescription: mine\n---\nMy words." }).by_name.general.prompt,
+			"My words."
+		)
+	end
+)
 
 test("a broken file is named with what is wrong, and the others are there", function()
 	local found = read({

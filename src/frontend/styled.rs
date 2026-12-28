@@ -445,7 +445,7 @@ impl StyledBlock {
                 glyphs.push(middle);
             } else {
                 glyphs.push(left);
-                glyphs.extend(std::iter::repeat(middle).take(width - 2));
+                glyphs.extend(std::iter::repeat_n(middle, width - 2));
                 glyphs.push(right);
             }
             StyledLine::new(vec![Span::new(glyphs, border_token.clone())])

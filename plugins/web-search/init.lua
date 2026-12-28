@@ -30,7 +30,10 @@ local function ask_provider(mote, opts, request)
 	if ok then return { text = reply.text, sources = reply.sources } end
 	local failure = mote.errors.of(reply)
 	if failure and failure.category == "model" and failure.code == "web_search_unsupported" then
-		error("the current model's connection cannot search the web. The user can set `model` or `search` for mote.web-search", 0)
+		error(
+			"the current model's connection cannot search the web. The user can set `model` or `search` for mote.web-search",
+			0
+		)
 	end
 	error(reply, 0)
 end
@@ -49,12 +52,18 @@ end
 return {
 	setup = function(given)
 		local opts = {}
-		for key, value in pairs(DEFAULTS) do opts[key] = value end
-		for key, value in pairs(given or {}) do opts[key] = value end
+		for key, value in pairs(DEFAULTS) do
+			opts[key] = value
+		end
+		for key, value in pairs(given or {}) do
+			opts[key] = value
+		end
 
 		local function search(request)
 			if type(request) == "string" then request = { query = request } end
-			if type(request.query) ~= "string" or not request.query:find("%S") then error("there is nothing to search for", 0) end
+			if type(request.query) ~= "string" or not request.query:find("%S") then
+				error("there is nothing to search for", 0)
+			end
 			request = { query = request.query, urls = request.urls or {} }
 			local found
 			if opts.search then

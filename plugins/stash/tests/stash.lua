@@ -75,9 +75,8 @@ for _, store in ipairs({ "sqlite", "jsonl" }) do
 end
 
 test("its key, words and item can be changed", function()
-	local _, t = start(
-		"{ key = 'ctrl+y', command = 'aside', line = { label = 'kept', separator = ': ', preview_columns = 6 } }"
-	)
+	local _, t =
+		start("{ key = 'ctrl+y', command = 'aside', line = { label = 'kept', separator = ': ', preview_columns = 6 } }")
 	t:write("a long idea")
 	t:press("ctrl+y")
 	t:shows("kept: a lon…", "stash")
@@ -93,7 +92,9 @@ end)
 test("a large paste is stashed in full and comes back collapsed", function()
 	local _, t = start()
 	local log = {}
-	for line = 1, 40 do log[line] = "log " .. line .. "\n" end
+	for line = 1, 40 do
+		log[line] = "log " .. line .. "\n"
+	end
 	t:write("why ")
 	t:paste(table.concat(log))
 	local label = "why [Pasted text #1, 40 lines]"

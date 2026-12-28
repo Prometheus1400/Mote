@@ -792,7 +792,7 @@ async fn port_undelivered_steering_returns_for_each_interrupt_across_session_swi
     );
     // The model is asked first, or the turn would leave its reply behind.
     within(async {
-        while model.requests().len() < 1 {
+        while model.requests().is_empty() {
             tokio::task::yield_now().await;
         }
     })

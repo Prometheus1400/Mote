@@ -48,6 +48,7 @@
 //! the stop token aborts them and the runtime shuts down with the
 //! blocking task.
 
+use anyhow::Context as _;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -159,8 +160,8 @@ pub fn execute<'a>(
     Box::pin(async move {
         let code = match parse_code(&call.args) {
             Ok(code) => code,
-            Err(message) => {
-                return Outcome::new(call.id.clone(), Status::Failed, message);
+            Err(error) => {
+                return Outcome::new(call.id.clone(), Status::Failed, format!("{error:#}"));
             }
         };
         match engine.execute(tools, ctx, code).await {
@@ -175,21 +176,22 @@ pub fn execute<'a>(
     })
 }
 
-fn parse_code(args: &str) -> Result<String, String> {
-    let value: Value = serde_json::from_str(args)
-        .map_err(|err| format!("invalid arguments: args is not JSON: {err}"))?;
+fn parse_code(args: &str) -> anyhow::Result<String> {
+    let value: Value = serde_json::from_str(args).context("invalid arguments: args is not JSON")?;
     let object = value
         .as_object()
-        .ok_or_else(|| "invalid arguments: args must be an object".to_string())?;
+        .context("invalid arguments: args must be an object")?;
     if object.keys().any(|key| key != "code") {
-        return Err(
-            "invalid arguments: unexpected properties (only `code` is allowed)".to_string(),
-        );
+        anyhow::bail!("invalid arguments: unexpected properties (only `code` is allowed)");
     }
     match object.get("code") {
         Some(Value::String(code)) if !code.is_empty() => Ok(code.clone()),
-        Some(Value::String(_)) => Err("invalid arguments: `code` must not be empty".to_string()),
-        _ => Err("invalid arguments: `code` (string) is required".to_string()),
+        Some(Value::String(_)) => Err(anyhow::anyhow!(
+            "invalid arguments: `code` must not be empty"
+        )),
+        _ => Err(anyhow::anyhow!(
+            "invalid arguments: `code` (string) is required"
+        )),
     }
 }
 
@@ -349,7 +351,7 @@ impl<'js> ToolBinding<'js> {
             Some(value) => match stringify_value(&ctx, value) {
                 Ok(text) => text,
                 Err(reason) => {
-                    let _ = reject.call::<_, ()>((reason,));
+                    let _ = reject.call::<_, ()>((format!("{reason:#}"),));
                     return Ok(promise);
                 }
             },
@@ -438,6 +440,8 @@ async fn run_on_blocking_thread(
     // under the lock) and cancellation.
     let scripted = context
         .async_with(async move |ctx| {
+            // The script engine keeps all of this on one thread at a time, under its runtime lock.
+            #[allow(clippy::arc_with_non_send_sync)]
             let resolvers: Arc<Mutex<HashMap<u64, (Function<'_>, Function<'_>)>>> =
                 Arc::new(Mutex::new(HashMap::new()));
             let next_seq = Arc::new(AtomicU64::new(1));
@@ -660,11 +664,11 @@ fn status_str(status: &Status) -> String {
 /// functions and symbols stringify to `null` here, matching the
 /// previous argument default. The pending exception is always
 /// retrieved and cleared so it cannot leak into job execution.
-fn stringify_value<'js>(ctx: &Ctx<'js>, value: &JsValue<'js>) -> Result<String, String> {
+fn stringify_value<'js>(ctx: &Ctx<'js>, value: &JsValue<'js>) -> anyhow::Result<String> {
     match ctx.json_stringify(value.clone()) {
         Ok(Some(text)) => text
             .to_string()
-            .map_err(|err| format!("arguments are not JSON-serializable: {err}")),
+            .context("arguments are not JSON-serializable"),
         Ok(None) => Ok("null".to_string()),
         Err(err) => {
             // Retrieve and clear the pending exception so it
@@ -674,7 +678,9 @@ fn stringify_value<'js>(ctx: &Ctx<'js>, value: &JsValue<'js>) -> Result<String, 
                 Type::String => js_string(&caught).unwrap_or_else(|| err.to_string()),
                 _ => err.to_string(),
             };
-            Err(format!("arguments are not JSON-serializable: {detail}"))
+            Err(anyhow::anyhow!(
+                "arguments are not JSON-serializable: {detail}"
+            ))
         }
     }
 }
@@ -684,10 +690,10 @@ fn record_output_value<'js>(
     ctx: Ctx<'js>,
     args: Opt<JsValue<'js>>,
 ) {
-    if let Some(value) = &args.0 {
-        if let Some(text) = value_to_output_text(&ctx, value) {
-            outputs.lock().unwrap().push(text);
-        }
+    if let Some(value) = &args.0
+        && let Some(text) = value_to_output_text(&ctx, value)
+    {
+        outputs.lock().unwrap().push(text);
     }
 }
 

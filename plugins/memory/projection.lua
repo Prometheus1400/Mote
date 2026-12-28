@@ -15,20 +15,26 @@ local memo = setmetatable({}, { __mode = "k" })
 
 local function copy_table(source)
 	local result = {}
-	for key, value in pairs(source) do result[key] = value end
+	for key, value in pairs(source) do
+		result[key] = value
+	end
 	return result
 end
 
 local function is_continuation(byte) return byte ~= nil and byte >= 0x80 and byte < 0xC0 end
 local function head(text, bytes)
 	if #text <= bytes then return text end
-	while bytes > 0 and is_continuation(text:byte(bytes + 1)) do bytes = bytes - 1 end
+	while bytes > 0 and is_continuation(text:byte(bytes + 1)) do
+		bytes = bytes - 1
+	end
 	return text:sub(1, bytes)
 end
 local function tail(text, bytes)
 	if #text <= bytes then return text end
 	local from = #text - bytes + 1
-	while is_continuation(text:byte(from)) do from = from + 1 end
+	while is_continuation(text:byte(from)) do
+		from = from + 1
+	end
 	return text:sub(from)
 end
 
@@ -45,9 +51,15 @@ end
 
 local function with_text(entry, text)
 	local out = copy_table(entry)
-	if entry.kind == "user" then out.text = text
-	elseif entry.kind == "assistant" then out.reply = copy_table(entry.reply); out.reply.text = text
-	else out.outcome = copy_table(entry.outcome); out.outcome.content = text end
+	if entry.kind == "user" then
+		out.text = text
+	elseif entry.kind == "assistant" then
+		out.reply = copy_table(entry.reply)
+		out.reply.text = text
+	else
+		out.outcome = copy_table(entry.outcome)
+		out.outcome.content = text
+	end
 	return out
 end
 
@@ -55,7 +67,8 @@ local function feedback_message(entry)
 	if entry.entry_kind ~= FEEDBACK_KIND then return nil end
 	local payload = entry.payload
 	local text = type(payload) == "string" and payload
-		or type(payload) == "table" and (payload.text or payload.feedback or payload.message) or ""
+		or type(payload) == "table" and (payload.text or payload.feedback or payload.message)
+		or ""
 	return { kind = "instruction", text = "Workflow feedback: " .. tostring(text) }
 end
 
@@ -78,7 +91,8 @@ local function measure(mote, blocks, record, names)
 			local name = names[entry.outcome.id]
 			if name then kind = "tool:" .. name:gsub("[^%w_%.%-]", "_") end
 		end
-		known.prefix = string.format('<mem tokens="%s" type="%s">%d</mem>\n', size_label(known.tokens), kind, record.pos)
+		known.prefix =
+			string.format('<mem tokens="%s" type="%s">%d</mem>\n', size_label(known.tokens), kind, record.pos)
 		known.extra = mote.tokens.estimate(known.prefix)
 	end
 	memo[record] = known
@@ -90,7 +104,9 @@ end
 local function clipped_calls(mote, records, index)
 	local record = records[index]
 	local wanted = false
-	for _, call in ipairs(calls_of(record)) do wanted = wanted or call.name == COMPRESS end
+	for _, call in ipairs(calls_of(record)) do
+		wanted = wanted or call.name == COMPRESS
+	end
 	if not wanted then return nil end
 	local known = memo[record]
 	if known.calls ~= nil then return known.calls or nil end
@@ -98,7 +114,9 @@ local function clipped_calls(mote, records, index)
 	for i = index + 1, #records do
 		local entry = records[i].entry
 		if not entry or entry.kind == "assistant" or entry.kind == "user" then break end
-		if entry.kind == "tool" and entry.outcome then outcomes[entry.outcome.id] = tostring(entry.outcome.content or "") end
+		if entry.kind == "tool" and entry.outcome then
+			outcomes[entry.outcome.id] = tostring(entry.outcome.content or "")
+		end
 	end
 	for _, call in ipairs(calls_of(record)) do
 		local next_call, outcome = call, outcomes[call.id]
@@ -108,7 +126,11 @@ local function clipped_calls(mote, records, index)
 			if ok and type(args) == "table" and type(args.ranges) == "table" then
 				local shortened = false
 				for _, range in ipairs(args.ranges) do
-					if type(range) == "table" and type(range.summary) == "string" and #range.summary > CLIPPED_SUMMARY then
+					if
+						type(range) == "table"
+						and type(range.summary) == "string"
+						and #range.summary > CLIPPED_SUMMARY
+					then
 						range.summary, shortened = head(range.summary, CLIPPED_SUMMARY) .. "…", true
 					end
 				end
@@ -132,7 +154,8 @@ local function shortened(mote, record)
 		known.short = false
 		if type(text) == "string" and #text > KEEP_HEAD + KEEP_TAIL + #marker then
 			local entry = with_text(record.entry, head(text, KEEP_HEAD) .. marker .. tail(text, KEEP_TAIL))
-			known.short = { entry = entry, tokens = mote.tokens.estimate_message({ kind = "conversation", entry = entry }) }
+			known.short =
+				{ entry = entry, tokens = mote.tokens.estimate_message({ kind = "conversation", entry = entry }) }
 		end
 	end
 	return known.short or nil
@@ -140,7 +163,9 @@ end
 
 local function block_depth(block)
 	local max = 0
-	for _, child in ipairs(block.children or {}) do max = math.max(max, block_depth(child)) end
+	for _, child in ipairs(block.children or {}) do
+		max = math.max(max, block_depth(child))
+	end
 	return max + 1
 end
 
@@ -182,7 +207,9 @@ local function walk(mote, blocks, view, clips, on_record, on_block, on_message)
 			if message then on_message(record, message) end
 			return
 		end
-		for _, call in ipairs(calls_of(record)) do names[call.id] = call.name end
+		for _, call in ipairs(calls_of(record)) do
+			names[call.id] = call.name
+		end
 		local known = measure(mote, blocks, record, names)
 		local entry_now, tokens = changed_entry(mote, view, record, index, clips)
 		on_record(record, known, entry_now, tokens or known.tokens)
@@ -211,11 +238,26 @@ function M.build(mote, blocks, view, guidance, clips)
 		refs[#refs + 1] = { pos = record.pos, kind = record.entry.kind, tokens = tokens, tagged = known.prefix ~= nil }
 	end, function(block)
 		local message, depth = blocks.summary_message(block), block_depth(block)
-		local tag = string.format('<mem tokens="%s" type="block" range="%d-%d" depth="%d">%s</mem>\n',
-			size_label(mote.tokens.estimate_message(message)), block.first, block.last, depth, block.id)
-		local tokens = add_message({ kind = "conversation", entry = with_text(message.entry, tag .. message.entry.text) })
-		refs[#refs + 1] = { pos = block.last, first = block.first, last = block.last, depth = depth,
-			kind = "block", tokens = tokens, tagged = true, block_id = block.id }
+		local tag = string.format(
+			'<mem tokens="%s" type="block" range="%d-%d" depth="%d">%s</mem>\n',
+			size_label(mote.tokens.estimate_message(message)),
+			block.first,
+			block.last,
+			depth,
+			block.id
+		)
+		local tokens =
+			add_message({ kind = "conversation", entry = with_text(message.entry, tag .. message.entry.text) })
+		refs[#refs + 1] = {
+			pos = block.last,
+			first = block.first,
+			last = block.last,
+			depth = depth,
+			kind = "block",
+			tokens = tokens,
+			tagged = true,
+			block_id = block.id,
+		}
 	end, function(record, message)
 		local tokens = add_message(message)
 		refs[#refs + 1] = { pos = record.pos, kind = "extension", tokens = tokens, tagged = false }
@@ -230,9 +272,15 @@ function M.messages(mote, blocks, view, clips)
 		out[#out + 1] = message
 		total = total + (tokens or mote.tokens.estimate_message(message))
 	end
-	walk(mote, blocks, view, clips, function(record, _, entry, tokens)
-		add({ kind = "conversation", entry = entry or record.entry }, tokens)
-	end, function(block) add(blocks.summary_message(block)) end, function(_, message) add(message) end)
+	walk(
+		mote,
+		blocks,
+		view,
+		clips,
+		function(record, _, entry, tokens) add({ kind = "conversation", entry = entry or record.entry }, tokens) end,
+		function(block) add(blocks.summary_message(block)) end,
+		function(_, message) add(message) end
+	)
 	return out, total
 end
 
@@ -244,7 +292,9 @@ function M.shorten(mote, blocks, view, clips, needed, keep)
 	for _, record in ipairs(view.records or {}) do
 		local entry = record.entry
 		if entry and entry.kind ~= "extension" then
-			for _, call in ipairs(calls_of(record)) do names[call.id] = call.name end
+			for _, call in ipairs(calls_of(record)) do
+				names[call.id] = call.name
+			end
 			local known = measure(mote, blocks, record, names)
 			if known.tokens >= MIN_SHORTEN_TOKENS and not clips[record.pos] and not (keep and keep[record.pos]) then
 				local list = entry.kind == "tool" and tools or texts

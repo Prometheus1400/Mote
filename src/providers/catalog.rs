@@ -11,8 +11,6 @@
 //! here: the host configures aliases explicitly, or builds a catalog
 //! from discovered model ids via [`ConfiguredCatalog::from_discovered`].
 
-use std::fmt;
-
 use crate::contracts::{Fault, Limits, ModelAddress, ModelError, ModelResolver, ResultOf, Stop};
 
 use super::{AliasResolver, ConnectionKind, ResolvedModel};
@@ -103,86 +101,37 @@ impl ConnectionConfig {
 
 /// Why a catalog could not be configured. Carries ids only — never
 /// credential material.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum CatalogError {
+    #[error("connection id must not be empty")]
     EmptyConnectionId,
-    DuplicateConnection {
-        connection_id: String,
-    },
-    UnknownConnection {
-        connection_id: String,
-    },
-    DuplicateAlias {
-        alias: String,
-    },
+    #[error("connection `{connection_id}` is already configured")]
+    DuplicateConnection { connection_id: String },
+    #[error("no connection `{connection_id}` in the catalog")]
+    UnknownConnection { connection_id: String },
+    #[error("model alias `{alias}` is already configured")]
+    DuplicateAlias { alias: String },
+    #[error("model `{model_id}` is already configured on connection `{connection_id}`")]
     DuplicateModel {
         connection_id: String,
         model_id: String,
     },
-    EmptyAlias {
-        connection_id: String,
-    },
-    EmptyModelId {
-        connection_id: String,
-    },
+    #[error("model alias on connection `{connection_id}` must not be empty")]
+    EmptyAlias { connection_id: String },
+    #[error("model id on connection `{connection_id}` must not be empty")]
+    EmptyModelId { connection_id: String },
+    #[error(
+        "limits for model `{model_id}` on connection `{connection_id}` must have a nonzero window at least the reserve"
+    )]
     InvalidLimits {
         connection_id: String,
         model_id: String,
     },
-    UnknownAlias {
-        alias: String,
-    },
+    #[error("no model alias `{alias}` in the catalog")]
+    UnknownAlias { alias: String },
+    #[error("the catalog configures no models")]
     NoModels,
 }
-
-impl fmt::Display for CatalogError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            CatalogError::EmptyConnectionId => write!(f, "connection id must not be empty"),
-            CatalogError::DuplicateConnection { connection_id } => {
-                write!(f, "connection `{connection_id}` is already configured")
-            }
-            CatalogError::UnknownConnection { connection_id } => {
-                write!(f, "no connection `{connection_id}` in the catalog")
-            }
-            CatalogError::DuplicateAlias { alias } => {
-                write!(f, "model alias `{alias}` is already configured")
-            }
-            CatalogError::DuplicateModel {
-                connection_id,
-                model_id,
-            } => write!(
-                f,
-                "model `{model_id}` is already configured on connection `{connection_id}`"
-            ),
-            CatalogError::EmptyAlias { connection_id } => {
-                write!(
-                    f,
-                    "model alias on connection `{connection_id}` must not be empty"
-                )
-            }
-            CatalogError::EmptyModelId { connection_id } => {
-                write!(
-                    f,
-                    "model id on connection `{connection_id}` must not be empty"
-                )
-            }
-            CatalogError::InvalidLimits {
-                connection_id,
-                model_id,
-            } => write!(
-                f,
-                "limits for model `{model_id}` on connection `{connection_id}` must have a nonzero window at least the reserve"
-            ),
-            CatalogError::UnknownAlias { alias } => {
-                write!(f, "no model alias `{alias}` in the catalog")
-            }
-            CatalogError::NoModels => write!(f, "the catalog configures no models"),
-        }
-    }
-}
-
-impl std::error::Error for CatalogError {}
 
 #[derive(Clone, Debug, PartialEq)]
 struct Connection {

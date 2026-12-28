@@ -171,10 +171,10 @@ impl Process {
         self.wait().await
     }
 
-    pub async fn write(&self, text: &str) -> Result<(), String> {
+    pub async fn write(&self, text: &str) -> anyhow::Result<()> {
         let mut input = self.input.lock().await;
         let Some(pipe) = input.as_mut() else {
-            return Err("its input is closed".to_string());
+            anyhow::bail!("its input is closed");
         };
         let mut exit = self.exit.clone();
         let write = async {
@@ -184,8 +184,8 @@ impl Process {
         // A process that never reads its input must not hold the writer
         // after it has ended.
         tokio::select! {
-            result = write => result.map_err(|error| error.to_string()),
-            _ = exit.wait_for(Option::is_some) => Err("it has ended".to_string()),
+            result = write => Ok(result?),
+            _ = exit.wait_for(Option::is_some) => Err(anyhow::anyhow!("it has ended")),
         }
     }
 
@@ -196,7 +196,7 @@ impl Process {
 
 /// Start a process that lives until it ends, [`Process::stop`] is called or
 /// `retired` fires.
-pub fn spawn(spec: Spec, retired: CancelToken, hears: Hears) -> Result<Process, String> {
+pub fn spawn(spec: Spec, retired: CancelToken, hears: Hears) -> anyhow::Result<Process> {
     let mut command = match &spec.program {
         Program::Shell(line) => shell_command(line),
         Program::Direct(words) => {
@@ -218,7 +218,7 @@ pub fn spawn(spec: Spec, retired: CancelToken, hears: Hears) -> Result<Process, 
         .kill_on_drop(false);
     #[cfg(unix)]
     command.process_group(0);
-    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    let mut child = command.spawn()?;
     let pid = child.id().unwrap_or_default();
     let stdout = child.stdout.take().expect("stdout piped");
     let stderr = child.stderr.take().expect("stderr piped");

@@ -98,10 +98,13 @@ impl<'de> Deserialize<'de> for EffortChoice {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SupportedEfforts(Vec<EffortLevel>);
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SupportedEffortsError {
+    #[error("no effort levels are listed")]
     Empty,
+    #[error("effort level {0:?} is listed twice")]
     Duplicate(EffortLevel),
+    #[error("the effort levels are out of order")]
     OutOfOrder,
 }
 impl Serialize for SupportedEfforts {
@@ -112,11 +115,6 @@ impl Serialize for SupportedEfforts {
 impl<'de> Deserialize<'de> for SupportedEfforts {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         Self::new(Vec::<EffortLevel>::deserialize(d)?).map_err(serde::de::Error::custom)
-    }
-}
-impl fmt::Display for SupportedEffortsError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{self:?}")
     }
 }
 impl SupportedEfforts {
@@ -148,15 +146,12 @@ impl SupportedEfforts {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "levels", rename_all = "snake_case")]
+#[derive(Default)]
 pub enum EffortSupport {
+    #[default]
     Unknown,
     Unsupported,
     Levels(SupportedEfforts),
-}
-impl Default for EffortSupport {
-    fn default() -> Self {
-        Self::Unknown
-    }
 }
 impl EffortSupport {
     pub fn validated(levels: Vec<EffortLevel>) -> Result<Self, SupportedEffortsError> {
@@ -195,10 +190,13 @@ pub enum ResolveMode {
     Explicit,
     Restored,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum EffortResolveError {
+    #[error("it is not known which effort levels the model has")]
     UnknownSupport,
+    #[error("the model has no effort levels")]
     Unsupported,
+    #[error("the model has no effort level {0:?}")]
     UnsupportedLevel(EffortLevel),
 }
 

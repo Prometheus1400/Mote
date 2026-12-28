@@ -509,14 +509,13 @@ fn classify_http_error(status: u16, body: &[u8]) -> ModelError {
         return error;
     }
     let mut error = default_http_error(status, body);
-    if let Some(code) = code {
-        if error
+    if let Some(code) = code
+        && error
             .code
             .as_deref()
             .is_none_or(|existing| existing.starts_with("http_"))
-        {
-            error = error.with_raw_code(code);
-        }
+    {
+        error = error.with_raw_code(code);
     }
     error
 }
@@ -697,48 +696,48 @@ impl ChatSession {
             return Some(self.stop(classify_stream_failure(code, kind.as_deref())));
         }
 
-        if let Some(id) = object.get("id") {
-            if !id.is_null() {
-                let Some(id) = id.as_str() else {
-                    return Some(self.stop(malformed(
-                        "malformed_event",
-                        "provider chunk id is not a string",
-                    )));
-                };
-                if !id.is_empty() {
-                    match &self.response_id {
-                        None => self.response_id = Some(id.to_string()),
-                        Some(known) if known == id => {}
-                        Some(_) if self.compatible() => {}
-                        Some(_) => {
-                            return Some(self.stop(malformed(
-                                "inconsistent_response_id",
-                                "provider chunks name different responses",
-                            )));
-                        }
+        if let Some(id) = object.get("id")
+            && !id.is_null()
+        {
+            let Some(id) = id.as_str() else {
+                return Some(self.stop(malformed(
+                    "malformed_event",
+                    "provider chunk id is not a string",
+                )));
+            };
+            if !id.is_empty() {
+                match &self.response_id {
+                    None => self.response_id = Some(id.to_string()),
+                    Some(known) if known == id => {}
+                    Some(_) if self.compatible() => {}
+                    Some(_) => {
+                        return Some(self.stop(malformed(
+                            "inconsistent_response_id",
+                            "provider chunks name different responses",
+                        )));
                     }
                 }
             }
         }
-        if let Some(model) = object.get("model") {
-            if !model.is_null() {
-                let Some(model) = model.as_str() else {
-                    return Some(self.stop(malformed(
-                        "malformed_event",
-                        "provider chunk model is not a string",
-                    )));
-                };
-                if !model.is_empty() {
-                    match &self.model {
-                        None => self.model = Some(model.to_string()),
-                        Some(known) if known == model => {}
-                        Some(_) if self.compatible() => {}
-                        Some(_) => {
-                            return Some(self.stop(malformed(
-                                "inconsistent_model",
-                                "provider chunks name different models",
-                            )));
-                        }
+        if let Some(model) = object.get("model")
+            && !model.is_null()
+        {
+            let Some(model) = model.as_str() else {
+                return Some(self.stop(malformed(
+                    "malformed_event",
+                    "provider chunk model is not a string",
+                )));
+            };
+            if !model.is_empty() {
+                match &self.model {
+                    None => self.model = Some(model.to_string()),
+                    Some(known) if known == model => {}
+                    Some(_) if self.compatible() => {}
+                    Some(_) => {
+                        return Some(self.stop(malformed(
+                            "inconsistent_model",
+                            "provider chunks name different models",
+                        )));
                     }
                 }
             }
@@ -766,29 +765,29 @@ impl ChatSession {
                 "provider returned more than one choice",
             )));
         }
-        if let Some(choice) = choices.first() {
-            if let Some(update) = self.process_choice(choice, emit) {
-                return Some(update);
-            }
+        if let Some(choice) = choices.first()
+            && let Some(update) = self.process_choice(choice, emit)
+        {
+            return Some(update);
         }
-        if let Some(usage) = object.get("usage") {
-            if !usage.is_null() {
-                let parsed = match parse_usage(usage) {
-                    Ok(usage) => usage,
-                    Err(error) => return Some(self.stop(error)),
-                };
-                match &self.usage {
-                    // Some servers send a running total with every chunk.
-                    Some(_) if self.compatible() => self.usage = Some(parsed),
-                    Some(existing) if existing != &parsed => {
-                        return Some(self.stop(malformed(
-                            "inconsistent_usage",
-                            "provider chunks report different usage",
-                        )));
-                    }
-                    Some(_) => {}
-                    None => self.usage = Some(parsed),
+        if let Some(usage) = object.get("usage")
+            && !usage.is_null()
+        {
+            let parsed = match parse_usage(usage) {
+                Ok(usage) => usage,
+                Err(error) => return Some(self.stop(error)),
+            };
+            match &self.usage {
+                // Some servers send a running total with every chunk.
+                Some(_) if self.compatible() => self.usage = Some(parsed),
+                Some(existing) if existing != &parsed => {
+                    return Some(self.stop(malformed(
+                        "inconsistent_usage",
+                        "provider chunks report different usage",
+                    )));
                 }
+                Some(_) => {}
+                None => self.usage = Some(parsed),
             }
         }
         None
@@ -853,18 +852,18 @@ impl ChatSession {
                 "provider refused to complete the response",
             )));
         }
-        if let Some(content) = delta.get("content") {
-            if !content.is_null() {
-                let Some(content) = content.as_str() else {
-                    return Some(self.stop(malformed(
-                        "malformed_event",
-                        "provider delta content is not a string",
-                    )));
-                };
-                if !content.is_empty() {
-                    self.text.push_str(content);
-                    emit(Preview::Text(self.text.clone()));
-                }
+        if let Some(content) = delta.get("content")
+            && !content.is_null()
+        {
+            let Some(content) = content.as_str() else {
+                return Some(self.stop(malformed(
+                    "malformed_event",
+                    "provider delta content is not a string",
+                )));
+            };
+            if !content.is_empty() {
+                self.text.push_str(content);
+                emit(Preview::Text(self.text.clone()));
             }
         }
         // A server that sends both names repeats the same text, so read one.
@@ -892,34 +891,34 @@ impl ChatSession {
                 self.reasoning.push_str(reasoning);
             }
         }
-        if let Some(tool_calls) = delta.get("tool_calls") {
-            if !tool_calls.is_null() {
-                let Some(tool_calls) = tool_calls.as_array() else {
-                    return Some(self.stop(malformed(
-                        "malformed_event",
-                        "provider delta tool_calls is not an array",
-                    )));
-                };
-                for entry in tool_calls {
-                    match apply_tool_delta(&mut self.fragments, entry, self.dialect) {
-                        Ok(Some(tool)) => emit(Preview::Tool(tool)),
-                        Ok(None) => {}
-                        Err(error) => return Some(self.stop(error)),
-                    }
+        if let Some(tool_calls) = delta.get("tool_calls")
+            && !tool_calls.is_null()
+        {
+            let Some(tool_calls) = tool_calls.as_array() else {
+                return Some(self.stop(malformed(
+                    "malformed_event",
+                    "provider delta tool_calls is not an array",
+                )));
+            };
+            for entry in tool_calls {
+                match apply_tool_delta(&mut self.fragments, entry, self.dialect) {
+                    Ok(Some(tool)) => emit(Preview::Tool(tool)),
+                    Ok(None) => {}
+                    Err(error) => return Some(self.stop(error)),
                 }
             }
         }
-        if let Some(finish_reason) = choice.get("finish_reason") {
-            if !finish_reason.is_null() {
-                let Some(finish_reason) = finish_reason.as_str() else {
-                    return Some(self.stop(malformed(
-                        "malformed_finish_reason",
-                        "provider finish_reason is not a string",
-                    )));
-                };
-                if let Some(update) = self.on_finish_reason(finish_reason) {
-                    return Some(update);
-                }
+        if let Some(finish_reason) = choice.get("finish_reason")
+            && !finish_reason.is_null()
+        {
+            let Some(finish_reason) = finish_reason.as_str() else {
+                return Some(self.stop(malformed(
+                    "malformed_finish_reason",
+                    "provider finish_reason is not a string",
+                )));
+            };
+            if let Some(update) = self.on_finish_reason(finish_reason) {
+                return Some(update);
             }
         }
         None
@@ -985,16 +984,16 @@ impl ChatSession {
         let reply = Reply {
             sources: Vec::new(),
             effort: None,
-            replay,
+            replay: replay.map(Box::new),
             text: std::mem::take(&mut self.text),
             calls,
             usage: self.usage.clone(),
-            metadata: Some(ProviderMetadata {
+            metadata: Some(Box::new(ProviderMetadata {
                 provider: self.resolved.provider.clone(),
                 model,
                 connection: self.resolved.connection_id.clone(),
                 response_id: self.response_id.clone(),
-            }),
+            })),
         };
         self.complete(reply)
     }
@@ -1042,91 +1041,91 @@ fn apply_tool_delta(
         ));
     };
     let fragment = fragments.entry(index).or_default();
-    if let Some(id) = entry.get("id") {
-        if !id.is_null() {
-            let Some(id) = id.as_str() else {
-                return Err(malformed(
-                    "malformed_tool_call",
-                    "streamed tool call id is not a string",
-                ));
-            };
-            if !id.is_empty() {
-                match &fragment.id {
-                    None => fragment.id = Some(id.to_string()),
-                    Some(known) if known == id => {}
-                    Some(_) => {
-                        return Err(malformed(
-                            "inconsistent_call",
-                            "streamed tool call id changed",
-                        ));
-                    }
+    if let Some(id) = entry.get("id")
+        && !id.is_null()
+    {
+        let Some(id) = id.as_str() else {
+            return Err(malformed(
+                "malformed_tool_call",
+                "streamed tool call id is not a string",
+            ));
+        };
+        if !id.is_empty() {
+            match &fragment.id {
+                None => fragment.id = Some(id.to_string()),
+                Some(known) if known == id => {}
+                Some(_) => {
+                    return Err(malformed(
+                        "inconsistent_call",
+                        "streamed tool call id changed",
+                    ));
                 }
             }
         }
     }
-    if let Some(kind) = entry.get("type") {
-        if !kind.is_null() {
-            let Some(kind) = kind.as_str() else {
-                return Err(malformed(
-                    "malformed_tool_call",
-                    "streamed tool call type is not a string",
-                ));
-            };
-            if kind != "function" {
-                return Err(malformed(
-                    "unsupported_tool_type",
-                    "streamed tool call type is not function",
-                ));
-            }
+    if let Some(kind) = entry.get("type")
+        && !kind.is_null()
+    {
+        let Some(kind) = kind.as_str() else {
+            return Err(malformed(
+                "malformed_tool_call",
+                "streamed tool call type is not a string",
+            ));
+        };
+        if kind != "function" {
+            return Err(malformed(
+                "unsupported_tool_type",
+                "streamed tool call type is not function",
+            ));
         }
     }
     let mut changed = None;
-    if let Some(function) = entry.get("function") {
-        if !function.is_null() {
-            let Some(function) = function.as_object() else {
+    if let Some(function) = entry.get("function")
+        && !function.is_null()
+    {
+        let Some(function) = function.as_object() else {
+            return Err(malformed(
+                "malformed_tool_call",
+                "streamed tool call function is not an object",
+            ));
+        };
+        if let Some(name) = function.get("name")
+            && !name.is_null()
+        {
+            let Some(name) = name.as_str() else {
                 return Err(malformed(
                     "malformed_tool_call",
-                    "streamed tool call function is not an object",
+                    "streamed tool call name is not a string",
                 ));
             };
-            if let Some(name) = function.get("name") {
-                if !name.is_null() {
-                    let Some(name) = name.as_str() else {
+            if !name.is_empty() {
+                match &fragment.name {
+                    None => fragment.name = Some(name.to_string()),
+                    Some(known) if known == name => {}
+                    Some(_) => {
                         return Err(malformed(
-                            "malformed_tool_call",
-                            "streamed tool call name is not a string",
+                            "inconsistent_call",
+                            "streamed tool call name changed",
                         ));
-                    };
-                    if !name.is_empty() {
-                        match &fragment.name {
-                            None => fragment.name = Some(name.to_string()),
-                            Some(known) if known == name => {}
-                            Some(_) => {
-                                return Err(malformed(
-                                    "inconsistent_call",
-                                    "streamed tool call name changed",
-                                ));
-                            }
-                        }
                     }
                 }
             }
-            if let Some(args) = function.get("arguments") {
-                if !args.is_null() {
-                    let Some(args) = args.as_str() else {
-                        return Err(malformed(
-                            "malformed_tool_call",
-                            "streamed tool call arguments are not a string",
-                        ));
-                    };
-                    if !args.is_empty() {
-                        fragment.args.push_str(args);
-                        changed = fragment
-                            .name
-                            .as_ref()
-                            .map(|name| ToolPreview::new(name, &fragment.args));
-                    }
-                }
+        }
+        if let Some(args) = function.get("arguments")
+            && !args.is_null()
+        {
+            let Some(args) = args.as_str() else {
+                return Err(malformed(
+                    "malformed_tool_call",
+                    "streamed tool call arguments are not a string",
+                ));
+            };
+            if !args.is_empty() {
+                fragment.args.push_str(args);
+                changed = fragment
+                    .name
+                    .as_ref()
+                    .map(|name| ToolPreview::new(name, &fragment.args));
             }
         }
     }

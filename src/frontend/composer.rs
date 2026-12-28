@@ -40,6 +40,7 @@
 mod menu;
 mod recall;
 
+use anyhow::Context as _;
 use std::cell::Cell;
 
 use serde_json::{Value, json};
@@ -1213,12 +1214,10 @@ impl Composer {
             }
             Some(MenuAction::Next) => self.menu_next(),
             Some(MenuAction::Previous) => self.menu_previous(),
-            Some(MenuAction::Open) => {
-                if !self.menu.suggestions.is_empty() {
-                    self.menu.open = true;
-                }
+            Some(MenuAction::Open) if !self.menu.suggestions.is_empty() => {
+                self.menu.open = true;
             }
-            None => {}
+            Some(MenuAction::Open) | None => {}
         }
     }
 
@@ -2125,10 +2124,10 @@ impl Default for ComposerPresentation {
 }
 
 impl ComposerPresentation {
-    pub fn from_json(value: &Value) -> Result<ComposerPresentation, String> {
+    pub fn from_json(value: &Value) -> anyhow::Result<ComposerPresentation> {
         let object = value
             .as_object()
-            .ok_or_else(|| "composer UI component must be an object".to_string())?;
+            .context("composer UI component must be an object")?;
         let mut config = ComposerPresentation::default();
         for (field, target) in [
             ("prompt", &mut config.prompt),
@@ -2140,7 +2139,7 @@ impl ComposerPresentation {
             if let Some(value) = object.get(field) {
                 *target = value
                     .as_str()
-                    .ok_or_else(|| format!("composer field '{field}' must be a string"))?
+                    .with_context(|| format!("composer field '{field}' must be a string"))?
                     .to_string();
             }
         }
@@ -2151,34 +2150,34 @@ impl ComposerPresentation {
                 Value::String(text) => text.clone(),
                 Value::Object(fields) => {
                     if let Some(token) = fields.get("token") {
-                        let token = token.as_str().ok_or_else(|| {
-                            "composer placeholder token must be a string".to_string()
-                        })?;
+                        let token = token
+                            .as_str()
+                            .context("composer placeholder token must be a string")?;
                         if !super::ui::valid_semantic_token(token) {
-                            return Err(format!(
+                            anyhow::bail!(
                                 "composer placeholder references unknown token '{token}'"
-                            ));
+                            );
                         }
                         placeholder_token = Some(token.to_string());
                     }
                     fields
                         .get("text")
                         .and_then(Value::as_str)
-                        .ok_or_else(|| "composer placeholder needs string 'text'".to_string())?
+                        .context("composer placeholder needs string 'text'")?
                         .to_string()
                 }
-                _ => return Err("composer field 'placeholder' must be a string".to_string()),
+                _ => anyhow::bail!("composer field 'placeholder' must be a string"),
             };
         }
         if let Some(value) = object.get("cursor_blink") {
             config.cursor_blink = value
                 .as_bool()
-                .ok_or_else(|| "composer field 'cursor_blink' must be a boolean".to_string())?;
+                .context("composer field 'cursor_blink' must be a boolean")?;
         }
         if let Some(value) = object.get("border") {
             config.border = value
                 .as_bool()
-                .ok_or_else(|| "composer field 'border' must be a boolean".to_string())?;
+                .context("composer field 'border' must be a boolean")?;
         }
         if let Some(value) = object.get("background") {
             config.background = match value {
@@ -2187,25 +2186,21 @@ impl ComposerPresentation {
                     Some(token.clone())
                 }
                 Value::String(token) => {
-                    return Err(format!(
-                        "composer background references unknown token '{token}'"
-                    ));
+                    anyhow::bail!("composer background references unknown token '{token}'");
                 }
                 _ => {
-                    return Err(
-                        "composer field 'background' must be a token string or null".to_string()
-                    );
+                    anyhow::bail!("composer field 'background' must be a token string or null");
                 }
             };
         }
         if let Some(value) = object.get("padding") {
             let padding = value
                 .as_object()
-                .ok_or_else(|| "composer field 'padding' must be an object".to_string())?;
-            let number = |key: &str| -> Result<usize, String> {
+                .context("composer field 'padding' must be an object")?;
+            let number = |key: &str| -> anyhow::Result<usize> {
                 match padding.get(key) {
                     None => Ok(0),
-                    Some(value) => value.as_u64().map(|value| value as usize).ok_or_else(|| {
+                    Some(value) => value.as_u64().map(|value| value as usize).with_context(|| {
                         format!("composer padding '{key}' must be a non-negative integer")
                     }),
                 }
@@ -2220,26 +2215,26 @@ impl ComposerPresentation {
         if let Some(value) = object.get("max_rows") {
             config.max_rows = value
                 .as_u64()
-                .ok_or_else(|| {
-                    "composer field 'max_rows' must be a non-negative integer".to_string()
-                })?
+                .context("composer field 'max_rows' must be a non-negative integer")?
                 .max(1) as usize;
         }
         if let Some(value) = object.get("menu_rows") {
-            config.menu_rows = value.as_u64().ok_or_else(|| {
-                "composer field 'menu_rows' must be a non-negative integer".to_string()
-            })? as usize;
+            config.menu_rows = value
+                .as_u64()
+                .context("composer field 'menu_rows' must be a non-negative integer")?
+                as usize;
         }
         if let Some(value) = object.get("gap_above") {
-            config.gap_above = value.as_u64().ok_or_else(|| {
-                "composer field 'gap_above' must be a non-negative integer".to_string()
-            })? as usize;
+            config.gap_above = value
+                .as_u64()
+                .context("composer field 'gap_above' must be a non-negative integer")?
+                as usize;
             config.gap_above_from_transcript = false;
         }
         if let Some(value) = object.get("markers") {
             let markers = value
                 .as_object()
-                .ok_or_else(|| "composer field 'markers' must be an object".to_string())?;
+                .context("composer field 'markers' must be an object")?;
             for (key, target) in [
                 ("selected", &mut config.menu_selected),
                 ("unselected", &mut config.menu_unselected),
@@ -2247,7 +2242,7 @@ impl ComposerPresentation {
                 if let Some(marker) = markers.get(key) {
                     *target = marker
                         .as_str()
-                        .ok_or_else(|| format!("composer marker '{key}' must be a string"))?
+                        .with_context(|| format!("composer marker '{key}' must be a string"))?
                         .to_string();
                 }
             }
@@ -2255,15 +2250,13 @@ impl ComposerPresentation {
         if let Some(value) = object.get("tokens") {
             let tokens = value
                 .as_object()
-                .ok_or_else(|| "composer field 'tokens' must be an object".to_string())?;
+                .context("composer field 'tokens' must be an object")?;
             for (key, value) in tokens {
                 let token = value
                     .as_str()
-                    .ok_or_else(|| format!("composer token '{key}' must be a string"))?;
+                    .with_context(|| format!("composer token '{key}' must be a string"))?;
                 if !super::ui::valid_semantic_token(token) {
-                    return Err(format!(
-                        "composer token '{key}' references unknown token '{token}'"
-                    ));
+                    anyhow::bail!("composer token '{key}' references unknown token '{token}'");
                 }
                 let slot = match key.as_str() {
                     "prompt" => &mut config.tokens.prompt,
@@ -2278,7 +2271,7 @@ impl ComposerPresentation {
                     "menu_label" => &mut config.tokens.menu_label,
                     "menu_detail" => &mut config.tokens.menu_detail,
                     "menu_source" => &mut config.tokens.menu_source,
-                    other => return Err(format!("composer unknown token role '{other}'")),
+                    other => anyhow::bail!("composer unknown token role '{other}'"),
                 };
                 *slot = token.to_string();
             }
@@ -2334,6 +2327,8 @@ pub struct ComposerCursor {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+// There is one at a time, so its size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum ComposerStyle {
     Structured(ComposerPresentation),
     Legacy(Vec<StyledLine>),
@@ -2341,7 +2336,7 @@ pub enum ComposerStyle {
 
 /// Parse the `composer` UI hook. A legacy hook returning styled lines
 /// lines/spans keeps working; structured keys enable the native composer.
-pub fn parse_composer_style(value: &Value) -> Result<ComposerStyle, String> {
+pub fn parse_composer_style(value: &Value) -> anyhow::Result<ComposerStyle> {
     let structured = value.as_object().is_some_and(|object| {
         !object.contains_key("spans")
             && !object.contains_key("type")
@@ -2899,7 +2894,7 @@ impl Composer {
         let prompt_width = crate::terminal::frontend::styled::display_width(&prompt_prefix);
         let prefix_text = if prompt_prefix.is_empty() {
             String::new()
-        } else if prompt_width + 1 <= max_prefix {
+        } else if prompt_width < max_prefix {
             format!("{prompt_prefix} ")
         } else {
             prompt_prefix
@@ -3691,13 +3686,13 @@ mod tests {
             "ctrl+c"
         );
         assert_eq!(KeyStroke::from_input_event(&InputEvent::Tick), None);
-        assert!(matches!(
+        assert!(
             KeyStroke::from_input_event(&InputEvent::Resize {
                 width: 1,
                 height: 1
-            }),
-            None
-        ));
+            })
+            .is_none()
+        );
     }
 
     #[test]
@@ -4223,6 +4218,7 @@ end)
         assert!(
             parse_composer_style(&json!({"cursor_blink": "yes"}))
                 .unwrap_err()
+                .to_string()
                 .contains("cursor_blink")
         );
     }

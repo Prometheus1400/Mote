@@ -64,13 +64,13 @@ impl Model for Script {
                 sources: Vec::new(),
                 text: text.into(),
                 effort: None,
-                replay: Some(ProviderReplay {
+                replay: Some(Box::new(ProviderReplay {
                     version: 1,
                     provider: "scripted".into(),
                     connection: "scripted".into(),
                     model: "scripted".into(),
                     payload: vec![json!("only for the provider")],
-                }),
+                })),
                 calls: Vec::new(),
                 usage: None,
                 metadata: None,

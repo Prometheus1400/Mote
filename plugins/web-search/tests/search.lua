@@ -39,10 +39,12 @@ test("another failure is passed on as it is", function()
 end)
 
 test("a user can plug in another service", function()
-	local s = open({ plugins = [[{ 'mote.web-search', opts = { max_sources = 1, search = function(request)
+	local s = open({
+		plugins = [[{ 'mote.web-search', opts = { max_sources = 1, search = function(request)
 		if request.query == 'plain' then return 'just text' end
 		return { text = 'about ' .. request.query, sources = { { url = 'https://1' }, { url = 'https://2' } } }
-	end } }]] })
+	end } }]],
+	})
 	eq((s:call("web_search", { query = "tea" })), "about tea\n\nSources:\n1. https://1")
 	eq((s:call("web_search", { query = "plain" })), "just text")
 end)

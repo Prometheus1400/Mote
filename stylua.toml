@@ -1,0 +1,5 @@
+# `stylua .` formats every Lua file. CI and `.githooks/pre-commit` check it.
+syntax = "Lua54"
+column_width = 120
+indent_type = "Tabs"
+collapse_simple_statement = "Always"

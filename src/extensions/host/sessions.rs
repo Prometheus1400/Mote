@@ -37,7 +37,7 @@ pub type SessionPrograms =
     Arc<dyn Fn(SessionRun) -> Pending<'static, ResultOf<Program>> + Send + Sync>;
 
 fn failed(message: impl std::fmt::Display) -> mlua::Error {
-    runtime_err(format!("mote.session: {message}"))
+    runtime_err(format!("mote.session: {message:#}"))
 }
 
 fn refused(fault: Fault) -> mlua::Error {

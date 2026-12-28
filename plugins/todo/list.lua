@@ -54,8 +54,12 @@ function List.changed(list, change)
 			-- What is finished belongs to earlier work, unless it starts again.
 			local done, total = List.count(out)
 			local again = false
-			for _, id in ipairs(change.start or {}) do again = again or id < list.next end
-			if done == total and not again then out.items, place = {}, 1 end
+			for _, id in ipairs(change.start or {}) do
+				again = again or id < list.next
+			end
+			if done == total and not again then
+				out.items, place = {}, 1
+			end
 		end
 		for offset, title in ipairs(titles) do
 			local item = { id = out.next, title = title, status = "open" }
@@ -68,7 +72,9 @@ function List.changed(list, change)
 	-- Last, so that a call can start what it adds.
 	if change.start then
 		local active = {}
-		for _, id in ipairs(change.start) do active[find(out, id)] = true end
+		for _, id in ipairs(change.start) do
+			active[find(out, id)] = true
+		end
 		for _, item in ipairs(out.items) do
 			if active[item] then
 				item.status, touched[item.id] = "active", true

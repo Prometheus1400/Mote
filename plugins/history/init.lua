@@ -13,10 +13,18 @@ local DEFAULTS = {
 	style = { max_rows = 5 },
 	separator = " · ",
 	words = {
-		title = "Prompt history", query = "search> ",
-		session = "session", repo = "repo", folder = "folder", all = "all",
-		empty = "no earlier prompts", empty_filtered = "no matching prompts",
-		now = "now", minutes = "%dm ago", hours = "%dh ago", days = "%dd ago",
+		title = "Prompt history",
+		query = "search> ",
+		session = "session",
+		repo = "repo",
+		folder = "folder",
+		all = "all",
+		empty = "no earlier prompts",
+		empty_filtered = "no matching prompts",
+		now = "now",
+		minutes = "%dm ago",
+		hours = "%dh ago",
+		days = "%dd ago",
 	},
 	hint = nil,
 	row = nil,
@@ -52,9 +60,7 @@ end
 return {
 	setup = function(given)
 		-- The options now: a look can offer some, and the user's win.
-		local function options()
-			return restyle.options(mote, "mote.history", DEFAULTS, given)
-		end
+		local function options() return restyle.options(mote, "mote.history", DEFAULTS, given) end
 		local own = restyle.merge(DEFAULTS, given)
 		local known = { session = true, repo = true, all = true }
 		for _, name in ipairs(own.tabs) do
@@ -67,9 +73,7 @@ return {
 				local detail = {}
 				if scope == "all" then detail[1] = prompt.directory:match("[^/]+$") or prompt.directory end
 				-- Prompts have no time, only their session has.
-				if scope ~= "session" and prompt.used_at then
-					detail[#detail + 1] = age(opts.words, prompt.used_at)
-				end
+				if scope ~= "session" and prompt.used_at then detail[#detail + 1] = age(opts.words, prompt.used_at) end
 				local cut = utf8.len(prompt.text) and utf8.offset(prompt.text, PREVIEW_MAX)
 				local row = {
 					title = prompt.text:match("%S[^\n]*"),
@@ -121,8 +125,11 @@ return {
 		end
 
 		if own.key then
-			mote.ui.register_action("open", function() open() end,
-				{ scope = "global", shortcut = own.key, when = { "draft_empty", "queue_empty" } })
+			mote.ui.register_action(
+				"open",
+				function() open() end,
+				{ scope = "global", shortcut = own.key, when = { "draft_empty", "queue_empty" } }
+			)
 		end
 		if own.command then
 			mote.commands.register({

@@ -18,8 +18,15 @@ local DEFAULTS = {
 	hints = true,
 	keys = { open = { "down" }, up = "up", down = "down", inspect = "enter", stop = "x", close = "escape" },
 	tokens = {
-		summary = "text.secondary", hint = "text.muted", label = "text.primary", selected = "accent",
-		status = "text.secondary", detail = "text.muted", title = "accent", output = "text.secondary", error = "error",
+		summary = "text.secondary",
+		hint = "text.muted",
+		label = "text.primary",
+		selected = "accent",
+		status = "text.secondary",
+		detail = "text.muted",
+		title = "accent",
+		output = "text.secondary",
+		error = "error",
 	},
 	render = nil,
 }
@@ -42,14 +49,17 @@ return {
 		local function collect()
 			local rows = {}
 			if mote.session.shown() then
-				rows[1] = { key = "main", depth = 0, row = { id = "main", label = opts.main, open = mote.session.show_main } }
+				rows[1] =
+					{ key = "main", depth = 0, row = { id = "main", label = opts.main, open = mote.session.show_main } }
 			end
 			for _, provider in ipairs(mote.extensions.providers("dock_rows")) do
 				local owner = provider.owner
 				local ok, found = pcall(provider.call)
 				local children, known = {}, {}
 				if ok then
-					for _, row in ipairs(found or {}) do known[row.id] = true end
+					for _, row in ipairs(found or {}) do
+						known[row.id] = true
+					end
 				else
 					failure = ("%s: %s"):format(owner, tostring(found))
 				end
@@ -73,7 +83,10 @@ return {
 		local place = 1
 		local function current(rows)
 			for index, entry in ipairs(rows) do
-				if entry.key == selected then place = index return entry, index end
+				if entry.key == selected then
+					place = index
+					return entry, index
+				end
 			end
 			inspecting = false
 			place = math.max(1, math.min(place, #rows))
@@ -109,8 +122,14 @@ return {
 		local function line(entry, chosen)
 			local row = entry.row
 			local spans = {
-				{ text = chosen and opts.marker or (" "):rep(mote.ui.display_width(opts.marker)), token = tokens.selected },
-				{ text = ("  "):rep(entry.depth) .. row.label, token = row.label_token or chosen and tokens.selected or tokens.label },
+				{
+					text = chosen and opts.marker or (" "):rep(mote.ui.display_width(opts.marker)),
+					token = tokens.selected,
+				},
+				{
+					text = ("  "):rep(entry.depth) .. row.label,
+					token = row.label_token or chosen and tokens.selected or tokens.label,
+				},
 			}
 			if row.status then
 				spans[#spans + 1] = { text = separator .. row.status, token = row.token or tokens.status }
@@ -156,7 +175,8 @@ return {
 			if not ok then found = { title = entry.row.label, lines = { tostring(found) } } end
 			local lines = { fitted({ { text = found.title or entry.row.label, token = tokens.title } }, width) }
 			for _, text in ipairs(found.lines or {}) do
-				lines[#lines + 1] = fitted({ { text = "  " .. text, token = ok and tokens.output or tokens.error } }, width)
+				lines[#lines + 1] =
+					fitted({ { text = "  " .. text, token = ok and tokens.output or tokens.error } }, width)
 			end
 			local parts = { opts.keys.close .. " " .. words.back }
 			if entry.row.stop then table.insert(parts, 1, opts.keys.stop .. " " .. words.stop) end
@@ -171,27 +191,27 @@ return {
 			render = function(outer)
 				refresh_options()
 				return restyle.in_margin(mote, opts.margin, outer, function(ctx)
-				failure = nil
-				local rows = collect()
-				if #rows == 0 then
-					inspecting = false
-					if not failure then return nil end
-					return { lines = { fitted({ { text = failure, token = tokens.error } }, ctx.width) } }
-				end
-				mote.ui.request_refresh(VIEW, opts.refresh_ms)
-				if not ctx.focused then inspecting = false end
-				local entry = current(rows)
-				local lines
-				if not ctx.focused then
-					lines = { summary(rows) }
-				elseif inspecting and entry.row.inspect then
-					lines = inspection(entry, ctx.width)
-				else
-					lines = roster(rows, ctx.width)
-				end
-				local out = { lines = lines, selected = selected }
-				if opts.render then out = opts.render(rows, ctx, out) end
-				return out
+					failure = nil
+					local rows = collect()
+					if #rows == 0 then
+						inspecting = false
+						if not failure then return nil end
+						return { lines = { fitted({ { text = failure, token = tokens.error } }, ctx.width) } }
+					end
+					mote.ui.request_refresh(VIEW, opts.refresh_ms)
+					if not ctx.focused then inspecting = false end
+					local entry = current(rows)
+					local lines
+					if not ctx.focused then
+						lines = { summary(rows) }
+					elseif inspecting and entry.row.inspect then
+						lines = inspection(entry, ctx.width)
+					else
+						lines = roster(rows, ctx.width)
+					end
+					local out = { lines = lines, selected = selected }
+					if opts.render then out = opts.render(rows, ctx, out) end
+					return out
 				end)
 			end,
 		})
@@ -225,9 +245,7 @@ return {
 				if #collect() > 0 then return { focus = VIEW } end
 			end, { scope = "global", shortcut = key, when = { "draft_empty" } })
 		end
-		local function bind(name, key, run)
-			mote.ui.register_action(name, run, { view = VIEW, shortcut = key })
-		end
+		local function bind(name, key, run) mote.ui.register_action(name, run, { view = VIEW, shortcut = key }) end
 		bind("up", opts.keys.up, move(-1))
 		bind("down", opts.keys.down, move(1))
 		bind("inspect", opts.keys.inspect, function(ctx)

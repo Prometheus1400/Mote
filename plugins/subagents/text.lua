@@ -7,7 +7,9 @@ function M.one_line(text) return (tostring(text or ""):gsub("%s+", " "):match("^
 -- At most `limit` bytes, without cutting a character.
 function M.cut(text, limit)
 	if #text <= limit then return text end
-	while limit > 0 and (text:byte(limit + 1) & 0xC0) == 0x80 do limit = limit - 1 end
+	while limit > 0 and (text:byte(limit + 1) & 0xC0) == 0x80 do
+		limit = limit - 1
+	end
 	return text:sub(1, limit)
 end
 

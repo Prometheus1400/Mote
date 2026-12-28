@@ -35,8 +35,11 @@ return function(mote, kit, look)
 
 	-- `(argument rest)`, or nothing.
 	local function parens(argument, rest, between)
-		local inside = concat({ span(argument, tokens.argument) },
-			argument ~= "" and rest ~= "" and { span(between, tokens.muted) } or {}, { span(rest, tokens.muted) })
+		local inside = concat(
+			{ span(argument, tokens.argument) },
+			argument ~= "" and rest ~= "" and { span(between, tokens.muted) } or {},
+			{ span(rest, tokens.muted) }
+		)
 		if #inside == 0 then return {} end
 		return concat({ span("(", tokens.muted) }, inside, { span(")", tokens.muted) })
 	end
@@ -46,7 +49,10 @@ return function(mote, kit, look)
 		local lead = { mark_of(call), span(name_of(call), tokens.name, BOLD) }
 		local command = command_of(call)
 		if command then
-			return kit.fit(concat(lead, { span("(", tokens.muted), span(command, tokens.command), span(")", tokens.muted) }), width)
+			return kit.fit(
+				concat(lead, { span("(", tokens.muted), span(command, tokens.command), span(")", tokens.muted) }),
+				width
+			)
 		end
 		-- A described call says the rest in the row below.
 		local argument, rest = kit.argument(call), kit.verb(call) and "" or kit.rest(call)
@@ -59,9 +65,15 @@ return function(mote, kit, look)
 		local argument, rest = kit.argument(call), kit.rest(call)
 		local described = kit.verb(call)
 		if described then
-			local short = concat({ mark, span(described, tokens.verb, BOLD) },
-				argument ~= "" and { span(" " .. argument, tokens.argument) } or {})
-			return kit.choose(width, concat(short, rest ~= "" and { span(" (" .. rest .. ")", tokens.muted) } or {}), short)
+			local short = concat(
+				{ mark, span(described, tokens.verb, BOLD) },
+				argument ~= "" and { span(" " .. argument, tokens.argument) } or {}
+			)
+			return kit.choose(
+				width,
+				concat(short, rest ~= "" and { span(" (" .. rest .. ")", tokens.muted) } or {}),
+				short
+			)
 		end
 		local verbs = look.verbs[call.kind] or look.verbs.generic
 		local verb = verbs[state] or verbs.unresolved
@@ -74,15 +86,27 @@ return function(mote, kit, look)
 			local path = concat(lead, { span(argument, tokens.argument) })
 			if not kit.applied(call) then return kit.fit(path, width) end
 			local function count(value) return tostring(math.floor(tonumber(value) or 0)) end
-			return kit.choose(width, concat(path, {
-				span(" (", tokens.muted), span("+" .. count(call.added), "diff.added"), span(" ", tokens.muted),
-				span("-" .. count(call.removed), "diff.removed"), span(")", tokens.muted),
-			}), path)
+			return kit.choose(
+				width,
+				concat(path, {
+					span(" (", tokens.muted),
+					span("+" .. count(call.added), "diff.added"),
+					span(" ", tokens.muted),
+					span("-" .. count(call.removed), "diff.removed"),
+					span(")", tokens.muted),
+				}),
+				path
+			)
 		end
 		local name = { span(name_of(call), tokens.name, BOLD) }
 		local short = parens(argument, "", "")
-		return kit.choose(width, concat(lead, name, parens(argument, rest, " ")), concat(lead, name, short),
-			concat({ mark }, name, short), concat({ mark }, name))
+		return kit.choose(
+			width,
+			concat(lead, name, parens(argument, rest, " ")),
+			concat(lead, name, short),
+			concat({ mark }, name, short),
+			concat({ mark }, name)
+		)
 	end
 
 	-- What a row under the header says about the call, its token, and whether
@@ -96,7 +120,9 @@ return function(mote, kit, look)
 			if rest ~= "" and state ~= "running" then verb = verb .. " (" .. rest .. ")" end
 		end
 		if state == "running" then return (verb or words.running) .. words.more_to_come, tokens.muted, false end
-		if state == "cancelled" then return is_file(call) and words.cancelled_edit or words.cancelled, tokens.output, false end
+		if state == "cancelled" then
+			return is_file(call) and words.cancelled_edit or words.cancelled, tokens.output, false
+		end
 		if state == "unresolved" then return words.unresolved, tokens.muted, false end
 		if state == "failed" then
 			local text = verb or is_file(call) and words.failed_edit or words.failed
@@ -108,10 +134,13 @@ return function(mote, kit, look)
 		end
 		if verb then return verb, tokens.output, true end
 		if call.kind == "read" then
-			return words.read:format(kit.plural(tonumber(call.output_line_count) or #rows, "line")), tokens.output, false
+			return words.read:format(kit.plural(tonumber(call.output_line_count) or #rows, "line")),
+				tokens.output,
+				false
 		end
 		if is_file(call) then
-			local added, removed = kit.plural(tonumber(call.added) or 0, "line"), kit.plural(tonumber(call.removed) or 0, "line")
+			local added, removed =
+				kit.plural(tonumber(call.added) or 0, "line"), kit.plural(tonumber(call.removed) or 0, "line")
 			if call.kind == "write" then return words.write:format(added, kit.argument(call)), tokens.output, false end
 			return words.edit:format(added, removed), tokens.output, false
 		end
@@ -128,28 +157,41 @@ return function(mote, kit, look)
 			out[#out + 1] = line(kit.fit({ span(lead, tokens.muted), span(text, token) }, width))
 		end
 		local function add_all(lines)
-			for _, item in ipairs(lines) do out[#out + 1] = item end
+			for _, item in ipairs(lines) do
+				out[#out + 1] = item
+			end
 		end
 		local function add_output()
 			local token = state == "failed" and tokens.failed_output or tokens.output
-			local rows, limit, total = kit.output_rows(call), not expanded and result.rows or nil, kit.output_total(call)
+			local rows, limit, total =
+				kit.output_rows(call), not expanded and result.rows or nil, kit.output_total(call)
 			local head, tail, hidden
 			if result.tail then
 				head, tail, hidden = kit.head_tail(rows, limit, total, kit.output_tail(call))
 			else
 				head, hidden = kit.limit_rows(rows, limit, total)
 			end
-			for _, row in ipairs(head) do add(row, token) end
+			for _, row in ipairs(head) do
+				add(row, token)
+			end
 			if hidden > 0 then add(kit.more(hidden, hint), tokens.muted) end
-			for _, row in ipairs(tail or {}) do add(row, token) end
+			for _, row in ipairs(tail or {}) do
+				add(row, token)
+			end
 		end
-		local function add_diff() add_all(kit.diff_lines(call, width, result.rest, not expanded and result.diff_rows or nil, hint)) end
+		local function add_diff()
+			add_all(kit.diff_lines(call, width, result.rest, not expanded and result.diff_rows or nil, hint))
+		end
 
 		local applied = kit.applied(call) and not (result.status and kit.verb(call))
 		if result.status then
 			local text, token, output = status_of(call)
 			if text then add(text, token) end
-			if applied then add_diff() elseif output then add_output() end
+			if applied then
+				add_diff()
+			elseif output then
+				add_output()
+			end
 		elseif is_file(call) then
 			if applied then
 				add_diff()
@@ -189,8 +231,12 @@ return function(mote, kit, look)
 	local function group(ctx)
 		local width, expanded, out, run = kit.width(ctx.width), ctx.expanded == true, {}, {}
 		local function add(lines)
-			for _ = 1, #out > 0 and look.gap or 0 do out[#out + 1] = { type = "blank" } end
-			for _, item in ipairs(lines) do out[#out + 1] = item end
+			for _ = 1, #out > 0 and look.gap or 0 do
+				out[#out + 1] = { type = "blank" }
+			end
+			for _, item in ipairs(lines) do
+				out[#out + 1] = item
+			end
 		end
 		local function flush()
 			if #run > 0 then add(explored(run, width)) end

@@ -18,9 +18,7 @@ return {
 		mote.extensions.export("ui.margin", function() return { margin = (given or {}).margin, priority = 1 } end)
 
 		-- The options now: a look can offer some, and the user's win.
-		local function options()
-			return restyle.options(mote, "mote.widgets", DEFAULTS, given)
-		end
+		local function options() return restyle.options(mote, "mote.widgets", DEFAULTS, given) end
 
 		mote.ui.register_layout(function(ctx)
 			local opts, entries, named, placed = options(), {}, {}, mote.json.array()

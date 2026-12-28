@@ -36,12 +36,12 @@ fn measured(text: &str, calls: Vec<Call>, input: u64) -> Reply {
             input_tokens: Some(input),
             ..Default::default()
         }),
-        metadata: Some(ProviderMetadata {
+        metadata: Some(Box::new(ProviderMetadata {
             provider: "scripted".into(),
             model: "scripted".into(),
             connection: "scripted".into(),
             response_id: None,
-        }),
+        })),
         ..reply(text, calls)
     }
 }

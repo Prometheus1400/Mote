@@ -6,6 +6,7 @@
 //! `git`, and only when the user asks: loading never touches the network.
 //! Everything here blocks, so async callers use `spawn_blocking`.
 
+use anyhow::Context as _;
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
@@ -58,7 +59,7 @@ impl Pin {
     }
 
     /// The commit this asks for in the repository at `root`.
-    fn wanted(&self, root: &Path) -> Result<String, String> {
+    fn wanted(&self, root: &Path) -> anyhow::Result<String> {
         match self {
             Pin::Tag(pattern) if pattern.contains('*') => newest_release(root, pattern),
             _ => resolve(root, &self.revision()),
@@ -75,7 +76,7 @@ impl Pin {
     }
 
     /// Refuse values that git could read as an option or a range.
-    fn check(&self) -> Result<(), String> {
+    fn check(&self) -> anyhow::Result<()> {
         let (Pin::Branch(value) | Pin::Tag(value) | Pin::Commit(value)) = self else {
             return Ok(());
         };
@@ -88,11 +89,11 @@ impl Pin {
                 .any(|c| c.is_whitespace() || c.is_control() || "~^:?[\\".contains(c))
             || (value.contains('*') && !release);
         if bad {
-            return Err(format!("{:?} is not a valid {}", value, self.kind()));
+            anyhow::bail!("{:?} is not a valid {}", value, self.kind());
         }
         if matches!(self, Pin::Commit(id) if id.len() < 7 || !id.chars().all(|c| c.is_ascii_hexdigit()))
         {
-            return Err(format!("{value:?} is not a commit ID"));
+            anyhow::bail!("{value:?} is not a commit ID");
         }
         Ok(())
     }
@@ -144,7 +145,7 @@ pub fn is_shorthand(text: &str) -> bool {
 
 impl Repo {
     /// A repository to clone. `location` is `owner/repo` or a git URL.
-    pub fn git(location: &str, pin: Pin, checkouts: &Path) -> Result<Repo, String> {
+    pub fn git(location: &str, pin: Pin, checkouts: &Path) -> anyhow::Result<Repo> {
         pin.check()?;
         let url = if is_shorthand(location) {
             format!("https://github.com/{location}")
@@ -191,53 +192,51 @@ impl Repo {
         git(&self.root, &["rev-parse", "HEAD"]).ok()
     }
 
-    pub fn manifest(&self) -> Result<Manifest, String> {
+    pub fn manifest(&self) -> anyhow::Result<Manifest> {
         let path = self.root.join(MANIFEST);
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == ErrorKind::NotFound => return self.single(),
-            Err(error) => return Err(format!("cannot read '{}': {error}", path.display())),
+            Err(error) => anyhow::bail!("cannot read '{}': {error}", path.display()),
         };
         let manifest: Manifest = serde_json::from_str(&text)
-            .map_err(|error| format!("'{}' is not a valid manifest: {error}", path.display()))?;
+            .with_context(|| format!("'{}' is not a valid manifest", path.display()))?;
         if manifest.api != API_VERSION {
             let advice = if manifest.api > API_VERSION {
                 "update Mote"
             } else {
                 "update the plugins with `mote plugins update`"
             };
-            return Err(format!(
+            anyhow::bail!(
                 "{} needs plugin API {}, and this Mote has {API_VERSION}; {advice}",
-                self.name, manifest.api
-            ));
+                self.name,
+                manifest.api
+            );
         }
         for (name, plugin) in &manifest.plugins {
             let inside = Path::new(&plugin.path)
                 .components()
                 .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
             if !inside {
-                return Err(format!(
-                    "{}: the path of '{name}' leaves the repository",
-                    self.name
-                ));
+                anyhow::bail!("{}: the path of '{name}' leaves the repository", self.name);
             }
         }
         Ok(manifest)
     }
 
     /// Without a manifest, the repository is one plugin named after itself.
-    fn single(&self) -> Result<Manifest, String> {
+    fn single(&self) -> anyhow::Result<Manifest> {
         if !self.root.join("init.lua").is_file() {
-            return Err(format!(
+            anyhow::bail!(
                 "{} has no {MANIFEST} and no init.lua at its root",
                 self.name
-            ));
+            );
         }
         let name = self
             .root
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
-            .ok_or_else(|| format!("{} has no folder name", self.name))?;
+            .with_context(|| format!("{} has no folder name", self.name))?;
         Ok(Manifest {
             api: API_VERSION,
             plugins: BTreeMap::from([(
@@ -253,8 +252,12 @@ impl Repo {
 }
 
 /// `https://github.com/owner/repo.git` is kept in `github.com/owner/repo`.
-fn checkout_name(url: &str) -> Result<String, String> {
-    let bad = |why: &str| Err(format!("{url:?} is not a git URL Mote can use: {why}"));
+fn checkout_name(url: &str) -> anyhow::Result<String> {
+    let bad = |why: &str| {
+        Err(anyhow::anyhow!(
+            "{url:?} is not a git URL Mote can use: {why}"
+        ))
+    };
     let rest = if let Some(rest) = url.strip_prefix("https://") {
         rest
     } else if let Some(rest) = url.strip_prefix("ssh://") {
@@ -328,23 +331,25 @@ struct Locked {
 
 type Lock = BTreeMap<String, Locked>;
 
-fn read_lock(path: &Path) -> Result<Lock, String> {
+fn read_lock(path: &Path) -> anyhow::Result<Lock> {
     match std::fs::read_to_string(path) {
         Ok(text) => serde_json::from_str(&text)
-            .map_err(|error| format!("'{}' is not a valid lockfile: {error}", path.display())),
+            .with_context(|| format!("'{}' is not a valid lockfile", path.display())),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(Lock::new()),
-        Err(error) => Err(format!("cannot read '{}': {error}", path.display())),
+        Err(error) => Err(anyhow::anyhow!("cannot read '{}': {error}", path.display())),
     }
 }
 
-fn write_lock(path: &Path, lock: &Lock) -> Result<(), String> {
+fn write_lock(path: &Path, lock: &Lock) -> anyhow::Result<()> {
     // Dotfiles are often symlinks. Replace the file behind one, not the link.
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let failed = |error: std::io::Error| format!("cannot write '{}': {error}", path.display());
+    let failed = |error: std::io::Error| {
+        anyhow::Error::new(error).context(format!("cannot write '{}'", path.display()))
+    };
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(failed)?;
     }
-    let mut text = serde_json::to_string_pretty(lock).map_err(|error| error.to_string())?;
+    let mut text = serde_json::to_string_pretty(lock)?;
     text.push('\n');
     let temporary = path.with_extension(format!("tmp{}", std::process::id()));
     std::fs::write(&temporary, text).map_err(failed)?;
@@ -355,7 +360,7 @@ fn write_lock(path: &Path, lock: &Lock) -> Result<(), String> {
 }
 
 /// Run git in `directory` and return its trimmed output.
-fn git(directory: &Path, args: &[&str]) -> Result<String, String> {
+fn git(directory: &Path, args: &[&str]) -> anyhow::Result<String> {
     let mut command = Command::new("git");
     command
         // Give up on a connection that stalls for 30 seconds.
@@ -381,8 +386,8 @@ fn git(directory: &Path, args: &[&str]) -> Result<String, String> {
         command.env_remove(name);
     }
     let output = command.output().map_err(|error| match error.kind() {
-        ErrorKind::NotFound => "git is not installed, or its folder is missing".to_string(),
-        _ => format!("cannot run git: {error}"),
+        ErrorKind::NotFound => anyhow::anyhow!("git is not installed, or its folder is missing"),
+        _ => anyhow::Error::new(error).context("cannot run git"),
     })?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
@@ -394,13 +399,13 @@ fn git(directory: &Path, args: &[&str]) -> Result<String, String> {
         .find(|line| line.starts_with("fatal:") || line.starts_with("error:"))
         .or_else(|| stderr.lines().rev().find(|line| !line.trim().is_empty()))
         .unwrap_or("no error message");
-    Err(format!(
+    Err(anyhow::anyhow!(
         "git {} failed: {reason}",
         args.first().copied().unwrap_or_default()
     ))
 }
 
-fn resolve(root: &Path, revision: &str) -> Result<String, String> {
+fn resolve(root: &Path, revision: &str) -> anyhow::Result<String> {
     git(
         root,
         &[
@@ -415,13 +420,13 @@ fn resolve(root: &Path, revision: &str) -> Result<String, String> {
             .strip_prefix("refs/remotes/origin/")
             .or_else(|| revision.strip_prefix("refs/tags/"))
             .unwrap_or(revision);
-        format!("the repository has no '{name}'")
+        anyhow::anyhow!("the repository has no '{name}'")
     })
 }
 
 /// The commit of the highest version among the tags `pattern` matches.
 /// Pre-releases (`v2.0.0-rc1`) count only when the pattern asks for them.
-fn newest_release(root: &Path, pattern: &str) -> Result<String, String> {
+fn newest_release(root: &Path, pattern: &str) -> anyhow::Result<String> {
     let fixed = pattern.find('*').unwrap_or(pattern.len());
     let wants_pre = pattern[fixed..].contains('-');
     let tags = git(
@@ -438,7 +443,7 @@ fn newest_release(root: &Path, pattern: &str) -> Result<String, String> {
     let newest = tags
         .lines()
         .find(|tag| wants_pre || !tag.get(fixed..).is_some_and(|rest| rest.contains('-')))
-        .ok_or_else(|| format!("the repository has no release tag like '{pattern}'"))?;
+        .with_context(|| format!("the repository has no release tag like '{pattern}'"))?;
     resolve(root, &format!("refs/tags/{newest}"))
 }
 
@@ -451,15 +456,15 @@ fn release_at(root: &Path, commit: &str) -> Option<String> {
     tags.ok()?.lines().next().map(str::to_string)
 }
 
-fn checkout(root: &Path, commit: &str) -> Result<(), String> {
+fn checkout(root: &Path, commit: &str) -> anyhow::Result<()> {
     git(root, &["checkout", "--quiet", "--detach", commit]).map(drop)
 }
 
-fn refuse_local_changes(root: &Path) -> Result<(), String> {
+fn refuse_local_changes(root: &Path) -> anyhow::Result<()> {
     if git(root, &["status", "--porcelain"])?.is_empty() {
         Ok(())
     } else {
-        Err(format!(
+        Err(anyhow::anyhow!(
             "'{}' has local changes; it was left as it is",
             root.display()
         ))
@@ -509,22 +514,23 @@ pub struct Outcome {
 
 /// Run `mote plugins ARGS` or `/plugins ARGS` for the repositories `init`
 /// names. An error means nothing was done.
-pub async fn command(args: &[String], init: &Path, paths: PluginPaths) -> Result<Outcome, String> {
+pub async fn command(args: &[String], init: &Path, paths: PluginPaths) -> anyhow::Result<Outcome> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let (action, only) = match words.as_slice() {
         [] => ("list", None),
         ["update", repo] => ("update", Some(repo.to_string())),
         [action] if ACTIONS.contains(action) => (*action, None),
-        _ => return Err("use list, check, install, update [REPO], restore or clean".to_string()),
+        _ => anyhow::bail!("use list, check, install, update [REPO], restore or clean"),
     };
     // An unreadable init would look like one that names nothing, and
     // `clean` would then delete every checkout.
-    std::fs::read_to_string(init)
-        .map_err(|error| format!("cannot read {}: {error}", init.display()))?;
+    std::fs::read_to_string(init).with_context(|| format!("cannot read {}", init.display()))?;
     let bundled = crate::extensions::assets::BundledSources::default_mode().specs();
     let (repos, problems) = crate::extensions::host::plugin_repos(init, bundled, paths.clone())
         .await
-        .map_err(|fault| format!("cannot read plugins from {}: {fault:?}", init.display()))?;
+        .map_err(|fault| {
+            anyhow::anyhow!("cannot read plugins from {}: {fault:?}", init.display())
+        })?;
     if action == "list" {
         let mut lines: Vec<String> = repos
             .iter()
@@ -542,10 +548,10 @@ pub async fn command(args: &[String], init: &Path, paths: PluginPaths) -> Result
     }
     if action == "clean" && !problems.is_empty() {
         let lines: Vec<&str> = problems.iter().map(|p| p.message.as_str()).collect();
-        return Err(format!(
+        anyhow::bail!(
             "init.lua has problems, so nothing was deleted:\n{}",
             lines.join("\n")
-        ));
+        );
     }
     let action = action.to_string();
     let reports = tokio::task::spawn_blocking(move || {
@@ -561,8 +567,7 @@ pub async fn command(args: &[String], init: &Path, paths: PluginPaths) -> Result
             _ => manager.clean(),
         }
     })
-    .await
-    .map_err(|error| error.to_string())??;
+    .await??;
     let failed = |report: &&Report| matches!(report.change, Change::Failed(_));
     let moved = |report: &Report| {
         matches!(
@@ -621,7 +626,7 @@ pub struct Manager<'a> {
 
 impl Manager<'_> {
     /// Clone what is missing, at the locked commit when there is one.
-    pub fn install(&self) -> Result<Vec<Report>, String> {
+    pub fn install(&self) -> anyhow::Result<Vec<Report>> {
         self.each(|repo, url, pin, lock| {
             if repo.is_installed() {
                 return Ok(Change::Unchanged);
@@ -633,10 +638,10 @@ impl Manager<'_> {
     }
 
     /// Fetch, and say what `update` would do. No plugin file changes.
-    pub fn check(&self) -> Result<Vec<Report>, String> {
+    pub fn check(&self) -> anyhow::Result<Vec<Report>> {
         self.each(|repo, url, pin, _| {
             if !repo.is_installed() {
-                return Err("not installed".to_string());
+                anyhow::bail!("not installed");
             }
             fetch(&repo.root, url)?;
             let from = resolve(&repo.root, "HEAD")?;
@@ -651,11 +656,11 @@ impl Manager<'_> {
 
     /// Move to the newest commit each pin allows. `only` limits it to
     /// repositories whose name ends with that text.
-    pub fn update(&self, only: Option<&str>) -> Result<Vec<Report>, String> {
+    pub fn update(&self, only: Option<&str>) -> anyhow::Result<Vec<Report>> {
         if let Some(only) = only
             && !self.repos.iter().any(|repo| matches_name(repo, only))
         {
-            return Err(format!("init.lua names no plugin repository '{only}'"));
+            anyhow::bail!("init.lua names no plugin repository '{only}'");
         }
         self.each(|repo, url, pin, _| {
             if only.is_some_and(|only| !matches_name(repo, only)) {
@@ -672,10 +677,10 @@ impl Manager<'_> {
     }
 
     /// Put every checkout at its locked commit.
-    pub fn restore(&self) -> Result<Vec<Report>, String> {
+    pub fn restore(&self) -> anyhow::Result<Vec<Report>> {
         self.each(|repo, url, pin, lock| {
             let locked = locked_commit(lock, repo, url, pin)
-                .ok_or("the lockfile has no commit for this repository and pin")?;
+                .context("the lockfile has no commit for this repository and pin")?;
             if !repo.is_installed() {
                 let commit = clone(repo, url, pin, Some(locked))?;
                 return Ok(Change::Installed { commit });
@@ -690,7 +695,7 @@ impl Manager<'_> {
 
     /// Delete checkouts that `init.lua` no longer names. One with local
     /// changes stays.
-    pub fn clean(&self) -> Result<Vec<Report>, String> {
+    pub fn clean(&self) -> anyhow::Result<Vec<Report>> {
         let mut lock = read_lock(&self.paths.lockfile)?;
         let mut reports = Vec::new();
         for (name, root) in checkouts(&self.paths.checkouts) {
@@ -699,10 +704,10 @@ impl Manager<'_> {
             }
             let change = match refuse_local_changes(&root).and_then(|()| {
                 std::fs::remove_dir_all(&root)
-                    .map_err(|error| format!("cannot delete '{}': {error}", root.display()))
+                    .with_context(|| format!("cannot delete '{}'", root.display()))
             }) {
                 Ok(()) => Change::Removed,
-                Err(why) => Change::Failed(why),
+                Err(error) => Change::Failed(format!("{error:#}")),
             };
             reports.push(Report { name, change });
         }
@@ -719,8 +724,8 @@ impl Manager<'_> {
     /// One failure does not stop the others.
     fn each(
         &self,
-        action: impl Fn(&Repo, &str, &Pin, &Lock) -> Result<Change, String> + Sync,
-    ) -> Result<Vec<Report>, String> {
+        action: impl Fn(&Repo, &str, &Pin, &Lock) -> anyhow::Result<Change> + Sync,
+    ) -> anyhow::Result<Vec<Report>> {
         let mut lock = read_lock(&self.paths.lockfile)?;
         let before = lock.clone();
         let mut reports = Vec::new();
@@ -743,12 +748,12 @@ impl Manager<'_> {
                 changes.extend(running.into_iter().map(|thread| {
                     thread
                         .join()
-                        .unwrap_or_else(|_| Err("Mote failed while running git".to_string()))
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("Mote failed while running git")))
                 }));
             });
         }
         for ((repo, url, pin), change) in git.into_iter().zip(changes) {
-            let change = change.unwrap_or_else(Change::Failed);
+            let change = change.unwrap_or_else(|error| Change::Failed(format!("{error:#}")));
             let moved = matches!(change, Change::Installed { .. } | Change::Moved { .. });
             if (moved || !lock.contains_key(&repo.name))
                 && !matches!(change, Change::Failed(_))
@@ -788,8 +793,8 @@ fn locked_commit<'a>(lock: &'a Lock, repo: &Repo, url: &str, pin: &Pin) -> Optio
 
 /// Clone beside the final folder and rename, so a failure or a second Mote
 /// never leaves a half-made checkout under the real name.
-fn clone(repo: &Repo, url: &str, pin: &Pin, locked: Option<&str>) -> Result<String, String> {
-    let parent = repo.root.parent().ok_or("the checkout has no parent")?;
+fn clone(repo: &Repo, url: &str, pin: &Pin, locked: Option<&str>) -> anyhow::Result<String> {
+    let parent = repo.root.parent().context("the checkout has no parent")?;
     // The data folder above the checkouts also holds credentials, and Mote
     // refuses to use it unless it is private.
     let mut builder = std::fs::DirBuilder::new();
@@ -798,7 +803,7 @@ fn clone(repo: &Repo, url: &str, pin: &Pin, locked: Option<&str>) -> Result<Stri
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder
         .create(parent)
-        .map_err(|error| format!("cannot create '{}': {error}", parent.display()))?;
+        .with_context(|| format!("cannot create '{}'", parent.display()))?;
     let folder = repo.root.file_name().unwrap_or_default().to_string_lossy();
     let temporary = parent.join(format!("{CLONING}{folder}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&temporary);
@@ -814,7 +819,7 @@ fn clone(repo: &Repo, url: &str, pin: &Pin, locked: Option<&str>) -> Result<Stri
         };
         checkout(&temporary, &commit)?;
         std::fs::rename(&temporary, &repo.root)
-            .map_err(|error| format!("cannot create '{}': {error}", repo.root.display()))?;
+            .with_context(|| format!("cannot create '{}'", repo.root.display()))?;
         Ok(commit)
     })();
     if result.is_err() {
@@ -823,7 +828,7 @@ fn clone(repo: &Repo, url: &str, pin: &Pin, locked: Option<&str>) -> Result<Stri
     result
 }
 
-fn fetch(root: &Path, url: &str) -> Result<(), String> {
+fn fetch(root: &Path, url: &str) -> anyhow::Result<()> {
     git(root, &["remote", "set-url", "origin", url])?;
     git(
         root,
@@ -833,12 +838,12 @@ fn fetch(root: &Path, url: &str) -> Result<(), String> {
 }
 
 /// One line per commit in `to` that `from` lacks, newest first.
-fn log_between(root: &Path, from: &str, to: &str) -> Result<Vec<String>, String> {
+fn log_between(root: &Path, from: &str, to: &str) -> anyhow::Result<Vec<String>> {
     let log = git(root, &["log", "--format=%h %s", &format!("{from}..{to}")])?;
     Ok(log.lines().map(str::to_string).collect())
 }
 
-fn move_to(root: &Path, revision: &str) -> Result<Change, String> {
+fn move_to(root: &Path, revision: &str) -> anyhow::Result<Change> {
     let from = resolve(root, "HEAD")?;
     let to = resolve(root, revision)?;
     if from == to {
@@ -1039,9 +1044,9 @@ mod tests {
         assert_eq!(repos[0].commit(), Some(fixed));
 
         let newest = |pattern: &str| newest_release(&repos[0].root, pattern);
-        assert_eq!(newest("*"), Ok(commits[3].clone()));
-        assert_eq!(newest("v1.11.*-*"), Ok(commits[2].clone()));
-        assert!(newest("v3.*").unwrap_err().contains("'v3.*'"));
+        assert_eq!(newest("*").unwrap(), commits[3].clone());
+        assert_eq!(newest("v1.11.*-*").unwrap(), commits[2].clone());
+        assert!(newest("v3.*").unwrap_err().to_string().contains("'v3.*'"));
     }
 
     #[test]
@@ -1103,7 +1108,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let repo = Repo::local("~/demo", dir.path().join("demo"));
         std::fs::create_dir_all(&repo.root).unwrap();
-        assert!(repo.manifest().unwrap_err().contains("no init.lua"));
+        assert!(
+            repo.manifest()
+                .unwrap_err()
+                .to_string()
+                .contains("no init.lua")
+        );
         std::fs::write(repo.root.join("init.lua"), "").unwrap();
         assert!(repo.manifest().unwrap().plugins.contains_key("demo"));
 
@@ -1117,13 +1127,20 @@ mod tests {
         assert!(
             write(API_VERSION + 1, "a")
                 .unwrap_err()
+                .to_string()
                 .contains("update Mote")
         );
-        assert!(write(0, "a").unwrap_err().contains("mote plugins update"));
+        assert!(
+            write(0, "a")
+                .unwrap_err()
+                .to_string()
+                .contains("mote plugins update")
+        );
         for outside in ["../a", "/a", "a/../../b"] {
             assert!(
                 write(API_VERSION, outside)
                     .unwrap_err()
+                    .to_string()
                     .contains("leaves the repository")
             );
         }

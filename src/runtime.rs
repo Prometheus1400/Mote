@@ -179,6 +179,8 @@ pub trait VmOwner: Send + 'static {
     fn cancel(&mut self, _generation: Generation, _cancel: CancelToken) {}
 }
 
+// Nearly every command is an `Invoke`, so a box would only add a step.
+#[allow(clippy::large_enum_variant)]
 enum OwnerCommand {
     Invoke {
         req: InvokeRequest,
@@ -230,7 +232,7 @@ impl HostHandle {
         let (next, old) = {
             let mut guard = self.state.lock().unwrap();
             let next = guard.generation + 1;
-            let old = std::mem::replace(&mut guard.cancel, CancelToken::new());
+            let old = std::mem::take(&mut guard.cancel);
             guard.generation = next;
             (next, old)
         };
@@ -257,9 +259,7 @@ impl HostHandle {
                 }
                 guard.cancel.clone()
             };
-            if let Err(err) = req.cancel.check() {
-                return Err(err);
-            }
+            req.cancel.check()?;
             let (reply_tx, reply_rx) = oneshot::channel();
             tx.send(OwnerCommand::Invoke {
                 req,
@@ -563,11 +563,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reply.text, "summary");
-        let requests = model.requests.lock().unwrap();
-        assert_eq!(requests[0].model, "cheap-model");
-        assert_eq!(requests[0].input.len(), 1);
-        assert!(requests[0].tools.is_empty());
-        drop(requests);
+        {
+            let requests = model.requests.lock().unwrap();
+            assert_eq!(requests[0].model, "cheap-model");
+            assert_eq!(requests[0].input.len(), 1);
+            assert!(requests[0].tools.is_empty());
+        }
         assert_eq!(
             *previews.lock().unwrap(),
             vec![Preview::Text("preview".into())]

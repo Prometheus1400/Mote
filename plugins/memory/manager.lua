@@ -23,17 +23,13 @@ end
 
 local function setup(mote, opts, blocks, runtime)
 	opts = opts or {}
-	if type(opts) ~= "table" then
-		error("memory manager options must be a table")
-	end
+	if type(opts) ~= "table" then error("memory manager options must be a table") end
 	runtime = runtime or { snapshot = nil, report = nil }
 	local projection = require("./projection.lua")
 	local ledger = require("./ledger.lua")
 	local policy = require("./policy.lua")
 	local preserve = opts.preserve_recent_tokens
-	if preserve == nil then
-		preserve = 5000
-	end
+	if preserve == nil then preserve = 5000 end
 	if type(preserve) ~= "number" or preserve < 0 or preserve ~= math.floor(preserve) then
 		error("preserve_recent_tokens must be a non-negative integer")
 	end
@@ -42,9 +38,7 @@ local function setup(mote, opts, blocks, runtime)
 	local samples, folds, report_partial, seen_fold_calls, written_fold_calls, reported_fold_calls, report_replayed =
 		{}, {}, true, {}, {}, {}, false
 	local function restore(ctx)
-		if restored then
-			return
-		end
+		if restored then return end
 		restored = true
 		local latest_record = mote.history.latest(OWNER, POLICY_KEY)
 		if latest_record and latest_record.pos <= ctx.through then
@@ -93,12 +87,11 @@ local function setup(mote, opts, blocks, runtime)
 		local first = math.min(policy_first, report_first)
 		local delta = {}
 		for _, record in ipairs(view.records or {}) do
-			if record.pos >= first and record.pos <= ctx.through then
-				delta[#delta + 1] = record
-			end
+			if record.pos >= first and record.pos <= ctx.through then delta[#delta + 1] = record end
 		end
 		local names = call_names(delta)
-		local activity, fold_seen, fold_applied, failure_seen, latest_reply, latest_meter_reply = false, false, false, false, nil, nil
+		local activity, fold_seen, fold_applied, failure_seen, latest_reply, latest_meter_reply =
+			false, false, false, false, nil, nil
 		local fold_evidence_calls = {}
 		local evidence_route = report_replayed and prior_route or nil
 		for _, record in ipairs(delta) do
@@ -150,9 +143,7 @@ local function setup(mote, opts, blocks, runtime)
 					for _, fold in ipairs(payload.folds) do
 						if type(fold) == "table" then
 							local amount = tonumber(fold.saved) or 0
-							if amount > 0 then
-								saved = saved + amount
-							end
+							if amount > 0 then saved = saved + amount end
 							if fold.tier == 1 then
 								tier = tier or 1
 							elseif fold.tier == 2 or fold.tier == 3 then
@@ -229,9 +220,7 @@ local function setup(mote, opts, blocks, runtime)
 			end
 			state.pending_delivery = nil
 		end
-		if fold_applied then
-			state.folded_since_sample = true
-		end
+		if fold_applied then state.folded_since_sample = true end
 		if latest_meter_reply and not route_changed then
 			local usage = latest_meter_reply.entry.reply and latest_meter_reply.entry.reply.usage
 			state.last_reported = type(usage) == "table" and usage.input_tokens or nil
@@ -252,20 +241,14 @@ local function setup(mote, opts, blocks, runtime)
 					and { action = decision_value.action, reason = decision_value.reason, tier = decision_value.tier }
 				or nil,
 		})
-		if not ok then
-			error(err)
-		end
+		if not ok then error(err) end
 	end
 
 	local function keep_start(view, target)
 		local records, latest_user = view.records, 1
-		if #records < 2 then
-			return 1
-		end
+		if #records < 2 then return 1 end
 		for i, r in ipairs(records) do
-			if r.entry and r.entry.kind == "user" and not r.shell then
-				latest_user = i
-			end
+			if r.entry and r.entry.kind == "user" and not r.shell then latest_user = i end
 		end
 		local used, start = 0, #records
 		for i = #records, latest_user, -1 do
@@ -273,9 +256,7 @@ local function setup(mote, opts, blocks, runtime)
 			start = i
 		end
 		for i = latest_user - 1, 1, -1 do
-			if used >= target then
-				break
-			end
+			if used >= target then break end
 			used = used + blocks.token_cost(records[i])
 			start = i
 		end
@@ -288,9 +269,7 @@ local function setup(mote, opts, blocks, runtime)
 				start = start - 1
 			end
 		end
-		if latest_user <= 1 then
-			return 1
-		end
+		if latest_user <= 1 then return 1 end
 		return start
 	end
 	-- Positions shown shortened, kept in the policy state so the request
@@ -303,9 +282,7 @@ local function setup(mote, opts, blocks, runtime)
 				present[record.pos] = true
 			end
 			for _, pos in ipairs(state.clipped) do
-				if present[pos] then
-					set[pos] = true
-				end
+				if present[pos] then set[pos] = true end
 			end
 		end
 		return set
@@ -316,12 +293,18 @@ local function setup(mote, opts, blocks, runtime)
 		local text, level
 		local reason = decision.reason
 		if ctx.overflow and shortened > 0 then
-			text = string.format("The provider said the context was too long. Shortened %s (about %s tokens) for one retry. History keeps the full text.",
-				shortened == 1 and "1 large message" or shortened .. " large messages", projection.size_label(saved))
+			text = string.format(
+				"The provider said the context was too long. Shortened %s (about %s tokens) for one retry. History keeps the full text.",
+				shortened == 1 and "1 large message" or shortened .. " large messages",
+				projection.size_label(saved)
+			)
 			level = "warning"
 		elseif shortened > 0 then
-			text = string.format("Context is nearly full. Shortened %s in the request (about %s tokens). History keeps the full text.",
-				shortened == 1 and "1 large message" or shortened .. " large messages", projection.size_label(saved))
+			text = string.format(
+				"Context is nearly full. Shortened %s in the request (about %s tokens). History keeps the full text.",
+				shortened == 1 and "1 large message" or shortened .. " large messages",
+				projection.size_label(saved)
+			)
 			level = "warning"
 		elseif decision.action == "send" then
 			local first, last, tokens = nil, nil, 0
@@ -331,7 +314,12 @@ local function setup(mote, opts, blocks, runtime)
 				tokens = tokens + (span.tokens or 0)
 			end
 			text = first
-					and string.format("Asked the model to fold older messages (%d-%d, about %s tokens).", first, last, projection.size_label(tokens))
+					and string.format(
+						"Asked the model to fold older messages (%d-%d, about %s tokens).",
+						first,
+						last,
+						projection.size_label(tokens)
+					)
 				or "Asked the model to fold older messages."
 			level = "info"
 		elseif (reason == "ignored" or reason == "breaker") and state.paused ~= reason then
@@ -344,9 +332,7 @@ local function setup(mote, opts, blocks, runtime)
 		elseif reason == "ignored" or reason == "breaker" then
 			state.paused = reason
 		end
-		if text then
-			mote.ui.notify(text, { level = level, persist = true })
-		end
+		if text then mote.ui.notify(text, { level = level, persist = true }) end
 	end
 	local function clip_list(set)
 		local list = {}
@@ -380,28 +366,18 @@ local function setup(mote, opts, blocks, runtime)
 		if cost > room and projection.shorten(mote, blocks, view, clips, cost - room) > 0 then
 			messages, cost = projection.messages(mote, blocks, view, clips)
 		end
-		if cost > room then
-			return nil
-		end
+		if cost > room then return nil end
 		table.insert(messages, 1, instruction)
-		local ok, reply = pcall(function()
-			return mote.model.request({ input = messages })
-		end)
-		if not ok or not reply or type(reply.text) ~= "string" or not reply.text:find("%S") then
-			return nil
-		end
+		local ok, reply = pcall(function() return mote.model.request({ input = messages }) end)
+		if not ok or not reply or type(reply.text) ~= "string" or not reply.text:find("%S") then return nil end
 		return reply.text
 	end
 
 	runtime.record_fold = function(call, result)
 		local call_id = type(call) == "table" and call.id or nil
 		local source_folds = type(result) == "table" and result.folds or nil
-		if type(call_id) ~= "string" or call_id == "" or written_fold_calls[call_id] then
-			return false
-		end
-		if type(source_folds) ~= "table" or #source_folds == 0 then
-			return false
-		end
+		if type(call_id) ~= "string" or call_id == "" or written_fold_calls[call_id] then return false end
+		if type(source_folds) ~= "table" or #source_folds == 0 then return false end
 		local copied = {}
 		for index = 1, math.min(#source_folds, 80) do
 			local fold = source_folds[index]
@@ -424,14 +400,10 @@ local function setup(mote, opts, blocks, runtime)
 				}
 			end
 		end
-		if #copied == 0 then
-			return false
-		end
+		if #copied == 0 then return false end
 		local payload = { fold_version = 1, call_id = call_id, route = route, folds = copied }
 		local ok, pos = pcall(mote.history.record_extension, "fold_evidence", payload)
-		if not ok or type(pos) ~= "number" or pos <= 0 then
-			return false
-		end
+		if not ok or type(pos) ~= "number" or pos <= 0 then return false end
 		written_fold_calls[call_id] = true
 		reported_fold_calls[call_id] = true
 		for _, fold in ipairs(copied) do
@@ -458,14 +430,10 @@ local function setup(mote, opts, blocks, runtime)
 	local function select(ctx)
 		restore(ctx)
 		local ok, err = blocks.set_budget(ctx.remaining_tokens, ctx.session_id)
-		if not ok then
-			error(err)
-		end
+		if not ok then error(err) end
 		local view
 		view, err = blocks.view()
-		if not view then
-			error(err)
-		end
+		if not view then error(err) end
 		local current_route = route_for(ctx)
 		local _delta, latest_reply, latest_meter_reply, route_changed = observe_records(view, ctx, current_route)
 		local candidates = blocks.candidates(view)
@@ -488,15 +456,11 @@ local function setup(mote, opts, blocks, runtime)
 		local meter = ledger.meter(ctx, cost, latest, pair, reclaimed, fresh)
 		local latest_user = 0
 		for _, r in ipairs(view.records) do
-			if r.entry and r.entry.kind == "user" and not r.shell then
-				latest_user = r.pos
-			end
+			if r.entry and r.entry.kind == "user" and not r.shell then latest_user = r.pos end
 		end
 		local available = {}
 		for _, definition in ipairs(ctx.tools or {}) do
-			if definition.name then
-				available[definition.name] = true
-			end
+			if definition.name then available[definition.name] = true end
 		end
 		local tools_ready = available.memory_compress == true
 			and available.memory_recall == true
@@ -508,14 +472,22 @@ local function setup(mote, opts, blocks, runtime)
 		local shortened_count, shortened_tokens = 0, 0
 		if ctx.overflow or cost > remaining or meter.used * 100 >= meter.window * PRESSURE_PERCENT then
 			local before = cost
-			local excess = math.max(cost - remaining, meter.used - math.floor(meter.window * PRESSURE_PERCENT / 100) + 1)
+			local excess =
+				math.max(cost - remaining, meter.used - math.floor(meter.window * PRESSURE_PERCENT / 100) + 1)
 			local active, protected = blocks.active_and_recent(view.records, 0)
 			local saved = projection.shorten(mote, blocks, view, clips, excess, protected)
 			if cost - saved > remaining then
 				-- Only when the request cannot be sent otherwise: recent work
 				-- too, but never the active user request.
 				saved = saved
-					+ projection.shorten(mote, blocks, view, clips, cost - saved - remaining, active and { [active] = true })
+					+ projection.shorten(
+						mote,
+						blocks,
+						view,
+						clips,
+						cost - saved - remaining,
+						active and { [active] = true }
+					)
 			end
 			if saved > 0 then
 				shortened_count = #clip_list(clips) - #(clip_list(clip_set(view)) or {})
@@ -552,16 +524,17 @@ local function setup(mote, opts, blocks, runtime)
 					{ action = "hold", reason = "no_room", targets = {}, urgent = false, rescue = false, meter = meter }
 			end
 		elseif cost > remaining and not ctx.overflow then
-			error("Memory cannot make this conversation fit the model's context. Run /compact or start a new session.", 0)
+			error(
+				"Memory cannot make this conversation fit the model's context. Run /compact or start a new session.",
+				0
+			)
 		end
 		if cost <= remaining then
 			state = policy.commit(state, facts, final_decision)
 			-- An overflow retry has a lowered allowance, so its estimate cannot
 			-- calibrate the next one.
 			state.last_estimate = not ctx.overflow and estimate or nil
-			if ctx.overflow then
-				state.pending_delivery = nil
-			end
+			if ctx.overflow then state.pending_delivery = nil end
 			state.clipped = clip_list(clips)
 			state.route = current_route
 			if new_usage and state.folded_since_sample and latest_meter_reply.pos > (state.last_fold_pos or 0) then
@@ -586,9 +559,7 @@ local function setup(mote, opts, blocks, runtime)
 		}
 		runtime.report = function(_detail)
 			local report = ledger.report(samples, folds)
-			if report_partial then
-				report.partial = true
-			end
+			if report_partial then report.partial = true end
 			return report
 		end
 		return output
@@ -596,39 +567,28 @@ local function setup(mote, opts, blocks, runtime)
 
 	local function compact(ctx)
 		local ok, err = blocks.set_budget(ctx.remaining_tokens, ctx.session_id)
-		if not ok then
-			error(err)
-		end
+		if not ok then error(err) end
 		local view
 		view, err = blocks.view()
-		if not view then
-			error(err)
-		end
+		if not view then error(err) end
 		restore(ctx)
 		local clips = clip_set(view)
 		local _, _, original_cost = projection.build(mote, blocks, view, nil, clips)
 		local remaining = ctx.remaining_tokens or 0
 		local start = keep_start(view, math.max(preserve, math.floor(remaining * 0.2)))
-		if start <= 1 then
-			return nil
-		end
+		if start <= 1 then return nil end
 		local cutoff = view.records[start - 1].pos
 		for _, block in ipairs(view.blocks) do
-			if block.first <= cutoff and block.last > cutoff then
-				cutoff = block.last
-			end
+			if block.first <= cutoff and block.last > cutoff then cutoff = block.last end
 		end
 		local folded, kept = split(view, cutoff)
 		local text = summarize(folded, remaining)
-		if not text or #text > MAX_COMPACT_BYTES then
-			return nil
-		end
-		local summary = { id = "s0", first = 1, last = cutoff, topic = "Compacted context", summary = text, children = {} }
+		if not text or #text > MAX_COMPACT_BYTES then return nil end
+		local summary =
+			{ id = "s0", first = 1, last = cutoff, topic = "Compacted context", summary = text, children = {} }
 		table.insert(kept.blocks, 1, summary)
 		local _, _, cost = projection.build(mote, blocks, kept, nil, clips)
-		if cost >= original_cost or cost > remaining then
-			return nil
-		end
+		if cost >= original_cost or cost > remaining then return nil end
 		return { owner = "mote.memory", covered_through = cutoff, payload = text }
 	end
 	mote.context.register({ select = select, compact = compact })

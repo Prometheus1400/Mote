@@ -31,9 +31,7 @@ local function text(value) return type(value) == "string" and value ~= "" and va
 
 local function compact(count)
 	for _, unit in ipairs({ { 1000000, "M" }, { 1000, "k" } }) do
-		if count >= unit[1] then
-			return (("%.1f"):format(count // (unit[1] // 10) / 10):gsub("%.0$", "")) .. unit[2]
-		end
+		if count >= unit[1] then return (("%.1f"):format(count // (unit[1] // 10) / 10):gsub("%.0$", "")) .. unit[2] end
 	end
 	return ("%d"):format(count)
 end
@@ -57,7 +55,9 @@ local BUILT_IN = {
 			local percent = used * 100 // window
 			shown = ("%d%% context"):format(percent)
 			if percent >= FILLING then token = "warning" end
-			if percent >= NEARLY_FULL then shown, token = shown .. " · /compact", "error" end
+			if percent >= NEARLY_FULL then
+				shown, token = shown .. " · /compact", "error"
+			end
 		elseif text(ctx.context_unknown) then
 			shown = ctx.context_unknown == "compacted" and "context compacted" or "context unknown"
 		elseif used then
@@ -83,7 +83,9 @@ local function spans_of(content, token)
 	for _, span in ipairs(content.spans or { content }) do
 		if type(span) == "string" then span = { text = span } end
 		local copy = {}
-		for key, value in pairs(span) do copy[key] = value end
+		for key, value in pairs(span) do
+			copy[key] = value
+		end
 		copy.text = (span.text or ""):gsub("[\r\n\t]", " ")
 		copy.token, copy.id = token or span.token or "text.secondary", nil
 		if copy.text ~= "" then out[#out + 1] = copy end
@@ -113,10 +115,14 @@ local function joined(items, separator, room)
 	end
 	local function total()
 		local sum = mote.ui.display_width(separator.text) * (#items - 1)
-		for _, width in ipairs(widths) do sum = sum + math.min(width, limit) end
+		for _, width in ipairs(widths) do
+			sum = sum + math.min(width, limit)
+		end
 		return sum
 	end
-	while limit > SHORTEST and total() > room do limit = limit - 1 end
+	while limit > SHORTEST and total() > room do
+		limit = limit - 1
+	end
 	local out = {}
 	for index, item in ipairs(items) do
 		local spans = widths[index] > limit and shorten(item, limit) or item.spans
@@ -143,9 +149,7 @@ return {
 		end
 
 		-- The options now: a look can offer some, and the user's win.
-		local function options(failed)
-			return restyle.options(mote, "mote.line", DEFAULTS, given, failed)
-		end
+		local function options(failed) return restyle.options(mote, "mote.line", DEFAULTS, given, failed) end
 
 		local function draw(ctx)
 			since = ctx.active and (since or ctx.now_ms) or nil
@@ -167,7 +171,9 @@ return {
 			end
 			for _, line in ipairs(opts.lines) do
 				for _, side in ipairs({ line.left or {}, line.right or {} }) do
-					for _, entry in ipairs(entries(side)) do placed[entry[1]] = true end
+					for _, entry in ipairs(entries(side)) do
+						placed[entry[1]] = true
+					end
 				end
 			end
 
@@ -198,7 +204,11 @@ return {
 				end
 				if type(name) == "function" then
 					local ok, content = pcall(name, ctx)
-					if ok then add("mote.line", content) else failed("mote.line", content) end
+					if ok then
+						add("mote.line", content)
+					else
+						failed("mote.line", content)
+					end
 				elseif BUILT_IN[name] then
 					add(name, BUILT_IN[name](ctx), opts.items[name])
 				else
@@ -235,11 +245,13 @@ return {
 					right = joined(right, separator, room)
 					local beside = right[1] and mote.ui.spans_width(right) or 0
 					local free = right[1] and room - beside - 1 or room
-					left = left[1] and free > 0 and mote.ui.truncate_spans(joined(left, separator, free), free, true) or {}
+					left = left[1] and free > 0 and mote.ui.truncate_spans(joined(left, separator, free), free, true)
+						or {}
 					local spans = { blank, table.unpack(left) }
 					if right[1] then
 						local used = left[1] and mote.ui.spans_width(left) or 0
-						spans[#spans + 1] = { text = (" "):rep(math.max(0, room - used - beside)), token = tokens.separator }
+						spans[#spans + 1] =
+							{ text = (" "):rep(math.max(0, room - used - beside)), token = tokens.separator }
 						table.move(right, 1, #right, #spans + 1, spans)
 					end
 					lines[#lines + 1] = { spans = mote.ui.truncate_spans(spans, width, true) }
@@ -259,12 +271,19 @@ return {
 		-- is not there is fine.
 		mote.ui.after("check", 0, function()
 			local known = { ["*"] = true }
-			for _, owner in ipairs(mote.extensions.owners()) do known[owner] = true end
+			for _, owner in ipairs(mote.extensions.owners()) do
+				known[owner] = true
+			end
 			for _, line in ipairs(given and given.lines or {}) do
 				for _, side in ipairs({ line.left or {}, line.right or {} }) do
 					for _, entry in ipairs(side) do
 						local name = type(entry) == "table" and entry[1] or entry
-						if type(name) == "string" and not known[name] and not BUILT_IN[name] and not name:find("[./]") then
+						if
+							type(name) == "string"
+							and not known[name]
+							and not BUILT_IN[name]
+							and not name:find("[./]")
+						then
 							mote.ui.notify(('mote.line has no item "%s"'):format(name), { level = "warning" })
 						end
 					end

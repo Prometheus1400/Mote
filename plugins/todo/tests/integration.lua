@@ -86,7 +86,9 @@ test("it reminds once a turn, and only when asked to", function()
 	todo(s, { done = { 1 } })
 	eq(reminders(s)[1], 6)
 
-	s = open({ plugins = "{ 'mote.todo', opts = { remind = function(list) return 'LEFT ' .. list.total - list.done end } }" })
+	s = open({
+		plugins = "{ 'mote.todo', opts = { remind = function(list) return 'LEFT ' .. list.total - list.done end } }",
+	})
 	todo(s, { add = { "a", "b" } }, 2)
 	has(s:requests()[3], "LEFT 2")
 end)

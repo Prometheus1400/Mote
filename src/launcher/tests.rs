@@ -67,9 +67,12 @@ fn api_key_launcher_resolves_explicit_model_on_api_key_connection() {
 #[test]
 fn api_key_launcher_rejects_empty_key_without_echoing() {
     let (deps, _) = make_deps();
-    let error = build_api_key_launcher("gpt-test", "  ".to_string(), deps)
-        .err()
-        .unwrap();
+    let error = format!(
+        "{:#}",
+        build_api_key_launcher("gpt-test", "  ".to_string(), deps)
+            .err()
+            .unwrap()
+    );
     assert!(error.contains("OPENAI_API_KEY is empty"), "{error}");
 }
 
@@ -108,9 +111,12 @@ fn anthropic_launcher_resolves_explicit_model_on_anthropic_connection() {
 
 #[test]
 fn anthropic_launcher_rejects_empty_key_without_echoing() {
-    let error = build_anthropic_launcher("claude-test", "  ".to_string(), reqwest::Client::new())
-        .err()
-        .unwrap();
+    let error = format!(
+        "{:#}",
+        build_anthropic_launcher("claude-test", "  ".to_string(), reqwest::Client::new())
+            .err()
+            .unwrap()
+    );
     assert!(error.contains("ANTHROPIC_API_KEY is empty"), "{error}");
 }
 
@@ -220,37 +226,43 @@ async fn chatgpt_launcher_requires_available_model_and_unambiguous_account() {
         .with_models("acct-1", vec!["gpt-a".to_string()])
         .with_models("acct-2", vec!["gpt-a".to_string()]);
     // Several signed-in accounts, none chosen: no silent pick.
-    let error = build_chatgpt_launcher(
-        "gpt-a",
-        None,
-        &*accounts,
-        &discovery,
-        chatgpt_factory(accounts.clone(), refresher.clone()),
-        deps,
-        &Endpoints::default(),
-        CancelToken::new(),
-    )
-    .await
-    .err()
-    .unwrap();
+    let error = format!(
+        "{:#}",
+        build_chatgpt_launcher(
+            "gpt-a",
+            None,
+            &*accounts,
+            &discovery,
+            chatgpt_factory(accounts.clone(), refresher.clone()),
+            deps,
+            &Endpoints::default(),
+            CancelToken::new(),
+        )
+        .await
+        .err()
+        .unwrap()
+    );
     assert!(error.contains("--account"), "{error}");
 
     // Explicit account pins discovery to that account; an
     // unavailable model is an error, never a fallback.
     let (deps, _) = make_deps();
-    let error = build_chatgpt_launcher(
-        "gpt-missing",
-        Some("acct-2"),
-        &*accounts,
-        &discovery,
-        chatgpt_factory(accounts.clone(), refresher.clone()),
-        deps,
-        &Endpoints::default(),
-        CancelToken::new(),
-    )
-    .await
-    .err()
-    .unwrap();
+    let error = format!(
+        "{:#}",
+        build_chatgpt_launcher(
+            "gpt-missing",
+            Some("acct-2"),
+            &*accounts,
+            &discovery,
+            chatgpt_factory(accounts.clone(), refresher.clone()),
+            deps,
+            &Endpoints::default(),
+            CancelToken::new(),
+        )
+        .await
+        .err()
+        .unwrap()
+    );
     assert!(error.contains("not available"), "{error}");
     assert_eq!(refresher.calls(), 0);
 }
@@ -264,19 +276,22 @@ async fn chatgpt_launcher_rejects_unknown_explicit_account() {
         )]));
     let refresher = Arc::new(FakeTokenRefresher::new());
     let discovery = FakeModelDiscovery::new();
-    let error = build_chatgpt_launcher(
-        "gpt-a",
-        Some("acct-nope"),
-        &*accounts,
-        &discovery,
-        chatgpt_factory(accounts.clone(), refresher),
-        deps,
-        &Endpoints::default(),
-        CancelToken::new(),
-    )
-    .await
-    .err()
-    .unwrap();
+    let error = format!(
+        "{:#}",
+        build_chatgpt_launcher(
+            "gpt-a",
+            Some("acct-nope"),
+            &*accounts,
+            &discovery,
+            chatgpt_factory(accounts.clone(), refresher),
+            deps,
+            &Endpoints::default(),
+            CancelToken::new(),
+        )
+        .await
+        .err()
+        .unwrap()
+    );
     assert!(error.contains("no signed-in ChatGPT account"), "{error}");
     assert!(!error.contains("acct-1"), "{error}");
 }
@@ -292,19 +307,22 @@ async fn chatgpt_launcher_rejects_account_without_plan_use_before_discovery() {
         )]));
     let refresher = Arc::new(FakeTokenRefresher::new());
     let discovery = FakeModelDiscovery::new().with_models("acct-1", vec!["gpt-a".to_string()]);
-    let error = build_chatgpt_launcher(
-        "gpt-a",
-        None,
-        &*accounts,
-        &discovery,
-        chatgpt_factory(accounts.clone(), refresher.clone()),
-        deps,
-        &Endpoints::default(),
-        CancelToken::new(),
-    )
-    .await
-    .err()
-    .unwrap();
+    let error = format!(
+        "{:#}",
+        build_chatgpt_launcher(
+            "gpt-a",
+            None,
+            &*accounts,
+            &discovery,
+            chatgpt_factory(accounts.clone(), refresher.clone()),
+            deps,
+            &Endpoints::default(),
+            CancelToken::new(),
+        )
+        .await
+        .err()
+        .unwrap()
+    );
     assert!(error.contains("plan use"), "{error}");
     // Rejected before any discovery or credential use.
     assert_eq!(discovery.calls(), 0);

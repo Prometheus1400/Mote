@@ -442,30 +442,28 @@ impl<W: Write> BasicAnsiWriter<W> {
             let mut parts = params.split(';').peekable();
             let mut changed = false;
             while let Some(part) = parts.next() {
-                if part == "38" || part == "48" {
-                    if parts.peek() == Some(&"5") {
-                        parts.next();
-                        if let Some(value) = parts.next().and_then(|v| v.parse::<u8>().ok()) {
-                            if value < 16 {
-                                let code = if part == "38" {
-                                    if value < 8 {
-                                        30 + value
-                                    } else {
-                                        90 + value - 8
-                                    }
-                                } else if value < 8 {
-                                    40 + value
+                if (part == "38" || part == "48") && parts.peek() == Some(&"5") {
+                    parts.next();
+                    if let Some(value) = parts.next().and_then(|v| v.parse::<u8>().ok()) {
+                        if value < 16 {
+                            let code = if part == "38" {
+                                if value < 8 {
+                                    30 + value
                                 } else {
-                                    100 + value - 8
-                                };
-                                converted.push(code.to_string());
-                                changed = true;
-                                continue;
-                            }
-                            converted.push(format!("38;5;{value}"));
+                                    90 + value - 8
+                                }
+                            } else if value < 8 {
+                                40 + value
+                            } else {
+                                100 + value - 8
+                            };
+                            converted.push(code.to_string());
                             changed = true;
                             continue;
                         }
+                        converted.push(format!("38;5;{value}"));
+                        changed = true;
+                        continue;
                     }
                 }
                 converted.push(part.to_string());
@@ -473,7 +471,7 @@ impl<W: Write> BasicAnsiWriter<W> {
             out.extend_from_slice(b"\x1b[");
             if changed {
                 let params = converted.join(";");
-                out.extend_from_slice(&params.as_bytes());
+                out.extend_from_slice(params.as_bytes());
             } else {
                 out.extend_from_slice(&self.pending[index + 2..end]);
             }
@@ -506,6 +504,9 @@ impl<W: Write> Write for BasicAnsiWriter<W> {
     }
 }
 
+/// The backend, which never queries the terminal for the cursor, so startup is
+/// instant on every terminal. The first time the position is asked for, it
+/// clears the visible screen (`ESC[2J` only — scrollback is never purged
 /// with `ESC[3J`) and homes the cursor to the top-left, then
 /// reports that position. The inline viewport therefore anchors
 /// at the top of the screen instead of a screenful of blank
@@ -517,7 +518,6 @@ impl<W: Write> Write for BasicAnsiWriter<W> {
 /// anchor, every answer comes from tracked state: every
 /// cursor-moving backend operation updates the tracked position,
 /// and resize-free output keeps it current.
-
 pub struct TrackedBackend<W: Write> {
     inner: CrosstermBackend<BasicAnsiWriter<W>>,
     basic_ansi: Arc<std::sync::atomic::AtomicBool>,
@@ -1252,40 +1252,40 @@ impl<W: Write> RatatuiSink<W> {
             self.history_rows as usize + desired_height as usize <= screen_height as usize;
         if known_had_live.is_none() && target_fits {
             let area = Rect::new(0, self.history_rows, width, desired_height);
-            if let Some(previous) = self.prev_live.as_ref() {
-                if previous.area == area {
-                    let next = self.render_rows_buffer(area, &planned);
-                    let commands = diff::diff_buffers(previous, &next);
-                    if commands.is_empty() {
-                        self.prev_live = Some(next);
-                        self.viewport = area;
-                        self.last_live = Some((area.y, start, shown));
-                        return Ok(());
-                    }
-                    let start_row = previous.area.y + previous.area.height.saturating_sub(1);
-                    let end_row = area.y + area.height.saturating_sub(1);
-                    let end_column = planned
-                        .get(shown.saturating_sub(1))
-                        .map(Self::typed_row_used_width)
-                        .unwrap_or(1)
-                        .clamp(1, width)
-                        - 1;
-                    diff::draw_relative(
-                        &mut self.backend,
-                        commands.into_iter(),
-                        start_row,
-                        end_row,
-                        end_column,
-                    )?;
-                    self.backend.cursor = Some(Position {
-                        x: end_column,
-                        y: end_row,
-                    });
+            if let Some(previous) = self.prev_live.as_ref()
+                && previous.area == area
+            {
+                let next = self.render_rows_buffer(area, &planned);
+                let commands = diff::diff_buffers(previous, &next);
+                if commands.is_empty() {
                     self.prev_live = Some(next);
                     self.viewport = area;
                     self.last_live = Some((area.y, start, shown));
-                    return self.backend.hide_cursor();
+                    return Ok(());
                 }
+                let start_row = previous.area.y + previous.area.height.saturating_sub(1);
+                let end_row = area.y + area.height.saturating_sub(1);
+                let end_column = planned
+                    .get(shown.saturating_sub(1))
+                    .map(Self::typed_row_used_width)
+                    .unwrap_or(1)
+                    .clamp(1, width)
+                    - 1;
+                diff::draw_relative(
+                    &mut self.backend,
+                    commands.into_iter(),
+                    start_row,
+                    end_row,
+                    end_column,
+                )?;
+                self.backend.cursor = Some(Position {
+                    x: end_column,
+                    y: end_row,
+                });
+                self.prev_live = Some(next);
+                self.viewport = area;
+                self.last_live = Some((area.y, start, shown));
+                return self.backend.hide_cursor();
             }
         }
 
@@ -1368,10 +1368,9 @@ impl<W: Write> RatatuiSink<W> {
         for y in 0..height {
             let mut used = 0usize;
             for x in 0..buffer.area.width {
-                let Some(cell) = buffer.cell(Position::new(
-                    buffer.area.x + x as u16,
-                    buffer.area.y + y as u16,
-                )) else {
+                let Some(cell) =
+                    buffer.cell(Position::new(buffer.area.x + x, buffer.area.y + y as u16))
+                else {
                     continue;
                 };
                 let symbol = cell.symbol();
@@ -1453,15 +1452,13 @@ impl<W: Write> RatatuiSink<W> {
                 self.pending_resize_push =
                     (self.pending_resize_push as usize + pushed).min(u16::MAX as usize) as u16;
             }
-        } else if new_height > old_height {
-            if self.resize_restores_scrollback {
-                let delta = new_height - old_height;
-                let restore = (self.pending_resize_push as usize).min(delta);
-                let cap = new_height.saturating_sub(live);
-                history = (history_at_width + restore).min(committed).min(cap);
-                let restored = history.saturating_sub(history_at_width);
-                self.pending_resize_push = self.pending_resize_push.saturating_sub(restored as u16);
-            }
+        } else if new_height > old_height && self.resize_restores_scrollback {
+            let delta = new_height - old_height;
+            let restore = (self.pending_resize_push as usize).min(delta);
+            let cap = new_height.saturating_sub(live);
+            history = (history_at_width + restore).min(committed).min(cap);
+            let restored = history.saturating_sub(history_at_width);
+            self.pending_resize_push = self.pending_resize_push.saturating_sub(restored as u16);
         }
         history = history.min(new_height.saturating_sub(live));
         self.history_rows = history.min(u16::MAX as usize) as u16;
@@ -1564,10 +1561,9 @@ impl<W: Write> RatatuiSink<W> {
         let pointer_capture = std::mem::replace(&mut self.pointer_capture, false);
         if let Err(error) =
             crate::terminal::restore_terminal_output(&mut self.backend, pointer_capture)
+            && first_error.is_none()
         {
-            if first_error.is_none() {
-                first_error = Some(error);
-            }
+            first_error = Some(error);
         }
         self.backend.cursor = None;
         match first_error {
@@ -1794,10 +1790,10 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
 
     fn finish(&mut self) -> io::Result<()> {
         let mut first_error = None;
-        if let Err(error) = self.restore_terminal_modes() {
-            if first_error.is_none() {
-                first_error = Some(error);
-            }
+        if let Err(error) = self.restore_terminal_modes()
+            && first_error.is_none()
+        {
+            first_error = Some(error);
         }
         match first_error {
             Some(error) => Err(error),
@@ -1888,21 +1884,21 @@ mod tests {
         buffer.set_stringn(
             0,
             20,
-            &"─".repeat(80),
+            "─".repeat(80),
             80,
             Style::default().fg(RatColor::Blue),
         );
         buffer.set_stringn(
             0,
             21,
-            &" ".repeat(80),
+            " ".repeat(80),
             80,
             Style::default().bg(RatColor::Red),
         );
         buffer.set_stringn(
             0,
             22,
-            &" ".repeat(80),
+            " ".repeat(80),
             80,
             Style::default().fg(RatColor::Reset).bg(RatColor::Reset),
         );

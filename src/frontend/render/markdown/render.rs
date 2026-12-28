@@ -38,7 +38,7 @@ impl From<MdAlignment> for TableAlign {
 enum Block {
     Paragraph(Vec<Inline>),
     Heading(u8, Vec<Inline>),
-    CodeBlock {
+    Code {
         language: Option<String>,
         code: String,
     },
@@ -172,7 +172,7 @@ fn parse_blocks(
                         }
                         *index += 1;
                     }
-                    blocks.push(Block::CodeBlock { language, code });
+                    blocks.push(Block::Code { language, code });
                 }
                 Tag::BlockQuote(_) => {
                     *index += 1;
@@ -764,7 +764,7 @@ fn layout_block(block: &Block, width: usize, style: &MarkdownStyle, out: &mut Ve
             let lines = split_span_lines(spans);
             out.extend(wrap_inline_lines(lines, width));
         }
-        Block::CodeBlock { language, code } => {
+        Block::Code { language, code } => {
             let mut highlighter = super::highlight::CodeHighlighter::new(language.as_deref());
             for line in code.split_inclusive('\n') {
                 let spans = highlighter.highlight_line(line, style);

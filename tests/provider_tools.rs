@@ -694,12 +694,9 @@ async fn same_task_via_both_accounts() {
         }
 
         let kinds = fx.event_kinds();
+        assert!(kinds.contains(&"completed"), "completed event via {conn}");
         assert!(
-            kinds.iter().any(|k| *k == "completed"),
-            "completed event via {conn}"
-        );
-        assert!(
-            !kinds.iter().any(|k| *k == "failed"),
+            !kinds.contains(&"failed"),
             "no failure via {conn}: {kinds:?}"
         );
 
@@ -1023,7 +1020,7 @@ async fn held_response_cancel_stops_without_retry_or_dispatch() {
 
     let kinds = fx.event_kinds();
     assert!(
-        kinds.iter().any(|k| *k == "interrupted"),
+        kinds.contains(&"interrupted"),
         "interruption published: {kinds:?}"
     );
     let records = fx.records("s1");

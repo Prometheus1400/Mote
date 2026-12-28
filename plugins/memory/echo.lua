@@ -17,9 +17,7 @@ local function opening(s)
 	local gap, attrs = rest:match("^(%s+)(.*)$")
 	if not gap then return nil end
 	if #attrs < 6 then return ("tokens"):sub(1, #attrs) == attrs and "partial" or nil end
-	if not attrs:find("^tokens%s*=") then
-		return attrs:find("^tokens%s*$") and #s <= MAX_OPEN and "partial" or nil
-	end
+	if not attrs:find("^tokens%s*=") then return attrs:find("^tokens%s*$") and #s <= MAX_OPEN and "partial" or nil end
 	local stop = s:find("[<>]", 2)
 	if not stop then
 		if #s > MAX_OPEN then return nil end
@@ -45,7 +43,9 @@ local function closing(s)
 	local rest = s:sub(#ref + 1)
 	if rest == "" then return #s <= MAX_REF and "partial" or #ref end
 	local _, stop = rest:find("^</%s*%a*%s*>")
-	if not stop then _, stop = rest:find("^<%s*mem%s*>") end
+	if not stop then
+		_, stop = rest:find("^<%s*mem%s*>")
+	end
 	if stop then return #ref + stop end
 	if #rest <= MAX_CLOSE and (rest:find("^</?%s*%a*%s*$")) then return "partial" end
 	return #ref
@@ -59,7 +59,9 @@ return function()
 	local function run(final)
 		local out = {}
 		local function emit(text)
-			if text ~= "" then out[#out + 1], last = text, text:sub(-1) end
+			if text ~= "" then
+				out[#out + 1], last = text, text:sub(-1)
+			end
 		end
 		while held ~= "" do
 			if eat then
@@ -94,8 +96,12 @@ return function()
 				held = ""
 			elseif dropped and low:find("^</mem%s*>") then
 				held, eat = held:sub(low:find(">", 1, true) + 1), true
-			elseif dropped and not final and #low <= MAX_CLOSE
-				and (("</mem"):sub(1, #low) == low or low:find("^</mem%s*$")) then
+			elseif
+				dropped
+				and not final
+				and #low <= MAX_CLOSE
+				and (("</mem"):sub(1, #low) == low or low:find("^</mem%s*$"))
+			then
 				break
 			else
 				emit("<")

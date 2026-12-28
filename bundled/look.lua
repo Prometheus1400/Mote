@@ -19,8 +19,12 @@ function M.merge(defaults, given)
 		return given
 	end
 	local out = {}
-	for key, value in pairs(given) do out[key] = value end
-	for key, value in pairs(defaults) do out[key] = M.merge(value, given[key]) end
+	for key, value in pairs(given) do
+		out[key] = value
+	end
+	for key, value in pairs(defaults) do
+		out[key] = M.merge(value, given[key])
+	end
 	return out
 end
 
@@ -74,7 +78,9 @@ function M.margins(mote, own)
 			return margin
 		end
 		local found = columns(own)
-		for _, offer in ipairs(offers) do found = found or columns(offer.margin) end
+		for _, offer in ipairs(offers) do
+			found = found or columns(offer.margin)
+		end
 		return found or default
 	end
 	return side("left", 1), side("right", 0)
@@ -89,12 +95,16 @@ function M.in_margin(mote, own, ctx, draw)
 	local left, right = M.margins(mote, own)
 	local margin = (" "):rep(left)
 	local inner = {}
-	for key, value in pairs(ctx) do inner[key] = value end
+	for key, value in pairs(ctx) do
+		inner[key] = value
+	end
 	inner.width = math.max(ctx.width - left - right, 1)
 	local function moved(line)
 		if type(line) == "string" then return line ~= "" and margin .. line or line end
 		local out = {}
-		for key, value in pairs(line) do out[key] = value end
+		for key, value in pairs(line) do
+			out[key] = value
+		end
 		if line.spans then
 			out.spans = { { text = margin }, table.unpack(line.spans) }
 		else
@@ -108,9 +118,13 @@ function M.in_margin(mote, own, ctx, draw)
 	if drawn.spans or drawn.text then return moved(drawn) end
 	if not drawn.lines then return drawn end
 	local out = {}
-	for key, value in pairs(drawn) do out[key] = value end
+	for key, value in pairs(drawn) do
+		out[key] = value
+	end
 	out.lines = {}
-	for index, line in ipairs(drawn.lines) do out.lines[index] = moved(line) end
+	for index, line in ipairs(drawn.lines) do
+		out.lines[index] = moved(line)
+	end
 	return out
 end
 

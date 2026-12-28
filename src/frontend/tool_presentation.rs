@@ -18,6 +18,7 @@
 mod arguments;
 mod group_context;
 
+use anyhow::Context as _;
 use arguments::{DisplayArguments, complete_arguments, display_arguments};
 use group_context::group_call_context;
 use std::collections::HashMap;
@@ -359,7 +360,7 @@ pub(crate) async fn present(
     let answer = loaded
         .invoke_ui_component(&describe, vec![context], None)
         .await
-        .map_err(|error| format!("failed: {error:?}"))
+        .map_err(|error| anyhow::anyhow!("failed: {error:?}"))
         .and_then(|value| parse_description(&value));
     match answer {
         Ok(None) => {}
@@ -377,32 +378,32 @@ pub(crate) async fn present(
         }
         Err(problem) => loaded.report_diagnostic(
             describe.owner(),
-            format!("display.describe of tool {} {problem}", tool.name),
+            format!("display.describe of tool {} {problem:#}", tool.name),
         ),
     }
     tool
 }
 
 /// `{ verb, subject, detail, body }`, all optional. `body = false` shows none.
-fn parse_description(value: &Value) -> Result<Option<(ToolDescription, Option<String>)>, String> {
+fn parse_description(value: &Value) -> anyhow::Result<Option<(ToolDescription, Option<String>)>> {
     if value.is_null() {
         return Ok(None);
     }
     let Some(fields) = value.as_object() else {
-        return Err("must return a table or nil".into());
+        anyhow::bail!("must return a table or nil");
     };
     if let Some(unknown) = fields
         .keys()
         .find(|key| !["verb", "subject", "detail", "body"].contains(&key.as_str()))
     {
-        return Err(format!(
+        anyhow::bail!(
             "returned the unknown field {unknown}; it may return verb, subject, detail and body"
-        ));
+        );
     }
     let text = |name: &str| match fields.get(name) {
         None | Some(Value::Null) => Ok(String::new()),
         Some(Value::String(text)) => Ok(strip_escape_sequences(text).into_owned()),
-        Some(_) => Err(format!("must return a string as {name}")),
+        Some(_) => Err(anyhow::anyhow!("must return a string as {name}")),
     };
     let description = ToolDescription {
         verb: text("verb")?,
@@ -413,7 +414,7 @@ fn parse_description(value: &Value) -> Result<Option<(ToolDescription, Option<St
         None | Some(Value::Null) => None,
         Some(Value::Bool(false)) => Some(String::new()),
         Some(Value::String(text)) => Some(strip_escape_sequences(text).into_owned()),
-        Some(_) => return Err("must return a string or false as body".into()),
+        Some(_) => anyhow::bail!("must return a string or false as body"),
     };
     Ok(Some((description, body)))
 }
@@ -564,7 +565,7 @@ impl ToolPresentation {
                 };
                 let additions = diff.map_or(0, |diff| diff.additions);
                 let removals = diff.map_or(0, |diff| diff.removals);
-                let exact = diff.map_or(true, |diff| diff.exact);
+                let exact = diff.is_none_or(|diff| diff.exact);
                 let all_rows = diff.map(|diff| diff.rows.as_slice()).unwrap_or(&[]);
                 let (rows, omitted_diff_rows) = summary_diff_window(all_rows, limits.max_diff_rows);
                 ToolSummaryDetail::Edit {
@@ -1718,7 +1719,8 @@ fn fallback_header(tool: &ToolPresentation, context: &ToolHeaderContext) -> Styl
 
 struct CachedHeader {
     context: ToolHeaderContext,
-    lines: Result<Vec<StyledLine>, String>,
+    /// `None` after a failure, which was reported once.
+    lines: Option<Vec<StyledLine>>,
 }
 
 fn header_decoration(lines: &[StyledLine]) -> HeaderDecoration {
@@ -1859,7 +1861,7 @@ pub(crate) async fn render_timed_tool_group(
         Err(error) => {
             loaded.report_diagnostic(
                 component.owner(),
-                format!("ui.tool_group callback returned invalid data: {error}"),
+                format!("ui.tool_group callback returned invalid data: {error:#}"),
             );
             return GroupRows::Failed;
         }
@@ -1918,7 +1920,7 @@ impl ToolStyleCache {
     }
 
     pub(crate) fn source_changed(&mut self, loaded: &Loaded) -> bool {
-        let previous = self.source.clone();
+        let previous = self.source;
         self.ensure_source(loaded);
         self.source != previous
     }
@@ -1936,37 +1938,40 @@ impl ToolStyleCache {
     async fn header_lines(&mut self, loaded: &Loaded, tool: &ToolPresentation) -> Vec<StyledLine> {
         self.ensure_source(loaded);
         let context = tool.header_context();
-        if let Some(cached) = self.headers.get(&tool.call_id) {
-            if cached.context == context {
-                return cached
-                    .lines
-                    .clone()
-                    .unwrap_or_else(|_| vec![fallback_header(tool, &context)]);
-            }
+        if let Some(cached) = self.headers.get(&tool.call_id)
+            && cached.context == context
+        {
+            return cached
+                .lines
+                .clone()
+                .unwrap_or_else(|| vec![fallback_header(tool, &context)]);
         }
         let Some(component) = self.component.clone() else {
             return vec![fallback_header(tool, &context)];
         };
         let result = match serde_json::to_value(&context) {
-            Err(error) => Err(format!("ui.tools context could not be encoded: {error}")),
+            Err(error) => Err(anyhow::anyhow!(
+                "ui.tools context could not be encoded: {error}"
+            )),
             Ok(value) => match loaded
                 .invoke_ui_component(&component, vec![value], None)
                 .await
             {
                 // `nil` asks for the native look.
                 Ok(value) if value.is_null() => Ok(vec![fallback_header(tool, &context)]),
-                Ok(value) => parse_ui_lines(&value)
-                    .map_err(|error| format!("ui.tools callback returned invalid data: {error}")),
-                Err(error) => Err(format!("ui.tools callback failed: {error:?}")),
+                Ok(value) => {
+                    parse_ui_lines(&value).context("ui.tools callback returned invalid data")
+                }
+                Err(error) => Err(anyhow::anyhow!("ui.tools callback failed: {error:?}")),
             },
         };
-        if let Err(message) = &result {
-            loaded.report_diagnostic(component.owner(), message.clone());
+        if let Err(error) = &result {
+            loaded.report_diagnostic(component.owner(), format!("{error:#}"));
             self.headers.insert(
                 tool.call_id.clone(),
                 CachedHeader {
                     context: context.clone(),
-                    lines: Err(message.clone()),
+                    lines: None,
                 },
             );
             return vec![fallback_header(tool, &context)];
@@ -1976,7 +1981,7 @@ impl ToolStyleCache {
             tool.call_id.clone(),
             CachedHeader {
                 context,
-                lines: Ok(lines.clone()),
+                lines: Some(lines.clone()),
             },
         );
         lines
@@ -2104,7 +2109,7 @@ async fn custom_detail(
             Err(error) => {
                 loaded.report_diagnostic(
                     component.owner(),
-                    format!("ui.tool_detail callback returned invalid data: {error}"),
+                    format!("ui.tool_detail callback returned invalid data: {error:#}"),
                 );
                 continue;
             }
@@ -2411,6 +2416,12 @@ struct PendingCall {
     call_pos: Pos,
     outcome: Option<Outcome>,
     outcome_pos: Option<Pos>,
+}
+
+impl Default for ToolHistorySummaryState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ToolHistorySummaryState {

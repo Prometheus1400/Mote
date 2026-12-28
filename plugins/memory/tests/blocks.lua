@@ -6,7 +6,11 @@ local CODE = 'fn refresh() {\n\tlet token = "refresh_token";\n\tassert_eq!(token
 -- Positions: 1 the user, 2 two calls, 3 the code, 4 a long file, 5 the answer,
 -- 6 the user, 7 the answer.
 local function history()
-	local s = open({ plugins = "", inside = "mote.memory", files = { ["code.rs"] = CODE, ["long.txt"] = ("oversized-evidence-"):rep(80) } })
+	local s = open({
+		plugins = "",
+		inside = "mote.memory",
+		files = { ["code.rs"] = CODE, ["long.txt"] = ("oversized-evidence-"):rep(80) },
+	})
 	s:expect_calls({ { "read", { path = "code.rs" } }, { "read", { path = "long.txt" } } })
 	s:turn("Investigate")
 	s:turn("next " .. ("step "):rep(60))
@@ -33,7 +37,9 @@ local function inside(name, code)
 	test(name, function() history():inside(SETUP .. code) end)
 end
 
-inside("a range may not hold the active request, overlap another or split a group of calls", [[
+inside(
+	"a range may not hold the active request, overlap another or split a group of calls",
+	[[
 	has(rejected({ first = 1, last = 6, topic = "t", summary = "A summary." }), "active user request")
 	has(rejected({
 		{ first = 2, last = 3, topic = "a", summary = "summary a" },
@@ -42,9 +48,12 @@ inside("a range may not hold the active request, overlap another or split a grou
 	has(rejected({ first = 2, last = 3, topic = "t", summary = "A trace." }), "boundary")
 	has(rejected({ first = 99, last = 100, topic = "t", summary = "stale" }), "invalid compression range")
 	eq(blocks.load().blocks, {}, "a rejected batch saves nothing")
-]])
+]]
+)
 
-inside("by default recent messages are protected and small folds are refused", [[
+inside(
+	"by default recent messages are protected and small folds are refused",
+	[[
 	local enough = ("key fact "):rep(8)
 	local function problem(options, last, summary)
 		return rejected({ first = 2, last = last, topic = "t", summary = summary }, options)
@@ -56,7 +65,8 @@ inside("by default recent messages are protected and small folds are refused", [
 	has(problem(recent, 4, ("x"):rep(20001)), "summary too long")
 	local by_size = { preserve_recent_messages = 0, preserve_recent_tokens = 200 }
 	eq(problem(by_size, 4, enough), "range touches protected recent work")
-]])
+]]
+)
 
 test("a fold keeps older folds inside it, and a restart finds them", function()
 	local s = history()
@@ -82,14 +92,17 @@ test("a fold keeps older folds inside it, and a restart finds them", function()
 	]])
 end)
 
-inside("a checkpoint that cannot be written is no fold", [[
+inside(
+	"a checkpoint that cannot be written is no fold",
+	[[
 	local history = setmetatable({ record_extension = function() error("the disk is full") end }, { __index = mote.history })
 	local failing = new_blocks(setmetatable({ history = history }, { __index = mote }), ANY)
 	local value, problem = failing.compress({ ranges = { { first = 2, last = 4, topic = "t", summary = "A summary." } } })
 	eq(value, nil)
 	has(problem, "the disk is full")
 	eq(blocks.load().blocks, {})
-]])
+]]
+)
 
 test("a malformed checkpoint is refused", function()
 	local s = history()
@@ -106,7 +119,9 @@ test("a malformed checkpoint is refused", function()
 	refused("blocks/children must be arrays", { version = 1 })
 end)
 
-inside("folds of one depth next to each other can be combined", [[
+inside(
+	"folds of one depth next to each other can be combined",
+	[[
 	local function candidates(records, folded, edges)
 		return blocks.candidates({ records = records, blocks = folded, edges = edges })
 	end
@@ -123,7 +138,8 @@ inside("folds of one depth next to each other can be combined", [[
 	}, { [0] = true, [4] = true })
 	eq(#found.spans, 1)
 	eq({ found.spans[1].tier, found.spans[1].first, found.spans[1].last, found.counts[2] }, { 3, 1, 4, 0 })
-]])
+]]
+)
 
 test("a plugin's record between two folds does not keep them apart", function()
 	local s = history()
@@ -152,7 +168,9 @@ test("a plugin's record between two folds does not keep them apart", function()
 	]])
 end)
 
-inside("a candidate is a long run of closed records", [[
+inside(
+	"a candidate is a long run of closed records",
+	[[
 	local text, records = ("x"):rep(2500), {}
 	for pos = 1, 3 do records[pos] = tool(pos, text) end
 	local found = blocks.candidates({ records = records, blocks = {}, edges = { [0] = true, true, true, true } })
@@ -172,9 +190,12 @@ inside("a candidate is a long run of closed records", [[
 	})
 	eq(found.spans, {})
 	eq({ found.protected[1].reason, found.protected[2].reason }, { "group", "active" })
-]])
+]]
+)
 
-inside("a request refers to history and shows each fold as one message", [[
+inside(
+	"a request refers to history and shows each fold as one message",
+	[[
 	local projection = require("../projection.lua")
 	local view = {
 		records = {
@@ -200,16 +221,22 @@ inside("a request refers to history and shows each fold as one message", [[
 		{ pos = 9, entry = { kind = "extension", entry_kind = "workflow.feedback", payload = { feedback = "keep this" } } },
 	} }, "")
 	eq({ items[1].message.text, refs[1].pos }, { "Workflow feedback: keep this", 9 })
-]])
+]]
+)
 
-inside("a persisted tier stamp still holds back", [[
+inside(
+	"a persisted tier stamp still holds back",
+	[[
 	local policy = require("../policy.lua")
 	local restored = mote.json.decode(mote.json.encode({ base = 100000, revision = 0, by_tier = { [2] = 130000 } }))
 	eq(type(restored.by_tier["2"]), "number", "JSON turns the key into text")
 	eq(policy.observe(restored, { id = 1, kind = "activity", now_ms = 1000000 }).by_tier, { [2] = 130000 })
-]])
+]]
+)
 
-inside("the status hides a decision of another session or a later history", [[
+inside(
+	"the status hides a decision of another session or a later history",
+	[[
 	local tools = {}
 	local own = { tools = { register = function(spec) tools[spec.name] = spec.execute end }, commands = { register = function() end } }
 	local runtime = { session_id = "s1" }
@@ -228,4 +255,5 @@ inside("the status hides a decision of another session or a later history", [[
 		has(hidden, "Decision: unavailable")
 		has(hidden, "Current numeric references (first=1 limit=20 total=7):")
 	end
-]])
+]]
+)

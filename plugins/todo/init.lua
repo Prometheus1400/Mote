@@ -22,9 +22,16 @@ local DEFAULTS = {
 		separator = " · ",
 		words = { progress = "%d/%d", done = "%d done", open = "%d more" },
 		tokens = {
-			heading = "text.secondary", progress = "text.muted", rail = "text.muted", more = "text.muted",
-			done_icon = "success", active_icon = "accent", open_icon = "text.muted",
-			done = "text.muted", active = "text.primary", open = "text.secondary",
+			heading = "text.secondary",
+			progress = "text.muted",
+			rail = "text.muted",
+			more = "text.muted",
+			done_icon = "success",
+			active_icon = "accent",
+			open_icon = "text.muted",
+			done = "text.muted",
+			active = "text.primary",
+			open = "text.secondary",
 		},
 		render = nil,
 	},
@@ -101,7 +108,10 @@ return {
 			elseif category ~= "cancelled" then
 				written = math.max(written, this)
 				if not ok and not reported then
-					mote.ui.notify("The todo list is not saved: " .. (failure and failure.message or tostring(err)), { level = "error" })
+					mote.ui.notify(
+						"The todo list is not saved: " .. (failure and failure.message or tostring(err)),
+						{ level = "error" }
+					)
 				end
 				reported = not ok
 			end
@@ -147,7 +157,8 @@ return {
 				if not used or reminded then return nil end
 				local now = public()
 				if now.done == now.total then return nil end
-				local text = "You end your turn with todos left:\n" .. List.text(list, {})
+				local text = "You end your turn with todos left:\n"
+					.. List.text(list, {})
 					.. "\nGo on with them, or bring the list up to date. If you wait for the user or for something that runs, end "
 					.. "your turn again."
 				if type(opts.remind) == "function" then text = opts.remind(now) end
@@ -205,7 +216,9 @@ return {
 				local function item_spans(item, before)
 					local spans = before
 					local icon = look.icons[item.status]
-					if icon ~= "" then spans[#spans + 1] = { text = icon .. " ", token = tokens[item.status .. "_icon"] } end
+					if icon ~= "" then
+						spans[#spans + 1] = { text = icon .. " ", token = tokens[item.status .. "_icon"] }
+					end
 					spans[#spans + 1] = { text = item.title, token = tokens[item.status] }
 					return spans
 				end
@@ -222,7 +235,10 @@ return {
 				if folded or room < 3 then
 					local spans, now = heading(), nil
 					for _, item in ipairs(items) do
-						if item.status == "active" then now = item break end
+						if item.status == "active" then
+							now = item
+							break
+						end
 						if item.status == "open" then now = now or item end
 					end
 					if now then
@@ -240,11 +256,18 @@ return {
 					if hidden_done > 0 then more[#more + 1] = words.done:format(hidden_done) end
 					for index, item in ipairs(shown) do
 						local last = index == #shown and #more == 0
-						add(item_spans(item, { { text = last and look.rail.last or look.rail.row, token = tokens.rail } }))
+						add(
+							item_spans(
+								item,
+								{ { text = last and look.rail.last or look.rail.row, token = tokens.rail } }
+							)
+						)
 					end
 					if #more > 0 then
-						add({ { text = look.rail.last, token = tokens.rail },
-							{ text = table.concat(more, look.separator), token = tokens.more } })
+						add({
+							{ text = look.rail.last, token = tokens.rail },
+							{ text = table.concat(more, look.separator), token = tokens.more },
+						})
 					end
 				end
 				local out = { lines = lines }
@@ -255,9 +278,11 @@ return {
 				return out
 			end
 
-			mote.ui.register_view({ id = VIEW, area = "above-composer", render = function(ctx)
-				return restyle.in_margin(mote, style().margin, ctx, draw)
-			end })
+			mote.ui.register_view({
+				id = VIEW,
+				area = "above-composer",
+				render = function(ctx) return restyle.in_margin(mote, style().margin, ctx, draw) end,
+			})
 			-- A view is drawn without the history, so it shows what is known by then.
 			mote.ui.after("load", 0, function()
 				current()

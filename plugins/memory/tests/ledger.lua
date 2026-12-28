@@ -6,7 +6,8 @@ local ledger = require("../ledger.lua")
 local function samples(list, route)
 	local out = {}
 	for index, one in ipairs(list) do
-		out[index] = { pos = one[1], route = one[4] or route or "r", input = one[2], cached = one[3], output = one[5] or 1 }
+		out[index] =
+			{ pos = one[1], route = one[4] or route or "r", input = one[2], cached = one[3], output = one[5] or 1 }
 	end
 	return out
 end
@@ -24,7 +25,14 @@ test("fresh usage beats the estimate, which counts the overhead", function()
 end)
 
 test("old usage is corrected by what was folded since", function()
-	local meter = ledger.meter({ remaining_tokens = 178000, model = LIMITS }, 98000, { input = 160000 }, 100000, 40000, false)
+	local meter = ledger.meter(
+		{ remaining_tokens = 178000, model = LIMITS },
+		98000,
+		{ input = 160000 },
+		100000,
+		40000,
+		false
+	)
 	eq({ meter.used, meter.source }, { 120000, "estimate" })
 end)
 
@@ -58,7 +66,14 @@ end)
 
 test("a fold says when it has paid for itself", function()
 	local report = ledger.report(
-		samples({ { 1, 10000, 8000 }, { 3, 12000, 6000 }, { 4, 12000, 10800 }, { 5, 12000, 6000 }, { 6, 12000, 6000 }, { 7, 12000, 6000 } }),
+		samples({
+			{ 1, 10000, 8000 },
+			{ 3, 12000, 6000 },
+			{ 4, 12000, 10800 },
+			{ 5, 12000, 6000 },
+			{ 6, 12000, 6000 },
+			{ 7, 12000, 6000 },
+		}),
 		{
 			{ pos = 2, route = "r", prefix = 9000, source = 10000, summary = 1000, saved = 9000 },
 			{ pos = 6, route = "r", prefix = 7000, source = 10000, summary = 1000, saved = 9000 },
@@ -96,7 +111,14 @@ test("a claim ends with a warm request or after four cold ones", function()
 	local warm = ledger.report(samples({ { 1, 10000, 5000 }, { 3, 10000, 9000 }, { 4, 12000, 6000 } }), FOLD)
 	eq({ warm.repay, warm.rows[3].fold_pos }, { 1000, nil })
 	local cold = ledger.report(
-		samples({ { 1, 10000, 5000 }, { 3, 11000, 5000 }, { 4, 12000, 5000 }, { 5, 13000, 5000 }, { 6, 14000, 5000 }, { 7, 15000, 5000 } }),
+		samples({
+			{ 1, 10000, 5000 },
+			{ 3, 11000, 5000 },
+			{ 4, 12000, 5000 },
+			{ 5, 13000, 5000 },
+			{ 6, 14000, 5000 },
+			{ 7, 15000, 5000 },
+		}),
 		FOLD
 	)
 	eq({ cold.rows[5].fold_pos, cold.rows[6].fold_pos }, { 2, nil })
@@ -130,7 +152,14 @@ test("folding too often is known only once there is a next fold", function()
 end)
 
 test("the break-even is not rounded before it is compared", function()
-	local rows = { { 1, 10000, 8000 }, { 3, 12000, 6000 }, { 4, 12000, 10800 }, { 5, 12000, 6000 }, { 6, 12000, 6000 }, { 7, 12000, 6000 } }
+	local rows = {
+		{ 1, 10000, 8000 },
+		{ 3, 12000, 6000 },
+		{ 4, 12000, 10800 },
+		{ 5, 12000, 6000 },
+		{ 6, 12000, 6000 },
+		{ 7, 12000, 6000 },
+	}
 	local first = { pos = 2, route = "r", prefix = 9000, source = 10000, summary = 1000 }
 	local function next_at(pos) return { pos = pos, route = "r", prefix = 7000, source = 10000, summary = 1000 } end
 

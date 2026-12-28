@@ -430,8 +430,8 @@ async fn failed_plugin_setup_discards_its_ui_hooks_and_reports_owner() {
         loaded.ui_component("status").unwrap().owner(),
         Some("./good.lua")
     );
-    assert!(loaded.theme_definitions().get("transient-theme").is_none());
-    assert!(loaded.theme_definitions().get("good-theme").is_some());
+    assert!(!loaded.theme_definitions().contains_key("transient-theme"));
+    assert!(loaded.theme_definitions().contains_key("good-theme"));
     let diagnostics = diagnostics_text(&loaded);
     assert!(diagnostics.contains("./rollback.lua"), "{diagnostics}");
     assert!(diagnostics.contains("boom"), "{diagnostics}");
@@ -714,24 +714,31 @@ fn structured_ui_lines_parse_strictly_into_typed_components() {
     assert_eq!(lines[4].spans[0].token, Token::new("tool.running"));
 
     assert_eq!(
-        parse_ui_lines(&json!(true)).unwrap_err(),
+        parse_ui_lines(&json!(true)).unwrap_err().to_string(),
         "ui component returned a boolean"
     );
     assert_eq!(
-        parse_ui_lines(&serde_json::Value::Null).unwrap_err(),
+        parse_ui_lines(&serde_json::Value::Null)
+            .unwrap_err()
+            .to_string(),
         "ui component returned nil"
     );
     assert_eq!(
-        parse_ui_lines(&json!({ "spans": "bad" })).unwrap_err(),
+        parse_ui_lines(&json!({ "spans": "bad" }))
+            .unwrap_err()
+            .to_string(),
         "styled line 'spans' must be an array"
     );
     assert_eq!(
-        parse_ui_lines(&json!({ "spans": [{ "token": "accent" }] })).unwrap_err(),
+        parse_ui_lines(&json!({ "spans": [{ "token": "accent" }] }))
+            .unwrap_err()
+            .to_string(),
         "styled line span 0 needs text or a string"
     );
     assert!(
         parse_ui_lines(&json!({ "unexpected": 1 }))
             .unwrap_err()
+            .to_string()
             .contains("needs spans, text, label, title, heading, lines or blank")
     );
 }

@@ -188,7 +188,7 @@ mod tests {
             CallbackOutcome {
                 owner: "linter".into(),
                 source: "rust".into(),
-                result: Err("tool unavailable".into()),
+                result: Err("tool unavailable".to_string()),
             },
             CallbackOutcome {
                 owner: "linter".into(),

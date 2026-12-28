@@ -778,29 +778,29 @@ impl OpenAiSession {
             .unwrap_or("");
 
         // Decisive SSE-name vs JSON-type disagreement is malformed.
-        if let Some(name) = event_name {
-            if DECISIVE_EVENTS.contains(&name) && name != kind {
-                return Some(self.stop(malformed(
-                    "malformed_event",
-                    "provider event name and type disagree",
-                )));
-            }
+        if let Some(name) = event_name
+            && DECISIVE_EVENTS.contains(&name)
+            && name != kind
+        {
+            return Some(self.stop(malformed(
+                "malformed_event",
+                "provider event name and type disagree",
+            )));
         }
 
         // Track the response identity; lifecycle events must agree.
-        if let Some(response) = value.get("response") {
-            if let Some(id) = response.get("id").and_then(Value::as_str) {
-                if !id.is_empty() {
-                    match &self.response_id {
-                        None => self.response_id = Some(id.to_string()),
-                        Some(known) if known == id => {}
-                        Some(_) => {
-                            return Some(self.stop(malformed(
-                                "inconsistent_response_id",
-                                "provider events name different responses",
-                            )));
-                        }
-                    }
+        if let Some(response) = value.get("response")
+            && let Some(id) = response.get("id").and_then(Value::as_str)
+            && !id.is_empty()
+        {
+            match &self.response_id {
+                None => self.response_id = Some(id.to_string()),
+                Some(known) if known == id => {}
+                Some(_) => {
+                    return Some(self.stop(malformed(
+                        "inconsistent_response_id",
+                        "provider events name different responses",
+                    )));
                 }
             }
         }
@@ -869,11 +869,11 @@ impl OpenAiSession {
                 None
             }
             "response.output_item.added" => {
-                if let Some(item) = value.get("item") {
-                    if item.get("type").and_then(Value::as_str) == Some("function_call") {
-                        let index = fragment_index(self, value, item);
-                        self.touch_fragment(index, value, item);
-                    }
+                if let Some(item) = value.get("item")
+                    && item.get("type").and_then(Value::as_str) == Some("function_call")
+                {
+                    let index = fragment_index(self, value, item);
+                    self.touch_fragment(index, value, item);
                 }
                 None
             }
@@ -884,12 +884,12 @@ impl OpenAiSession {
                     .map(str::to_string);
                 let output_index = value.get("output_index").and_then(Value::as_u64);
                 let index = self.fragment_for_delta(item_id.as_deref(), output_index);
-                if let Some(fragment) = self.fragments.get_mut(index) {
-                    if let Some(delta) = value.get("delta").and_then(Value::as_str) {
-                        fragment.args.push_str(delta);
-                        if let Some(name) = &fragment.name {
-                            emit(Preview::Tool(ToolPreview::new(name, &fragment.args)));
-                        }
+                if let Some(fragment) = self.fragments.get_mut(index)
+                    && let Some(delta) = value.get("delta").and_then(Value::as_str)
+                {
+                    fragment.args.push_str(delta);
+                    if let Some(name) = &fragment.name {
+                        emit(Preview::Tool(ToolPreview::new(name, &fragment.args)));
                     }
                 }
                 None
@@ -935,15 +935,15 @@ impl OpenAiSession {
                 None
             }
             "response.output_item.done" => {
-                if let Some(item) = value.get("item") {
-                    if item.get("type").and_then(Value::as_str) == Some("function_call") {
-                        let index = fragment_index(self, value, item);
-                        // Validate before mutating.
-                        if let Some(update) = self.check_item(index, item) {
-                            return Some(update);
-                        }
-                        self.touch_fragment(index, value, item);
+                if let Some(item) = value.get("item")
+                    && item.get("type").and_then(Value::as_str) == Some("function_call")
+                {
+                    let index = fragment_index(self, value, item);
+                    // Validate before mutating.
+                    if let Some(update) = self.check_item(index, item) {
+                        return Some(update);
                     }
+                    self.touch_fragment(index, value, item);
                 }
                 None
             }
@@ -962,23 +962,22 @@ impl OpenAiSession {
     }
 
     fn fragment_for_delta(&mut self, item_id: Option<&str>, output_index: Option<u64>) -> usize {
-        if let Some(item_id) = item_id {
-            if let Some(index) = self.fragment_keys.get(item_id) {
-                return *index;
-            }
+        if let Some(item_id) = item_id
+            && let Some(index) = self.fragment_keys.get(item_id)
+        {
+            return *index;
         }
-        if let Some(output_index) = output_index {
-            if let Some(fragment) = self
+        if let Some(output_index) = output_index
+            && let Some(fragment) = self
                 .fragments
                 .iter()
                 .find(|fragment| fragment.output_index == Some(output_index))
-            {
-                return self
-                    .fragments
-                    .iter()
-                    .position(|candidate| std::ptr::eq(candidate, fragment))
-                    .unwrap_or(0);
-            }
+        {
+            return self
+                .fragments
+                .iter()
+                .position(|candidate| std::ptr::eq(candidate, fragment))
+                .unwrap_or(0);
         }
         let key = match (item_id, output_index) {
             (Some(item_id), _) => item_id.to_string(),
@@ -999,23 +998,24 @@ impl OpenAiSession {
     /// assembled so far (name/args consistency).
     fn check_item(&mut self, index: usize, item: &Value) -> Option<SessionUpdate> {
         let fragment = self.fragments.get(index)?;
-        if let Some(name) = item.get("name").and_then(Value::as_str) {
-            if let Some(known) = &fragment.name {
-                if known != name {
-                    return Some(self.stop(malformed(
-                        "inconsistent_call",
-                        "call name changed during streaming",
-                    )));
-                }
-            }
+        if let Some(name) = item.get("name").and_then(Value::as_str)
+            && let Some(known) = &fragment.name
+            && known != name
+        {
+            return Some(self.stop(malformed(
+                "inconsistent_call",
+                "call name changed during streaming",
+            )));
         }
-        if let Some(args) = item.get("arguments").and_then(Value::as_str) {
-            if !fragment.args.is_empty() && !args.is_empty() && fragment.args != args {
-                return Some(self.stop(malformed(
-                    "inconsistent_call_arguments",
-                    "completed call arguments differ from streamed arguments",
-                )));
-            }
+        if let Some(args) = item.get("arguments").and_then(Value::as_str)
+            && !fragment.args.is_empty()
+            && !args.is_empty()
+            && fragment.args != args
+        {
+            return Some(self.stop(malformed(
+                "inconsistent_call_arguments",
+                "completed call arguments differ from streamed arguments",
+            )));
         }
         None
     }
@@ -1173,13 +1173,13 @@ impl OpenAiSession {
                     // rejects the whole completion -- including any
                     // call item already collected -- rather than
                     // dispatching a partial reply.
-                    if let Some(status) = item.get("status") {
-                        if status.as_str() != Some("completed") {
-                            return Some(self.stop(malformed(
-                                "malformed_completion",
-                                "completed response carries a message item that is not completed",
-                            )));
-                        }
+                    if let Some(status) = item.get("status")
+                        && status.as_str() != Some("completed")
+                    {
+                        return Some(self.stop(malformed(
+                            "malformed_completion",
+                            "completed response carries a message item that is not completed",
+                        )));
                     }
                     let Some(content) = item.get("content") else {
                         return Some(self.stop(malformed(
@@ -1242,13 +1242,13 @@ impl OpenAiSession {
                 }
                 Some("function_call") => {
                     seen_visible_output = true;
-                    if let Some(status) = item.get("status") {
-                        if status.as_str() != Some("completed") {
-                            return Some(self.stop(malformed(
-                                "incomplete_call_item",
-                                "completed response carries a call item that is not completed",
-                            )));
-                        }
+                    if let Some(status) = item.get("status")
+                        && status.as_str() != Some("completed")
+                    {
+                        return Some(self.stop(malformed(
+                            "incomplete_call_item",
+                            "completed response carries a call item that is not completed",
+                        )));
                     }
                     let Some(args) = item
                         .get("arguments")
@@ -1341,29 +1341,29 @@ impl OpenAiSession {
                     "completed response omits a streamed call",
                 )));
             };
-            if let (Some(streamed_id), Some(final_id)) = (&fragment.item_id, &matched.item_id) {
-                if streamed_id != final_id {
-                    return Some(self.stop(malformed(
-                        "inconsistent_call",
-                        "call item id changed between streaming and completion",
-                    )));
-                }
+            if let (Some(streamed_id), Some(final_id)) = (&fragment.item_id, &matched.item_id)
+                && streamed_id != final_id
+            {
+                return Some(self.stop(malformed(
+                    "inconsistent_call",
+                    "call item id changed between streaming and completion",
+                )));
             }
-            if let Some(output_index) = fragment.output_index {
-                if output_index != matched.index as u64 {
-                    return Some(self.stop(malformed(
-                        "inconsistent_call",
-                        "call item moved output position between streaming and completion",
-                    )));
-                }
+            if let Some(output_index) = fragment.output_index
+                && output_index != matched.index as u64
+            {
+                return Some(self.stop(malformed(
+                    "inconsistent_call",
+                    "call item moved output position between streaming and completion",
+                )));
             }
-            if let Some(name) = &fragment.name {
-                if *name != matched.call.name {
-                    return Some(self.stop(malformed(
-                        "inconsistent_call",
-                        "call name changed during streaming",
-                    )));
-                }
+            if let Some(name) = &fragment.name
+                && *name != matched.call.name
+            {
+                return Some(self.stop(malformed(
+                    "inconsistent_call",
+                    "call name changed during streaming",
+                )));
             }
             let streamed = fragment
                 .final_args
@@ -1380,15 +1380,14 @@ impl OpenAiSession {
         for final_call in &final_calls {
             if let Some(final_id) = &final_call.item_id {
                 for fragment in &self.fragments {
-                    if fragment.output_index == Some(final_call.index as u64) {
-                        if let Some(streamed_id) = &fragment.item_id {
-                            if streamed_id != final_id {
-                                return Some(self.stop(malformed(
-                                    "inconsistent_call",
-                                    "output position carries a different call item id at completion",
-                                )));
-                            }
-                        }
+                    if fragment.output_index == Some(final_call.index as u64)
+                        && let Some(streamed_id) = &fragment.item_id
+                        && streamed_id != final_id
+                    {
+                        return Some(self.stop(malformed(
+                            "inconsistent_call",
+                            "output position carries a different call item id at completion",
+                        )));
                     }
                 }
             }
@@ -1452,15 +1451,15 @@ impl OpenAiSession {
             sources,
             text,
             effort: None,
-            replay,
+            replay: replay.map(Box::new),
             calls,
             usage,
-            metadata: Some(ProviderMetadata {
+            metadata: Some(Box::new(ProviderMetadata {
                 provider: self.resolved.provider.clone(),
                 model,
                 connection: self.resolved.connection_id.clone(),
                 response_id,
-            }),
+            })),
         }))
     }
 }
@@ -1480,30 +1479,29 @@ fn text_part_key(value: &Value) -> Option<String> {
 
 fn fragment_index(session: &mut OpenAiSession, event: &Value, item: &Value) -> usize {
     let item_id = item.get("id").and_then(Value::as_str);
-    if let Some(item_id) = item_id {
-        if let Some(index) = session.fragment_keys.get(item_id) {
-            return *index;
-        }
+    if let Some(item_id) = item_id
+        && let Some(index) = session.fragment_keys.get(item_id)
+    {
+        return *index;
     }
-    if let Some(output_index) = event.get("output_index").and_then(Value::as_u64) {
-        if let Some(fragment) = session
+    if let Some(output_index) = event.get("output_index").and_then(Value::as_u64)
+        && let Some(fragment) = session
             .fragments
             .iter()
             .find(|fragment| fragment.output_index == Some(output_index))
-        {
-            let index = session
-                .fragments
-                .iter()
-                .position(|candidate| std::ptr::eq(candidate, fragment))
-                .unwrap_or(0);
-            if let Some(item_id) = item_id {
-                session
-                    .fragment_keys
-                    .entry(item_id.to_string())
-                    .or_insert(index);
-            }
-            return index;
+    {
+        let index = session
+            .fragments
+            .iter()
+            .position(|candidate| std::ptr::eq(candidate, fragment))
+            .unwrap_or(0);
+        if let Some(item_id) = item_id {
+            session
+                .fragment_keys
+                .entry(item_id.to_string())
+                .or_insert(index);
         }
+        return index;
     }
     let index = session.fragments.len();
     session.fragments.push(Fragment {
@@ -1594,32 +1592,32 @@ impl DecodeSession for OpenAiSession {
             // Exact siwc plan codes first; `classify_code` falls back
             // to the shared status mapping (via default_http_error)
             // for everything else.
-            if let Ok(value) = serde_json::from_slice::<Value>(body) {
-                if let Some(code) = extract_code(&value) {
-                    let mapped = classify_code(Some(&code), Some(status));
-                    // classify_code treats unknown codes through the
-                    // shared mapping and re-attaches the raw code.
-                    return mapped;
-                }
+            if let Ok(value) = serde_json::from_slice::<Value>(body)
+                && let Some(code) = extract_code(&value)
+            {
+                let mapped = classify_code(Some(&code), Some(status));
+                // classify_code treats unknown codes through the
+                // shared mapping and re-attaches the raw code.
+                return mapped;
             }
         }
         let mut error = default_http_error(status, body);
-        if let Ok(value) = serde_json::from_slice::<Value>(body) {
-            if let Some(code) = extract_code(&value) {
-                let mapped = classify_code(Some(&code), Some(status));
-                // Keep the shared mapping's stop for generic statuses
-                // but prefer the code-aware classification when it
-                // recognized the code (limit/overflow/auth families).
-                if mapped.stop != Stop::Transient || error.stop == Stop::Transient {
-                    // Preserve http_status already set by both paths.
-                    error = mapped;
-                } else if error
-                    .code
-                    .as_deref()
-                    .is_some_and(|existing| existing.starts_with("http_"))
-                {
-                    error = error.with_raw_code(code);
-                }
+        if let Ok(value) = serde_json::from_slice::<Value>(body)
+            && let Some(code) = extract_code(&value)
+        {
+            let mapped = classify_code(Some(&code), Some(status));
+            // Keep the shared mapping's stop for generic statuses
+            // but prefer the code-aware classification when it
+            // recognized the code (limit/overflow/auth families).
+            if mapped.stop != Stop::Transient || error.stop == Stop::Transient {
+                // Preserve http_status already set by both paths.
+                error = mapped;
+            } else if error
+                .code
+                .as_deref()
+                .is_some_and(|existing| existing.starts_with("http_"))
+            {
+                error = error.with_raw_code(code);
             }
         }
         error
@@ -2759,7 +2757,7 @@ mod tests {
 
         for (label, replay) in cases {
             let mut turn = reply.clone();
-            turn.replay = Some(replay);
+            turn.replay = Some(Box::new(replay));
             let req = next_turn(turn, NativeEffort::Level(EffortLevel::High));
             let body = encode_body(&resolved(ConnectionKind::ApiKey), &req);
             let input = body["input"].as_array().expect("input array");

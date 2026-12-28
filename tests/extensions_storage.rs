@@ -189,12 +189,7 @@ fn entry_text(entry: &Entry) -> String {
             }
             text
         }
-        Entry::Tool(outcome) => format!(
-            "{}:{}:{}",
-            outcome.id,
-            format!("{:?}", outcome.status),
-            outcome.content
-        ),
+        Entry::Tool(outcome) => format!("{}:{:?}:{}", outcome.id, outcome.status, outcome.content),
         Entry::Extension(entry) => entry.payload.to_string(),
     }
 }
@@ -228,7 +223,7 @@ fn session_records(store_root: &Path, filename: &str) -> Vec<Value> {
         .collect()
 }
 
-fn outcomes_named<'a>(records: &'a [Value], id: &str) -> Vec<Value> {
+fn outcomes_named(records: &[Value], id: &str) -> Vec<Value> {
     records
         .iter()
         .filter(|record| {

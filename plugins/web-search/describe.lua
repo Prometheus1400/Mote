@@ -12,9 +12,13 @@ return function(call)
 	if call.status ~= "success" then return { verb = "Could not search the web for", subject = query } end
 	-- The result ends with a numbered list of the pages.
 	local list, count = (call.output or ""):match("\nSources:\n(.*)$"), 0
-	for _ in ("\n" .. (list or "")):gmatch("\n%d+%. ") do count = count + 1 end
+	for _ in ("\n" .. (list or "")):gmatch("\n%d+%. ") do
+		count = count + 1
+	end
 	return {
-		verb = "Searched the web for", subject = query, body = false,
+		verb = "Searched the web for",
+		subject = query,
+		body = false,
 		detail = count > 0 and (count == 1 and "1 source" or count .. " sources") or nil,
 	}
 end

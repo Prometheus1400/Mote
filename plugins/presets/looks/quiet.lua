@@ -32,22 +32,35 @@ return function(mote)
 		local function dim(text) return part(text, "text.muted", { dim = true }) end
 		-- A fact on one row, or nil without one.
 		local function fact(value)
-			local text = type(value) == "string" and mote.ui.strip_ansi(value):gsub("[%c%s]+", " "):match("^ ?(.-) ?$") or ""
+			local text = type(value) == "string" and mote.ui.strip_ansi(value):gsub("[%c%s]+", " "):match("^ ?(.-) ?$")
+				or ""
 			return text ~= "" and text or nil
 		end
 		add(part("Mote", "accent", { bold = true }), fact(ctx.version) and dim(" " .. fact(ctx.version)))
-		add(dim("cwd "), fact(ctx.cwd) and part(fact(ctx.cwd), "text.secondary") or part("unknown", "text.secondary", { dim = true }))
+		add(
+			dim("cwd "),
+			fact(ctx.cwd) and part(fact(ctx.cwd), "text.secondary") or part("unknown", "text.secondary", { dim = true })
+		)
 		local command, use = "/login", " connect a model"
 		if fact(ctx.model) then
 			command, use = "/model", " choose model"
 			local provider = fact(ctx.provider)
-			add(dim("model "), part(fact(ctx.model), "text.primary"), dim(" · connection "),
-				part(provider or "unknown", provider and "text.secondary" or "text.muted"))
+			add(
+				dim("model "),
+				part(fact(ctx.model), "text.primary"),
+				dim(" · connection "),
+				part(provider or "unknown", provider and "text.secondary" or "text.muted")
+			)
 		else
 			add(part("no model connected", "text.muted"))
 		end
 		if mote.ui.display_width(command .. use .. "   /help commands") <= (ctx.width or 80) then
-			add(part(command, "accent"), part(use .. "   ", "text.muted"), part("/help", "accent"), part(" commands", "text.muted"))
+			add(
+				part(command, "accent"),
+				part(use .. "   ", "text.muted"),
+				part("/help", "accent"),
+				part(" commands", "text.muted")
+			)
 		else
 			add(part(command, "accent"), part(use, "text.muted"))
 			add(part("/help", "accent"), part(" commands", "text.muted"))
@@ -59,9 +72,13 @@ return function(mote)
 	return {
 		tools = { layout = "summary" },
 		activity = { working = { call = true } },
-		line = { lines = { {
-			left = { "cwd", "branch", "*" },
-			right = { "provider", "model", "effort", "context", "elapsed", "queued" },
-		} } },
+		line = {
+			lines = {
+				{
+					left = { "cwd", "branch", "*" },
+					right = { "provider", "model", "effort", "context", "elapsed", "queued" },
+				},
+			},
+		},
 	}
 end

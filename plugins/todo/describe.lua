@@ -21,7 +21,9 @@ return function(call)
 
 	-- The call has only numbers. The result has the titles.
 	local titles = {}
-	for id, title in output:gmatch("\n(%d+)  %l+%s+([^\n]+)") do titles[tonumber(id)] = title end
+	for id, title in output:gmatch("\n(%d+)  %l+%s+([^\n]+)") do
+		titles[tonumber(id)] = title
+	end
 	local progress = output:match("^%d+ of %d+ done")
 	if not changes then
 		if not progress then return { verb = "Read", subject = "no todos", body = false } end

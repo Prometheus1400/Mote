@@ -31,7 +31,9 @@ local function skills(directory)
 		end
 	end
 	table.sort(names)
-	for index, name in ipairs(names) do out[index] = by_name[name] end
+	for index, name in ipairs(names) do
+		out[index] = by_name[name]
+	end
 	return out
 end
 

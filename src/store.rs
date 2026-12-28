@@ -14,6 +14,7 @@
 //! `PageData`, `SessionDescriptor`, confirmed `Pos`). Only the selected
 //! backend is ever invoked for list/create/open.
 
+use anyhow::Context as _;
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
@@ -52,11 +53,11 @@ pub(crate) enum ForkEntry {
 impl ForkEntry {
     /// Extracts the compact shape from a raw record (`{pos, entry}`) without
     /// requiring the full payload to deserialize.
-    pub(crate) fn from_record_json(value: &JsonValue) -> Result<ForkEntry, String> {
+    pub(crate) fn from_record_json(value: &JsonValue) -> anyhow::Result<ForkEntry> {
         let entry = value
             .get("entry")
             .and_then(JsonValue::as_object)
-            .ok_or_else(|| "record has no entry object".to_string())?;
+            .context("record has no entry object")?;
         match entry.get("kind").and_then(JsonValue::as_str) {
             Some("user") => Ok(ForkEntry::User),
             Some("assistant") => {
@@ -89,8 +90,8 @@ impl ForkEntry {
                 Ok(ForkEntry::Tool { outcome_id })
             }
             Some("extension") => Ok(ForkEntry::Extension),
-            Some(other) => Err(format!("unknown entry kind '{other}'")),
-            None => Err("record entry has no kind".to_string()),
+            Some(other) => Err(anyhow::anyhow!("unknown entry kind '{other}'")),
+            None => Err(anyhow::anyhow!("record entry has no kind")),
         }
     }
 }
@@ -147,10 +148,10 @@ impl CallTracker {
     }
 
     fn observe_tool(&mut self, id: Option<&str>) {
-        if let Some(id) = id {
-            if self.pending.remove(id) {
-                self.complete = self.pending.is_empty();
-            }
+        if let Some(id) = id
+            && self.pending.remove(id)
+        {
+            self.complete = self.pending.is_empty();
         }
     }
 
@@ -228,12 +229,10 @@ fn fork_state_error(through: Pos, state: ForkState) -> String {
     }
 }
 
-pub(crate) fn validate_fork_entries(entries: &[ForkEntry], through: Pos) -> Result<(), String> {
+pub(crate) fn validate_fork_entries(entries: &[ForkEntry], through: Pos) -> anyhow::Result<()> {
     let through_usize = usize::try_from(through).unwrap_or(usize::MAX);
     if through_usize == 0 || entries.len() < through_usize {
-        return Err(format!(
-            "fork through {through} unconfirmed position {through}"
-        ));
+        anyhow::bail!("fork through {through} unconfirmed position {through}");
     }
     let mut tracker = CallTracker::default();
     for entry in &entries[..through_usize] {
@@ -241,7 +240,7 @@ pub(crate) fn validate_fork_entries(entries: &[ForkEntry], through: Pos) -> Resu
     }
     match tracker.fork_state() {
         ForkState::Ok => Ok(()),
-        state => Err(fork_state_error(through, state)),
+        state => Err(anyhow::anyhow!(fork_state_error(through, state))),
     }
 }
 
@@ -495,7 +494,8 @@ impl SessionBackend for LuaSessionBackend {
                     format!("backend returned invalid fork metadata: {err}"),
                 )
             })?;
-            validate_fork_entries(&entries, through).map_err(Fault::Invalid)?;
+            validate_fork_entries(&entries, through)
+                .map_err(|error| Fault::Invalid(format!("{error:#}")))?;
             let value = host.invoke(fork_req).await?;
             let child: SessionDescriptor = serde_json::from_value(value).map_err(|err| {
                 Fault::extension("store", format!("backend returned invalid fork: {err}"))
@@ -2321,7 +2321,7 @@ mote.store.register({
         let root = dir.path().join("sessions");
         let store = Arc::new(FileByteStore::new(&root).unwrap());
         let file = root.join("c.jsonl");
-        let original: Vec<String>;
+
         {
             let (_loaded, backend) = backend(store.clone()).await;
             backend.create("c", Path::new("/work")).await.unwrap();
@@ -2329,7 +2329,7 @@ mote.store.register({
             backend.append(assistant(2, "two", &[])).await.unwrap();
             backend.append(user(3, "three")).await.unwrap();
         }
-        original = std::fs::read_to_string(&file)
+        let original: Vec<String> = std::fs::read_to_string(&file)
             .unwrap()
             .lines()
             .map(str::to_string)

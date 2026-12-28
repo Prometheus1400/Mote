@@ -277,24 +277,26 @@ impl PartialEq for Credential {
 
 /// Credential acquisition failure, classified for [`ModelError`]. Codes
 /// are the provider/registry raw codes (sanitized when mapped).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum AuthError {
     /// No credential stored for this connection.
-    Unavailable {
-        connection_id: String,
-    },
+    #[error("no credential is stored for {connection_id}")]
+    Unavailable { connection_id: String },
     /// The stored credential was rejected or cannot be refreshed.
+    #[error("{message}")]
     Denied {
         connection_id: String,
         code: String,
         message: String,
     },
     /// Transient registry/network failure while refreshing.
+    #[error("{message}")]
     Transient {
         connection_id: String,
         code: String,
         message: String,
     },
+    #[error("cancelled")]
     Cancelled,
 }
 
@@ -560,10 +562,10 @@ fn requested_delay(headers: &[(String, String)]) -> Option<std::time::Duration> 
 
 fn stamp(mut error: ModelError, resolved: &ResolvedModel) -> ModelError {
     if error.provider.is_none() {
-        error.provider = Some(resolved.provider.clone());
+        error.provider = Some(resolved.provider.as_str().into());
     }
     if error.connection.is_none() {
-        error.connection = Some(resolved.connection_id.clone());
+        error.connection = Some(resolved.connection_id.as_str().into());
     }
     error
 }
@@ -730,12 +732,12 @@ impl ProviderClient {
                         SessionUpdate::Pending => {}
                         SessionUpdate::Completed(mut reply) => {
                             if reply.metadata.is_none() {
-                                reply.metadata = Some(ProviderMetadata {
+                                reply.metadata = Some(Box::new(ProviderMetadata {
                                     provider: resolved.provider.clone(),
                                     model: resolved.model_id.clone(),
                                     connection: resolved.connection_id.clone(),
                                     response_id: None,
-                                });
+                                }));
                             }
                             if reply.effort.is_none() && req.effort != Default::default() {
                                 reply.effort = Some(req.effort.clone());
@@ -752,12 +754,12 @@ impl ProviderClient {
                     None => match session.finish() {
                         SessionUpdate::Completed(mut reply) => {
                             if reply.metadata.is_none() {
-                                reply.metadata = Some(ProviderMetadata {
+                                reply.metadata = Some(Box::new(ProviderMetadata {
                                     provider: resolved.provider.clone(),
                                     model: resolved.model_id.clone(),
                                     connection: resolved.connection_id.clone(),
                                     response_id: None,
-                                });
+                                }));
                             }
                             if reply.effort.is_none() && req.effort != Default::default() {
                                 reply.effort = Some(req.effort.clone());
@@ -804,10 +806,7 @@ impl DirectModel for ProviderClient {
             // Direct requests resolve their alias exactly once, then run
             // the same address-bound attempt with no history/tools added.
             let alias = req.model.as_deref().unwrap_or("");
-            let resolved = self
-                .catalog
-                .resolve(alias)
-                .map_err(|error| Fault::Model(error))?;
+            let resolved = self.catalog.resolve(alias).map_err(Fault::Model)?;
             let request = Request {
                 effort: Default::default(),
                 model: resolved.model_id.clone(),
@@ -1318,7 +1317,13 @@ mod tests {
             .await
             .expect_err("unexpected request must fail");
         assert_eq!(error.code.as_deref(), Some("fixture_unexpected"));
-        assert!(transport.check().unwrap_err().contains("unexpected"));
+        assert!(
+            transport
+                .check()
+                .unwrap_err()
+                .to_string()
+                .contains("unexpected")
+        );
 
         // Missing fixture: queued expectation never sent fails check().
         let transport = Arc::new(FixtureTransport::new());
@@ -1327,7 +1332,13 @@ mod tests {
             "/v1/responses",
             b"fake-request",
         ));
-        assert!(transport.check().unwrap_err().contains("never sent"));
+        assert!(
+            transport
+                .check()
+                .unwrap_err()
+                .to_string()
+                .contains("never sent")
+        );
 
         // Mismatched body: fails the attempt and check().
         let transport = Arc::new(FixtureTransport::new());
@@ -1343,7 +1354,13 @@ mod tests {
             .await
             .expect_err("mismatched request must fail");
         assert_eq!(error.code.as_deref(), Some("fixture_mismatch"));
-        assert!(transport.check().unwrap_err().contains("mismatch"));
+        assert!(
+            transport
+                .check()
+                .unwrap_err()
+                .to_string()
+                .contains("mismatch")
+        );
     }
 
     #[tokio::test]

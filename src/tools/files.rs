@@ -1,3 +1,4 @@
+use anyhow::Context as _;
 use std::fs::{File, FileType, Metadata, OpenOptions};
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -58,7 +59,7 @@ impl NativeTools {
         };
         let args = match validate_args(&schema, &call.args) {
             Ok(args) => args,
-            Err(message) => return failed(&call.id, message),
+            Err(error) => return failed(&call.id, format!("{error:#}")),
         };
         if call.name == "shell" {
             // Shell runs as a process; `run_ctx` dispatches it async.
@@ -79,55 +80,54 @@ impl NativeTools {
                 status: Status::Succeeded,
                 content,
             },
-            Err(content) => failed(&call.id, content),
+            Err(error) => failed(&call.id, format!("{error:#}")),
         }
     }
 
-    fn resolve(&self, path: &str) -> Result<PathBuf, String> {
+    fn resolve(&self, path: &str) -> anyhow::Result<PathBuf> {
         if path.is_empty() {
-            return Err("invalid arguments: `path` must not be empty".to_string());
+            anyhow::bail!("invalid arguments: `path` must not be empty");
         }
         Ok(self.root.join(path))
     }
 
-    fn read(&self, args: &Map<String, Value>) -> Result<(String, Vec<Image>), String> {
+    fn read(&self, args: &Map<String, Value>) -> anyhow::Result<(String, Vec<Image>)> {
         let path = string_arg(args, "path")?;
         let full = existing_spelling(self.resolve(path)?);
         let bytes = read_whole(&full, path)?;
         if let Some(store) = &self.images
             && images::is_image(&bytes)
         {
-            let prepared = images::prepare(bytes).map_err(|reason| format!("{path} {reason}"))?;
+            let prepared =
+                images::prepare(bytes).map_err(|reason| anyhow::anyhow!("{path} {reason:#}"))?;
             store.save(&prepared.image)?;
             return Ok((prepared.describe(path), vec![prepared.image]));
         }
         String::from_utf8(bytes)
             .map(|text| (text, Vec::new()))
-            .map_err(|_| format!("{path} is not valid UTF-8"))
+            .map_err(|_| anyhow::anyhow!("{path} is not valid UTF-8"))
     }
 
     fn edit(
         &self,
         args: &Map<String, Value>,
         before_commit: impl FnOnce(&Path),
-    ) -> Result<String, String> {
+    ) -> anyhow::Result<String> {
         let path = string_arg(args, "path")?;
         let old = string_arg(args, "old")?;
         let new = string_arg(args, "new")?;
         if old.is_empty() {
-            return Err("invalid arguments: `old` must not be empty".to_string());
+            anyhow::bail!("invalid arguments: `old` must not be empty");
         }
         let full = self.resolve(path)?;
         let snapshot = read_whole(&full, path)?;
         let old_bytes = old.as_bytes();
         let (first, ambiguous) = locate(&snapshot, old_bytes);
         if ambiguous {
-            return Err(format!(
-                "ambiguous match: `old` matches more than once in {path}"
-            ));
+            anyhow::bail!("ambiguous match: `old` matches more than once in {path}");
         }
         let Some(index) = first else {
-            return Err(format!("missing match: `old` was not found in {path}"));
+            anyhow::bail!("missing match: `old` was not found in {path}");
         };
 
         let mut replacement = Vec::with_capacity(snapshot.len() - old_bytes.len() + new.len());
@@ -149,25 +149,24 @@ impl NativeTools {
         snapshot: &[u8],
         replacement: &[u8],
         before_commit: impl FnOnce(&Path),
-    ) -> Result<(), String> {
+    ) -> anyhow::Result<()> {
         before_commit(full);
         let current = read_whole(full, path)?;
         if current != snapshot {
-            return Err(format!("conflict: {path} changed since it was read"));
+            anyhow::bail!("conflict: {path} changed since it was read");
         }
         replace_file(full, path, replacement)
     }
 
-    fn write(&self, args: &Map<String, Value>) -> Result<String, String> {
+    fn write(&self, args: &Map<String, Value>) -> anyhow::Result<String> {
         let path = string_arg(args, "path")?;
         let content = string_arg(args, "content")?;
         let full = self.resolve(path)?;
-        if let Some(parent) = full.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|err| {
-                    format!("failed to create parent directory for {path}: {err}")
-                })?;
-            }
+        if let Some(parent) = full.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create parent directory for {path}"))?;
         }
         replace_file(&full, path, content.as_bytes())?;
         Ok(format!("Wrote {path}."))
@@ -319,17 +318,16 @@ fn write_schema() -> Value {
     })
 }
 
-pub(crate) fn validate_args(schema: &Value, raw: &str) -> Result<Map<String, Value>, String> {
-    let value: Value =
-        serde_json::from_str(raw).map_err(|err| format!("invalid arguments: {err}"))?;
+pub(crate) fn validate_args(schema: &Value, raw: &str) -> anyhow::Result<Map<String, Value>> {
+    let value: Value = serde_json::from_str(raw).context("invalid arguments")?;
     let Value::Object(object) = value else {
-        return Err("invalid arguments: expected an object".to_string());
+        anyhow::bail!("invalid arguments: expected an object");
     };
     if let Some(required) = schema.get("required").and_then(Value::as_array) {
         for name in required {
             let name = name.as_str().unwrap_or_default();
             if !object.contains_key(name) {
-                return Err(format!("invalid arguments: missing `{name}`"));
+                anyhow::bail!("invalid arguments: missing `{name}`");
             }
         }
     }
@@ -342,7 +340,7 @@ pub(crate) fn validate_args(schema: &Value, raw: &str) -> Result<Map<String, Val
         if let Some(property) = properties.and_then(|properties| properties.get(name)) {
             if property.get("type").and_then(Value::as_str) == Some("string") && !value.is_string()
             {
-                return Err(format!("invalid arguments: `{name}` must be a string"));
+                anyhow::bail!("invalid arguments: `{name}` must be a string");
             }
             if property.get("type").and_then(Value::as_str) == Some("integer") {
                 let minimum = property
@@ -355,22 +353,22 @@ pub(crate) fn validate_args(schema: &Value, raw: &str) -> Result<Map<String, Val
                     .map(i128::from)
                     .or_else(|| value.as_u64().map(i128::from));
                 if !whole.is_some_and(|number| number >= i128::from(minimum)) {
-                    return Err(format!(
+                    anyhow::bail!(
                         "invalid arguments: `{name}` must be a whole number of at least {minimum}"
-                    ));
+                    );
                 }
             }
         } else if !allow_additional {
-            return Err(format!("invalid arguments: unexpected `{name}`"));
+            anyhow::bail!("invalid arguments: unexpected `{name}`");
         }
     }
     Ok(object)
 }
 
-pub(crate) fn string_arg<'a>(args: &'a Map<String, Value>, name: &str) -> Result<&'a str, String> {
+pub(crate) fn string_arg<'a>(args: &'a Map<String, Value>, name: &str) -> anyhow::Result<&'a str> {
     args.get(name)
         .and_then(Value::as_str)
-        .ok_or_else(|| format!("invalid arguments: `{name}` must be a string"))
+        .with_context(|| format!("invalid arguments: `{name}` must be a string"))
 }
 
 fn locate(haystack: &[u8], needle: &[u8]) -> (Option<usize>, bool) {
@@ -405,14 +403,14 @@ const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 /// Reads a regular file whole, refusing anything else and any file over
 /// [`MAX_FILE_BYTES`]. At most one byte past the limit is read, so a file
 /// that grows, or reports a size of zero, cannot load more.
-fn read_whole(full: &Path, path: &str) -> Result<Vec<u8>, String> {
+fn read_whole(full: &Path, path: &str) -> anyhow::Result<Vec<u8>> {
     refuse_special_path(full, path)?;
     let file = open_nonblocking(OpenOptions::new().read(true), full)
-        .map_err(|err| format!("failed to read {path}: {err}"))?;
+        .with_context(|| format!("failed to read {path}"))?;
     check_regular(&file, path)?;
     let size = file
         .metadata()
-        .map_err(|err| format!("failed to read {path}: {err}"))?
+        .with_context(|| format!("failed to read {path}"))?
         .len();
     if size > MAX_FILE_BYTES {
         return Err(too_large(path, Some(size)));
@@ -460,31 +458,31 @@ fn existing_spelling(path: PathBuf) -> PathBuf {
 }
 
 /// Reads at most one byte past [`MAX_FILE_BYTES`] from `source`.
-fn read_capped(source: impl Read, path: &str) -> Result<Vec<u8>, String> {
+fn read_capped(source: impl Read, path: &str) -> anyhow::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     source
         .take(MAX_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|err| format!("failed to read {path}: {err}"))?;
+        .with_context(|| format!("failed to read {path}"))?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(too_large(path, None));
     }
     Ok(bytes)
 }
 
-fn too_large(path: &str, size: Option<u64>) -> String {
+fn too_large(path: &str, size: Option<u64>) -> anyhow::Error {
     let size = size.map_or_else(
         || "over 10 MiB".to_string(),
         |bytes| format!("{bytes} bytes"),
     );
-    format!(
+    anyhow::anyhow!(
         "{path} is {size}, above the 10 MiB limit for read and edit. Read part of it with the shell instead, for example `sed -n '1,200p' {path}` or `head -c 1048576 {path}`."
     )
 }
 
 /// Refuses a non-regular path before opening it, so a socket or device is
 /// named rather than failing with an OS error.
-fn refuse_special_path(full: &Path, path: &str) -> Result<(), String> {
+fn refuse_special_path(full: &Path, path: &str) -> anyhow::Result<()> {
     match std::fs::metadata(full) {
         Ok(meta) if !meta.is_file() => Err(not_regular(path, meta.file_type())),
         _ => Ok(()),
@@ -493,10 +491,10 @@ fn refuse_special_path(full: &Path, path: &str) -> Result<(), String> {
 
 /// Checks the opened file itself, since the path may have been swapped
 /// after the earlier check.
-fn check_regular(file: &File, path: &str) -> Result<(), String> {
+fn check_regular(file: &File, path: &str) -> anyhow::Result<()> {
     let file_type = file
         .metadata()
-        .map_err(|err| format!("failed to read {path}: {err}"))?
+        .with_context(|| format!("failed to read {path}"))?
         .file_type();
     if file_type.is_file() {
         Ok(())
@@ -505,13 +503,15 @@ fn check_regular(file: &File, path: &str) -> Result<(), String> {
     }
 }
 
-fn not_regular(path: &str, file_type: FileType) -> String {
+fn not_regular(path: &str, file_type: FileType) -> anyhow::Error {
     let kind = if file_type.is_dir() {
         "a directory"
     } else {
         special_kind(file_type)
     };
-    format!("{path} is not a regular file ({kind}); only regular files can be read or written")
+    anyhow::anyhow!(
+        "{path} is not a regular file ({kind}); only regular files can be read or written"
+    )
 }
 
 #[cfg(unix)]
@@ -554,13 +554,12 @@ fn open_nonblocking(options: &mut OpenOptions, full: &Path) -> std::io::Result<F
 /// would bypass its mode), several hard links, a file owned by another
 /// user or group, and a directory that will not take a new file. Any
 /// other kind of file is refused.
-fn replace_file(full: &Path, path: &str, bytes: &[u8]) -> Result<(), String> {
+fn replace_file(full: &Path, path: &str, bytes: &[u8]) -> anyhow::Result<()> {
     let real = match std::fs::canonicalize(full) {
         Ok(real) => real,
         // A dangling symlink: create its target, as a plain write does.
         Err(_) if std::fs::symlink_metadata(full).is_ok() => {
-            return std::fs::write(full, bytes)
-                .map_err(|err| format!("failed to write {path}: {err}"));
+            return std::fs::write(full, bytes).with_context(|| format!("failed to write {path}"));
         }
         // A new file is created where it will live.
         Err(_) => full.to_path_buf(),
@@ -569,9 +568,9 @@ fn replace_file(full: &Path, path: &str, bytes: &[u8]) -> Result<(), String> {
         Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return replace_by_rename(&real, bytes, None)
-                .map_err(|err| format!("failed to write {path}: {err}"));
+                .with_context(|| format!("failed to write {path}"));
         }
-        Err(err) => return Err(format!("failed to write {path}: {err}")),
+        Err(err) => anyhow::bail!("failed to write {path}: {err}"),
     };
     if !meta.is_file() {
         return Err(not_regular(path, meta.file_type()));
@@ -586,30 +585,23 @@ fn replace_file(full: &Path, path: &str, bytes: &[u8]) -> Result<(), String> {
         Err(ReplaceError::NoTempFile(_) | ReplaceError::Unsuitable) => {
             write_in_place(&real, path, bytes)
         }
-        Err(ReplaceError::Failed(err)) => Err(format!("failed to write {path}: {err}")),
+        Err(ReplaceError::Failed(err)) => Err(anyhow::anyhow!("failed to write {path}: {err}")),
     }
 }
 
+#[derive(Debug, thiserror::Error)]
 enum ReplaceError {
     /// No temporary file could be created beside the target.
+    #[error(transparent)]
     NoTempFile(std::io::Error),
     /// The temporary file would take a different owner or group from the
     /// target (a new file takes its directory's group), so renaming it over
     /// the target would change the target's ownership.
+    #[error("the temporary file would change the file's owner or group")]
     Unsuitable,
     /// The temporary file could not be written, flushed or renamed.
+    #[error(transparent)]
     Failed(std::io::Error),
-}
-
-impl std::fmt::Display for ReplaceError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ReplaceError::NoTempFile(err) | ReplaceError::Failed(err) => err.fmt(f),
-            ReplaceError::Unsuitable => {
-                f.write_str("the temporary file would change the file's owner or group")
-            }
-        }
-    }
 }
 
 fn replace_by_rename(
@@ -692,8 +684,6 @@ fn copy_mode(file: &File, meta: &Metadata) -> std::io::Result<()> {
     file.set_permissions(meta.permissions())
 }
 
-/// Whether a rename would lose something a plain in-place write keeps.
-#[cfg(unix)]
 /// Whether a rename would lose something the target has: a read-only
 /// mode or other names for the same inode. Owner and group are checked on
 /// the temporary file (see `same_owner_and_group`).
@@ -723,8 +713,9 @@ fn must_write_in_place(meta: &Metadata) -> bool {
 
 /// Writes an existing file in place. The original bytes are read first
 /// and written back if the new bytes fail to land.
-fn write_in_place(real: &Path, path: &str, bytes: &[u8]) -> Result<(), String> {
-    let fail = |err: std::io::Error| format!("failed to write {path}: {err}");
+fn write_in_place(real: &Path, path: &str, bytes: &[u8]) -> anyhow::Result<()> {
+    let fail =
+        |err: std::io::Error| anyhow::Error::new(err).context(format!("failed to write {path}"));
     let mut file =
         open_nonblocking(OpenOptions::new().read(true).write(true), real).map_err(fail)?;
     check_regular(&file, path)?;
@@ -735,8 +726,8 @@ fn write_in_place(real: &Path, path: &str, bytes: &[u8]) -> Result<(), String> {
     };
     match store(&mut file, &original) {
         Ok(()) => Err(fail(err)),
-        Err(restore) => Err(format!(
-            "{}; the original could not be restored: {restore}",
+        Err(restore) => Err(anyhow::anyhow!(
+            "{:#}; the original could not be restored: {restore}",
             fail(err)
         )),
     }

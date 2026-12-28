@@ -29,10 +29,13 @@ return function(mote, style, live)
 		local parts = {
 			id = { text = run.id, token = tokens.facts },
 			-- The bundled agent goes without saying.
-			name = run.agent ~= "general" and { text = run.agent, token = run.color or tokens.name, bold = true } or nil,
+			name = run.agent ~= "general" and { text = run.agent, token = run.color or tokens.name, bold = true }
+				or nil,
 			model = run.model and { text = run.model, token = tokens.facts } or nil,
 			title = { text = run.title, token = tokens.title },
-			calls = run.calls > 0 and { text = run.calls == 1 and "1 call" or run.calls .. " calls", token = tokens.facts } or nil,
+			calls = run.calls > 0
+					and { text = run.calls == 1 and "1 call" or run.calls .. " calls", token = tokens.facts }
+				or nil,
 			tokens = run.tokens and { text = text.count(run.tokens), token = tokens.facts } or nil,
 			time = { text = text.duration(run.seconds), token = tokens.facts },
 			activity = now,
@@ -73,32 +76,37 @@ return function(mote, style, live)
 			opts = style()
 			tokens, words, separator = opts.tokens, opts.words, opts.separator
 			return restyle.in_margin(mote, opts.margin, outer, function(ctx)
-			local runs = live()
-			if #runs == 0 then return nil end
-			local frames, interval = opts.frames, opts.interval_ms
-			local wait = #frames > 1 and interval or 1000
-			mote.ui.request_refresh(VIEW, wait - ctx.now_ms % wait)
-			local frame = frames[ctx.now_ms // interval % math.max(#frames, 1) + 1] or ""
-			local room = ctx.height > 0 and ctx.height or math.huge
-			local heading = opts.heading ~= "" and room > 1
-			local shown, below = math.min(#runs, opts.max_rows), room - (heading and 1 or 0)
-			if shown + (shown < #runs and 1 or 0) > below then shown = math.max(below - 1, 0) end
-			local lines = {}
-			if heading then lines[1] = { spans = { { text = opts.heading, token = tokens.heading } } } end
-			for index = 1, shown do
-				local rail = index == #runs and opts.rail.last or opts.rail.row
-				local spans = { { text = rail, token = tokens.rail } }
-				for _, span in ipairs(row(runs[index], frame, ctx.width - width_of(rail))) do spans[#spans + 1] = span end
-				lines[#lines + 1] = { spans = spans }
-			end
-			if shown < #runs then
-				lines[#lines + 1] = { spans = {
-					{ text = opts.rail.last, token = tokens.rail }, { text = words.more:format(#runs - shown), token = tokens.facts },
-				} }
-			end
-			local out = { lines = lines }
-			if opts.render then out = opts.render(runs, ctx, out) end
-			return out
+				local runs = live()
+				if #runs == 0 then return nil end
+				local frames, interval = opts.frames, opts.interval_ms
+				local wait = #frames > 1 and interval or 1000
+				mote.ui.request_refresh(VIEW, wait - ctx.now_ms % wait)
+				local frame = frames[ctx.now_ms // interval % math.max(#frames, 1) + 1] or ""
+				local room = ctx.height > 0 and ctx.height or math.huge
+				local heading = opts.heading ~= "" and room > 1
+				local shown, below = math.min(#runs, opts.max_rows), room - (heading and 1 or 0)
+				if shown + (shown < #runs and 1 or 0) > below then shown = math.max(below - 1, 0) end
+				local lines = {}
+				if heading then lines[1] = { spans = { { text = opts.heading, token = tokens.heading } } } end
+				for index = 1, shown do
+					local rail = index == #runs and opts.rail.last or opts.rail.row
+					local spans = { { text = rail, token = tokens.rail } }
+					for _, span in ipairs(row(runs[index], frame, ctx.width - width_of(rail))) do
+						spans[#spans + 1] = span
+					end
+					lines[#lines + 1] = { spans = spans }
+				end
+				if shown < #runs then
+					lines[#lines + 1] = {
+						spans = {
+							{ text = opts.rail.last, token = tokens.rail },
+							{ text = words.more:format(#runs - shown), token = tokens.facts },
+						},
+					}
+				end
+				local out = { lines = lines }
+				if opts.render then out = opts.render(runs, ctx, out) end
+				return out
 			end)
 		end,
 	})

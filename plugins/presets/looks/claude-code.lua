@@ -51,12 +51,19 @@ return function(mote)
 				mcp = "%s - %s (MCP)",
 				explored = false,
 				result = {
-					first = "  ⎿  ", rest = "     ", child = "     ↳ ", rows = 3, tail = false, diff_rows = 6, status = true,
+					first = "  ⎿  ",
+					rest = "     ",
+					child = "     ↳ ",
+					rows = 3,
+					tail = false,
+					diff_rows = 6,
+					status = true,
 					hint = " (ctrl+o to expand)",
 				},
 				tokens = {
 					mark = { running = "tool.running", success = "tool.success", failed = "tool.error" },
-					command = "tool.argument", failed_output = "text.secondary",
+					command = "tool.argument",
+					failed_output = "text.secondary",
 				},
 			},
 			notices = {
@@ -67,30 +74,42 @@ return function(mote)
 			},
 		},
 		activity = {
-			working = { frames = SPINNER, label = "Working", suffix = "…", around = { " (", ")" }, hint = "to interrupt" },
+			working = {
+				frames = SPINNER,
+				label = "Working",
+				suffix = "…",
+				around = { " (", ")" },
+				hint = "to interrupt",
+			},
 			summary = { prefix = "✻ Worked for ", parts = { "elapsed", "status", "input", "output", "cache", "age" } },
 		},
-		subagents = { widget = {
-			frames = SPINNER,
-			rail = { row = "  ├─ ", last = "  └─ " },
-			tokens = { heading = "text.primary" },
-		} },
+		subagents = {
+			widget = {
+				frames = SPINNER,
+				rail = { row = "  ├─ ", last = "  └─ " },
+				tokens = { heading = "text.primary" },
+			},
+		},
 		dock = { marker = "❯ ", tokens = { selected = "text.primary", title = "text.primary" } },
-		ask = { widget = {
-			frame = { top = "─", bottom = "─", background = false },
-			mark = "⏺ ",
-			marker = "❯ ",
-			icons = { checked = "☒", unchecked = "☐" },
-			preview = { border = { "┌", "─", "┐", "│", "└", "┘" } },
-			words = { waiting = "Waiting for you" },
-			tokens = { mark = "text.primary" },
-		} },
-		todo = { widget = {
-			heading = "",
-			rail = { row = "  ", last = "  " },
-			icons = { done = "☒", active = "☐", open = "☐" },
-			tokens = { done_icon = "text.muted", active_icon = "text.primary" },
-		} },
+		ask = {
+			widget = {
+				frame = { top = "─", bottom = "─", background = false },
+				mark = "⏺ ",
+				marker = "❯ ",
+				icons = { checked = "☒", unchecked = "☐" },
+				preview = { border = { "┌", "─", "┐", "│", "└", "┘" } },
+				words = { waiting = "Waiting for you" },
+				tokens = { mark = "text.primary" },
+			},
+		},
+		todo = {
+			widget = {
+				heading = "",
+				rail = { row = "  ", last = "  " },
+				icons = { done = "☒", active = "☐", open = "☐" },
+				tokens = { done_icon = "text.muted", active_icon = "text.primary" },
+			},
+		},
 		queue = {
 			header = false,
 			marker = "❯ ",

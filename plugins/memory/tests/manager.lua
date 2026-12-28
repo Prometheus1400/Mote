@@ -90,7 +90,9 @@ local function inside(name, code)
 	test(name, function() open({ plugins = "", inside = "mote.memory" }):inside(SETUP .. code) end)
 end
 
-inside("a suggestion follows the history and is never saved", [[
+inside(
+	"a suggestion follows the history and is never saved",
+	[[
 	local m = manager(8)
 	has(m.prepare(), "Memory suggestion")
 	eq(m.items[1].message, { kind = "instruction", text = "Stable guidance prefix" })
@@ -101,16 +103,22 @@ inside("a suggestion follows the history and is never saved", [[
 	eq(m.prepare(), nil)
 	eq({ m.runtime.session_id, m.runtime.snapshot.through }, { "s1", 10 })
 	lacks(mote.json.encode(m.records), "Memory suggestion")
-]])
+]]
+)
 
-inside("without room only the suggestion is left out", [[
+inside(
+	"without room only the suggestion is left out",
+	[[
 	local m = manager(8)
 	eq(m.prepare(9), nil)
 	eq(m.runtime.snapshot.decision.reason, "no_room")
 	eq(#m.items, 9, "the guidance and all eight records")
-]])
+]]
+)
 
-inside("a paused policy still shortens what does not fit, without a model", [[
+inside(
+	"a paused policy still shortens what does not fit, without a model",
+	[[
 	local m = manager(10)
 	m.records[1].entry.outcome.content = ("large evidence "):rep(1000)
 	m.cost = function(message)
@@ -123,9 +131,12 @@ inside("a paused policy still shortens what does not fit, without a model", [[
 	local short = m.items[2].message.entry.outcome.content
 	has(short, "[truncated for context space")
 	eq(#short < 5000, true)
-]])
+]]
+)
 
-inside("a pause is said once, and the notice stays out of the request", [[
+inside(
+	"a pause is said once, and the notice stays out of the request",
+	[[
 	local m = manager(10)
 	-- Past the two steps the policy waits for a fresh usage report.
 	m.add_policy({ by_tier = {}, ignored = 5, muted_at = os.time() * 1000, base = 150, last_estimate = 9,
@@ -142,9 +153,12 @@ inside("a pause is said once, and the notice stays out of the request", [[
 		if item.kind == "history" then eq(m.records[item.first].entry.kind ~= "extension", true) end
 	end
 	lacks(mote.json.encode(m.items), "Fold reminders")
-]])
+]]
+)
 
-inside("a fold ends the failures and its usage counts once", [[
+inside(
+	"a fold ends the failures and its usage counts once",
+	[[
 	local m = manager(8, 160000)
 	m.prepare(200000, 200000)
 	m.candidates = {
@@ -168,9 +182,12 @@ inside("a fold ends the failures and its usage counts once", [[
 	eq({ meter.source, meter.used }, { "usage", 125000 })
 	local state = m.saved()
 	eq({ state.failures, state.stalled, state.reclaimed_pending }, { 0, true, 0 })
-]])
+]]
+)
 
-inside("another model starts the cadence anew but keeps the failures", [[
+inside(
+	"another model starts the cadence anew but keeps the failures",
+	[[
 	local m = manager(8)
 	local old = reply("", 150, { { id = "old-failure", name = "memory_compress", args = "{}" } })
 	old.reply.metadata = { connection = "old-connection", model = "old-model" }
@@ -182,9 +199,12 @@ inside("another model starts the cadence anew but keeps the failures", [[
 	local state = m.saved()
 	eq({ state.base, state.shown, state.by_tier[2] }, { 0, 0, 0 })
 	eq({ state.failures, state.last_event }, { 1, 11 }, "the old failure counts once")
-]])
+]]
+)
 
-inside("the first report uses the route of each reply", [[
+inside(
+	"the first report uses the route of each reply",
+	[[
 	local m = manager(8)
 	for pos, input in pairs({ [2] = 100, [4] = 110 }) do
 		m.records[pos].entry.reply.metadata = { connection = "route-A", model = "model-A" }
@@ -198,9 +218,12 @@ inside("the first report uses the route of each reply", [[
 	m.prepare()
 	local report = m.runtime.report()
 	eq({ report.new, report.partial }, { 0, true })
-]])
+]]
+)
 
-inside("a reply without a route counts as ignored once and does not set the meter", [[
+inside(
+	"a reply without a route counts as ignored once and does not set the meter",
+	[[
 	local m = manager(8)
 	m.cost = function() return 160 end
 	for _, record in ipairs(m.records) do
@@ -214,4 +237,5 @@ inside("a reply without a route counts as ignored once and does not set the mete
 		eq(m.saved().ignored, 1)
 	end
 	eq(m.runtime.snapshot.facts.meter.source, "estimate")
-]])
+]]
+)

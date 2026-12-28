@@ -117,27 +117,19 @@ local state = {
 ---@return number
 local function ratio_option(opts, name, default)
 	local value = opts[name]
-	if value == nil then
-		return default
-	end
+	if value == nil then return default end
 	if type(value) ~= "number" or value ~= value or value == math.huge or value == -math.huge then
 		error(string.format("context manager option %s must be a finite number", name))
 	end
-	if value <= 0 or value > 1 then
-		error(string.format("context manager option %s must be in (0, 1]", name))
-	end
+	if value <= 0 or value > 1 then error(string.format("context manager option %s must be in (0, 1]", name)) end
 	return value
 end
 
 ---@param opts BundledContextManagerOptions?
 ---@return BundledContextManagerOptions
 local function validate_options(opts)
-	if opts == nil then
-		return { compact_at = 0.85, keep_recent = 0.50, manual_keep_recent = 0.40 }
-	end
-	if type(opts) ~= "table" then
-		error("context manager options must be a table")
-	end
+	if opts == nil then return { compact_at = 0.85, keep_recent = 0.50, manual_keep_recent = 0.40 } end
+	if type(opts) ~= "table" then error("context manager options must be a table") end
 	for key in pairs(opts) do
 		if key ~= "compact_at" and key ~= "keep_recent" and key ~= "manual_keep_recent" then
 			error("unknown context manager option: " .. tostring(key))
@@ -152,9 +144,7 @@ end
 
 ---@param message MoteMessageData
 ---@return number
-local function message_cost(message)
-	return mote.tokens.estimate_message(message)
-end
+local function message_cost(message) return mote.tokens.estimate_message(message) end
 
 ---@param record BundledContextRecord
 ---@return boolean
@@ -209,14 +199,10 @@ end
 ---@return number
 local function record_cost(record)
 	local entry = record.entry
-	if entry == nil then
-		return 0
-	end
+	if entry == nil then return 0 end
 	if entry.kind == "extension" and (is_private(record) or is_feedback(record)) then
 		-- Excluded extension entries never reach the model, so they cost 0.
-		if not is_feedback(record) then
-			return 0
-		end
+		if not is_feedback(record) then return 0 end
 		return message_cost({ kind = "instruction", text = feedback_text(record) })
 	end
 	return message_cost({ kind = "conversation", entry = entry })
@@ -232,41 +218,21 @@ end
 ---@return number? covered_through
 ---@return string? summary
 local function own_summary(owner, record, through)
-	if record == nil then
-		return nil
-	end
+	if record == nil then return nil end
 	local entry = record.entry
-	if entry == nil or entry.kind ~= "extension" then
-		return nil
-	end
-	if entry.owner ~= owner or entry.entry_kind ~= SUMMARY_KIND then
-		return nil
-	end
+	if entry == nil or entry.kind ~= "extension" then return nil end
+	if entry.owner ~= owner or entry.entry_kind ~= SUMMARY_KIND then return nil end
 	local pos = record.pos
-	if type(pos) ~= "number" or pos ~= math.floor(pos) or pos <= 0 then
-		return nil
-	end
-	if through ~= nil and pos > through then
-		return nil
-	end
+	if type(pos) ~= "number" or pos ~= math.floor(pos) or pos <= 0 then return nil end
+	if through ~= nil and pos > through then return nil end
 	local payload = entry.payload
-	if type(payload) ~= "table" then
-		return nil
-	end
+	if type(payload) ~= "table" then return nil end
 	local covered = payload.covered_through
 	local text = payload.summary
-	if type(covered) ~= "number" or covered ~= math.floor(covered) or covered <= 0 then
-		return nil
-	end
-	if through ~= nil and covered > through then
-		return nil
-	end
-	if covered >= pos then
-		return nil
-	end
-	if type(text) ~= "string" or not text:find("%S") then
-		return nil
-	end
+	if type(covered) ~= "number" or covered ~= math.floor(covered) or covered <= 0 then return nil end
+	if through ~= nil and covered > through then return nil end
+	if covered >= pos then return nil end
+	if type(text) ~= "string" or not text:find("%S") then return nil end
 	return covered, text
 end
 
@@ -301,9 +267,7 @@ local function fetch(ctx)
 	-- was rewound/forked: cached records past ctx.through (or from the
 	-- old branch) must never leak into this step. Reset and re-read
 	-- cold against the new bound.
-	if state.session_id ~= ctx.session_id or ctx.through < state.through then
-		reset_for_session(ctx)
-	end
+	if state.session_id ~= ctx.session_id or ctx.through < state.through then reset_for_session(ctx) end
 	local from = state.through + 1
 	if from <= ctx.through then
 		local owner = ctx.owner or OWNER
@@ -322,9 +286,7 @@ local function fetch(ctx)
 					---@type BundledContextRecord[]
 					local kept = {}
 					for _, kept_record in ipairs(state.records) do
-						if kept_record.pos > covered then
-							kept[#kept + 1] = kept_record
-						end
+						if kept_record.pos > covered then kept[#kept + 1] = kept_record end
 					end
 					state.records = kept
 				end
@@ -343,9 +305,7 @@ end
 ---@param records BundledContextRecord[]
 ---@return boolean[]
 local function history_boundaries(records)
-	if #records == 0 then
-		return {}
-	end
+	if #records == 0 then return {} end
 	return mote.history.boundaries(records)
 end
 
@@ -353,9 +313,7 @@ end
 ---@param index number
 ---@return boolean
 local function safe_before(bounds, index)
-	if index <= 1 then
-		return true
-	end
+	if index <= 1 then return true end
 	return bounds[index - 1] == true
 end
 
@@ -368,17 +326,13 @@ end
 ---@param bounds boolean[]
 ---@return number
 local function choose_recent_start(records, recent_budget, bounds)
-	if #records == 0 then
-		return 1
-	end
+	if #records == 0 then return 1 end
 	local start = #records
 	local used = 0
 	for i = #records, 1, -1 do
 		used = used + record_cost(records[i])
 		start = i
-		if used >= recent_budget then
-			break
-		end
+		if used >= recent_budget then break end
 	end
 	while start > 1 and not safe_before(bounds, start) do
 		start = start - 1
@@ -393,9 +347,7 @@ end
 ---@param bounds boolean[]
 ---@return number
 local function manual_fallback_start(records, bounds)
-	if #records < 2 then
-		return 1
-	end
+	if #records < 2 then return 1 end
 	local start = #records
 	while start > 1 and not safe_before(bounds, start) do
 		start = start - 1
@@ -431,12 +383,8 @@ local function summarize(ctx, records)
 		end
 		-- Other extension entries (incl. summaries) are private: skip.
 	end
-	local ok, reply = pcall(function()
-		return mote.model.request({ input = input })
-	end)
-	if not ok or reply == nil or type(reply.text) ~= "string" or not reply.text:find("%S") then
-		return nil
-	end
+	local ok, reply = pcall(function() return mote.model.request({ input = input }) end)
+	if not ok or reply == nil or type(reply.text) ~= "string" or not reply.text:find("%S") then return nil end
 	return reply.text
 end
 
@@ -475,9 +423,7 @@ local function select_items(ctx)
 	local guidance = ctx.guidance or ""
 	local remaining = ctx.remaining_tokens or 0
 	local guidance_cost = 0
-	if guidance ~= "" then
-		guidance_cost = message_cost({ kind = "instruction", text = guidance })
-	end
+	if guidance ~= "" then guidance_cost = message_cost({ kind = "instruction", text = guidance }) end
 
 	local used = guidance_cost
 	if state.summary_text ~= nil then
@@ -493,13 +439,9 @@ local function select_items(ctx)
 
 	---@type BundledContextItem[]
 	local items = {}
-	if guidance ~= "" then
-		items[#items + 1] = { kind = "new", message = { kind = "instruction", text = guidance } }
-	end
+	if guidance ~= "" then items[#items + 1] = { kind = "new", message = { kind = "instruction", text = guidance } } end
 	local function emit_uncompacted()
-		if state.summary_text ~= nil then
-			items[#items + 1] = summary_message(state.covered, state.summary_text)
-		end
+		if state.summary_text ~= nil then items[#items + 1] = summary_message(state.covered, state.summary_text) end
 		emit_records(items, state.records)
 		return items
 	end
@@ -508,17 +450,13 @@ local function select_items(ctx)
 	-- guidance, so the next tool outcomes still fit; uncompacted
 	-- fallback lets Rust surface the overflow if compaction cannot help.
 	local trigger = math.floor(remaining * config.compact_at)
-	if used <= trigger then
-		return emit_uncompacted()
-	end
+	if used <= trigger then return emit_uncompacted() end
 
 	local effective = math.max(1, remaining - guidance_cost)
 	local recent_budget = math.max(1, math.floor(effective * config.keep_recent))
 	local bounds = history_boundaries(state.records)
 	local start = choose_recent_start(state.records, recent_budget, bounds)
-	if start <= 1 then
-		return emit_uncompacted()
-	end
+	if start <= 1 then return emit_uncompacted() end
 
 	local cutoff = state.records[start - 1].pos
 	---@type BundledContextRecord[]
@@ -527,17 +465,12 @@ local function select_items(ctx)
 		older[#older + 1] = state.records[i]
 	end
 	local text = summarize(ctx, older)
-	if text == nil then
-		return emit_uncompacted()
-	end
-	local compacted_cost = guidance_cost
-		+ message_cost({ kind = "instruction", text = summary_text(cutoff, text) })
+	if text == nil then return emit_uncompacted() end
+	local compacted_cost = guidance_cost + message_cost({ kind = "instruction", text = summary_text(cutoff, text) })
 	for i = start, #state.records do
 		compacted_cost = compacted_cost + record_cost(state.records[i])
 	end
-	if compacted_cost > remaining then
-		return emit_uncompacted()
-	end
+	if compacted_cost > remaining then return emit_uncompacted() end
 
 	-- The host stamps this entry with the manager owner. Errors
 	-- propagate; adoption happens only after a successful append. The
@@ -571,25 +504,17 @@ local function compact(ctx)
 	local recent_budget = math.max(1, math.floor(effective * config.manual_keep_recent))
 	local bounds = history_boundaries(state.records)
 	local start = choose_recent_start(state.records, recent_budget, bounds)
-	if start <= 1 then
-		start = manual_fallback_start(state.records, bounds)
-	end
-	if start <= 1 then
-		return nil
-	end
+	if start <= 1 then start = manual_fallback_start(state.records, bounds) end
+	if start <= 1 then return nil end
 	local cutoff = state.records[start - 1].pos
-	if cutoff <= state.covered then
-		return nil
-	end
+	if cutoff <= state.covered then return nil end
 	---@type BundledContextRecord[]
 	local older = {}
 	for i = 1, start - 1 do
 		older[#older + 1] = state.records[i]
 	end
 	local text = summarize(ctx, older)
-	if text == nil then
-		return nil
-	end
+	if text == nil then return nil end
 	-- Rust stamps its own (selected manager) owner on this draft and
 	-- records payload as {covered_through=..., summary=text}; any owner
 	-- supplied here is informational only. The summary is adopted into

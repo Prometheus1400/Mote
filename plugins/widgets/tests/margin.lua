@@ -26,11 +26,16 @@ for _, case in ipairs({
 	local all, own, area = case[1], case[2], case[3]
 	test(("margin %s, of the plugin %s, %s"):format(all, own, area), function()
 		local s = open({
-			init = INIT, entries = "JOBS,",
+			init = INIT,
+			entries = "JOBS,",
 			plugins = ([[{ 'mote.widgets', opts = { margin = %s } },
 				{ 'mote.dock', opts = { margin = %s, area = '%s', marker = '' } },
-				{ 'mote.line', opts = { margin = %s, lines = { { left = { 'me.jobs' }, right = { 'me.jobs' } } } } }]])
-				:format(all, own, area, own),
+				{ 'mote.line', opts = { margin = %s, lines = { { left = { 'me.jobs' }, right = { 'me.jobs' } } } } }]]):format(
+				all,
+				own,
+				area,
+				own
+			),
 		})
 		local t = s:terminal()
 		t:shows("edge")

@@ -53,7 +53,10 @@ return {
 			elseif category ~= "cancelled" then
 				written = math.max(written, this)
 				if not ok and not reported then
-					mote.ui.notify("The stash is not saved: " .. (failure and failure.message or tostring(err)), { level = "error" })
+					mote.ui.notify(
+						"The stash is not saved: " .. (failure and failure.message or tostring(err)),
+						{ level = "error" }
+					)
 				end
 				reported = not ok
 			end
@@ -81,14 +84,16 @@ return {
 		end)
 
 		-- The footer is drawn without the history, so it shows what is known by then.
-		if style then
-			mote.ui.after("load", 0, function()
-				if get() then mote.emit("line.changed", {}) end
-			end)
-		end
+		if style then mote.ui.after("load", 0, function()
+			if get() then mote.emit("line.changed", {}) end
+		end) end
 
 		if opts.key then
-			mote.ui.register_action("stash", function(ctx) return { draft = swap(ctx.draft) } end, { scope = "global", shortcut = opts.key })
+			mote.ui.register_action(
+				"stash",
+				function(ctx) return { draft = swap(ctx.draft) } end,
+				{ scope = "global", shortcut = opts.key }
+			)
 		end
 
 		if opts.command then
@@ -96,7 +101,10 @@ return {
 			mote.commands.register({
 				name = name,
 				target = "frontend",
-				description = ("Take the stashed text back with /%s pop, or discard it with /%s clear."):format(name, name),
+				description = ("Take the stashed text back with /%s pop, or discard it with /%s clear."):format(
+					name,
+					name
+				),
 				completions = function(ctx) return #ctx.preceding == 0 and { "pop", "clear" } or {} end,
 				handler = function(ctx)
 					if ctx.args == "pop" then
@@ -118,11 +126,14 @@ return {
 				if not stashed then return {} end
 				local tokens = style.tokens
 				local preview = mote.ui.truncate_text(stashed:gsub("%s+", " "):gsub("^ ", ""), style.preview_columns)
-				local item = { id = "draft", spans = {
-					{ text = style.label, token = tokens.label },
-					{ text = style.separator, token = tokens.separator },
-					{ text = preview, token = tokens.preview },
-				} }
+				local item = {
+					id = "draft",
+					spans = {
+						{ text = style.label, token = tokens.label },
+						{ text = style.separator, token = tokens.separator },
+						{ text = preview, token = tokens.preview },
+					},
+				}
 				if style.render then
 					item = style.render(stashed, ctx, item)
 					if not item then return {} end

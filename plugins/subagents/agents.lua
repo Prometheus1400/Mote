@@ -7,7 +7,8 @@ local BUNDLED = here:match("^(.*)[/\\]") or "."
 -- Goes to the agent's process in one environment variable, which Linux limits.
 local MAX_PROMPT = 48 * 1024
 
-local EFFORTS = { default = true, off = true, minimal = true, low = true, medium = true, high = true, xhigh = true, max = true }
+local EFFORTS =
+	{ default = true, off = true, minimal = true, low = true, medium = true, high = true, xhigh = true, max = true }
 
 local function trim(text) return (text:gsub("^%s+", ""):gsub("%s+$", "")) end
 
@@ -27,8 +28,13 @@ local function word(text)
 end
 
 local COLORS = {
-	accent = true, success = true, warning = true, error = true,
-	["text.primary"] = true, ["text.secondary"] = true, ["text.muted"] = true,
+	accent = true,
+	success = true,
+	warning = true,
+	error = true,
+	["text.primary"] = true,
+	["text.secondary"] = true,
+	["text.muted"] = true,
 }
 
 -- field = check(text), which returns the value, or nil and what it must be
@@ -37,7 +43,9 @@ local FIELDS = {
 	description = function(text) return text end,
 	model = function(text) return text end,
 	color = function(text)
-		if not COLORS[text] then return nil, "must be a colour of the theme: accent, success, warning, error or text.*" end
+		if not COLORS[text] then
+			return nil, "must be a colour of the theme: accent, success, warning, error or text.*"
+		end
 		return text
 	end,
 	effort = function(text)
@@ -80,7 +88,9 @@ local function fields(header)
 			return nil, ("cannot read the line %q"):format(line)
 		end
 	end
-	for name, value in pairs(out) do out[name] = trim(value) end
+	for name, value in pairs(out) do
+		out[name] = trim(value)
+	end
 	return out
 end
 
@@ -120,7 +130,9 @@ return function(mote)
 			elseif dir:match("^[/\\]") or dir:match("^%a:") then
 				out[#out + 1] = dir
 			else
-				for _, parent in ipairs(mote.discovery.project_dirs(directory)) do out[#out + 1] = parent .. "/" .. dir end
+				for _, parent in ipairs(mote.discovery.project_dirs(directory)) do
+					out[#out + 1] = parent .. "/" .. dir
+				end
 			end
 		end
 		return out
@@ -139,7 +151,11 @@ return function(mote)
 					local path = folder .. "/" .. entry.name
 					local text = mote.fs.read_text(path)
 					local agent, problem
-					if text then agent, problem = parse(text, entry.name) else problem = "it cannot be read" end
+					if text then
+						agent, problem = parse(text, entry.name)
+					else
+						problem = "it cannot be read"
+					end
 					if agent then
 						agent.path = path
 						found.by_name[agent.name] = agent
@@ -149,7 +165,9 @@ return function(mote)
 				end
 			end
 		end
-		for name in pairs(found.by_name) do found.names[#found.names + 1] = name end
+		for name in pairs(found.by_name) do
+			found.names[#found.names + 1] = name
+		end
 		table.sort(found.names)
 		return found
 	end

@@ -126,199 +126,192 @@ fn base_history() -> Vec<Record> {
 }
 
 fn all_scenarios() -> Vec<Scenario> {
-    let mut scenarios = Vec::new();
-
-    scenarios.push(Scenario {
-        name: "empty_startup",
-        note: "fresh empty session shows the compact startup dashboard above the composer",
-        fresh: true,
-        records: Vec::new(),
-        events: Vec::new(),
-        inputs: Vec::new(),
-        kind: FrameKind::Live,
-        expected: &[
-            "Mote ",
-            "cwd unknown",
-            "no model connected",
-            "/login connect a model   /help commands",
-            "▏ Write a message…",
-        ],
-        absent: &["> ", "────"],
-        expected_tokens: &[
-            tokens::COMPOSER_PROMPT,
-            tokens::COMPOSER_PLACEHOLDER,
-            tokens::ACCENT,
-        ],
-    });
-
-    scenarios.push(Scenario {
-        name: "idle",
-        note: "committed fixture history, idle composer",
-        fresh: false,
-        records: base_history(),
-        events: Vec::new(),
-        inputs: Vec::new(),
-        kind: FrameKind::Live,
-        expected: &["▏ Write a message…"],
-        absent: &["> ", "────"],
-        expected_tokens: &[tokens::COMPOSER_PROMPT, tokens::COMPOSER_PLACEHOLDER],
-    });
-
-    scenarios.push(Scenario {
-        name: "multiline_draft",
-        note: "Paste draft containing newlines and wide graphemes",
-        fresh: false,
-        records: Vec::new(),
-        events: Vec::new(),
-        inputs: vec![InputEvent::Paste(
-            "first line\nsecond line\nwide 你好".to_string(),
-        )],
-        kind: FrameKind::Live,
-        expected: &["first line", "second line", "wide 你好"],
-        absent: &["first line second line"],
-        expected_tokens: &[tokens::COMPOSER_PROMPT],
-    });
-
-    scenarios.push(Scenario {
-        name: "streaming",
-        note: "Accepted user record plus live Preview text, then Tick",
-        fresh: false,
-        records: Vec::new(),
-        events: vec![
-            LiveEvent::Accepted {
-                turn: 1,
-                record: user(1, "stream this"),
-            },
-            LiveEvent::Preview {
-                turn: 1,
-                step: 1,
-                attempt: 1,
-                preview: Preview::Text("streaming reply still arriving".to_string()),
-            },
-        ],
-        inputs: vec![InputEvent::Tick],
-        kind: FrameKind::Live,
-        expected: &[
-            "streaming reply still arriving",
-            "working · step 1",
-            "Write a message…",
-        ],
-        absent: &[],
-        expected_tokens: &[tokens::MESSAGE_ASSISTANT],
-    });
-
-    scenarios.push(Scenario {
-        name: "markdown_document",
-        note: "Ctrl+O expanded replay of Markdown assistant document",
-        fresh: false,
-        records: vec![
-            user(1, "show markdown"),
-            assistant(
-                2,
-                "# Appearance\n\nA **bold** line with `code`\n\n- item one\n- item two",
-                Vec::new(),
-            ),
-        ],
-        events: Vec::new(),
-        inputs: vec![ctrl_o()],
-        kind: FrameKind::Expanded,
-        expected: &["Appearance", "bold", "item two"],
-        absent: &[],
-        expected_tokens: &[tokens::MARKDOWN_HEADING],
-    });
-
-    scenarios.push(Scenario {
-        name: "successful_edits",
-        note: "Ctrl+O expanded replay of assistant edit call and successful tool result",
-        fresh: false,
-        records: vec![
-            user(1, "edit the file"),
-            assistant(
-                2,
-                "Applying the edit.",
-                vec![Call {
-                    id: "c1".to_string(),
-                    name: "edit".to_string(),
-                    args: r#"{"path":"src/lib.rs","old":"old","new":"new"}"#.to_string(),
-                }],
-            ),
-            tool(
-                3,
-                Outcome::new("c1", Status::Succeeded, "edited src/lib.rs"),
-            ),
-        ],
-        events: Vec::new(),
-        inputs: vec![ctrl_o()],
-        kind: FrameKind::Expanded,
-        expected: &["▸ edit src/lib.rs", "edited src/lib.rs"],
-        absent: &[],
-        expected_tokens: &[tokens::TEXT_MUTED, tokens::DIFF_ADDED, tokens::DIFF_REMOVED],
-    });
-
-    scenarios.push(Scenario {
-        name: "failed_shell",
-        note: "Ctrl+O expanded replay of assistant shell call and failed tool result",
-        fresh: false,
-        records: vec![
-            user(1, "run the tests"),
-            assistant(
-                2,
-                "Running the shell command.",
-                vec![Call {
-                    id: "c2".to_string(),
-                    name: "shell".to_string(),
-                    args: r#"{"command":"cargo test"}"#.to_string(),
-                }],
-            ),
-            tool(
-                3,
-                Outcome::new("c2", Status::Failed, "exit status 1: stderr line"),
-            ),
-        ],
-        events: Vec::new(),
-        inputs: vec![ctrl_o()],
-        kind: FrameKind::Expanded,
-        expected: &["✗ shell cargo test", "exit status 1: stderr line"],
-        absent: &[],
-        expected_tokens: &[tokens::TOOL_ERROR],
-    });
-
-    scenarios.push(Scenario {
-        name: "nested_execution",
-        note: "Ctrl+O expanded replay of parent tool outcome with nested child records",
-        fresh: false,
-        records: vec![
-            user(1, "nested calls"),
-            assistant(
-                2,
-                "Delegating.",
-                vec![Call {
-                    id: "c3".to_string(),
-                    name: "shell".to_string(),
-                    args: r#"{"command":"delegate"}"#.to_string(),
-                }],
-            ),
-            tool(
-                3,
-                Outcome {
-                    images: Vec::new(),
-                    id: "c3".to_string(),
-                    status: Status::Succeeded,
-                    content: "parent finished".to_string(),
-                    children: vec![
-                        ChildCallRecord::new("k1", "read", "c3", Status::Succeeded),
-                        ChildCallRecord::new("k2", "grep", "c3", Status::Failed),
-                    ],
+    let mut scenarios = vec![
+        Scenario {
+            name: "empty_startup",
+            note: "fresh empty session shows the compact startup dashboard above the composer",
+            fresh: true,
+            records: Vec::new(),
+            events: Vec::new(),
+            inputs: Vec::new(),
+            kind: FrameKind::Live,
+            expected: &[
+                "Mote ",
+                "cwd unknown",
+                "no model connected",
+                "/login connect a model   /help commands",
+                "▏ Write a message…",
+            ],
+            absent: &["> ", "────"],
+            expected_tokens: &[
+                tokens::COMPOSER_PROMPT,
+                tokens::COMPOSER_PLACEHOLDER,
+                tokens::ACCENT,
+            ],
+        },
+        Scenario {
+            name: "idle",
+            note: "committed fixture history, idle composer",
+            fresh: false,
+            records: base_history(),
+            events: Vec::new(),
+            inputs: Vec::new(),
+            kind: FrameKind::Live,
+            expected: &["▏ Write a message…"],
+            absent: &["> ", "────"],
+            expected_tokens: &[tokens::COMPOSER_PROMPT, tokens::COMPOSER_PLACEHOLDER],
+        },
+        Scenario {
+            name: "multiline_draft",
+            note: "Paste draft containing newlines and wide graphemes",
+            fresh: false,
+            records: Vec::new(),
+            events: Vec::new(),
+            inputs: vec![InputEvent::Paste(
+                "first line\nsecond line\nwide 你好".to_string(),
+            )],
+            kind: FrameKind::Live,
+            expected: &["first line", "second line", "wide 你好"],
+            absent: &["first line second line"],
+            expected_tokens: &[tokens::COMPOSER_PROMPT],
+        },
+        Scenario {
+            name: "streaming",
+            note: "Accepted user record plus live Preview text, then Tick",
+            fresh: false,
+            records: Vec::new(),
+            events: vec![
+                LiveEvent::Accepted {
+                    turn: 1,
+                    record: user(1, "stream this"),
                 },
-            ),
-        ],
-        events: Vec::new(),
-        inputs: vec![ctrl_o()],
-        kind: FrameKind::Expanded,
-        expected: &["parent finished", "• read", "• grep · failed"],
-        absent: &[],
-        expected_tokens: &[tokens::TOOL_NAME],
-    });
+                LiveEvent::Preview {
+                    turn: 1,
+                    step: 1,
+                    attempt: 1,
+                    preview: Preview::Text("streaming reply still arriving".to_string()),
+                },
+            ],
+            inputs: vec![InputEvent::Tick],
+            kind: FrameKind::Live,
+            expected: &[
+                "streaming reply still arriving",
+                "working · step 1",
+                "Write a message…",
+            ],
+            absent: &[],
+            expected_tokens: &[tokens::MESSAGE_ASSISTANT],
+        },
+        Scenario {
+            name: "markdown_document",
+            note: "Ctrl+O expanded replay of Markdown assistant document",
+            fresh: false,
+            records: vec![
+                user(1, "show markdown"),
+                assistant(
+                    2,
+                    "# Appearance\n\nA **bold** line with `code`\n\n- item one\n- item two",
+                    Vec::new(),
+                ),
+            ],
+            events: Vec::new(),
+            inputs: vec![ctrl_o()],
+            kind: FrameKind::Expanded,
+            expected: &["Appearance", "bold", "item two"],
+            absent: &[],
+            expected_tokens: &[tokens::MARKDOWN_HEADING],
+        },
+        Scenario {
+            name: "successful_edits",
+            note: "Ctrl+O expanded replay of assistant edit call and successful tool result",
+            fresh: false,
+            records: vec![
+                user(1, "edit the file"),
+                assistant(
+                    2,
+                    "Applying the edit.",
+                    vec![Call {
+                        id: "c1".to_string(),
+                        name: "edit".to_string(),
+                        args: r#"{"path":"src/lib.rs","old":"old","new":"new"}"#.to_string(),
+                    }],
+                ),
+                tool(
+                    3,
+                    Outcome::new("c1", Status::Succeeded, "edited src/lib.rs"),
+                ),
+            ],
+            events: Vec::new(),
+            inputs: vec![ctrl_o()],
+            kind: FrameKind::Expanded,
+            expected: &["▸ edit src/lib.rs", "edited src/lib.rs"],
+            absent: &[],
+            expected_tokens: &[tokens::TEXT_MUTED, tokens::DIFF_ADDED, tokens::DIFF_REMOVED],
+        },
+        Scenario {
+            name: "failed_shell",
+            note: "Ctrl+O expanded replay of assistant shell call and failed tool result",
+            fresh: false,
+            records: vec![
+                user(1, "run the tests"),
+                assistant(
+                    2,
+                    "Running the shell command.",
+                    vec![Call {
+                        id: "c2".to_string(),
+                        name: "shell".to_string(),
+                        args: r#"{"command":"cargo test"}"#.to_string(),
+                    }],
+                ),
+                tool(
+                    3,
+                    Outcome::new("c2", Status::Failed, "exit status 1: stderr line"),
+                ),
+            ],
+            events: Vec::new(),
+            inputs: vec![ctrl_o()],
+            kind: FrameKind::Expanded,
+            expected: &["✗ shell cargo test", "exit status 1: stderr line"],
+            absent: &[],
+            expected_tokens: &[tokens::TOOL_ERROR],
+        },
+        Scenario {
+            name: "nested_execution",
+            note: "Ctrl+O expanded replay of parent tool outcome with nested child records",
+            fresh: false,
+            records: vec![
+                user(1, "nested calls"),
+                assistant(
+                    2,
+                    "Delegating.",
+                    vec![Call {
+                        id: "c3".to_string(),
+                        name: "shell".to_string(),
+                        args: r#"{"command":"delegate"}"#.to_string(),
+                    }],
+                ),
+                tool(
+                    3,
+                    Outcome {
+                        images: Vec::new(),
+                        id: "c3".to_string(),
+                        status: Status::Succeeded,
+                        content: "parent finished".to_string(),
+                        children: vec![
+                            ChildCallRecord::new("k1", "read", "c3", Status::Succeeded),
+                            ChildCallRecord::new("k2", "grep", "c3", Status::Failed),
+                        ],
+                    },
+                ),
+            ],
+            events: Vec::new(),
+            inputs: vec![ctrl_o()],
+            kind: FrameKind::Expanded,
+            expected: &["parent finished", "• read", "• grep · failed"],
+            absent: &[],
+            expected_tokens: &[tokens::TOOL_NAME],
+        },
+    ];
 
     let mut history = Vec::new();
     for index in 1..=40u64 {
@@ -975,7 +968,7 @@ async fn appearance_matrix_invariants_across_sizes_all_bundled_themes_and_no_col
     let mut committed_rows_checked = 0usize;
     for (width, height) in sizes {
         for scenario in &scenarios {
-            let run = run_scenario(&loaded, &scenario, width, height).await;
+            let run = run_scenario(&loaded, scenario, width, height).await;
             captured += 1;
             if !scenario.records.is_empty() {
                 assert!(
@@ -1166,7 +1159,7 @@ async fn representative_styled_cell_goldens() {
             .iter()
             .find(|scenario| scenario.name == scenario_name)
             .unwrap_or_else(|| panic!("golden scenario {scenario_name} exists"));
-        let run = run_scenario(&loaded, &scenario, width, height).await;
+        let run = run_scenario(&loaded, scenario, width, height).await;
         let session = ThemeSession::load(
             definitions.clone(),
             Some(DEFAULT_THEME.to_string()),

@@ -82,6 +82,8 @@ pub(super) struct ReplaySnapshot {
 
 type KeyedRows = (Pos, u8, u64, BlockKind, Vec<StyledLine>);
 
+// Keep the explicit `+ Send`: the replay future is boxed as `dyn Future + Send`.
+#[allow(clippy::manual_async_fn)]
 pub(super) fn prepare_replay<P: SessionPort + 'static>(
     port: Arc<P>,
     host: Option<Arc<Loaded>>,
@@ -231,16 +233,16 @@ async fn replay_inner<P: SessionPort + 'static>(
                     }
                     let bytes = record_source_bytes(&record);
                     if bytes > remaining {
-                        if retained.is_empty() {
-                            if let Some(fitted) = fit_record(record, remaining) {
-                                let used = record_source_bytes(&fitted);
-                                remaining -= used;
-                                retained_bytes += used;
-                                stats.peak_retained_bytes = stats
-                                    .peak_retained_bytes
-                                    .max(retained_bytes + stream_retained_bytes);
-                                retained.insert(fitted.pos, fitted);
-                            }
+                        if retained.is_empty()
+                            && let Some(fitted) = fit_record(record, remaining)
+                        {
+                            let used = record_source_bytes(&fitted);
+                            remaining -= used;
+                            retained_bytes += used;
+                            stats.peak_retained_bytes = stats
+                                .peak_retained_bytes
+                                .max(retained_bytes + stream_retained_bytes);
+                            retained.insert(fitted.pos, fitted);
                         }
                         history_truncated = true;
                         stop = true;
@@ -815,9 +817,11 @@ fn open_calls(records: &[Record], snapshot: &ReplaySnapshot) -> Vec<Call> {
         })
         .flat_map(|(pos, calls)| {
             let open = &open;
-            let calls = calls.iter().enumerate();
             calls
-                .filter_map(move |(index, call)| open.contains(&(pos, index)).then(|| call.clone()))
+                .iter()
+                .enumerate()
+                .filter(move |&(index, _)| open.contains(&(pos, index)))
+                .map(|(_, call)| call.clone())
         })
         .collect()
 }

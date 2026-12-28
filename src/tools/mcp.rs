@@ -128,13 +128,15 @@ pub struct DiscoveredTool {
 }
 
 /// Why [`McpClient::invoke`] returned no text.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum InvokeError {
     /// A failure, or a cancellation before the request was sent.
+    #[error("{0:?}")]
     Fault(Fault),
     /// The request was sent and then cancelled, and the server did
     /// not answer within [`CANCEL_GRACE`]. It may still have run the
     /// tool.
+    #[error("the call was cancelled, and the server did not say whether it ran")]
     Unresolved,
 }
 
@@ -562,13 +564,13 @@ impl NativeMcpClient {
             // already has one, which is never overwritten.
             if let (Some(description), Value::Object(schema)) =
                 (&tool.description, &mut input_schema)
+                && !description.is_empty()
+                && !schema.contains_key("description")
             {
-                if !description.is_empty() && !schema.contains_key("description") {
-                    schema.insert(
-                        "description".to_string(),
-                        Value::String(description.to_string()),
-                    );
-                }
+                schema.insert(
+                    "description".to_string(),
+                    Value::String(description.to_string()),
+                );
             }
             discovered.push(DiscoveredTool {
                 reference: McpToolRef::new(server.name.clone(), original_name),

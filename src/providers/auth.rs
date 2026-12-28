@@ -57,7 +57,10 @@ pub enum FailureClass {
 
 /// A classified auth failure without a connection id attached yet
 /// (internal seams); [`AuthFailure::into_auth_error`] stamps it.
-#[derive(Clone, Debug, PartialEq)]
+/// Users see its text: the classified code and message only, never credential
+/// material, account ids beyond what the caller chose, or transport internals.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+#[error("{message} ({code})")]
 pub struct AuthFailure {
     pub class: FailureClass,
     pub code: String,

@@ -13,7 +13,9 @@ return function(call)
 	if call.status == "running" then return { verb = "Asking", subject = subject } end
 	if call.status ~= "success" then return { verb = "Could not ask", subject = subject } end
 	local output = call.output or ""
-	if output:find("^The user closed") then return { verb = "Asked", subject = subject, detail = "no answer", body = false } end
+	if output:find("^The user closed") then
+		return { verb = "Asked", subject = subject, detail = "no answer", body = false }
+	end
 	-- Each answer is a line of `name: answer`.
 	if #questions == 1 then output = output:gsub("^[^\n:]*: ", "") end
 	local answers = output:gsub("\n", ", ")
