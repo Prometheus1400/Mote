@@ -69,7 +69,7 @@ A row with nothing to show takes no space, so the composer moves when it comes a
 Export `line_items`. You do not need to know whether `mote.line` is there.
 
 ```lua
-mote.register_export("line_items", function(ctx)
+mote.extensions.export("line_items", function(ctx)
     return { { id = "behind", text = "2 files behind", token = "warning" } }
 end)
 mote.emit("line.changed", {})   -- after your items change

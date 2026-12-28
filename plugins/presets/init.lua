@@ -162,13 +162,13 @@ return {
             end,
         })
 
-        mote.register_export("add", add)
+        mote.extensions.export("add", add)
         -- Mote's own plugins go by their short names in a look.
-        mote.register_export("ui.options", function(owner)
+        mote.extensions.export("ui.options", function(owner)
             local options, short = drawn[owner], owner:match("^mote%.(.+)$")
             if options == nil and short then options = drawn[short] end
             return options
         end)
-        mote.register_export("ui.margin", function() return { margin = drawn.margin } end)
+        mote.extensions.export("ui.margin", function() return { margin = drawn.margin } end)
     end,
 }

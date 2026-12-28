@@ -235,7 +235,7 @@ async fn a_view_keeps_its_keys_wherever_it_is_and_gets_its_room() {
 #[tokio::test]
 async fn a_look_offers_an_order_and_the_user_has_the_last_word() {
     let look = "plugin('me.look', function()
-        mote.register_export('ui.options', function(owner)
+        mote.extensions.export('ui.options', function(owner)
             if owner == 'mote.widgets' then return { order = { 'me.last', 'me.first' }, gap = 1 } end
         end)
     end)";
@@ -341,10 +341,10 @@ async fn the_first_view_has_blank_rows_above_it() {
 #[tokio::test]
 async fn one_margin_is_for_every_plugin_and_can_be_zero() {
     let jobs = "plugin('me.jobs', function()
-        mote.register_export('dock_rows', function()
+        mote.extensions.export('dock_rows', function()
             return { { id = 'a', label = ('x'):rep(200) } }
         end)
-        mote.register_export('line_items', function() return { { id = 'edge', text = 'edge' } } end)
+        mote.extensions.export('line_items', function() return { { id = 'edge', text = 'edge' } } end)
     end)";
     let folder = env!("CARGO_MANIFEST_DIR");
     for (widgets, dock, area, left, right) in [
@@ -403,13 +403,13 @@ async fn any_plugin_takes_options_and_margins_from_any_look() {
         )
     };
     let look = "plugin('LOOK', function()
-        mote.register_export('ui.options', function(owner)
+        mote.extensions.export('ui.options', function(owner)
             if owner == 'you.clock' then return { mark = '>', words = { a = 'A' } } end
         end)
-        mote.register_export('ui.margin', function() return { margin = { left = 2, right = 5 } } end)
+        mote.extensions.export('ui.margin', function() return { margin = { left = 2, right = 5 } } end)
     end)";
     let user = "plugin('zz.user', function()
-        mote.register_export('ui.margin', function() return { margin = { left = 4 }, priority = 1 } end)
+        mote.extensions.export('ui.margin', function() return { margin = { left = 4 }, priority = 1 } end)
     end)";
     let (before, after) = (
         look.replace("LOOK", "a.look"),

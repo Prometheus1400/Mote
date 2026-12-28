@@ -132,6 +132,6 @@ return {
 				handler = function(ctx) open(ctx.args) end,
 			})
 		end
-		mote.register_export("open", open)
+		mote.extensions.export("open", open)
 	end,
 }

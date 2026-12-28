@@ -59,6 +59,7 @@ use std::time::{Duration, Instant};
 use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Value};
 use serde_json::json;
 
+mod extensions;
 mod failure;
 mod files;
 
@@ -244,7 +245,7 @@ impl Loaded {
         &self.owners
     }
 
-    /// Names one owner published with `mote.register_export`, sorted.
+    /// Names one owner published with `mote.extensions.export`, sorted.
     pub fn exports_of(&self, owner: &str) -> Vec<String> {
         names_of(&self.shared.exports.lock().unwrap(), owner)
     }
@@ -1157,7 +1158,7 @@ enum When {
 /// that are not here work at any time and inside a look.
 const REGISTRATIONS: [(&str, &str, When); 20] = [
     ("", "on", When::Any),
-    ("", "register_export", When::Any),
+    ("extensions", "export", When::Any),
     ("", "register_action", When::Any),
     ("", "register_autocomplete_contributor", When::Any),
     ("", "register_autocomplete_filter", When::Any),
@@ -1716,7 +1717,7 @@ struct Shared {
     /// Services for view actions invoked without explicit services.
     action_services: Mutex<Option<ServicesFactory>>,
     main_key: OnceLock<usize>,
-    /// What `mote.register_export` published, by owner and name.
+    /// What `mote.extensions.export` published, by owner and name.
     exports: Mutex<BTreeMap<(String, String), Value>>,
     /// Functions the host calls for a registration, by owner and key. Apart
     /// from the exports, so a public name never reaches one or hides one.
@@ -3415,6 +3416,16 @@ fn install_settings(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Resu
     mote.raw_set("settings", table)
 }
 
+/// The table `mote.<name>`, made the first time it is asked for.
+fn domain(lua: &Lua, mote: &Table, name: &str) -> mlua::Result<Table> {
+    if let Some(table) = mote.raw_get::<Option<Table>>(name)? {
+        return Ok(table);
+    }
+    let table = lua.create_table()?;
+    mote.raw_set(name, table.clone())?;
+    Ok(table)
+}
+
 fn make_mote_table(
     lua: &Lua,
     ctx: &Arc<PluginCtx>,
@@ -3424,7 +3435,6 @@ fn make_mote_table(
     let ui = lua.create_table()?;
     let history = lua.create_table()?;
     let tokens = lua.create_table()?;
-    let extensions = lua.create_table()?;
     let json_table = lua.create_table()?;
     let text = lua.create_table()?;
     text.raw_set(
@@ -3438,7 +3448,6 @@ fn make_mote_table(
     mote.raw_set("ui", ui.clone())?;
     mote.raw_set("history", history.clone())?;
     mote.raw_set("tokens", tokens.clone())?;
-    mote.raw_set("extensions", extensions.clone())?;
     mote.raw_set("json", json_table.clone())?;
     {
         let shared = ctx.shared.clone();
@@ -3498,33 +3507,6 @@ fn make_mote_table(
                     let shared = c.shared.clone();
                     maybe_spawn_drain(&shared);
                 }
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_export",
-            lua.create_function(move |_lua, (name, value): (String, Value)| {
-                // Its fields are exports of their own, as `name.field`.
-                let mut exports = Vec::new();
-                match &value {
-                    Value::Table(table) => {
-                        for pair in table.pairs::<String, Value>() {
-                            let (field, field_value) = pair?;
-                            exports.push((format!("{name}.{field}"), field_value));
-                        }
-                    }
-                    Value::Function(_) => {}
-                    _ => {
-                        return Err(runtime_err(
-                            "mote.register_export expects a table or function",
-                        ));
-                    }
-                }
-                exports.push((name, value));
-                c.register(|regs| regs.exports.extend(exports));
                 Ok(())
             })?,
         )?;
@@ -4539,98 +4521,6 @@ end"#,
             })?,
         )?;
     }
-    {
-        let c = ctx.clone();
-        extensions.raw_set(
-            "use",
-            lua.create_function(move |_lua, (role, owner): (String, String)| {
-                c.add_use(role, owner)
-            })?,
-        )?;
-    }
-
-    // --- discovery (committed exports only) ---
-    {
-        let c = ctx.clone();
-        extensions.raw_set(
-            "get",
-            lua.create_function(move |_lua, (owner, name): (String, String)| {
-                Ok(c.shared
-                    .exports
-                    .lock()
-                    .unwrap()
-                    .get(&(owner, name))
-                    .cloned()
-                    .unwrap_or(Value::Nil))
-            })?,
-        )?;
-        let c = ctx.clone();
-        extensions.raw_set(
-            "exports",
-            lua.create_function(move |lua: &Lua, ()| {
-                let snapshot: Vec<((String, String), Value)> = c
-                    .shared
-                    .exports
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect();
-                let out = lua.create_table()?;
-                let mut by_owner: BTreeMap<String, Table> = BTreeMap::new();
-                for ((owner, export), value) in snapshot {
-                    if !by_owner.contains_key(&owner) {
-                        by_owner.insert(owner.clone(), lua.create_table()?);
-                    }
-                    let table = by_owner.get(&owner).expect("just inserted");
-                    let _ = table.raw_set(export, value);
-                }
-                for (owner, table) in by_owner {
-                    out.raw_set(owner, table)?;
-                }
-                Ok(Value::Table(out))
-            })?,
-        )?;
-        let c = ctx.clone();
-        extensions.raw_set(
-            "providers",
-            lua.create_function(move |lua: &Lua, name: String| {
-                // The map is ordered by owner.
-                let found: Vec<(String, Value)> = {
-                    let exports = c.shared.exports.lock().unwrap();
-                    let named = exports
-                        .iter()
-                        .filter(|((_, export), value)| *export == name && value.is_function());
-                    named
-                        .map(|((owner, _), value)| (owner.clone(), value.clone()))
-                        .collect()
-                };
-                let out = lua.create_table()?;
-                for (owner, value) in found {
-                    let provider = lua.create_table()?;
-                    provider.raw_set("owner", owner)?;
-                    provider.raw_set("call", value)?;
-                    out.raw_push(provider)?;
-                }
-                Ok(out)
-            })?,
-        )?;
-        let c = ctx.clone();
-        extensions.raw_set(
-            "owners",
-            lua.create_function(move |lua: &Lua, ()| {
-                let owners: Vec<String> = c
-                    .shared
-                    .committed_owners
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .cloned()
-                    .collect();
-                json_to_lua(lua, &json!(owners))
-            })?,
-        )?;
-    }
 
     // --- synchronous services ---
     {
@@ -5240,6 +5130,7 @@ end"#,
     };
     files::install(lua, &mote, ctx, home)?;
     suggestions::install(lua, &mote, ctx)?;
+    extensions::install(lua, &mote, ctx)?;
 
     // --- looks and settings (decision 0090) ---
     {
@@ -7086,7 +6977,7 @@ mod tests {
             dir.path(),
             "init.lua",
             r#"
-mote.register_export("api_probe", {
+mote.extensions.export("api_probe", {
     check = function()
         local function has(value) return type(value) == "function" end
         assert(has(mote.on) and has(mote.emit))
@@ -7110,7 +7001,7 @@ mote.register_export("api_probe", {
            and has(mote.discovery.list_skills)
            and has(mote.env.home) and has(mote.env.cwd) and has(mote.fs.read_text)
            and has(mote.fs.list)
-           and has(mote.register_export)
+           and has(mote.extensions.export)
            and has(mote.extensions.get) and has(mote.extensions.exports)
            and has(mote.extensions.providers)
            and has(mote.extensions.owners) and has(mote.extensions.use)
@@ -7453,18 +7344,32 @@ mote.register_export("api_probe", {
             bundled(&[(
                 "probe",
                 r#"
-mote.register_export("probe", {
+mote.extensions.export("probe", {
     check = function()
-        local refused = { { mote, "on" }, { mote.ui, "set_theme" }, { mote.extensions, "use" } }
-        -- Deny by default: a new register_* function has to be added to
-        -- REGISTRATIONS or named here as presentation.
-        local presentation = { register_view = true, register_hidden_view = true, register_tool_detail = true, register_tool_display = true }
-        for name, value in pairs(mote) do
-            if type(value) == "function" and name:match("^register_")
-                and not name:match("^register_ui_") and not presentation[name] then
-                refused[#refused + 1] = { mote, name }
+        local refused = {
+            { mote, "on" }, { mote.ui, "set_theme" }, { mote.extensions, "use" }, { mote.extensions, "export" },
+        }
+        -- Every function that registers something, wherever it is in the API.
+        local function scan(into, passes)
+            local function add(table, prefix)
+                for name, value in pairs(table) do
+                    if type(value) == "function" and name:match("^register") and not passes(prefix .. name) then
+                        into[#into + 1] = { table, name }
+                    end
+                end
+            end
+            add(mote, "")
+            for name, value in pairs(mote) do
+                if type(value) == "table" then add(value, name .. ".") end
             end
         end
+        -- Deny by default: a new one has to be added to REGISTRATIONS or named
+        -- here as presentation.
+        local presentation = {
+            register_view = true, register_hidden_view = true, register_tool_detail = true,
+            register_tool_display = true, ["tools.register_detail"] = true,
+        }
+        scan(refused, function(name) return name:match("^register_ui_") or presentation[name] end)
         local failures = {}
         mote.ui.set_look(function()
             for _, entry in ipairs(refused) do
@@ -7509,22 +7414,32 @@ mote.register_export("probe", {
             bundled(&[(
                 "probe",
                 r#"
-mote.register_export("probe", {
+mote.extensions.export("probe", {
     check = function()
         local late = { { mote.ui, "set_theme" }, { mote.extensions, "use" } }
-        -- Deny by default: a new register_* function has to be setup only or
-        -- named here as one that works at any time.
-        local live = {
-            register_export = true, register_view = true, register_hidden_view = true, register_action = true,
-            register_tool_detail = true, register_tool_display = true,
-            register_autocomplete_contributor = true, register_autocomplete_filter = true,
-        }
-        for name, value in pairs(mote) do
-            if type(value) == "function" and name:match("^register_")
-                and not name:match("^register_ui_") and not live[name] then
-                late[#late + 1] = { mote, name }
+        -- Every function that registers something, wherever it is in the API.
+        local function scan(into, passes)
+            local function add(table, prefix)
+                for name, value in pairs(table) do
+                    if type(value) == "function" and name:match("^register") and not passes(prefix .. name) then
+                        into[#into + 1] = { table, name }
+                    end
+                end
+            end
+            add(mote, "")
+            for name, value in pairs(mote) do
+                if type(value) == "table" then add(value, name .. ".") end
             end
         end
+        -- Deny by default: a new one has to be setup only or named here as one
+        -- that works at any time.
+        local live = {
+            register_view = true, register_hidden_view = true, register_action = true,
+            register_tool_detail = true, register_tool_display = true, ["tools.register_detail"] = true,
+            register_autocomplete_contributor = true, register_autocomplete_filter = true,
+            ["autocomplete.register_contributor"] = true, ["autocomplete.register_filter"] = true,
+        }
+        scan(late, function(name) return name:match("^register_ui_") or live[name] end)
         local failures = {}
         for _, entry in ipairs(late) do
             local ok, err = pcall(entry[1][entry[2]], { name = "late", execute = function() end, display = { label = "Late" } })
@@ -7561,14 +7476,14 @@ mote.register_export("probe", {
                 "probe",
                 r#"
 local heard = 0
-mote.register_export("probe", {
+mote.extensions.export("probe", {
     add = function()
         mote.on("ping", function() heard = heard + 1 end)
         mote.register_view("late", function() return "view" end)
         mote.register_action("late", function() return "action" end)
         mote.register_autocomplete_contributor("late", function() return { "one" } end)
         mote.register_autocomplete_filter(function(items) return items end)
-        mote.register_export("late", function() return "export" end)
+        mote.extensions.export("late", function() return "export" end)
         mote.register_tool_display("late", { label = "Late" })
         mote.register_ui_status(function() return { "status" } end)
     end,
@@ -7636,7 +7551,7 @@ end
 mote.register_ui_composer(function() return "direct" end)
 mote.register_ui_startup(function() return "direct" end)
 mote.ui.set_look(look("one"))
-mote.register_export("probe", {
+mote.extensions.export("probe", {
     use = function(name)
         if name == "none" then
             mote.ui.set_look(nil)
@@ -7731,7 +7646,7 @@ error("setup fails")
     }
 
     const SETTINGS_PROBE: &str = r#"
-mote.register_export("probe", {
+mote.extensions.export("probe", {
     get = function(key) return mote.settings.get(key, "default") end,
     delete = function(key) return (mote.settings.set(key, nil)) end,
     set = function(key, value)
@@ -7900,7 +7815,7 @@ local alpha, beta = require("./alpha/init.lua"), require("./beta/init.lua")
 local ok, err = pcall(require, "./broken/init.lua")
 getmetatable(_G).__index.mote_fs = mote.fs
 local data = require("./data/init.lua")
-mote.register_export("probe", {
+mote.extensions.export("probe", {
     data = function() return data end,
     names = function()
         return { alpha.draw.name, beta.draw.name, alpha.shared == beta.shared, ok, err.code }
@@ -7937,7 +7852,7 @@ return {
     setup = function(opts)
         count = count + 1
         local current = opts.start or 0
-        mote.register_export("counter", {
+        mote.extensions.export("counter", {
             setup_count = function() return count end,
             bump = function()
                 current = current + 1
@@ -7982,7 +7897,7 @@ return {
     const BASE: (&str, &str) = (
         "base/init.lua",
         r#"return { setup = function(opts)
-            mote.register_export("name", { get = function() return opts.name or "base" end })
+            mote.extensions.export("name", { get = function() return opts.name or "base" end })
         end }"#,
     );
     const TOP: (&str, &str) = (
@@ -7991,7 +7906,7 @@ return {
         return { setup = function()
             local base = mote.extensions.get("x.base", "name")
             local shared = require("x.base/shared.lua")
-            mote.register_export("all", { get = function()
+            mote.extensions.export("all", { get = function()
                 return base.get() .. " " .. own .. " " .. shared
             end })
         end }"#,
@@ -8157,7 +8072,7 @@ return { "./one.lua", { "./mine", opts = {} },
     #[tokio::test]
     async fn options_keep_functions_and_imported_entries() {
         let plugin = r#"return { setup = function(opts)
-            mote.register_export("row", { draw = function(n) return opts.render(n) .. opts.icon end })
+            mote.extensions.export("row", { draw = function(n) return opts.render(n) .. opts.icon end })
         end }"#;
         let dir = tempfile::tempdir().unwrap();
         write_file(
@@ -8201,7 +8116,7 @@ return { "./one.lua", { "./mine", opts = {} },
     #[tokio::test]
     async fn repeated_entries_merge_their_options() {
         let plugin = r#"return { setup = function(opts)
-            mote.register_export("opts", { read = function() return opts end })
+            mote.extensions.export("opts", { read = function() return opts end })
         end }"#;
         let dir = tempfile::tempdir().unwrap();
         write_file(dir.path(), "plugin.lua", plugin);
@@ -8244,7 +8159,7 @@ return { "./one.lua", { "./mine", opts = {} },
         write_file(
             dir.path(),
             "unlisted.lua",
-            r#"return { setup = function() mote.register_export("x", { v = function() return 1 end }) end }"#,
+            r#"return { setup = function() mote.extensions.export("x", { v = function() return 1 end }) end }"#,
         );
         let init = write_file(
             dir.path(),
@@ -8260,7 +8175,7 @@ return { "./one.lua", { "./mine", opts = {} },
                 ("counter", COUNTER),
                 (
                     "off-plugin",
-                    r#"return { setup = function() mote.register_export("x", { v = function() return 2 end }) end }"#,
+                    r#"return { setup = function() mote.extensions.export("x", { v = function() return 2 end }) end }"#,
                 ),
             ]),
         )
@@ -8336,7 +8251,7 @@ return { "./one.lua", { "./mine", opts = {} },
 local fmt = require("./fmt.lua")
 return {
     setup = function(opts)
-        mote.register_export("helper", {
+        mote.extensions.export("helper", {
             get = function() return fmt.shout(opts.msg) end,
         })
     end,
@@ -8352,13 +8267,13 @@ return {
             dir.path(),
             "init.lua",
             r#"
-mote.register_export("inline-top", { v = function() return "top" end })
+mote.extensions.export("inline-top", { v = function() return "top" end })
 return {
     { import = "specs.lua" },
     {
         name = "inline-entry-owner",
         setup = function(_opts)
-            mote.register_export("inline-entry", { v = function() return "entry" end })
+            mote.extensions.export("inline-entry", { v = function() return "entry" end })
         end,
     },
 }
@@ -8439,7 +8354,7 @@ return {{
         local _, missing_native = pcall(require, "mote_missing_native_module")
         local _, missing_path = pcall(require, "./missing.lua")
         local _, missing_source = pcall(require, "./legacy.lua")
-        mote.register_export("probe", {{
+        mote.extensions.export("probe", {{
             check = function()
                 return {{
                     plain = plain.value,
@@ -8498,7 +8413,7 @@ return {{
             "mote.test.look",
             r#"return { setup = function()
                 local tools = require("mote.test.look/tools")
-                mote.register_export("preset-module-probe", {
+                mote.extensions.export("preset-module-probe", {
                     read = function() return tools.value end,
                 })
             end }"#,
@@ -8538,7 +8453,7 @@ local shared = require("../shared.lua")
 return {
     setup = function()
         local escaped_ok, escaped_err = pcall(require, "../../escape.lua")
-        mote.register_export("bundle", {
+        mote.extensions.export("bundle", {
             read = function()
                 return {
                     fmt = fmt.value,
@@ -8610,7 +8525,7 @@ return {
     {
         name = "cache-probe",
         setup = function()
-            mote.register_export("cache", {
+            mote.extensions.export("cache", {
                 check = function()
                     return {
                         same = first == second,
@@ -8674,7 +8589,7 @@ return {
     {
         name = "preload-probe",
         setup = function()
-            mote.register_export("preload", {
+            mote.extensions.export("preload", {
                 check = function()
                     return {
                         exact = exact.value,
@@ -8727,7 +8642,7 @@ return {{
     {{
         name = "shadow-probe",
         setup = function()
-            mote.register_export("shadow", {{
+            mote.extensions.export("shadow", {{
                 check = function() return shadow.value end,
             }})
         end,
@@ -8768,7 +8683,7 @@ return {{
     {{
         name = "malformed-probe",
         setup = function()
-            mote.register_export("malformed", {{
+            mote.extensions.export("malformed", {{
                 check = function()
                     return {{
                         embedded_ok = embedded_ok,
@@ -9192,7 +9107,7 @@ return {}
             bundled(&[(
                 "runtime-detail",
                 r#"return { setup = function()
-                    mote.register_export("detail_probe", {
+                    mote.extensions.export("detail_probe", {
                         register = function()
                             mote.register_tool_detail("mcp__runtime", function() return "runtime" end)
                         end,
@@ -9403,7 +9318,7 @@ return {
             end
             return result.name
         end)
-        mote.register_export("state", { accepted = function() return accepted end })
+        mote.extensions.export("state", { accepted = function() return accepted end })
     end,
 }
 "#,
@@ -9529,7 +9444,7 @@ return {
             seen = seen + 1
             mote.history.record_extension("pinged", payload)
         end)
-        mote.register_export("state", { seen = function() return seen end })
+        mote.extensions.export("state", { seen = function() return seen end })
     end,
 }
 "#,
@@ -9539,7 +9454,7 @@ return {
                     r#"
 return {
     setup = function()
-        mote.register_export("pub", {
+        mote.extensions.export("pub", {
             fire_and_peek = function()
                 mote.emit("ping", { n = 5 })
                 local state = mote.extensions.get("listener", "state.seen")
@@ -9609,7 +9524,7 @@ return {
         mote.on("evt", function(_payload)
             seen = seen + 1
         end)
-        mote.register_export("state", { seen = function() return seen end })
+        mote.extensions.export("state", { seen = function() return seen end })
     end,
 }
 "#,
@@ -9677,7 +9592,7 @@ return {
         let source = r#"
 return {
     setup = function()
-        mote.register_export("state", {
+        mote.extensions.export("state", {
             bump = function()
                 globals_counter = (globals_counter or 0) + 1
                 return globals_counter
@@ -9690,7 +9605,7 @@ return {
         let other = r#"
 return {
     setup = function()
-        mote.register_export("state", {
+        mote.extensions.export("state", {
             peek = function() return globals_counter end,
         })
     end,
@@ -9725,7 +9640,7 @@ return {
     #[tokio::test]
     async fn an_export_never_shadows_or_reveals_a_host_callback() {
         for export_first in [true, false] {
-            let export = r#"mote.register_export("tool.foo", function() return "export" end)"#;
+            let export = r#"mote.extensions.export("tool.foo", function() return "export" end)"#;
             let tool = r#"mote.register_tool("foo", function() return "tool" end)"#;
             let (first, second) = if export_first {
                 (export, tool)
@@ -9762,13 +9677,13 @@ return {
                         mote.register_action("act", function() end)
                         mote.register_editor(function() end)
                         mote.register_ui_status(function() end)
-                        mote.register_export("api", { get = function() return 1 end, limit = 3 })
+                        mote.extensions.export("api", { get = function() return 1 end, limit = 3 })
                     end }"#,
                 ),
                 (
                     "reader",
                     r#"return { setup = function()
-                        mote.register_export("names", function()
+                        mote.extensions.export("names", function()
                             local names = mote.json.array()
                             for owner, exports in pairs(mote.extensions.exports()) do
                                 for name in pairs(exports) do names[#names + 1] = owner .. ":" .. name end
@@ -9776,7 +9691,7 @@ return {
                             table.sort(names)
                             return names
                         end)
-                        mote.register_export("hidden", function()
+                        mote.extensions.export("hidden", function()
                             for _, name in ipairs({ "tool.foo", "store.list", "prompt.build", "view.panel.render", "editor.input" }) do
                                 if mote.extensions.get("busy", name) ~= nil then return name end
                             end
@@ -9815,14 +9730,14 @@ return {
             bundled(&[
                 (
                     "stats",
-                    r#"return { setup = function() mote.register_export("stats", { current = function() return 7 end }) end }"#,
+                    r#"return { setup = function() mote.extensions.export("stats", { current = function() return 7 end }) end }"#,
                 ),
                 (
                     "consumer",
                     r#"
 return {
     setup = function()
-        mote.register_export("consumer", {
+        mote.extensions.export("consumer", {
             read = function()
                 local stats = mote.extensions.get("stats", "stats.current")
                 return stats()
@@ -9882,7 +9797,7 @@ return {
                     r#"
 return {
     setup = function()
-        mote.register_export("pub", {
+        mote.extensions.export("pub", {
             fire_then_wait = function()
                 mote.emit("ping", { n = 9 })
                 local records = mote.history.read(1, 1)
@@ -9941,7 +9856,7 @@ return {
                 r#"
 return {
     setup = function()
-        mote.register_export("probe", {
+        mote.extensions.export("probe", {
             read = function()
                 local records = mote.history.read(1, 1)
                 return records[1].entry.text
@@ -10077,7 +9992,7 @@ return {
 local counter = 0
 return {
     setup = function()
-        mote.register_export("worker", {
+        mote.extensions.export("worker", {
             bump = function()
                 counter = counter + 1
                 return counter
@@ -10196,7 +10111,7 @@ return {
                 r#"
 return {
     setup = function()
-        mote.register_export("probe", {
+        mote.extensions.export("probe", {
             run = function()
                 local latest = mote.history.latest("x", "covered_through")
                 local records = mote.history.read(1, 2)
@@ -10291,7 +10206,7 @@ return {
                 r#"
 return {
     setup = function()
-        mote.register_export("probe", {
+        mote.extensions.export("probe", {
             run = function(dir)
                 local handle = mote.store.io.create_exclusive(dir .. "/sub/data.bin")
                 local confirmed = mote.store.io.append(handle, 0, "a\0b\n")
@@ -10450,7 +10365,7 @@ return {
 return {
     setup = function()
         mote.extensions.use("context.manager", "bad-use")
-        mote.register_export("x", { v = function() return 1 end })
+        mote.extensions.export("x", { v = function() return 1 end })
     end,
 }
 "#,
@@ -10538,7 +10453,7 @@ return {
         mote.on("evt", function(_payload)
             seen = seen + 1
         end)
-        mote.register_export("state", { seen = function() return seen end })
+        mote.extensions.export("state", { seen = function() return seen end })
     end,
 }
 "#;
@@ -10549,7 +10464,7 @@ return {
 return {
     setup = function()
         mote.on("evt", function(_payload) end)
-        mote.register_export("pub", { fire = function() return "x" end })
+        mote.extensions.export("pub", { fire = function() return "x" end })
         mote.emit("evt", {})
         error("emitter boom")
     end,
@@ -10655,7 +10570,7 @@ return {
                 r#"
 return {
     setup = function()
-        mote.register_export("probe", {
+        mote.extensions.export("probe", {
             run = function()
                 local dec = mote.json.decode('{"a":null,"arr":[1,null,3],"o":{"b":null}}')
                 mote.history.record_extension("maybe", dec)
@@ -10780,7 +10695,7 @@ return {
         let source = r#"
 return {
     setup = function()
-        mote.register_export("probe", {
+        mote.extensions.export("probe", {
             instructions = function()
                 local home = mote.env.home()
                 return home and mote.fs.read_text(home .. "/AGENTS.md") or "none"
@@ -10855,7 +10770,7 @@ return {
         let side_effect = write_file(
             dir.path(),
             "init-side.lua",
-            r#"mote.register_export("top", { v = function() return "top" end })"#,
+            r#"mote.extensions.export("top", { v = function() return "top" end })"#,
         );
         let loaded = load(Some(&side_effect), bundled(&[("counter", COUNTER)]))
             .await
@@ -10909,28 +10824,28 @@ return {
             dir.path(),
             "init.lua",
             r#"
-mote.register_export("top", {
+mote.extensions.export("top", {
     go = function() return mote.history.record_extension("top-kind", {}) end,
 })
 return {
     {
         name = "inline-one",
         setup = function()
-            mote.register_export("rec", {
+            mote.extensions.export("rec", {
                 go = function() return mote.history.record_extension("one-kind", {}) end,
             })
         end,
     },
     {
         setup = function()
-            mote.register_export("rec", {
+            mote.extensions.export("rec", {
                 go = function() return mote.history.record_extension("two-kind", {}) end,
             })
         end,
     },
     {
         setup = function()
-            mote.register_export("rec", {
+            mote.extensions.export("rec", {
                 go = function() return mote.history.record_extension("three-kind", {}) end,
             })
         end,
@@ -10938,7 +10853,7 @@ return {
     {
         name = "inline-bad",
         setup = function()
-            mote.register_export("rec", {
+            mote.extensions.export("rec", {
                 go = function() return mote.history.record_extension("bad-kind", {}) end,
             })
             error("inline bad boom")
@@ -11299,7 +11214,7 @@ return {
             bundled(&[(
                 "ui.detail-diff",
                 r#"return { setup = function()
-                    mote.register_export("detail_diff", { probe = function()
+                    mote.extensions.export("detail_diff", { probe = function()
                         local rows = {
                             { number = 1, sign = "+", text = "abcdefghijk" },
                             { number = 2, sign = "-", text = "lmnopqrst" },
@@ -11371,7 +11286,7 @@ return {
                     assert(mote.ui.display_width("") == 0)
                     assert(mote.ui.display_width("asdf") == 4)
                     assert(mote.ui.display_width("界") == 2)
-                    mote.register_export("width", { probe = function()
+                    mote.extensions.export("width", { probe = function()
                         return mote.ui.display_width("ab界")
                     end })
                 end }"#,
@@ -11653,7 +11568,7 @@ return {
                             mote.history.record_extension("stash-complete-ran", {})
                             return "replacement"
                         end })
-                    mote.register_export("command.stash", {
+                    mote.extensions.export("command.stash", {
                         complete = function(_request) return { "explicit" } end })
                 end }"#,
             )]),
@@ -11847,11 +11762,11 @@ return {
         let provider = |body: &str| format!("return {{ setup = function() {body} end }}");
         let offer = |name: &str| {
             provider(&format!(
-                "mote.register_export('rows', function(arg) return '{name} ' .. arg end)"
+                "mote.extensions.export('rows', function(arg) return '{name} ' .. arg end)"
             ))
         };
         let reader = r#"
-mote.register_export("probe", { read = function()
+mote.extensions.export("probe", { read = function()
     local out = {}
     for _, provider in ipairs(mote.extensions.providers("rows")) do
         out[#out + 1] = provider.owner .. "=" .. provider.call("x")
@@ -11859,12 +11774,13 @@ mote.register_export("probe", { read = function()
     return out
 end })
 "#;
-        let table = provider("mote.register_export('deep', { rows = function() return 'no' end })");
-        let value = provider("mote.register_export('rows', { 1 })");
+        let table =
+            provider("mote.extensions.export('deep', { rows = function() return 'no' end })");
+        let value = provider("mote.extensions.export('rows', { 1 })");
         let command = provider("mote.register_command('rows', function() return 'no' end)");
-        let failing = provider("mote.register_export('rows', function() end) error('no')");
+        let failing = provider("mote.extensions.export('rows', function() end) error('no')");
         let late = provider(
-            "mote.register_export('add', function() mote.register_export('rows', function(arg) return 'late ' .. arg end) end)",
+            "mote.extensions.export('add', function() mote.extensions.export('rows', function(arg) return 'late ' .. arg end) end)",
         );
         let (z, a) = (offer("z"), offer("a"));
         let loaded = load(
@@ -11972,7 +11888,7 @@ end })
     #[tokio::test(start_paused = true)]
     async fn runtime_timers_end_with_their_generation() {
         let source = r#"
-mote.register_export("probe", {
+mote.extensions.export("probe", {
     arm = function() mote.timers.after("late", 50, function() mote.ui.notify("late") end) end,
 })
 "#;
@@ -12003,7 +11919,7 @@ local function caught(...)
     local failure = mote.errors.of(err)
     return failure and { failure.category, failure.code or "none", failure.message, tostring(err) } or "none"
 end
-mote.register_export("probe", {
+mote.extensions.export("probe", {
     record = function() return caught(mote.history.record_extension, "k", {}) end,
     again = function()
         return caught(function()
@@ -12275,7 +12191,7 @@ mote.register_export("probe", {
                             local records = mote.history.read(1, 1)
                             return { lines = { records[1].entry } }
                         end)
-                        mote.register_export("panel", {
+                        mote.extensions.export("panel", {
                             kick = function() mote.ui.request_refresh("status"); return "kicked" end,
                         })
                     end }"#,
@@ -12327,7 +12243,7 @@ mote.register_export("probe", {
         let source = r#"return { setup = function()
             local promise = mote.promise()
             assert(not pcall(function() promise:wait() end))
-            mote.register_export("p", {
+            mote.extensions.export("p", {
                 wait = function() return promise:wait() end,
                 short = function() return { promise:wait(1) == nil, promise:value() == nil } end,
                 resolve = function() return { promise:resolve({ n = 7 }), promise:resolve("late") } end,
@@ -12360,7 +12276,7 @@ mote.register_export("probe", {
         let source = r#"return { setup = function()
             local db
             local started, closed = 0, 0
-            mote.register_export("db", {
+            mote.extensions.export("db", {
                 open = function() db = mote.sqlite.open("PATH") end,
                 query = function()
                     started = started + 1
@@ -12405,7 +12321,7 @@ mote.register_export("probe", {
                         "panel",
                         r#"return { setup = function()
                             mote.register_view("status", function() return { lines = {} } end)
-                            mote.register_export("panel", {
+                            mote.extensions.export("panel", {
                                 kick = function() mote.ui.request_refresh("status"); return "kicked" end,
                             })
                         end }"#,

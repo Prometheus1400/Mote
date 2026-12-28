@@ -106,6 +106,6 @@ return {
 			},
 			execute = function(call) return text_of(search(call.args)) end,
 		})
-		mote.register_export("search", search)
+		mote.extensions.export("search", search)
 	end,
 }

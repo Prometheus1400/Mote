@@ -21,7 +21,7 @@ return {
             end
         end)
 
-        mote.register_export("current", function() return count end)
+        mote.extensions.export("current", function() return count end)
     end,
 }
 ```
@@ -179,7 +179,7 @@ session:stop()
 
 Ask for providers each time you need them, since a plugin that loads later or a new look changes them. `line_items`, `dock_rows` and `activity_label` work this way, and so do `ui.options` and `ui.margin`, with which [a look restyles any plugin](../../plugins/README.md#restyle-a-plugin-from-a-look). Those names and how their answers are combined are agreed on in Lua. Mote knows none of them.
 
-Only what a plugin passes to `register_export` is public. The functions it gives Mote for a tool, view, listener or role are kept in a separate table, so another plugin cannot call them, and an export may have the same name as one of them.
+Only what a plugin passes to `mote.extensions.export` is public. The functions it gives Mote for a tool, view, listener or role are kept in a separate table, so another plugin cannot call them, and an export may have the same name as one of them.
 
 ## Running and reloading
 

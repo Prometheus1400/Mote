@@ -1361,7 +1361,7 @@ async fn plugin_rows(look: &str, plugin: &str, view: &str, width: usize) -> Vec<
     let init = root.path().join("init.lua");
     let source = "return { { dir = DIR, plugins = { { 'mote.ui.presets', opts = { preset = 'LOOK' } }, 'PLUGIN' } },
         { name = 'me.jobs', setup = function()
-            mote.register_export('dock_rows', function()
+            mote.extensions.export('dock_rows', function()
                 return { { id = 'a', label = 'server', detail = 'npm run dev' } }
             end)
         end } }";

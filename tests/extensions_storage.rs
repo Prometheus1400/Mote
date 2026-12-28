@@ -1808,7 +1808,7 @@ async fn reload_cancels_pending_idle_callback() {
         "plugins/blocker.lua",
         r#"local calls = 0
 return { setup = function()
-    mote.register_export("blocker", {
+    mote.extensions.export("blocker", {
         bump = function()
             calls = calls + 1
             return calls

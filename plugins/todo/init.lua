@@ -272,8 +272,8 @@ return {
 			end
 		end
 
-		mote.register_export("get", public)
-		mote.register_export("change", function(changes)
+		mote.extensions.export("get", public)
+		mote.extensions.export("change", function(changes)
 			change(changes)
 			return public()
 		end)

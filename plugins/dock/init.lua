@@ -260,6 +260,6 @@ return {
 		end)
 
 		mote.on("dock.changed", refresh)
-		mote.register_export("rows", collect)
+		mote.extensions.export("rows", collect)
 	end,
 }

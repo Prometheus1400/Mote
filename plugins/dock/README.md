@@ -57,7 +57,7 @@ These are the defaults. Give only what you want to change; a list replaces the d
 Export `dock_rows`. You do not need to know whether the dock is there.
 
 ```lua
-mote.register_export("dock_rows", function()
+mote.extensions.export("dock_rows", function()
     return { {
         id = "sync", label = "sync", status = "running", singular = "job",
         inspect = function(lines) return { title = "sync", lines = log } end,

@@ -568,8 +568,8 @@ return {
 			return answer(labels({ [number] = true }))
 		end, { view = VIEW })
 
-		mote.register_export("ask", ask)
+		mote.extensions.export("ask", ask)
 		-- For whichever plugin draws the working row, such as mote.activity.
-		mote.register_export("activity_label", function() return open and style().words.waiting or nil end)
+		mote.extensions.export("activity_label", function() return open and style().words.waiting or nil end)
 	end,
 }

@@ -114,7 +114,7 @@ return {
 
 		-- For whichever plugin draws the footer, such as mote.line.
 		if style then
-			mote.register_export("line_items", function(ctx)
+			mote.extensions.export("line_items", function(ctx)
 				if not stashed then return {} end
 				local tokens = style.tokens
 				local preview = mote.ui.truncate_text(stashed:gsub("%s+", " "):gsub("^ ", ""), style.preview_columns)
@@ -133,7 +133,7 @@ return {
 			end)
 		end
 
-		mote.register_export("get", get)
-		mote.register_export("set", set)
+		mote.extensions.export("get", get)
+		mote.extensions.export("set", set)
 	end,
 }

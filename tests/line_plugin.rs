@@ -12,7 +12,7 @@ use unicode_width::UnicodeWidthStr;
 /// A plugin with two items, and one that fails while the phase is `bad`.
 const SOURCES: &str = r#"
 local function plugin(name, items)
-    return { name = name, setup = function() mote.register_export("line_items", items) end }
+    return { name = name, setup = function() mote.extensions.export("line_items", items) end }
 end
 return {
     { dir = os.getenv("CARGO_MANIFEST_DIR"), plugins = { PLUGINS } },

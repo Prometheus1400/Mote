@@ -4135,7 +4135,7 @@ mote.register_autocomplete_contributor("late", function(ctx)
     token = ctx.refresh
     return words
 end)
-mote.register_export("arrive", function(word)
+mote.extensions.export("arrive", function(word)
     words = { word }
     mote.autocomplete.refresh(token)
 end)

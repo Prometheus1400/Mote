@@ -1882,7 +1882,7 @@ function mote.emit(event, payload) end
 ---@param name string
 ---@param value table|function
 ---@return nil
-function mote.register_export(name, value) end
+function mote.extensions.export(name, value) end
 
 ---@param owner string
 ---@param name string

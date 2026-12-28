@@ -58,7 +58,7 @@ pub enum CallbackKind {
     AutocompleteFilter,
     AutocompleteRanker,
     UiComponent,
-    /// A value from `mote.register_export`. Every other kind names a function
+    /// A value from `mote.extensions.export`. Every other kind names a function
     /// in the host's own table, so neither can stand in for the other.
     Export,
     /// A `mote.timers.after` callback: the export is its key and the only

@@ -713,28 +713,28 @@ return {
 		-- For the user and other plugins
 		-- ---------------------------------------------------------------
 
-		mote.register_export("list", function()
+		mote.extensions.export("list", function()
 			local out = mote.json.array()
 			for index, run in ipairs(all()) do out[index] = describe(run) end
 			return out
 		end)
-		mote.register_export("get", function(id) return describe(find(id)) end)
-		mote.register_export("start", function(spec)
+		mote.extensions.export("get", function(id) return describe(find(id)) end)
+		mote.extensions.export("start", function(spec)
 			local run = start(spec, false)
 			begin(run, run.task)
 			return describe(run)
 		end)
-		mote.register_export("message", function(id, message)
+		mote.extensions.export("message", function(id, message)
 			local run = find(id)
 			if send(run, message, false) == "continued" then begin(run, message) end
 			return describe(run)
 		end)
-		mote.register_export("output", function(id) return report(find(id)) end)
-		mote.register_export("stop", function(id) stop(find(id), "user") end)
-		mote.register_export("show", function(id) show(find(id)) end)
+		mote.extensions.export("output", function(id) return report(find(id)) end)
+		mote.extensions.export("stop", function(id) stop(find(id), "user") end)
+		mote.extensions.export("show", function(id) show(find(id)) end)
 
 		-- Rows for whichever plugin collects them, such as mote.dock.
-		mote.register_export("dock_rows", function()
+		mote.extensions.export("dock_rows", function()
 			local rows = {}
 			for _, run in ipairs(runs) do
 				if live(run) then

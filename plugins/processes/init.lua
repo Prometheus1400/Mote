@@ -364,17 +364,17 @@ return {
 			end)
 		end
 
-		mote.register_export("list", list)
-		mote.register_export("get", function(id) return describe(find(id)) end)
-		mote.register_export("output", function(id, lines)
+		mote.extensions.export("list", list)
+		mote.extensions.export("get", function(id) return describe(find(id)) end)
+		mote.extensions.export("output", function(id, lines)
 			return last_lines(find(id).handle:output(), lines or opts.output_lines)
 		end)
-		mote.register_export("start", function(spec) return describe(start(spec)) end)
-		mote.register_export("stop", function(id) stop(find(id), "user") end)
-		mote.register_export("write", function(id, text) find(id).handle:write(text) end)
+		mote.extensions.export("start", function(spec) return describe(start(spec)) end)
+		mote.extensions.export("stop", function(id) stop(find(id), "user") end)
+		mote.extensions.export("write", function(id, text) find(id).handle:write(text) end)
 
 		-- Rows for whichever plugin collects them, such as mote.dock.
-		mote.register_export("dock_rows", function()
+		mote.extensions.export("dock_rows", function()
 			local rows = {}
 			for _, item in ipairs(items) do
 				if not item.exit then

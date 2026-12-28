@@ -207,7 +207,7 @@ async fn a_hint_or_a_look_can_say_it_differently() {
 
     // Taking the look away brings the tool's own words back.
     let switch = format!(
-        "{DEPLOY} mote.register_export('look', function(on) mote.ui.set_look(on and function() {own} end or nil) end)"
+        "{DEPLOY} mote.extensions.export('look', function(on) mote.ui.set_look(on and function() {own} end or nil) end)"
     );
     let loaded = plugin(&switch).await;
     let deploying = " · deploying shop · soon";

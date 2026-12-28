@@ -106,11 +106,11 @@ mote.register_autocomplete_contributor("words", function(ctx)
     if ctx.search == "plain" then mote.fs.search("") end
     return {}
 end)
-mote.register_export("changed", function(number) mote.autocomplete.refresh(tokens[number]) end)
-mote.register_export("token", function(number) return tokens[number] end)
+mote.extensions.export("changed", function(number) mote.autocomplete.refresh(tokens[number]) end)
+mote.extensions.export("token", function(number) return tokens[number] end)
 "#;
     const OTHER: &str = r#"
-mote.register_export("steal", function(token)
+mote.extensions.export("steal", function(token)
     mote.autocomplete.refresh(token)
     mote.fs.search("", { refresh = token })
 end)

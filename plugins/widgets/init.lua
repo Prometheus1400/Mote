@@ -15,7 +15,7 @@ local DEFAULTS = {
 return {
 	setup = function(given)
 		-- What the user sets here goes before what a look wants.
-		mote.register_export("ui.margin", function() return { margin = (given or {}).margin, priority = 1 } end)
+		mote.extensions.export("ui.margin", function() return { margin = (given or {}).margin, priority = 1 } end)
 
 		-- The options now: a look can offer some, and the user's win.
 		local function options()
