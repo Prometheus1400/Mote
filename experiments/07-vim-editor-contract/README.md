@@ -12,7 +12,7 @@ From the repository root:
 for probe in contract undo timer; do
   printf '#[path = "../../experiments/07-vim-editor-contract/%s.rs"]\nmod vim_%s;\n' $probe $probe >> tests/suites/bench.rs
 done
-cargo test --offline --test bench vim_ -- --nocapture
+cargo test --offline --features bench --test bench vim_ -- --nocapture
 git restore tests/suites/bench.rs
 ```
 
@@ -40,7 +40,7 @@ The timer case drives `take_after_requests` and `run_after` itself. It does not 
 
 ```sh
 printf '#[path = "../../experiments/07-vim-editor-contract/latency.rs"]\nmod vim_latency;\n' >> tests/suites/bench.rs
-cargo test --release --offline --locked --test bench vim_latency:: -- --nocapture
+cargo test --release --offline --locked --features bench --test bench vim_latency:: -- --nocapture
 git restore tests/suites/bench.rs
 ```
 

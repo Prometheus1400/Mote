@@ -3,7 +3,7 @@
 
 Build the release test executable first:
 
-    cargo test --release --locked --test bench --no-run
+    cargo test --release --locked --features bench --test bench --no-run
 
 Then run this probe with the executable (or let it find the newest
 `target/release/deps/bench-*` binary):
@@ -483,7 +483,7 @@ def main(argv):
     if not binary or not os.path.isfile(binary) or not os.access(binary, os.X_OK):
         print(f"error: test executable not found/executable: {binary or '(auto)'}",
               file=sys.stderr)
-        print("build it with: cargo test --release --locked --test bench --no-run",
+        print("build it with: cargo test --release --locked --features bench --test bench --no-run",
               file=sys.stderr)
         return 2
     trace_dir = opts.trace_dir or os.path.join(

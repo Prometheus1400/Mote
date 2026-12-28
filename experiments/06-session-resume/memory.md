@@ -16,7 +16,7 @@ Run one size per invocation to bound disk use:
 
 ```sh
 for size in 10 100 1000; do
-  MOTE_MEMORY_BENCH_MIB=$size cargo test --locked --offline --test bench \
+  MOTE_MEMORY_BENCH_MIB=$size cargo test --locked --offline --features bench --test bench \
     memory_bench::benchmark_memory_resume_sizes -- --ignored --exact --nocapture
 done
 ```
@@ -46,10 +46,10 @@ The measured search is an **early hit**, not a full-history search: `limit=1` fi
 How much does memory add to each step while the visible context is large? `tests/memory_window_bench.rs` seeds coding-shaped turns with no folds or reminders, then times each finished reply to the next scripted request, including one `read` call. That call fails with "No such file" in every manager, so the numbers cover preparation rather than file reading.
 
 ```sh
-cargo test --locked --offline --release --test bench --no-run
+cargo test --locked --offline --release --features bench --test bench --no-run
 for manager in default memory; do
   MOTE_WINDOW_TOKENS=150000 MOTE_MANAGER=$manager cargo test --locked --offline --release \
-    --test bench memory_window_bench:: -- --ignored --nocapture
+    --features bench --test bench memory_window_bench:: -- --ignored --nocapture
 done
 ```
 

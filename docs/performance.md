@@ -24,10 +24,10 @@
 | Cost of a key press with the Vim plugin | [Vim editor contract](../experiments/07-vim-editor-contract/README.md) |
 | Indexing and typing in a large tree | [File mentions](../experiments/08-file-mentions/README.md) |
 
-Each report gives its commands. The benchmarks in `tests/suites/bench.rs` are ignored by default:
+Each report gives its commands. The benchmarks in `tests/suites/bench.rs` are built only with the `bench` feature, and each is ignored unless asked for:
 
 ```sh
-cargo test --release --locked --test bench -- --list
+cargo test --release --locked --features bench --test bench -- --list
 ```
 
 ## Keeping it fast

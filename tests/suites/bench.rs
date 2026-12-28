@@ -1,7 +1,7 @@
 //! Ignored benchmarks and PTY probes, run by hand or from `experiments/`.
 //!
 //! Each file in `tests/` is a module here, so the suite links once.
-//! Run one file with `cargo test --test bench <file>::`.
+//! Run one file with `cargo test --features bench --test bench <file>::`.
 
 #[path = "../file_mentions_bench.rs"]
 mod file_mentions_bench;

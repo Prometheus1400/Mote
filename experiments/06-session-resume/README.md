@@ -23,7 +23,7 @@ The generator emits complete exchange boundaries: user, assistant tool call, mat
 From the repository root on macOS, build with exported symbols for the test-only dynamically loaded `lsqlite3` fixture, then run the ignored benchmark executable:
 
 ```sh
-cargo rustc --release --locked --test bench -- -C link-arg=-Wl,-export_dynamic
+cargo rustc --release --locked --features bench --test bench -- -C link-arg=-Wl,-export_dynamic
 ./target/release/deps/bench-<hash> session_resume_bench::benchmark_session_resume_sizes --ignored --nocapture
 ```
 
@@ -83,7 +83,7 @@ The current bundled SQLite store was added as a fourth backend, using the exact 
 Reproduce on macOS with the release test binary:
 
 ```sh
-cargo rustc --release --test bench -- -C link-arg=-Wl,-export_dynamic
+cargo rustc --release --features bench --test bench -- -C link-arg=-Wl,-export_dynamic
 ./target/release/deps/bench-<hash> session_resume_bench::benchmark_session_resume_sizes --ignored --exact --nocapture
 ```
 
