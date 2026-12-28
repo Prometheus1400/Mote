@@ -115,7 +115,6 @@ return function(mote)
 		},
 		dock = {
 			marker = "❯ ",
-			output = { first = "  ⎿  ", rest = "     " },
 			tokens = { selected = "text.primary", title = "text.primary" },
 		},
 		ask = {

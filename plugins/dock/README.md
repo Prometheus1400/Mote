@@ -9,19 +9,31 @@ One place below the composer for work that goes on beside the conversation. It s
 ```text
 › web-dev · running 3m 12s · npm run dev
   tests · running 8s · cargo test
-enter look · x stop · escape back
+enter details · x stop · escape back
 ```
 
-Enter shows more about a row. For a process, that is its command and its output, which you can scroll:
+Enter shows more about a row, in place of the composer. For a process, that is its status, its command and its output, which you can scroll:
 
 ```text
-web-dev · running for 3m 12s
-pid 4711 · npm run dev · site
-  GET / 200 in 12ms
-  GET /favicon.ico 404 in 2ms
-  GET /app.js 200 in 31ms
-lines 218–229 of 229 · up/down scroll · x stop · escape back
+────────────────────────────────────────────
+web-dev
+
+Status:    running
+Runtime:   3m 12s
+Command:   npm run dev
+Directory: site
+PID:       4711
+
+Output:
+╭──────────────────────────────────────────╮
+│ GET / 200 in 12ms                        │
+│ GET /favicon.ico 404 in 2ms              │
+│ GET /app.js 200 in 31ms                  │
+╰──────────────────────────────────────────╯
+lines 227–229 of 229 · up/down scroll · x stop · escape back
 ```
+
+Escape brings back the list and the composer, with any text that was in it. In a low terminal the line, the box and then the last fields are left out. A terminal has one place for the composer: if another plugin, such as [`mote.ask`](../ask/README.md), has it, its view stays until it is done.
 
 It follows new output while you are at the end, and keeps its place when you scroll back. When the process ends, it stays open and says how, until you leave.
 
@@ -32,8 +44,8 @@ It follows new output while you are at the end, and keeps its place when you scr
 | Key | Result |
 | --- | --- |
 | Down, with an empty composer | Opens the list |
-| Up, Down | Selects a row. Up on the first one goes back to the composer. In a row you opened, scrolls its output |
-| Page Up, Page Down | Scrolls the output of a row you opened by a page |
+| Up, Down | Selects a row. Up on the first one goes back to the composer. In the details of a row, scrolls its output |
+| Page Up, Page Down | Scrolls that output by a page |
 | Enter | Opens it, such as the conversation of an [agent](../subagents/README.md), or shows its details, such as its output |
 | x | Stops it |
 | Esc | Back |
@@ -54,10 +66,11 @@ These are the defaults. Give only what you want to change; a list replaces the d
     margin = nil,           -- blank columns, as in mote.widgets
     marker = "› ",
     main = "main",
-    output = { first = "  ", rest = "  " },   -- before the first line of output, and before the others
+    rule = "─",               -- repeated above what Enter shows, or false
+    border = { "╭", "─", "╮", "│", "╰", "╯" },  -- around the output, or false
     words = {
-        to_open = "to open", open = "open", look = "look", stop = "stop", back = "back", shown = "open",
-        scroll = "scroll", empty = "no output yet", lines = "lines %d–%d of %d",
+        to_open = "to open", open = "open", look = "details", stop = "stop", back = "back", shown = "open",
+        scroll = "scroll", status = "Status", output = "Output", empty = "no output yet", lines = "lines %d–%d of %d",
     },
     hints = true,
     keys = {
@@ -66,12 +79,14 @@ These are the defaults. Give only what you want to change; a list replaces the d
     },
     tokens = {
         summary = "text.secondary", hint = "text.muted", label = "text.primary", selected = "accent",
-        status = "text.secondary", detail = "text.muted", title = "accent", facts = "text.muted", output = "text.secondary", error = "error",
+        status = "text.secondary", detail = "text.muted", title = "accent",
+        rule = "composer.border", border = "text.muted", field = "text.muted", value = "text.primary",
+        output = "text.secondary", error = "error",
     },
 } }
 ```
 
-`render(rows, ctx, default)` draws it yourself. `ctx.focused` says whether it is open.
+`area` places the list. `render(rows, ctx, default)` draws it yourself: `ctx.view` is `"dock"` for the list and `"dock-details"` for what Enter shows, and `ctx.focused` says whether it has the keys.
 
 ## Show rows from your plugin
 
@@ -85,7 +100,7 @@ mote.extensions.export("dock_rows", function()
         inspect = function(count, skip)
             local last = #log - skip
             local lines = table.move(log, math.max(1, last - count + 1), last, 1, {})
-            return { status = "running", facts = { "every hour" }, lines = lines, total = #log }
+            return { status = "running", fields = { { label = "Every", value = "hour" } }, lines = lines, total = #log }
         end,
         stop = function() cancel() end,
     } }

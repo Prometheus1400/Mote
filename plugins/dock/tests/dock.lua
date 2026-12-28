@@ -11,13 +11,17 @@ test("the dock lists, opens and stops a process", function()
 	end
 	t:shows("2 processes · down to open")
 	t:press("down")
-	t:shows({ "> one · running", "enter look · x stop · escape back" })
+	t:shows({ "> one · running", "enter details · x stop · escape back" })
 	t:press("down")
 	t:shows("> two · running")
 	t:press("enter")
-	t:shows({ "two · running for ", "pid ", " · echo from two; sleep 60", "  from two" }, "> one")
+	-- It takes the place of the composer, and the list makes room.
+	t:shows(
+		{ "Status:  running", "Command: echo from two; sleep 60", "PID:     ", "Output:", "│ from two" },
+		{ "> one", "Write a message" }
+	)
 	t:press("escape")
-	t:shows("> two · running")
+	t:shows({ "> two · running", "Write a message" }, "Output:")
 	t:press("x")
 	t:shows("> one", "two ·")
 	t:press("x")
@@ -68,10 +72,30 @@ test("the open process scrolls, keeps its place, and stays to show how it ended"
 	s:expect_answers(1)
 	s:write_file("end", "")
 	-- A long line takes the rows it needs.
-	t:shows({ "job · failed with exit code 3 after", "line-9\n  www", "lines 9–10 of 10", "escape back" }, "x stop")
+	t:shows({ "Status:  failed with exit code 3", "line-9", "│ www", "lines 9–10 of 10", "escape back" }, "x stop")
 	s:message("failed with exit code 3")
 	t:press("escape")
 	t:hides("line-9")
 	t:write("a draft")
 	t:shows("a draft")
+end)
+
+test("in a low terminal what Enter shows gives up its frame and keeps the keys", function()
+	local entries = [[{ name = 'me.job', setup = function()
+		mote.extensions.export('dock_rows', function()
+			return { { id = 'a', label = 'server', inspect = function()
+				local fields = { { label = 'Command', value = 'serve' }, { label = 'PID', value = '4711' } }
+				return { status = 'running', fields = fields, lines = { 'request 1', 'request 2' } }
+			end } }
+		end)
+	end },]]
+	local p = launch({ plugins = "'mote.dock'", entries = entries, width = 60, height = 7 })
+	p:shows("1 task")
+	p:press("down")
+	p:shows("enter details")
+	p:press("enter")
+	p:shows({ "Command: serve", "  request 2", "escape back" }, { "Output:", "PID:" })
+	p:press("escape")
+	p:press("escape")
+	p:quit()
 end)

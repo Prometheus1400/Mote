@@ -21,9 +21,14 @@
 ---@field title? string the label of the row by default
 ---@field status? string
 ---@field token? MoteSemanticToken colour of the status
----@field facts? string[] a row of details under the title
+---@field fields? MoteDockField[] rows under the status, such as the command
 ---@field lines string[] oldest first, without colours
 ---@field total? integer how many lines there are in all. Without it the user cannot scroll
+
+---@class MoteDockField
+---@field label string
+---@field value string wraps to at most three rows
+---@field token? MoteSemanticToken colour of the value
 
 ---@class MoteDockEntry
 ---@field key string
@@ -38,7 +43,10 @@
 ---@field status? MoteSemanticToken
 ---@field detail? MoteSemanticToken
 ---@field title? MoteSemanticToken
----@field facts? MoteSemanticToken
+---@field rule? MoteSemanticToken
+---@field border? MoteSemanticToken
+---@field field? MoteSemanticToken
+---@field value? MoteSemanticToken
 ---@field output? MoteSemanticToken
 ---@field error? MoteSemanticToken
 
@@ -61,12 +69,13 @@
 ---@field separator? string
 ---@field marker? string
 ---@field main? string label of the row that goes back to the main conversation
----@field output? { first?: string, rest?: string } before the first line of output, and before the others
----@field words? { to_open?: string, open?: string, look?: string, stop?: string, back?: string, shown?: string, scroll?: string, empty?: string, lines?: string } in the hints, after a row that is on screen, and in what Enter shows
+---@field rule? string|false the line that is repeated above what Enter shows
+---@field border? string[]|false around the output: top left, top, top right, side, bottom left, bottom right
+---@field words? { to_open?: string, open?: string, look?: string, stop?: string, back?: string, shown?: string, scroll?: string, status?: string, output?: string, empty?: string, lines?: string } in the hints, after a row that is on screen, and in what Enter shows
 ---@field hints? boolean
 ---@field keys? MoteDockKeys
 ---@field tokens? MoteDockTokens
----@field render? fun(rows: MoteDockEntry[], ctx: MoteViewContext, default: MoteViewNode): MoteUiReturn draw it yourself; `ctx.focused` says whether it is open
+---@field render? fun(rows: MoteDockEntry[], ctx: MoteViewContext, default: MoteViewNode): MoteUiReturn draw it yourself; `ctx.view` says which of its two views, `ctx.focused` whether it has the keys
 
 ---Exports: `mote.extensions.get("mote.dock", "rows")`
 ---@class MoteDockExports

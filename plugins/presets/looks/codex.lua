@@ -104,7 +104,7 @@ return function(mote)
 			tokens = { mark = "text.muted", title = "text.primary", value = "text.primary" },
 		},
 		dock = {
-			output = { first = "  └ ", rest = "    " },
+			border = { "┌", "─", "┐", "│", "└", "┘" },
 			tokens = { selected = "text.primary", title = "text.primary" },
 		},
 		ask = {
