@@ -4,7 +4,7 @@ An extension is Lua that Mote runs. It can add a command, a tool for the model, 
 
 You need [Mote](../README.md#install) and some Lua. Mote runs Lua 5.4 and has no sandbox: an extension can do whatever you can.
 
-**Mote is in beta, and the API can change in any release, without a period in which both ways work.** [Publish](#publish) says how a plugin and Mote find out that they don't fit.
+**Mote is in beta, and the API can change in any release, without a period in which both ways work.** [Publish](#publish) says what that means for a plugin that others use.
 
 ## Start in `init.lua`
 
@@ -273,9 +273,9 @@ return {
 }
 ```
 
-**Tag your releases**, such as `git tag v1.0.0 && git push --tags`. `tag = "v1.*"` follows the newest one that matches and skips pre-releases such as `v1.1.0-rc1`. Without a pin, people get your newest commit. [All pins](design/extension-host.md#which-plugins-load). `mote plugins update` moves to a newer version, and `plugins.lock.json` beside `init.lua` records the commits.
+**Tag your releases**, such as `git tag v1.0.0 && git push --tags`. `tag = "v1.*"` follows the newest one that matches and skips pre-releases such as `v1.1.0-rc1`. Without a pin, people get your newest release that fits their Mote, or your newest commit while you have no release. [All pins](design/extension-host.md#which-plugins-load). `mote plugins update` moves to a newer version, and `plugins.lock.json` beside `init.lua` records the commits.
 
-**When the API changes**, `api` has to be exactly the number that Mote has. Otherwise Mote skips the plugins of the repository and says whether to update Mote or the plugins. So with a Mote that has a new number, change what broke, raise `api`, and tag a release. Without a manifest, a repository with an `init.lua` at its top is one plugin named after its folder, and Mote cannot tell whether it fits.
+**When the API changes**, change what broke and tag a release. During the beta `api` stays 1, also when the API breaks, so the number does not tell whether a plugin fits. One that does not fit reports an error when it loads or runs. Tell people which version of Mote you tested with. After the beta the number goes up with the API, and Mote then skips plugins with another number and says which side to update. Without a manifest, a repository with an `init.lua` at its top is one plugin named after its folder, and Mote cannot tell whether it fits.
 
 ## Test it
 

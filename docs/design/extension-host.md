@@ -79,13 +79,13 @@ Mote never scans folders for plugins. Each embedded plugin has [a load policy](.
 
 | Pin | `mote plugins update` moves to |
 | --- | --- |
-| none | The newest commit on the default branch |
+| none | The newest release that fits this Mote. Without any release, the newest commit on the default branch |
 | `branch = "next"` | The newest commit on that branch |
-| `tag = "v1.*"` | The newest release that matches; `"*"` takes any. Pre-releases such as `v2.0.0-rc1` are skipped |
+| `tag = "v1.*"` | The newest release that matches and fits. Pre-releases such as `v2.0.0-rc1` are skipped |
 | `tag = "v1.2.0"` | That release only |
 | `commit = "2af7908"` | That commit only |
 
-A release is a git tag, so this works on any host. The repository's `mote-plugins.json` gives the plugin API version it was written for and, for each plugin, its `path`, `description` and `needs`. A repository with no manifest is one plugin at its root. What a plugin needs is set up first. A plugin is skipped, with a notice, when its repository is missing or a need is off or failed.
+A release is a git tag such as `v1.2.0`, so this works on any host. It fits when the manifest in it has this Mote's API number, or when it has no manifest ([decision 0116](../decisions/0116-plugins-follow-releases.md)). When none fits, nothing moves and Mote says what to update. A branch, a commit or one exact tag is used as it is. The repository's `mote-plugins.json` gives the plugin API version it was written for and, for each plugin, its `path`, `description` and `needs`. A repository with no manifest is one plugin at its root. What a plugin needs is set up first. A plugin is skipped, with a notice, when its repository is missing or a need is off or failed.
 
 `mote plugins`, or `/plugins` in a session, lists, checks for updates, installs, updates, restores and cleans up checkouts ([`src/plugins.rs`](../../src/plugins.rs)). They live in `$XDG_DATA_HOME/mote/plugins`, and `plugins.lock.json` beside `init.lua` records the commits. Loading never touches the network. A checkout with local changes is never overwritten or deleted.
 

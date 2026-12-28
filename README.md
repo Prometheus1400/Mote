@@ -27,7 +27,7 @@ cd Mote
 cargo install --locked --path .
 ```
 
-Then run `mote` in a project directory. To update, run `git pull` in the clone and install again, then `mote plugins update` if you use plugins.
+Then run `mote` in a project directory. To update, run `git pull` in the clone and install again, then `mote plugins update` if you use plugins. **Update both together:** during the beta, plugins and Mote from different releases may not work with each other.
 
 ## Connect a model
 
@@ -141,7 +141,7 @@ return {
 }
 ```
 
-`mote plugins install` downloads the plugins it names from git, and `mote plugins update` moves them to newer commits. `/plugins` does the same inside Mote. Run `/reload` to apply changes. The [plugin guide](plugins/README.md) lists the plugins, looks and themes.
+`mote plugins install` downloads the plugins it names from git, and `mote plugins update` moves them to the newest release that fits your Mote. `/plugins` does the same inside Mote. Run `/reload` to apply changes. The [plugin guide](plugins/README.md) lists the plugins, looks and themes.
 
 **[Write an extension](docs/writing-extensions.md)** to add a command, a tool, a key or something on screen. It starts with three lines of Lua and ends with a plugin that others can install.
 

@@ -14,8 +14,8 @@ use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 
-/// Version of the Lua API in `types/mote.lua`. Raise it with every change
-/// that can break a plugin; a manifest must name exactly this version.
+/// Version of the Lua API in `types/mote.lua`. A manifest must name exactly
+/// this version. It stays 1 during the beta, also when the API breaks.
 pub const API_VERSION: u32 = 1;
 /// Lists the plugins of a repository, at its root.
 pub const MANIFEST: &str = "mote-plugins.json";
@@ -38,11 +38,13 @@ pub struct PluginPaths {
 /// Which commit of a repository the user wants.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Pin {
-    /// The newest commit of the remote's default branch.
+    /// The newest release that fits this Mote, or the newest commit of the
+    /// default branch while there is no release.
     #[default]
     Default,
     Branch(String),
-    /// One tag, or with `*` in it the newest release it matches.
+    /// One tag, or with `*` in it the newest release it matches that fits
+    /// this Mote.
     Tag(String),
     Commit(String),
 }
@@ -61,7 +63,21 @@ impl Pin {
     /// The commit this asks for in the repository at `root`.
     fn wanted(&self, root: &Path) -> anyhow::Result<String> {
         match self {
-            Pin::Tag(pattern) if pattern.contains('*') => newest_release(root, pattern),
+            Pin::Tag(pattern) if pattern.contains('*') => {
+                let tags = releases(root, pattern)?;
+                if tags.is_empty() {
+                    anyhow::bail!("the repository has no release tag like '{pattern}'");
+                }
+                newest_that_fits(root, &tags)
+            }
+            Pin::Default => {
+                let mut tags = releases(root, "*")?;
+                tags.retain(|tag| is_version(tag));
+                if tags.is_empty() {
+                    return resolve(root, &self.revision());
+                }
+                newest_that_fits(root, &tags)
+            }
             _ => resolve(root, &self.revision()),
         }
     }
@@ -424,9 +440,9 @@ fn resolve(root: &Path, revision: &str) -> anyhow::Result<String> {
     })
 }
 
-/// The commit of the highest version among the tags `pattern` matches.
-/// Pre-releases (`v2.0.0-rc1`) count only when the pattern asks for them.
-fn newest_release(root: &Path, pattern: &str) -> anyhow::Result<String> {
+/// The tags `pattern` matches, highest version first. Pre-releases
+/// (`v2.0.0-rc1`) count only when the pattern asks for them.
+fn releases(root: &Path, pattern: &str) -> anyhow::Result<Vec<String>> {
     let fixed = pattern.find('*').unwrap_or(pattern.len());
     let wants_pre = pattern[fixed..].contains('-');
     let tags = git(
@@ -440,18 +456,62 @@ fn newest_release(root: &Path, pattern: &str) -> anyhow::Result<String> {
             pattern,
         ],
     )?;
-    let newest = tags
+    Ok(tags
         .lines()
-        .find(|tag| wants_pre || !tag.get(fixed..).is_some_and(|rest| rest.contains('-')))
-        .with_context(|| format!("the repository has no release tag like '{pattern}'"))?;
-    resolve(root, &format!("refs/tags/{newest}"))
+        .filter(|tag| wants_pre || !tag.get(fixed..).is_some_and(|rest| rest.contains('-')))
+        .map(str::to_string)
+        .collect())
+}
+
+/// `v1.2.0` or `1.2.0`, unlike a tag such as `nightly`.
+fn is_version(tag: &str) -> bool {
+    tag.strip_prefix('v')
+        .unwrap_or(tag)
+        .starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// The commit of the first of `tags` whose plugins are written for this Mote's
+/// API. One without a manifest does not say, so it counts.
+fn newest_that_fits(root: &Path, tags: &[String]) -> anyhow::Result<String> {
+    #[derive(Deserialize)]
+    struct Api {
+        api: u32,
+    }
+    let mut newest = None;
+    for tag in tags {
+        let needs = match git(root, &["show", &format!("refs/tags/{tag}:{MANIFEST}")]) {
+            Ok(text) => serde_json::from_str(&text).ok().map(|Api { api }| api),
+            Err(_) => Some(API_VERSION),
+        };
+        if needs == Some(API_VERSION) {
+            return resolve(root, &format!("refs/tags/{tag}"));
+        }
+        newest = newest.or(needs.map(|api| (tag, api)));
+    }
+    match newest {
+        Some((tag, api)) if api > API_VERSION => anyhow::bail!(
+            "{tag} needs plugin API {api}, and this Mote has {API_VERSION}; update Mote"
+        ),
+        Some((tag, api)) => anyhow::bail!(
+            "no release fits this Mote yet: {tag} is for plugin API {api}, and this Mote has \
+             {API_VERSION}; a `branch` pin takes unreleased plugins"
+        ),
+        None => anyhow::bail!("no release has a valid {MANIFEST}"),
+    }
 }
 
 /// The highest version tag on `commit`, for display.
 fn release_at(root: &Path, commit: &str) -> Option<String> {
     let tags = git(
         root,
-        &["tag", "--points-at", commit, "--sort=-version:refname"],
+        &[
+            "-c",
+            "versionsort.suffix=-",
+            "tag",
+            "--points-at",
+            commit,
+            "--sort=-version:refname",
+        ],
     );
     tags.ok()?.lines().next().map(str::to_string)
 }
@@ -654,7 +714,7 @@ impl Manager<'_> {
         })
     }
 
-    /// Move to the newest commit each pin allows. `only` limits it to
+    /// Move to the newest version each pin allows. `only` limits it to
     /// repositories whose name ends with that text.
     pub fn update(&self, only: Option<&str>) -> anyhow::Result<Vec<Report>> {
         if let Some(only) = only
@@ -1043,10 +1103,57 @@ mod tests {
         manager.update(None).unwrap();
         assert_eq!(repos[0].commit(), Some(fixed));
 
-        let newest = |pattern: &str| newest_release(&repos[0].root, pattern);
+        let newest = |pattern: &str| Pin::Tag(pattern.into()).wanted(&repos[0].root);
         assert_eq!(newest("*").unwrap(), commits[3].clone());
         assert_eq!(newest("v1.11.*-*").unwrap(), commits[2].clone());
         assert!(newest("v3.*").unwrap_err().to_string().contains("'v3.*'"));
+    }
+
+    #[test]
+    fn releases_for_another_api_are_passed_over() {
+        let fixture = Fixture::new();
+        let release = |tag: &str, manifest: &str| {
+            std::fs::write(fixture.remote().join(MANIFEST), manifest).unwrap();
+            let commit = fixture.commit(tag);
+            fixture.remote_git(&["tag", tag]);
+            commit
+        };
+        let needs = |api: u32| format!(r#"{{ "api": {api}, "plugins": {{}} }}"#);
+        let repos = [fixture.repo(Pin::Default)];
+        let manager = manager(&fixture, &repos);
+        let update = || manager.update(None).unwrap().remove(0).change;
+
+        // Without a release, the default branch counts. `nightly` is none.
+        fixture.remote_git(&["tag", "nightly"]);
+        let unreleased = fixture.commit("two");
+        manager.install().unwrap();
+        assert_eq!(repos[0].commit(), Some(unreleased));
+
+        release("v0.1.0", &needs(API_VERSION - 1));
+        let Change::Failed(why) = update() else {
+            panic!("only a release for an older API");
+        };
+        assert!(why.contains("no release fits this Mote yet"), "{why}");
+
+        let fits = release("v0.2.0", &needs(API_VERSION));
+        release("v0.3.0", &needs(API_VERSION + 1));
+        release("v0.4.0", "not JSON");
+        release("v0.5.0-rc1", &needs(API_VERSION));
+        fixture.commit("unreleased");
+        assert!(matches!(update(), Change::Moved { to, .. } if to == fits));
+        assert_eq!(update(), Change::Unchanged);
+        let wanted = |pin: Pin| pin.wanted(&repos[0].root);
+        assert_eq!(wanted(Pin::Tag("v0.*".into())).unwrap(), fits);
+        let newer = wanted(Pin::Tag("v0.3.*".into())).unwrap_err().to_string();
+        assert!(newer.contains("update Mote"), "{newer}");
+        // One tag or a branch is what the user asked for, whether it fits or not.
+        assert!(wanted(Pin::Tag("v0.3.0".into())).is_ok());
+        assert!(wanted(Pin::Branch("main".into())).is_ok());
+
+        // The full version counts before its release candidate.
+        fixture.remote_git(&["tag", "v0.2.0-rc1", &fits]);
+        update();
+        assert!(repos[0].state().starts_with("v0.2.0 ("));
     }
 
     #[test]
