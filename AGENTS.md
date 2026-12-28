@@ -50,7 +50,6 @@ cargo run --locked --                       # opens Mote; connect a model with /
 - **Rust must not name a plugin** beyond its entry in `src/extensions/assets.rs`.
 - **Keep native scrollback.** Finished output leaves the live area, and routine redraws never revisit it.
 - **Imported code keeps its attribution.** Record the commit, paths and changes under `third_party/`, with the licence. Codex is the first place to look for terminal code, and Pi for extension design.
-- **Keep `FEEDBACK.md` in the main checkout up to date.** Move relevant items from Open Items to In Progress when work starts and to Closed Items once verified. Never commit this local file.
 - Raise it with Kaleb when a change conflicts with one of these rules or an accepted decision.
 
 ## Worktrees

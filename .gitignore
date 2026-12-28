@@ -4,7 +4,6 @@ dist/
 /.worktrees/
 
 # Local reviewer notes
-/FEEDBACK.md
 .mote/
 .zed/
 .DS_Store
