@@ -68,6 +68,9 @@ use crate::terminal::frontend::views::ViewInput;
 /// without it.
 const PROMPT_HANDOVER: Duration = Duration::from_millis(100);
 
+/// Said when a correction comes just as its turn ends.
+const TOO_LATE: &str = "too late for this turn: your message is back in the composer";
+
 const CURSOR_BLINK_HALF_PERIOD: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3881,6 +3884,21 @@ impl TerminalCore {
         }
     }
 
+    /// Reply to a correction. A turn that is over or about to be takes none,
+    /// and the text goes back in front of the draft.
+    pub fn on_steer_reply(&mut self, reply: ResultOf<ControlReply>) -> Vec<Effect> {
+        match reply {
+            Err(Fault::StaleTurn) => {
+                if let Some(text) = self.submitted_text.take() {
+                    self.restore_before_draft(&text);
+                }
+                self.post_notice(TOO_LATE, NoticeLevel::Warning);
+                vec![self.live()]
+            }
+            reply => self.on_control_reply(reply),
+        }
+    }
+
     /// Reply to an interrupt. A turn that is over, or saving its last step,
     /// has nothing left to stop, and its end is drawn when it comes.
     pub fn on_interrupt_reply(&mut self, reply: ResultOf<ControlReply>) -> Vec<Effect> {
@@ -5302,7 +5320,9 @@ mod tests {
         for c in "next".chars() {
             let _ = core.on_input(InputEvent::Char(c));
         }
-        let _ = core.on_control_reply(Err(Fault::Invalid("turn is already finishing".to_string())));
+        let _ = core.on_steer_reply(Err(Fault::StaleTurn));
+        let notices = format!("{:?}", core.pending_notices);
+        assert!(notices.contains(TOO_LATE), "{notices}");
         assert_eq!(core.draft(), "fix this\nnext");
         assert_eq!(core.composer.cursor(), "fix this\n".chars().count() + 4);
     }

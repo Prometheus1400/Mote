@@ -1525,7 +1525,7 @@ function MoteSession:prompt(text) end
 ---Queue a prompt for after the running turn, or start it now.
 ---@param text string
 function MoteSession:follow_up(text) end
----Give the running turn a correction. Refused if none runs.
+---Give the running turn a correction. Refused if none runs, or if it is ending.
 ---@param text string
 function MoteSession:steer(text) end
 ---Stop the running turn. The session stays open.
