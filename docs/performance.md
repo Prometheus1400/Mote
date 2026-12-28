@@ -32,7 +32,7 @@ cargo test --release --locked --features bench --test bench -- --list
 
 ## On GitHub
 
-[`benchmarks.yml`](../.github/workflows/benchmarks.yml) runs the lists in [`run_benchmarks.py`](../experiments/run_benchmarks.py), one workload at a time, on a release build without a network. **It has not run yet**, so there are no Linux numbers.
+[`benchmarks.yml`](../.github/workflows/benchmarks.yml) runs the lists in [`run_benchmarks.py`](../experiments/run_benchmarks.py), one workload at a time, on a release build without a network. The first [nightly run](https://github.com/Prometheus1400/Mote/actions/runs/52216937605) has numbers from Linux for all but the look switch, which has [its own](https://github.com/Prometheus1400/Mote/actions/runs/52218183747). Runners differ, so don't compare them with the table above.
 
 | When | List | What |
 | --- | --- | --- |
