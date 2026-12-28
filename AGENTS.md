@@ -17,6 +17,7 @@ Mote is a terminal coding agent: a Rust core with Lua 5.4 extensions. Read the [
 | `src/extensions.rs`, `src/extensions/` | Lua host, embedded sources and plugin settings |
 | `src/frontend/` | Terminal: event loop, state, composer, rendering and the native look |
 | `src/main.rs`, `src/launcher.rs`, `src/headless.rs`, `src/remote.rs`, `src/remote/`, `src/commands.rs` | Command line, startup, headless client, its JSON mode with a client for it, and slash commands |
+| `docs/book/` | The user manual. With the plugin READMEs it makes the site |
 | `bundled/` | Lua that Mote needs or ships as a component: context, store, themes and the effort key |
 | `plugins/` | First-party plugins with their Lua tests, built only on the public API and installed from git. List each in `mote-plugins.json` |
 | `types/mote.lua` | The public Lua API. Update it with every API change, and [the guide](docs/writing-extensions.md) when an example changes |
@@ -90,6 +91,7 @@ Docs describe Mote as it is now. Git keeps the history.
 | What you have | Where it goes |
 | --- | --- |
 | A change to how something works | Edit its design doc in the same change |
+| A change that users see | Edit the manual in `docs/book/` or the plugin's README in the same change. Their examples are [tested](docs/design/testing.md#examples-in-the-documentation) |
 | A settled choice with alternatives worth remembering | A new [decision record](docs/decisions/README.md). Only Kaleb accepts one |
 | Something left to do | [Open work](docs/open-work.md), or a plan in `docs/plans/` if it needs one |
 | A question that needs investigating | `docs/research/`, with sources, versions and dates |

@@ -1,4 +1,5 @@
-//! The Lua and JSON examples of the READMEs load as they are written there.
+//! The Lua and JSON examples of the manual and the READMEs load as they are
+//! written there.
 //!
 //! What a Lua block is follows from how it starts:
 //!
@@ -48,6 +49,10 @@ fn documents() -> Vec<PathBuf> {
         .collect();
     let folders = plugins().into_iter();
     found.extend(folders.map(|(folder, _)| Path::new(&folder).join("README.md")));
+    let manual = std::fs::read_dir(root().join("docs/book")).unwrap();
+    let chapters = manual.map(|entry| entry.unwrap().file_name());
+    let chapters = chapters.filter(|name| Path::new(name).extension() == Some("md".as_ref()));
+    found.extend(chapters.map(|name| Path::new("docs/book").join(name)));
     found
 }
 
@@ -224,6 +229,15 @@ fn the_json_examples_of_the_readmes_are_accepted() {
         let document = std::fs::read_to_string(root().join(&path)).unwrap();
         for block in blocks(&document, "json") {
             let at = format!("{}:{}", path.display(), block.line);
+            // The requests of the JSON protocol, one on each line.
+            if block.text.starts_with("{\"id\"") {
+                for line in block.text.lines() {
+                    if let Err(error) = serde_json::from_str::<Value>(line) {
+                        panic!("{at}: {error}");
+                    }
+                }
+                continue;
+            }
             let value: Value =
                 serde_json::from_str(&block.text).unwrap_or_else(|error| panic!("{at}: {error}"));
             if value.get("mcpServers").is_some() {

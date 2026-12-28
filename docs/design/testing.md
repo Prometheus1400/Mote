@@ -31,10 +31,10 @@ Lua and JSON examples are tested as they are written, so write them to load.
 
 | Where | Test |
 | --- | --- |
-| The root, `plugins/`, `bundled/` and plugin READMEs | [`doc_examples.rs`](../../tests/doc_examples.rs), suite `plugins` |
+| The [manual](#the-manual), and the root, `plugins/`, `bundled/` and plugin READMEs | [`doc_examples.rs`](../../tests/doc_examples.rs), suite `plugins` |
 | [Write an extension](../writing-extensions.md) | [`writing_extensions.rs`](../../tests/writing_extensions.rs), suite `ui` |
 
-In a README, how a Lua block starts decides how it is loaded: `-- path.lua` is that file, `{` an entry of the plugin list, `name =` options of that plugin, and anything else code of `init.lua`. The test file has the details. A JSON block is an `mcp.json` or a `connections.json`.
+In these, how a Lua block starts decides how it is loaded: `-- path.lua` is that file, `{` an entry of the plugin list, `name =` options of that plugin, and anything else code of `init.lua`. The test file has the details. A JSON block is an `mcp.json`, a `connections.json`, or requests of the JSON protocol.
 
 Loading shows that an example parses, that the plugins and API functions it names exist, and that the options a plugin checks are accepted. It does not call the functions in an example, and a plugin ignores an option it does not know.
 
@@ -142,3 +142,16 @@ Benchmarks have a [workflow of their own](../performance.md#on-github).
 ## Waiting
 
 Wait for the event itself: a request, a frame, a file, the end of the turn. Hold a turn with a command that waits for a file, and use `terminal_with_clock` or `ManualClock` for time. Don't sleep, and don't assume that a number of yields is enough. Plugins hear of events a moment after the session goes on. The helpers that run a turn wait for that, and `heard` does it at any other time.
+
+## The manual
+
+[`docs/book/`](../book/start.md) holds the user manual. The site also shows the [plugin guide](../../plugins/README.md), each plugin's README, [Write an extension](../writing-extensions.md) and the [changelog](../../CHANGELOG.md), from the files GitHub shows, so nothing has a second copy. To build it, with mdBook 0.5 and Python 3, into a folder that does not exist yet:
+
+```sh
+.github/book/build.py /tmp/mote-book
+python3 -m http.server -d /tmp/mote-book 8000
+```
+
+[`build.py`](../../.github/book/build.py) fails on a link between pages that names no page or heading. A page is listed there, so a new chapter is added there too; plugins come from [`mote-plugins.json`](../../mote-plugins.json).
+
+[`site.yml`](../../.github/workflows/site.yml) builds the site on every pull request and publishes it from `main`: the newest release that has a manual at the root, and `main` under `dev/`. GitHub Pages has to be turned on for the repository, with "GitHub Actions" as its source.
