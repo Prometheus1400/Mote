@@ -35,13 +35,6 @@ pub const BUNDLED_PROMPT_OWNER: &str = "bundled.prompt";
 pub const BUNDLED_PROJECT_GUIDANCE_OWNER: &str = "bundled.project-guidance";
 pub const BUNDLED_SKILL_GUIDANCE_OWNER: &str = "bundled.skill-guidance";
 
-pub fn bundled_contributor_owners() -> Vec<String> {
-    vec![
-        BUNDLED_PROJECT_GUIDANCE_OWNER.to_string(),
-        BUNDLED_SKILL_GUIDANCE_OWNER.to_string(),
-    ]
-}
-
 /// Bundled context sources as `(owner, source)` for
 /// `extensions::host::load`, through the unified 6A asset loader
 /// (debug: disk on every call so idle reload sees edits; release:

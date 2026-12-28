@@ -543,15 +543,6 @@ impl ChildCallRecord {
             status,
         }
     }
-
-    pub fn from_outcome(call: &Call, outcome: &Outcome) -> ChildCallRecord {
-        ChildCallRecord {
-            id: outcome.id.clone(),
-            name: call.name.clone(),
-            parent: call.id.clone(),
-            status: outcome.status.clone(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

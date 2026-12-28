@@ -203,14 +203,6 @@ impl CaptureSink {
         Arc::clone(&self.typed)
     }
 
-    pub fn styled_committed(&self) -> Vec<StyledLine> {
-        self.typed_trace()
-            .iter()
-            .filter(|entry| entry.kind == WriteKind::Committed)
-            .flat_map(|entry| entry.lines.clone())
-            .collect()
-    }
-
     pub fn styled_replaced(&self) -> Vec<StyledLine> {
         self.typed_trace()
             .iter()
