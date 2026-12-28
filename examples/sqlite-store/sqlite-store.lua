@@ -46,42 +46,28 @@
 local M = {}
 
 ---@param message string
-local function fail(message)
-	error(message, 2)
-end
+local function fail(message) error(message, 2) end
 
 ---@param id any
 ---@return string
 local function check_id(id)
-	if type(id) ~= "string" or id == "" or id == "." or id == ".." then
-		fail("invalid session id")
-	end
-	if string.find(id, "[/\\]") then
-		fail("invalid session id: " .. id)
-	end
+	if type(id) ~= "string" or id == "" or id == "." or id == ".." then fail("invalid session id") end
+	if string.find(id, "[/\\]") then fail("invalid session id: " .. id) end
 	return id
 end
 
 ---@param value any
 ---@return boolean
-local function is_pos(value)
-	return type(value) == "number" and value >= 0 and value == math.floor(value)
-end
+local function is_pos(value) return type(value) == "number" and value >= 0 and value == math.floor(value) end
 
 ---@param mote table
 ---@param opts ExampleSqliteStoreOptions
 ---@return MoteStoreSpec
 function M.create(mote, opts)
-	if type(mote) ~= "table" then
-		fail("sqlite store requires the mote table")
-	end
-	if type(opts) ~= "table" then
-		fail("sqlite store requires opts with path")
-	end
+	if type(mote) ~= "table" then fail("sqlite store requires the mote table") end
+	if type(opts) ~= "table" then fail("sqlite store requires opts with path") end
 	local path = opts.path
-	if type(path) ~= "string" or path == "" then
-		fail("sqlite store requires opts.path")
-	end
+	if type(path) ~= "string" or path == "" then fail("sqlite store requires opts.path") end
 
 	---@type ExampleSqlite3Module
 	local sqlite3 = require("lsqlite3")
@@ -100,13 +86,12 @@ function M.create(mote, opts)
 	---@param context string
 	local function exec_ok(sql, context)
 		local code = db:exec(sql)
-		if code ~= OK then
-			fail("sqlite " .. context .. " failed: " .. tostring(db:errmsg()))
-		end
+		if code ~= OK then fail("sqlite " .. context .. " failed: " .. tostring(db:errmsg())) end
 	end
 
 	exec_ok("PRAGMA foreign_keys = ON", "schema setup")
-	exec_ok([[
+	exec_ok(
+		[[
 		CREATE TABLE IF NOT EXISTS mote_sessions (
 			id TEXT PRIMARY KEY NOT NULL,
 			directory TEXT NOT NULL,
@@ -120,15 +105,15 @@ function M.create(mote, opts)
 			payload TEXT NOT NULL,
 			PRIMARY KEY (session_id, pos)
 		);
-	]], "schema setup")
+	]],
+		"schema setup"
+	)
 
 	---@param sql string
 	---@return ExampleSqlite3Statement
 	local function prepare(sql)
 		local stmt = db:prepare(sql)
-		if not stmt then
-			fail("sqlite prepare failed: " .. tostring(db:errmsg()))
-		end
+		if not stmt then fail("sqlite prepare failed: " .. tostring(db:errmsg())) end
 		---@cast stmt -nil
 		return stmt
 	end
@@ -137,9 +122,7 @@ function M.create(mote, opts)
 	---@param ... any
 	local function bind(stmt, ...)
 		local code = stmt:bind_values(...)
-		if code ~= OK then
-			fail("sqlite bind failed: " .. tostring(db:errmsg()))
-		end
+		if code ~= OK then fail("sqlite bind failed: " .. tostring(db:errmsg())) end
 	end
 
 	---@param sql string
@@ -161,9 +144,7 @@ function M.create(mote, opts)
 			end
 		end)
 		stmt:finalize()
-		if not ok then
-			error(err, 0)
-		end
+		if not ok then error(err, 0) end
 	end
 
 	---@param sql string
@@ -172,9 +153,7 @@ function M.create(mote, opts)
 	local function query_one(sql, args)
 		local row = nil
 		query(sql, args, function(values)
-			if row == nil then
-				row = values
-			end
+			if row == nil then row = values end
 		end)
 		return row
 	end
@@ -187,15 +166,11 @@ function M.create(mote, opts)
 		local ok, changes = pcall(function()
 			bind(stmt, table.unpack(args, 1, args.n or #args))
 			local code = stmt:step()
-			if code ~= DONE then
-				fail("sqlite statement failed: " .. tostring(db:errmsg()))
-			end
+			if code ~= DONE then fail("sqlite statement failed: " .. tostring(db:errmsg())) end
 			return db:changes()
 		end)
 		stmt:finalize()
-		if not ok then
-			error(changes, 0)
-		end
+		if not ok then error(changes, 0) end
 		return changes
 	end
 
@@ -226,12 +201,8 @@ function M.create(mote, opts)
 	---@return MoteSessionDescriptor
 	local function descriptor(id, directory, parent, forked_through, confirmed)
 		local lineage = {}
-		if parent ~= nil then
-			lineage.parent = parent
-		end
-		if forked_through ~= nil then
-			lineage.forked_through = forked_through
-		end
+		if parent ~= nil then lineage.parent = parent end
+		if forked_through ~= nil then lineage.forked_through = forked_through end
 		return {
 			id = id,
 			directory = directory,
@@ -249,9 +220,7 @@ function M.create(mote, opts)
 		query(
 			"SELECT id, directory, parent, forked_through, confirmed FROM mote_sessions ORDER BY id",
 			{},
-			function(row)
-				out[#out + 1] = descriptor(row[1], row[2], row[3], row[4], row[5])
-			end
+			function(row) out[#out + 1] = descriptor(row[1], row[2], row[3], row[4], row[5]) end
 		)
 		return out
 	end
@@ -261,9 +230,7 @@ function M.create(mote, opts)
 	---@return MoteSessionDescriptor
 	local function create_session(id, directory)
 		check_id(id)
-		if type(directory) ~= "string" or directory == "" then
-			fail("create requires a working directory")
-		end
+		if type(directory) ~= "string" or directory == "" then fail("create requires a working directory") end
 		local desc = transaction("create", function()
 			if query_one("SELECT 1 FROM mote_sessions WHERE id = ?", { id }) ~= nil then
 				fail("session already exists: " .. id)
@@ -282,13 +249,9 @@ function M.create(mote, opts)
 	---@return { descriptor: MoteSessionDescriptor }
 	local function open_session(id)
 		check_id(id)
-		local row = query_one(
-			"SELECT directory, parent, forked_through, confirmed FROM mote_sessions WHERE id = ?",
-			{ id }
-		)
-		if row == nil then
-			fail("unknown session: " .. id)
-		end
+		local row =
+			query_one("SELECT directory, parent, forked_through, confirmed FROM mote_sessions WHERE id = ?", { id })
+		if row == nil then fail("unknown session: " .. id) end
 		---@cast row -nil
 		current = id
 		return { descriptor = descriptor(id, row[1], row[2], row[3], row[4]) }
@@ -297,42 +260,29 @@ function M.create(mote, opts)
 	---@param record MoteRecordData
 	---@return number
 	local function append_record(record)
-		if current == nil then
-			fail("append with no open session")
-		end
+		if current == nil then fail("append with no open session") end
 		local session_id = current
 		if type(record) ~= "table" or not is_pos(record.pos) or record.pos < 1 then
 			fail("append requires a record with a positive position")
 		end
 		local pos = record.pos
 		local encoded_ok, payload = pcall(mote.store.encode_record, record)
-		if not encoded_ok then
-			fail("cannot encode record: " .. tostring(payload))
-		end
+		if not encoded_ok then fail("cannot encode record: " .. tostring(payload)) end
 		return transaction("append", function()
 			local row = query_one("SELECT confirmed FROM mote_sessions WHERE id = ?", { session_id })
-			if row == nil then
-				fail("append with no open session")
-			end
+			if row == nil then fail("append with no open session") end
 			---@cast row -nil
 			local confirmed = row[1]
-			if pos <= confirmed then
-				fail("append out of order: position " .. pos .. " already stored")
-			end
+			if pos <= confirmed then fail("append out of order: position " .. pos .. " already stored") end
 			if pos ~= confirmed + 1 then
 				fail("append gap: position " .. (confirmed + 1) .. " never stored before " .. pos)
 			end
-			execute(
-				"INSERT INTO mote_records(session_id, pos, payload) VALUES(?, ?, ?)",
-				{ session_id, pos, payload }
-			)
+			execute("INSERT INTO mote_records(session_id, pos, payload) VALUES(?, ?, ?)", { session_id, pos, payload })
 			local changes = execute(
 				"UPDATE mote_sessions SET confirmed = ? WHERE id = ? AND confirmed = ?",
 				{ pos, session_id, confirmed }
 			)
-			if changes ~= 1 then
-				fail("append did not confirm position " .. pos)
-			end
+			if changes ~= 1 then fail("append did not confirm position " .. pos) end
 			return pos
 		end)
 	end
@@ -346,9 +296,7 @@ function M.create(mote, opts)
 			fail("invalid history range " .. tostring(first) .. ".." .. tostring(last))
 		end
 		local session_row = query_one("SELECT confirmed FROM mote_sessions WHERE id = ?", { id })
-		if session_row == nil then
-			fail("unknown session: " .. id)
-		end
+		if session_row == nil then fail("unknown session: " .. id) end
 		---@cast session_row -nil
 		local confirmed = session_row[1]
 		local records = mote.json.array()
@@ -359,9 +307,7 @@ function M.create(mote, opts)
 				"SELECT pos, payload FROM mote_records WHERE session_id = ? AND pos >= ? AND pos <= ? ORDER BY pos ASC",
 				{ id, first, effective_last },
 				function(row)
-					if row[1] ~= expected then
-						fail("missing record " .. expected .. " in session " .. id)
-					end
+					if row[1] ~= expected then fail("missing record " .. expected .. " in session " .. id) end
 					local decoded_ok, record = pcall(mote.store.decode_record, row[2])
 					if not decoded_ok or type(record) ~= "table" or record.pos ~= expected then
 						fail("corrupt record " .. expected .. " in session " .. id)
@@ -370,14 +316,10 @@ function M.create(mote, opts)
 					expected = expected + 1
 				end
 			)
-			if expected ~= effective_last + 1 then
-				fail("missing record " .. expected .. " in session " .. id)
-			end
+			if expected ~= effective_last + 1 then fail("missing record " .. expected .. " in session " .. id) end
 		end
 		local out = { records = records }
-		if last < confirmed then
-			out.next = last + 1
-		end
+		if last < confirmed then out.next = last + 1 end
 		return out
 	end
 
@@ -385,29 +327,18 @@ function M.create(mote, opts)
 	---@param boundary_checked boolean?
 	---@return MoteSessionDescriptor
 	local function fork_session(req, boundary_checked)
-		if type(req) ~= "table" then
-			fail("fork requires a request table")
-		end
+		if type(req) ~= "table" then fail("fork requires a request table") end
 		local parent_id = check_id(req.parent)
 		local through = req.through
-		if not is_pos(through) then
-			fail("fork through must be a position")
-		end
+		if not is_pos(through) then fail("fork through must be a position") end
 		local directory_override = req.directory_override
 		return transaction("fork", function()
-			local parent = query_one(
-				"SELECT directory, confirmed FROM mote_sessions WHERE id = ?",
-				{ parent_id }
-			)
-			if parent == nil then
-				fail("unknown session: " .. parent_id)
-			end
+			local parent = query_one("SELECT directory, confirmed FROM mote_sessions WHERE id = ?", { parent_id })
+			if parent == nil then fail("unknown session: " .. parent_id) end
 			---@cast parent -nil
 			local parent_directory = parent[1]
 			local confirmed = parent[2]
-			if through > confirmed then
-				fail("fork through unconfirmed position " .. through)
-			end
+			if through > confirmed then fail("fork through unconfirmed position " .. through) end
 			if boundary_checked ~= true then
 				local metadata = mote.json.array()
 				local records = read_range(parent_id, 1, through).records
@@ -422,9 +353,7 @@ function M.create(mote, opts)
 				check_id(child_id)
 			else
 				local taken = {}
-				query("SELECT id FROM mote_sessions", {}, function(row)
-					taken[row[1]] = true
-				end)
+				query("SELECT id FROM mote_sessions", {}, function(row) taken[row[1]] = true end)
 				local base = parent_id .. "-f" .. math.floor(through)
 				child_id = base
 				local n = 2
@@ -435,12 +364,8 @@ function M.create(mote, opts)
 			end
 
 			local directory = directory_override
-			if directory == nil then
-				directory = parent_directory
-			end
-			if type(directory) ~= "string" or directory == "" then
-				fail("fork requires a working directory")
-			end
+			if directory == nil then directory = parent_directory end
+			if type(directory) ~= "string" or directory == "" then fail("fork requires a working directory") end
 
 			execute(
 				"INSERT INTO mote_sessions(id, directory, parent, forked_through, confirmed) VALUES(?, ?, ?, ?, ?)",
@@ -450,9 +375,7 @@ function M.create(mote, opts)
 				"INSERT INTO mote_records(session_id, pos, payload) SELECT ?, pos, payload FROM mote_records WHERE session_id = ? AND pos BETWEEN 1 AND ?",
 				{ child_id, parent_id, through }
 			)
-			if copied ~= through then
-				fail("fork could not copy complete prefix")
-			end
+			if copied ~= through then fail("fork could not copy complete prefix") end
 			-- Forking does not switch the active session; only open does.
 			return descriptor(child_id, directory, parent_id, through, through)
 		end)

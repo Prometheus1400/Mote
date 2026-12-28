@@ -28,16 +28,33 @@ local DEFAULTS = {
 		icons = { answered = "✓", checked = "◉", unchecked = "○" },
 		separator = " · ",
 		words = {
-			progress = "%d of %d", select = "↑/↓ select", check = "space check", answer = "enter answer",
-			own = "Type your own answer", open = "Type your answer", back = "← back", skip = "esc skip",
-			waiting = "waiting for you", more = "%d more rows", no_preview = "no preview",
+			progress = "%d of %d",
+			select = "↑/↓ select",
+			check = "space check",
+			answer = "enter answer",
+			own = "Type your own answer",
+			open = "Type your answer",
+			back = "← back",
+			skip = "esc skip",
+			waiting = "waiting for you",
+			more = "%d more rows",
+			no_preview = "no preview",
 		},
 		hint = true,
 		tokens = {
-			mark = "accent", question = "text.primary", answered = "text.muted",
-			marker = "accent", selected = "accent", option = "text.primary", description = "text.muted", hint = "text.muted",
-			preview = "text.secondary", border = "text.muted", frame = "composer.border",
-			text = "text.primary", placeholder = "composer.placeholder",
+			mark = "accent",
+			question = "text.primary",
+			answered = "text.muted",
+			marker = "accent",
+			selected = "accent",
+			option = "text.primary",
+			description = "text.muted",
+			hint = "text.muted",
+			preview = "text.secondary",
+			border = "text.muted",
+			frame = "composer.border",
+			text = "text.primary",
+			placeholder = "composer.placeholder",
 		},
 		render = nil,
 	},
@@ -63,7 +80,10 @@ local SCHEMA = {
 							type = "object",
 							properties = {
 								label = { type = "string", description = "One to five words" },
-								description = { type = "string", description = "What it means or costs, in one sentence" },
+								description = {
+									type = "string",
+									description = "What it means or costs, in one sentence",
+								},
 								preview = {
 									type = "string",
 									description = "What it looks like, as plain text with line breaks: a mockup, code, a diagram or a config. The user "
@@ -91,7 +111,8 @@ local function one_line(text) return (text:gsub("%s+", " "):match("^ ?(.-) ?$"))
 -- A preview without tabs, control characters and the fence around it.
 local function preview_of(text)
 	if type(text) ~= "string" or not text:find("%S") then return nil end
-	text = text:gsub("\r\n?", "\n"):gsub("\t", "    "):gsub("[%z\1-\9\11-\31\127]", ""):gsub("^%s*\n", ""):gsub("%s+$", "")
+	text =
+		text:gsub("\r\n?", "\n"):gsub("\t", "    "):gsub("[%z\1-\9\11-\31\127]", ""):gsub("^%s*\n", ""):gsub("%s+$", "")
 	return (text:gsub("^```[^\n]*\n(.*)\n```$", "%1"))
 end
 
@@ -99,15 +120,20 @@ end
 local function questions_of(spec)
 	local out = {}
 	for index, given in ipairs(type(spec) == "table" and spec.questions or {}) do
-		if type(given.question) ~= "string" or not given.question:find("%S") then error("a question needs a text", 0) end
+		if type(given.question) ~= "string" or not given.question:find("%S") then
+			error("a question needs a text", 0)
+		end
 		local question = {
 			question = given.question:match("^%s*(.-)%s*$"),
 			name = given.name and one_line(given.name) or "Question " .. index,
-			multiple = given.multiple == true, options = {},
+			multiple = given.multiple == true,
+			options = {},
 		}
 		for number, option in ipairs(given.options or {}) do
 			if type(option) == "string" then option = { label = option } end
-			if type(option.label) ~= "string" or not option.label:find("%S") then error("an option needs a label", 0) end
+			if type(option.label) ~= "string" or not option.label:find("%S") then
+				error("an option needs a label", 0)
+			end
 			question.options[number] = {
 				label = one_line(option.label),
 				description = option.description and one_line(option.description) or "",
@@ -179,17 +205,22 @@ return {
 
 		-- Ask, and wait for the answers. Calls take turns.
 		local function ask(spec)
-			local mine = { questions = questions_of(spec), answers = {}, result = mote.promise(), closed = mote.promise() }
+			local mine =
+				{ questions = questions_of(spec), answers = {}, result = mote.promise(), closed = mote.promise() }
 			if not terminal:value() then error("nobody is at the terminal to answer", 0) end
-			while open do open.closed:wait() end
+			while open do
+				open.closed:wait()
+			end
 			open = mine
 			-- Also when the user stops the turn.
-			local _ <close> = setmetatable({}, { __close = function()
-				open = nil
-				mine.closed:resolve()
-				refresh()
-				mote.emit("ask.closed", {})
-			end })
+			local _ <close> = setmetatable({}, {
+				__close = function()
+					open = nil
+					mine.closed:resolve()
+					refresh()
+					mote.emit("ask.closed", {})
+				end,
+			})
 			look_at(1)
 			mote.ui.after("ready", opts.guard_ms, function() mine.ready = true end)
 			mote.emit("ask.opened", { questions = mine.questions })
@@ -201,7 +232,12 @@ return {
 			for index, question in ipairs(open.questions) do
 				local answer = open.answers[index]
 				if answer then
-					answers[#answers + 1] = { question = question.question, name = question.name, chosen = answer.chosen, text = answer.text }
+					answers[#answers + 1] = {
+						question = question.question,
+						name = question.name,
+						chosen = answer.chosen,
+						text = answer.text,
+					}
 				end
 			end
 			open.result:resolve({ skipped = skipped, answers = answers })
@@ -231,7 +267,9 @@ return {
 			for digits in text:gmatch("%d+") do
 				local number = tonumber(digits)
 				if not question.options[number] then return nil end
-				if not numbers[number] then numbers[number], count = true, count + 1 end
+				if not numbers[number] then
+					numbers[number], count = true, count + 1
+				end
 			end
 			return (count == 1 or count > 1 and question.multiple) and numbers or nil
 		end
@@ -257,9 +295,7 @@ return {
 			schema = SCHEMA,
 			execute = function(call) return text_of(ask(call.args)) end,
 		})
-		mote.tools.register_filter(function(info)
-			return info.name ~= "ask" or terminal:wait(TERMINAL_MS) ~= nil
-		end)
+		mote.tools.register_filter(function(info) return info.name ~= "ask" or terminal:wait(TERMINAL_MS) ~= nil end)
 
 		-- ---------------------------------------------------------------
 		-- The question in place of the composer
@@ -285,7 +321,9 @@ return {
 			local cursor = typing and own or open.cursor
 			local function add(spans, option)
 				local line = { spans = mote.ui.truncate_spans(spans, room, true) }
-				if option then line.key, line.action = tostring(option), "pick" end
+				if option then
+					line.key, line.action = tostring(option), "pick"
+				end
 				lines[#lines + 1] = line
 			end
 			local function add_text(text, first, rest, token, option, bold)
@@ -298,15 +336,27 @@ return {
 
 			for index = 1, open.index - 1 do
 				local before, parts = open.answers[index], {}
-				for _, label in ipairs(before.chosen) do parts[#parts + 1] = label end
+				for _, label in ipairs(before.chosen) do
+					parts[#parts + 1] = label
+				end
 				if before.text then parts[#parts + 1] = one_line(before.text) end
 				add({
 					{ text = icons.answered .. " ", token = tokens.answered },
-					{ text = open.questions[index].name .. look.separator .. table.concat(parts, ", "), token = tokens.answered },
+					{
+						text = open.questions[index].name .. look.separator .. table.concat(parts, ", "),
+						token = tokens.answered,
+					},
 				})
 			end
 			local asked = question.question
-			add_text(asked, { { text = look.mark, token = tokens.mark } }, (" "):rep(width_of(look.mark)), tokens.question, nil, true)
+			add_text(
+				asked,
+				{ { text = look.mark, token = tokens.mark } },
+				(" "):rep(width_of(look.mark)),
+				tokens.question,
+				nil,
+				true
+			)
 
 			local function start_of(number, option)
 				local chosen = number == cursor
@@ -316,7 +366,8 @@ return {
 					{ text = chosen and look.marker or (" "):rep(width_of(look.marker)), token = tokens.marker },
 				}
 				if question.multiple then
-					spans[#spans + 1] = { text = (open.checked[number] and icons.checked or icons.unchecked) .. " ", token = token }
+					spans[#spans + 1] =
+						{ text = (open.checked[number] and icons.checked or icons.unchecked) .. " ", token = token }
 				end
 				if look.numbers then spans[#spans + 1] = { text = number .. " ", token = tokens.description } end
 				return spans, { text = option.label, token = token }
@@ -334,7 +385,9 @@ return {
 					cursor = cursor == own and look.cursor or " ",
 					tokens = {
 						prompt = cursor == own and tokens.marker or tokens.option,
-						cursor = tokens.marker, text = tokens.text, placeholder = tokens.placeholder,
+						cursor = tokens.marker,
+						text = tokens.text,
+						placeholder = tokens.placeholder,
 					},
 				}
 			end
@@ -342,7 +395,10 @@ return {
 			local column, longest, needed = 0, 0, 0
 			for number, option in ipairs(question.options) do
 				local spans, label = start_of(number, option)
-				needed = math.max(needed, mote.ui.spans_width(spans) + math.max(width_of(label.text), width_of(option.description)))
+				needed = math.max(
+					needed,
+					mote.ui.spans_width(spans) + math.max(width_of(label.text), width_of(option.description))
+				)
 				spans[#spans + 1] = label
 				column = math.max(column, mote.ui.spans_width(spans) + 2)
 				longest = math.max(longest, width_of(option.description))
@@ -367,7 +423,9 @@ return {
 			open.preview_rows = tallest
 			for number = 1, boxed and #question.options or 0 do
 				local rows = previews[number]
-				local note = not rows and words.no_preview or #rows > tallest and words.more:format(#rows - tallest + 1) or ""
+				local note = not rows and words.no_preview
+					or #rows > tallest and words.more:format(#rows - tallest + 1)
+					or ""
 				widest = math.max(widest, width_of(note))
 			end
 			local function box(width)
@@ -379,11 +437,16 @@ return {
 				local out = { edge(corner[1], corner[3]) }
 				for index = 1, tallest do
 					local text, token = rows[index] or "", tokens.preview
-					if #rows == 0 and index == 1 then text, token = words.no_preview, tokens.hint end
+					if #rows == 0 and index == 1 then
+						text, token = words.no_preview, tokens.hint
+					end
 					if index == tallest and #rows > tallest then
 						text, token = words.more:format(#rows - tallest + 1), tokens.hint
 					end
-					local cell = mote.ui.pad_spans(mote.ui.truncate_spans({ { text = text, token = token } }, inner, true), inner)
+					local cell = mote.ui.pad_spans(
+						mote.ui.truncate_spans({ { text = text, token = token } }, inner, true),
+						inner
+					)
 					out[#out + 1] = { side, { text = " " }, table.unpack(cell) }
 					table.insert(out[#out], { text = " " })
 					table.insert(out[#out], side)
@@ -425,14 +488,18 @@ return {
 					local at = first_option + index - 1
 					local line = lines[at] or { spans = {} }
 					line.spans = mote.ui.pad_spans(line.spans, left + 2)
-					for _, span in ipairs(row) do line.spans[#line.spans + 1] = span end
+					for _, span in ipairs(row) do
+						line.spans[#line.spans + 1] = span
+					end
 					lines[at] = line
 				end
 			end
 			add_input()
 			if boxed and not split then
 				local inset = { text = look.indent }
-				for _, row in ipairs(box(ctx.width - width_of(look.indent))) do add({ inset, table.unpack(row) }) end
+				for _, row in ipairs(box(ctx.width - width_of(look.indent))) do
+					add({ inset, table.unpack(row) })
+				end
 			end
 
 			if look.hint then
@@ -460,8 +527,11 @@ return {
 			local out = { lines = lines, input = input }
 			if look.render then
 				out = look.render({
-					question = question, index = open.index, count = #open.questions,
-					cursor = cursor, checked = labels(open.checked),
+					question = question,
+					index = open.index,
+					count = #open.questions,
+					cursor = cursor,
+					checked = labels(open.checked),
 				}, ctx, out)
 			end
 			return out
@@ -490,23 +560,31 @@ return {
 			out.lines = lines
 			if out.input then
 				local left, right = restyle.margins(mote, look.margin)
-				out.input = restyle.merge({ padding = { left = left, right = right }, background = frame.background or nil }, out.input)
+				out.input = restyle.merge(
+					{ padding = { left = left, right = right }, background = frame.background or nil },
+					out.input
+				)
 				out.input.after = out.input.after + above
 			end
 			return out
 		end
-		mote.ui.register_view({ id = VIEW, area = "composer", data = { "composer" }, render = function(ctx)
-			local look = style()
-			local out = framed(ctx, look)
-			-- In a low terminal the preview makes room for the options.
-			local excess = out and out.lines and ctx.height > 0 and #out.lines - ctx.height or 0
-			if excess > 0 and look.preview and look.preview.max_rows > 0 then
-				local rows = math.min(look.preview.max_rows, open.preview_rows or 0) - excess
-				look = restyle.merge(look, { preview = { max_rows = math.max(rows, 0) } })
-				out = framed(ctx, look)
-			end
-			return out
-		end })
+		mote.ui.register_view({
+			id = VIEW,
+			area = "composer",
+			data = { "composer" },
+			render = function(ctx)
+				local look = style()
+				local out = framed(ctx, look)
+				-- In a low terminal the preview makes room for the options.
+				local excess = out and out.lines and ctx.height > 0 and #out.lines - ctx.height or 0
+				if excess > 0 and look.preview and look.preview.max_rows > 0 then
+					local rows = math.min(look.preview.max_rows, open.preview_rows or 0) - excess
+					look = restyle.merge(look, { preview = { max_rows = math.max(rows, 0) } })
+					out = framed(ctx, look)
+				end
+				return out
+			end,
+		})
 
 		-- ---------------------------------------------------------------
 		-- Keys
@@ -518,7 +596,13 @@ return {
 			if not key then return end
 			mote.ui.register_action(name, function(ctx)
 				if open then return run(ctx) end
-			end, { view = VIEW, scope = "global", shortcut = key, priority = PRIORITY, when = { "view_visible", "main", ... } })
+			end, {
+				view = VIEW,
+				scope = "global",
+				shortcut = key,
+				priority = PRIORITY,
+				when = { "view_visible", "main", ... },
+			})
 		end
 		local function step(by)
 			return function()

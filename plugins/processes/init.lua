@@ -44,14 +44,21 @@ local function last_lines(text, wanted, containing)
 	end
 	if #lines == 1 and lines[1] == "" then return {} end
 	local out = {}
-	for index = math.max(1, #lines - wanted + 1), #lines do out[#out + 1] = lines[index] end
+	for index = math.max(1, #lines - wanted + 1), #lines do
+		out[#out + 1] = lines[index]
+	end
 	return out
 end
 
 -- Does this shell command leave something running behind it? Heredocs, quoted
 -- text and comments are ignored, and so is a job the command itself waits for.
 local function leaves_background(command)
-	local bare = command:gsub("<<%-?%s*(['\"]?)([%w_]+)%1.-\n%s*%2%f[%W]", " "):gsub("\\.", ""):gsub("'[^']*'", ""):gsub('"[^"]*"', ""):gsub("(%s)#[^\n]*", "%1")
+	local bare = command
+		:gsub("<<%-?%s*(['\"]?)([%w_]+)%1.-\n%s*%2%f[%W]", " ")
+		:gsub("\\.", "")
+		:gsub("'[^']*'", "")
+		:gsub('"[^"]*"', "")
+		:gsub("(%s)#[^\n]*", "%1")
 	bare = " " .. bare:gsub("&&", " ; "):gsub("[<>]&", ""):gsub("&>", ""):gsub("|&", "|") .. " "
 	for _, word in ipairs({ "nohup", "setsid", "disown" }) do
 		if bare:find("[%s;|(]" .. word .. "[%s;|)]") then return true end
@@ -116,8 +123,14 @@ return {
 		-- A process as other plugins, `notify` and `dock.row` see it.
 		local function describe(item)
 			return {
-				id = item.id, name = item.name, command = item.command, cwd = item.cwd, pid = item.handle.pid,
-				running = item.exit == nil, status = status(item), exit = item.exit,
+				id = item.id,
+				name = item.name,
+				command = item.command,
+				cwd = item.cwd,
+				pid = item.handle.pid,
+				running = item.exit == nil,
+				status = status(item),
+				exit = item.exit,
 				seconds = (item.ended or os.time()) - item.started,
 			}
 		end
@@ -164,7 +177,10 @@ return {
 			if #found == 0 then return end
 			local text = table.concat(found, "\n")
 			-- A call that is waiting reports this itself.
-			if item.waiting then item.matched = text return end
+			if item.waiting then
+				item.matched = text
+				return
+			end
 			tell(item, { kind = "matched", text = text }, ("Process %s printed\n%s"):format(label(item), text))
 		end
 
@@ -186,7 +202,11 @@ return {
 			local kind = item.stopped_by and "stopped" or exit.code == 0 and "succeeded" or "failed"
 			local text = kind == "stopped" and ("The user stopped process %s."):format(label(item))
 				or ("Process %s %s after %s.\n%s"):format(
-					label(item), status(item), duration(item.ended - item.started), tail(item, opts.tail_lines))
+					label(item),
+					status(item),
+					duration(item.ended - item.started),
+					tail(item, opts.tail_lines)
+				)
 			tell(item, { kind = kind, exit = exit }, text)
 		end
 
@@ -250,10 +270,16 @@ return {
 			local item = {
 				id = "p" .. next_id,
 				name = spec.name and trim(spec.name) ~= "" and trim(spec.name) or trim(spec.command):match("^%S+"),
-				command = spec.command, cwd = spec.cwd, started = os.time(), watch = watch_list(spec.watch),
+				command = spec.command,
+				cwd = spec.cwd,
+				started = os.time(),
+				watch = watch_list(spec.watch),
 			}
 			item.handle = mote.process.spawn({
-				command = spec.command, cwd = spec.cwd, env = spec.env, input = spec.input,
+				command = spec.command,
+				cwd = spec.cwd,
+				env = spec.env,
+				input = spec.input,
 				on_lines = function(lines) on_lines(item, lines) end,
 				on_exit = function(exit) on_exit(item, exit) end,
 			})
@@ -272,7 +298,9 @@ return {
 
 		local function list()
 			local out = mote.json.array()
-			for index, item in ipairs(items) do out[index] = describe(item) end
+			for index, item in ipairs(items) do
+				out[index] = describe(item)
+			end
 			return out
 		end
 
@@ -282,7 +310,12 @@ return {
 			for _, item in ipairs(items) do
 				local about = describe(item)
 				lines[#lines + 1] = ("%s  %s  %s, %s  %s"):format(
-					about.id, about.name, about.status, duration(about.seconds), about.command:gsub("%s+", " "))
+					about.id,
+					about.name,
+					about.status,
+					duration(about.seconds),
+					about.command:gsub("%s+", " ")
+				)
 			end
 			return table.concat(lines, "\n")
 		end
@@ -352,23 +385,33 @@ return {
 			local offered = true
 			mote.prompt.register_contributor(function(ctx)
 				offered = false
-				for _, tool in ipairs(ctx.tools or {}) do offered = offered or tool.name == "process" end
+				for _, tool in ipairs(ctx.tools or {}) do
+					offered = offered or tool.name == "process"
+				end
 			end)
 			mote.tools.register_check("shell", function(ctx)
 				local command = ctx.tool.args and ctx.tool.args.command
 				if type(command) == "string" and leaves_background(command) then
-					return { rejected = true, reason = "This leaves a command running in the background, where nobody sees "
-						.. "its output or its end. " .. (offered and "Use the process tool's start action, without &, nohup, setsid or disown."
-						or "Run it in the foreground, without &, nohup, setsid or disown, or `wait` for it in the same command.") }
+					return {
+						rejected = true,
+						reason = "This leaves a command running in the background, where nobody sees "
+							.. "its output or its end. "
+							.. (
+								offered
+									and "Use the process tool's start action, without &, nohup, setsid or disown."
+								or "Run it in the foreground, without &, nohup, setsid or disown, or `wait` for it in the same command."
+							),
+					}
 				end
 			end)
 		end
 
 		mote.extensions.export("list", list)
 		mote.extensions.export("get", function(id) return describe(find(id)) end)
-		mote.extensions.export("output", function(id, lines)
-			return last_lines(find(id).handle:output(), lines or opts.output_lines)
-		end)
+		mote.extensions.export(
+			"output",
+			function(id, lines) return last_lines(find(id).handle:output(), lines or opts.output_lines) end
+		)
 		mote.extensions.export("start", function(spec) return describe(start(spec)) end)
 		mote.extensions.export("stop", function(id) stop(find(id), "user") end)
 		mote.extensions.export("write", function(id, text) find(id).handle:write(text) end)
@@ -380,12 +423,18 @@ return {
 				if not item.exit then
 					local about = describe(item)
 					local row = {
-						id = item.id, singular = opts.dock.singular, plural = opts.dock.plural,
-						label = item.name, status = about.status .. " " .. duration(about.seconds),
-						token = opts.dock.tokens[about.status], detail = item.command:gsub("%s+", " "),
+						id = item.id,
+						singular = opts.dock.singular,
+						plural = opts.dock.plural,
+						label = item.name,
+						status = about.status .. " " .. duration(about.seconds),
+						token = opts.dock.tokens[about.status],
+						detail = item.command:gsub("%s+", " "),
 						inspect = function(wanted)
-							return { title = ("%s · pid %d · %s"):format(item.name, item.handle.pid, status(item)),
-								lines = last_lines(item.handle:output(), wanted) }
+							return {
+								title = ("%s · pid %d · %s"):format(item.name, item.handle.pid, status(item)),
+								lines = last_lines(item.handle:output(), wanted),
+							}
 						end,
 						stop = function() stop(item, "user") end,
 					}

@@ -52,29 +52,40 @@ return function(mote)
 		activity = {
 			separator = " • ",
 			working = {
-				frames = { "•" }, label = "Working", bold = true, around = { " (", ")" }, hint = "to interrupt",
-				parts = { "attempt", "elapsed" }, tokens = { icon = "text.muted" },
+				frames = { "•" },
+				label = "Working",
+				bold = true,
+				around = { " (", ")" },
+				hint = "to interrupt",
+				parts = { "attempt", "elapsed" },
+				tokens = { icon = "text.muted" },
 			},
 			summary = { prefix = "─ Worked for ", parts = { "elapsed", "status", "input", "output", "cache", "age" } },
 		},
-		subagents = { widget = {
-			frames = { "•" },
-			rail = { row = "  ", last = "  " },
-			tokens = { heading = "text.primary", mark = "text.muted", open = "text.primary" },
-		} },
+		subagents = {
+			widget = {
+				frames = { "•" },
+				rail = { row = "  ", last = "  " },
+				tokens = { heading = "text.primary", mark = "text.muted", open = "text.primary" },
+			},
+		},
 		dock = { tokens = { selected = "text.primary", title = "text.primary" } },
-		ask = { widget = {
-			mark = "• ",
-			marker = "› ",
-			preview = { border = { "┌", "─", "┐", "│", "└", "┘" } },
-			words = { waiting = "Waiting for you" },
-			tokens = { mark = "text.muted" },
-		} },
-		todo = { widget = {
-			rail = { row = "  ", last = "  " },
-			icons = { done = "✔", active = "□", open = "□" },
-			tokens = { heading = "text.primary", done_icon = "text.muted", active = "accent", open = "text.muted" },
-		} },
+		ask = {
+			widget = {
+				mark = "• ",
+				marker = "› ",
+				preview = { border = { "┌", "─", "┐", "│", "└", "┘" } },
+				words = { waiting = "Waiting for you" },
+				tokens = { mark = "text.muted" },
+			},
+		},
+		todo = {
+			widget = {
+				rail = { row = "  ", last = "  " },
+				icons = { done = "✔", active = "□", open = "□" },
+				tokens = { heading = "text.primary", done_icon = "text.muted", active = "accent", open = "text.muted" },
+			},
+		},
 		queue = {
 			header = false,
 			marker = "› ",

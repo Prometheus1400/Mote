@@ -25,22 +25,16 @@ local function build_prompt(ctx)
 
 	for _, contribution in ipairs(ctx.contributions or {}) do
 		local text = contribution.text
-		if type(text) == "string" and text ~= "" then
-			parts[#parts + 1] = text
-		end
+		if type(text) == "string" and text ~= "" then parts[#parts + 1] = text end
 	end
 
 	local tools = ctx.tools or {}
-	if #tools > 0 then
-		parts[#parts + 1] = "Tool guidance: use the available tools for file and shell work."
-	end
+	if #tools > 0 then parts[#parts + 1] = "Tool guidance: use the available tools for file and shell work." end
 
 	return table.concat(parts, "\n\n")
 end
 
 return {
 	---@param _opts table?
-	setup = function(_opts)
-		mote.prompt.register_builder(build_prompt)
-	end,
+	setup = function(_opts) mote.prompt.register_builder(build_prompt) end,
 }

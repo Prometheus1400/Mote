@@ -44,55 +44,67 @@ end
 
 test("an option is chosen with the arrows or by its number", function()
 	local s, t = start()
-	eq(answered(s, t, { CACHE }, function()
-		t:shows({
-			"? Where should it keep the cache?",
-			"  ▸ 1 In memory  Fast",
-			"    2 On disk    Survives a restart",
-			"      Type your own answer",
-			"enter answer",
-		}, { "space check", "1 of" })
-		t:press("down")
-		t:shows("▸ 2 On disk")
-		t:press("down", "up", "enter")
-	end), "Cache: On disk")
+	eq(
+		answered(s, t, { CACHE }, function()
+			t:shows({
+				"? Where should it keep the cache?",
+				"  ▸ 1 In memory  Fast",
+				"    2 On disk    Survives a restart",
+				"      Type your own answer",
+				"enter answer",
+			}, { "space check", "1 of" })
+			t:press("down")
+			t:shows("▸ 2 On disk")
+			t:press("down", "up", "enter")
+		end),
+		"Cache: On disk"
+	)
 	eq(answered(s, t, { CACHE }, function() t:send("2") end), "Cache: On disk")
 end)
 
 test("what the user types is an answer and a command is not", function()
 	local s, t = start()
-	eq(answered(s, t, { CACHE }, function()
-		t:send("/nothing-like-this")
-		t:printed("nothing-like-this")
-		t:shows("? Where should it")
-		t:press("ctrl+u")
-		t:send("3 of them, on tape")
-	end), "Cache: 3 of them, on tape (in the user's own words)")
-	eq(answered(s, t, { { question = "What is it called?", name = "Name" } }, function()
-		t:shows({ "▸ ▏ Type your answer", "  enter answer · esc skip" }, { "select", "own" })
-		t:press("enter")
-		t:send("Mote")
-	end), "Name: Mote (in the user's own words)")
+	eq(
+		answered(s, t, { CACHE }, function()
+			t:send("/nothing-like-this")
+			t:printed("nothing-like-this")
+			t:shows("? Where should it")
+			t:press("ctrl+u")
+			t:send("3 of them, on tape")
+		end),
+		"Cache: 3 of them, on tape (in the user's own words)"
+	)
+	eq(
+		answered(s, t, { { question = "What is it called?", name = "Name" } }, function()
+			t:shows({ "▸ ▏ Type your answer", "  enter answer · esc skip" }, { "select", "own" })
+			t:press("enter")
+			t:send("Mote")
+		end),
+		"Name: Mote (in the user's own words)"
+	)
 end)
 
 test("several questions come in order, with a way back", function()
 	local s, t = start()
-	eq(answered(s, t, { CACHE, PARTS }, function()
-		t:shows("1 of 2", "back")
-		t:press("enter")
-		t:shows({ "✓ Cache · In memory", "Which parts?", "2 of 2", "← back" })
-		t:press("left")
-		t:shows("▸ 1 In memory", "✓ Cache")
-		t:send("on tape")
-		t:shows("✓ Cache · on tape")
-		t:press("left")
-		t:shows("▸ on tape", "✓ Cache")
-		t:press("ctrl+u", "down", "enter")
-		t:shows({ "✓ Cache · On disk", "space check" })
-		t:press("space", "down", "down", "space")
-		t:shows({ "◉ 1 Parser", "○ 2 Store", "◉ 3 Terminal" })
-		t:send("and the docs")
-	end), "Cache: On disk\nParts: Parser; Terminal; and the docs (in the user's own words)")
+	eq(
+		answered(s, t, { CACHE, PARTS }, function()
+			t:shows("1 of 2", "back")
+			t:press("enter")
+			t:shows({ "✓ Cache · In memory", "Which parts?", "2 of 2", "← back" })
+			t:press("left")
+			t:shows("▸ 1 In memory", "✓ Cache")
+			t:send("on tape")
+			t:shows("✓ Cache · on tape")
+			t:press("left")
+			t:shows("▸ on tape", "✓ Cache")
+			t:press("ctrl+u", "down", "enter")
+			t:shows({ "✓ Cache · On disk", "space check" })
+			t:press("space", "down", "down", "space")
+			t:shows({ "◉ 1 Parser", "○ 2 Store", "◉ 3 Terminal" })
+			t:send("and the docs")
+		end),
+		"Cache: On disk\nParts: Parser; Terminal; and the docs (in the user's own words)"
+	)
 	eq(answered(s, t, { PARTS }, function() t:send("1, 3") end), "Parts: Parser; Terminal")
 end)
 
@@ -100,11 +112,14 @@ test("Escape closes it and the turn goes on", function()
 	local s, t = start()
 	local text = answered(s, t, { CACHE, PARTS }, function() t:press("escape") end)
 	eq(text:find("The user closed the question without an answer.", 1, true), 1, text)
-	eq(answered(s, t, { CACHE, PARTS }, function()
-		t:press("enter")
-		t:shows("Which parts?")
-		t:press("escape")
-	end), "Cache: In memory\nThe user closed the rest without an answer.")
+	eq(
+		answered(s, t, { CACHE, PARTS }, function()
+			t:press("enter")
+			t:shows("Which parts?")
+			t:press("escape")
+		end),
+		"Cache: In memory\nThe user closed the rest without an answer."
+	)
 end)
 
 test("stopping the turn takes the question away", function()
@@ -122,32 +137,41 @@ end)
 test("a new question ignores Enter for a moment", function()
 	local s = open({ plugins = "{ 'mote.ask', opts = { guard_ms = 600 } }" })
 	local t = s:terminal_with_clock()
-	eq(answered(s, t, { CACHE }, function()
-		t:press("enter", "down")
-		t:shows("▸ 2 On disk")
-		t:advance(599)
-		t:handled()
-		t:press("enter")
-		t:handled()
-		t:shows("▸ 2 On disk")
-		t:advance(1)
-		t:handled()
-		t:press("enter")
-	end), "Cache: On disk")
+	eq(
+		answered(s, t, { CACHE }, function()
+			t:press("enter", "down")
+			t:shows("▸ 2 On disk")
+			t:advance(599)
+			t:handled()
+			t:press("enter")
+			t:handled()
+			t:shows("▸ 2 On disk")
+			t:advance(1)
+			t:handled()
+			t:press("enter")
+		end),
+		"Cache: On disk"
+	)
 end)
 
 test("it works with the queue, the history and Vim", function()
 	local s, t = start(QUICK .. ", 'mote.queue', 'mote.history', 'mote.vim', 'mote.widgets', 'mote.activity'")
-	eq(answered(s, t, { CACHE }, function()
-		t:press("up", "up")
-		t:shows({ "waiting for you", "▸ 2 On disk" }, "Prompt history")
-		t:press("enter")
-	end), "Cache: On disk")
-	eq(answered(s, t, { PARTS }, function()
-		t:press("space")
-		t:shows("◉ 1 Parser")
-		t:send("not the store")
-	end), "Parts: Parser; not the store (in the user's own words)")
+	eq(
+		answered(s, t, { CACHE }, function()
+			t:press("up", "up")
+			t:shows({ "waiting for you", "▸ 2 On disk" }, "Prompt history")
+			t:press("enter")
+		end),
+		"Cache: On disk"
+	)
+	eq(
+		answered(s, t, { PARTS }, function()
+			t:press("space")
+			t:shows("◉ 1 Parser")
+			t:send("not the store")
+		end),
+		"Parts: Parser; not the store (in the user's own words)"
+	)
 end)
 
 test("the tool exists only with a terminal", function()
@@ -196,12 +220,18 @@ local function question(live)
 end
 
 local long = {}
-for row = 1, 20 do long[row] = "row " .. row end
+for row = 1, 20 do
+	long[row] = "row " .. row
+end
 local LAYOUTS = {
 	question = "Which layout?",
 	name = "Layout",
 	options = {
-		{ label = "Split", description = "Files stay in view", preview = "```text\n+--+-----+\n|a\t| b |\n+--+-----+\n```" },
+		{
+			label = "Split",
+			description = "Files stay in view",
+			preview = "```text\n+--+-----+\n|a\t| b |\n+--+-----+\n```",
+		},
 		{ label = "Long", preview = table.concat(long, "\n") },
 		{ label = "Plain" },
 	},

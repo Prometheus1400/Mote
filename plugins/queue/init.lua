@@ -10,9 +10,14 @@ local VIEW = "queue"
 local DEFAULTS = {
 	enter = true,
 	keys = {
-		send = "enter", manage = "up",
-		up = "up", down = "down", act = "enter", leave = "escape",
-		edit = { "tab", "e" }, remove = { "backspace", "delete", "d" },
+		send = "enter",
+		manage = "up",
+		up = "up",
+		down = "down",
+		act = "enter",
+		leave = "escape",
+		edit = { "tab", "e" },
+		remove = { "backspace", "delete", "d" },
 	},
 	max_rows = false,
 	preview_columns = 100,
@@ -22,14 +27,30 @@ local DEFAULTS = {
 	header = true,
 	hints = true,
 	words = {
-		header = "↳ %d queued", paused = "paused", more = "%d more",
-		steering = "steer ", follow_up = "queue ",
-		steer = "steer", stop_and_send = "stop and send now", send = "send now",
-		to = "to", manage = "to manage", select = "select", edit = "edit", remove = "remove", back = "back",
+		header = "↳ %d queued",
+		paused = "paused",
+		more = "%d more",
+		steering = "steer ",
+		follow_up = "queue ",
+		steer = "steer",
+		stop_and_send = "stop and send now",
+		send = "send now",
+		to = "to",
+		manage = "to manage",
+		select = "select",
+		edit = "edit",
+		remove = "remove",
+		back = "back",
 	},
 	tokens = {
-		header = "accent", paused = "warning", hint = "text.muted", marker = "accent", selected = "accent",
-		steering = "warning", follow_up = "text.muted", text = "text.secondary",
+		header = "accent",
+		paused = "warning",
+		hint = "text.muted",
+		marker = "accent",
+		selected = "accent",
+		steering = "warning",
+		follow_up = "text.muted",
+		text = "text.secondary",
 	},
 	render = nil,
 }
@@ -42,9 +63,7 @@ end
 return {
 	setup = function(given)
 		-- The options now: a look can offer some, and the user's win.
-		local function options()
-			return restyle.options(mote, "mote.queue", DEFAULTS, given)
-		end
+		local function options() return restyle.options(mote, "mote.queue", DEFAULTS, given) end
 		-- Keys are bound once, so they are the user's alone.
 		local keys = restyle.merge(DEFAULTS, given).keys
 
@@ -55,7 +74,10 @@ return {
 
 		local function current(items)
 			for index, item in ipairs(items) do
-				if item.id == selected then place = index return item, index end
+				if item.id == selected then
+					place = index
+					return item, index
+				end
 			end
 			place = math.max(1, math.min(place, #items))
 			selected = items[place] and items[place].id
@@ -81,9 +103,7 @@ return {
 			elseif ctx.data.composer.draft_empty then
 				-- Enter steers what is still queued before it stops the turn.
 				local next_item = items[#items]
-				if keys.send then
-					parts[1] = keys.send .. " " .. words.to .. " " .. action(opts, next_item, active)
-				end
+				if keys.send then parts[1] = keys.send .. " " .. words.to .. " " .. action(opts, next_item, active) end
 				if keys.manage then parts[#parts + 1] = keys.manage .. " " .. words.manage end
 			end
 			return #parts > 0 and table.concat(parts, opts.separator) or nil
@@ -95,23 +115,30 @@ return {
 			local opts = options()
 			local tokens, words = opts.tokens, opts.words
 			local index = #items
-			if ctx.focused then _, index = current(items) end
+			if ctx.focused then
+				_, index = current(items)
+			end
 			local limit = math.min(#items, opts.max_rows or #items)
 			if ctx.height > 0 then limit = math.max(1, math.min(limit, ctx.height - 2)) end
 			local first = math.max(1, math.min(index - limit // 2, #items - limit + 1))
 			local lines = {}
 			local function add(spans, item)
 				local line = { spans = mote.ui.truncate_spans(spans, ctx.width, true) }
-				if item then line.key, line.action = tostring(item.id), "select" end
+				if item then
+					line.key, line.action = tostring(item.id), "select"
+				end
 				lines[#lines + 1] = line
 			end
 			if opts.header then
 				local spans = { { text = words.header:format(#items), token = tokens.header } }
 				local held = false
-				for _, item in ipairs(items) do held = held or item.held end
+				for _, item in ipairs(items) do
+					held = held or item.held
+				end
 				if held then spans[#spans + 1] = { text = opts.separator .. words.paused, token = tokens.paused } end
 				if limit < #items then
-					spans[#spans + 1] = { text = opts.separator .. words.more:format(#items - limit), token = tokens.hint }
+					spans[#spans + 1] =
+						{ text = opts.separator .. words.more:format(#items - limit), token = tokens.hint }
 				end
 				add(spans)
 			end
@@ -120,7 +147,10 @@ return {
 				local text = mote.ui.truncate_text(item.text:gsub("%s+", " "), opts.preview_columns)
 				add({
 					{ text = opts.indent },
-					{ text = chosen and opts.marker or (" "):rep(mote.ui.display_width(opts.marker)), token = tokens.marker },
+					{
+						text = chosen and opts.marker or (" "):rep(mote.ui.display_width(opts.marker)),
+						token = tokens.marker,
+					},
 					{ text = words[item.kind], token = tokens[item.kind] },
 					{ text = text, token = chosen and tokens.selected or tokens.text },
 				}, item)
@@ -133,7 +163,10 @@ return {
 		end
 
 		mote.ui.register_view({
-			id = VIEW, area = "above-composer", focusable = true, data = { "queue", "turn", "composer" },
+			id = VIEW,
+			area = "above-composer",
+			focusable = true,
+			data = { "queue", "turn", "composer" },
 			render = function(ctx) return restyle.in_margin(mote, options().margin, ctx, draw) end,
 		})
 		-- Mote's own list of the same messages. A layout can still show it.
@@ -141,7 +174,9 @@ return {
 
 		local function ids(items)
 			local out = {}
-			for index, item in ipairs(items) do out[index] = item.id end
+			for index, item in ipairs(items) do
+				out[index] = item.id
+			end
 			return out
 		end
 
@@ -149,20 +184,28 @@ return {
 		-- steers already stops it. Without a turn it is sent.
 		local function advance(items, active)
 			local waits = false
-			for _, item in ipairs(items) do waits = waits or item.kind == "follow_up" end
+			for _, item in ipairs(items) do
+				waits = waits or item.kind == "follow_up"
+			end
 			-- A turn that is ending takes no more. Then they go next.
 			if active and waits and pcall(mote.queue.steer, ids(items)) then return end
 			mote.queue.send(ids(items))
 		end
 
 		if restyle.merge(DEFAULTS, given).enter then
-			mote.ui.register_action("queue", function() return { submit = "follow_up" } end,
-				{ scope = "global", shortcut = "enter", when = { "turn_active", "draft_present" } })
+			mote.ui.register_action(
+				"queue",
+				function() return { submit = "follow_up" } end,
+				{ scope = "global", shortcut = "enter", when = { "turn_active", "draft_present" } }
+			)
 		end
 		if keys.send then
 			for name, condition in pairs({ advance = "turn_active", send = "idle" }) do
-				mote.ui.register_action(name, function() advance(mote.queue.list(), condition == "turn_active") end,
-					{ scope = "global", shortcut = keys.send, when = { condition, "draft_empty", "queue_present" } })
+				mote.ui.register_action(
+					name,
+					function() advance(mote.queue.list(), condition == "turn_active") end,
+					{ scope = "global", shortcut = keys.send, when = { condition, "draft_empty", "queue_present" } }
+				)
 			end
 		end
 		if keys.manage then
@@ -202,13 +245,19 @@ return {
 		bind("act", keys.act, function(item) advance({ item }, true) end, { "turn_active" })
 		bind("act-idle", keys.act, function(item) advance({ item }, false) end, { "idle" })
 		for _, key in ipairs(keys_of(keys.edit)) do
-			bind("edit-" .. key, key, function(item)
-				return { draft = mote.queue.take({ item.id })[1], focus = "composer" }
-			end)
+			bind(
+				"edit-" .. key,
+				key,
+				function(item) return { draft = mote.queue.take({ item.id })[1], focus = "composer" } end
+			)
 		end
 		for _, key in ipairs(keys_of(keys.remove)) do
 			bind("remove-" .. key, key, function(item) mote.queue.take({ item.id }) end)
 		end
-		mote.ui.register_action("leave", function() return { focus = "composer" } end, { view = VIEW, shortcut = keys.leave })
+		mote.ui.register_action(
+			"leave",
+			function() return { focus = "composer" } end,
+			{ view = VIEW, shortcut = keys.leave }
+		)
 	end,
 }

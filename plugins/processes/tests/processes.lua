@@ -1,8 +1,6 @@
 -- The process tool with real commands.
 
-local function start(opts)
-	return open({ plugins = ("{ 'mote.processes', opts = %s }"):format(opts or "{}") })
-end
+local function start(opts) return open({ plugins = ("{ 'mote.processes', opts = %s }"):format(opts or "{}") }) end
 
 -- A command that waits until the test makes `file`. A process held like this
 -- cannot end while a turn runs, so the number of requests is known.
@@ -11,9 +9,14 @@ local function until_made(file) return ("while [ ! -e %s ]; do sleep 0.02; done"
 test("the agent is told when a process prints or ends", function()
 	local s = start("{ grace_ms = 0 }")
 	local text, status = s:call("process", {
-		action = "start", name = "web", input = true, watch = { "ready" },
+		action = "start",
+		name = "web",
+		input = true,
+		watch = { "ready" },
 		command = ("echo booting; %s; printf '\\033[32mready\\033[0m on 80\\n'; read line; %s; echo got $line; exit 4"):format(
-			until_made("ready"), until_made("end")),
+			until_made("ready"),
+			until_made("end")
+		),
 	})
 	eq(status, "succeeded")
 	eq(text:find("Process web (p1): running, pid ", 1, true), 1, text)
@@ -111,8 +114,12 @@ end)
 test("a process whose call was stopped still reports its end", function()
 	local s = start()
 	local t = s:terminal()
-	s:expect_call("process", { action = "start", name = "job", wait_seconds = 60,
-		command = ("touch started; %s; echo done"):format(until_made("end")) })
+	s:expect_call("process", {
+		action = "start",
+		name = "job",
+		wait_seconds = 60,
+		command = ("touch started; %s; echo done"):format(until_made("end")),
+	})
 	t:send("go")
 	s:until_file("started")
 	t:press("interrupt")

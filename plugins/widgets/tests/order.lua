@@ -26,7 +26,9 @@ local function check(wanted, opts, look, more)
 	})
 	local t = s:terminal()
 	-- Views are drawn one by one, so wait for each before looking for more.
-	for row in wanted:gmatch("%a %a+") do t:shows("me." .. row) end
+	for row in wanted:gmatch("%a %a+") do
+		t:shows("me." .. row)
+	end
 	t:handled()
 	local rows = {}
 	for row in t:shows("Write a message"):gmatch("([^\n]*)\n?") do
@@ -39,18 +41,24 @@ end
 
 for name, case in pairs({
 	["all of them in the order of the plugins"] = { "nil", "_|a one|a two|b list|c last" },
-	["`*` is what is not named"] = { "{ order = { 'me.b', '*', { 'me.a/one', gap = 1 } } }", "_|b list|a two|c last|_|a one" },
+	["`*` is what is not named"] = {
+		"{ order = { 'me.b', '*', { 'me.a/one', gap = 1 } } }",
+		"_|b list|a two|c last|_|a one",
+	},
 	["a view named by itself is not also with its plugin"] = {
-		"{ gap = 1, order = { 'me.a/two', 'me.a' }, views = { ['me.a'] = { gap = 0 } } }", "_|a two|a one",
+		"{ gap = 1, order = { 'me.a/two', 'me.a' }, views = { ['me.a'] = { gap = 0 } } }",
+		"_|a two|a one",
 	},
 	["a view can need a size"] = {
-		"{ views = { ['me.a'] = { min_width = 91 }, ['me.c'] = { min_height = 41 }, ['me.b/list'] = { min_width = 90 } } }", "_|b list",
+		"{ views = { ['me.a'] = { min_width = 91 }, ['me.c'] = { min_height = 41 }, ['me.b/list'] = { min_width = 90 } } }",
+		"_|b list",
 	},
 	["a view can get fewer rows"] = { "{ order = { 'me.c', { 'me.a', max_rows = 1 } } }", "_|c last|a one|a two" },
 	["a view can be off"] = { "{ views = { ['me.a'] = false, ['me.c/last'] = false } }", "_|b list" },
 	["a function has the last word"] = {
 		-- Mote's own rows come first in the list, and are empty here.
-		"{ layout = function(default) return { default[#default], default[3], default[1] } end }", "_|c last|a one",
+		"{ layout = function(default) return { default[#default], default[3], default[1] } end }",
+		"_|c last|a one",
 	},
 }) do
 	test(name, function() check(case[2], case[1]) end)
@@ -87,14 +95,18 @@ for name, case in pairs({
 	["naming a hidden view shows it"] = { "{ order = { 'me.b/list', '*' } }", "_|b list|a one|a two|c last" },
 	["naming the plugin of a hidden view shows it"] = { "{ order = { 'me.b' } }", "_|b list" },
 	["a hidden view can be on"] = { "{ views = { ['me.b/list'] = true } }", "_|a one|a two|b list|c last" },
-	["settings alone do not show a hidden view"] = { "{ views = { ['me.b/list'] = { gap = 2 } } }", "_|a one|a two|c last" },
+	["settings alone do not show a hidden view"] = {
+		"{ views = { ['me.b/list'] = { gap = 2 } } }",
+		"_|a one|a two|c last",
+	},
 }) do
 	test(name, function() check(case[2], case[1], nil, "HIDE") end)
 end
 
 test("the messages that wait are placed like any view", function()
 	local s = open({
-		init = INIT, entries = "C,",
+		init = INIT,
+		entries = "C,",
 		plugins = "{ 'mote.widgets', opts = { order = { 'me.c', { 'mote', gap = 1, max_rows = 1 } } } }",
 	})
 	local t = s:terminal()

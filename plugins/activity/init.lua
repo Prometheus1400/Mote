@@ -33,19 +33,30 @@ local DEFAULTS = {
 -- What `working.call = true` stands for. The icons are those of mote.tools.
 local CALL = {
 	icons = {
-		shell = "\u{e795}", read = "\u{f0219}", edit = "\u{f03eb}", write = "\u{f0752}", codemode = "\u{f031e}",
+		shell = "\u{e795}",
+		read = "\u{f0219}",
+		edit = "\u{f03eb}",
+		write = "\u{f0752}",
+		codemode = "\u{f031e}",
 		other = "\u{f013}",
 	},
 	tokens = {
-		shell = "tool.shell", read = "tool.read", edit = "tool.edit", write = "tool.write", codemode = "tool.codemode",
-		other = "tool.read", failed = "tool.error",
+		shell = "tool.shell",
+		read = "tool.read",
+		edit = "tool.edit",
+		write = "tool.write",
+		codemode = "tool.codemode",
+		other = "tool.read",
+		failed = "tool.error",
 	},
 }
 
 local function count(value)
 	if value < 1000 then return string.format("%d", value) end
 	local unit, scaled = "K", value / 1000
-	if scaled >= 999.5 then unit, scaled = "M", value / 1000000 end
+	if scaled >= 999.5 then
+		unit, scaled = "M", value / 1000000
+	end
 	return (string.format(scaled < 9.95 and "%.1f" or "%.0f", scaled):gsub("%.0$", "")) .. unit
 end
 
@@ -91,7 +102,11 @@ return {
 			if turn.attempt > 1 then text.attempt = "attempt " .. turn.attempt end
 			if wait then
 				text.retry = ("%s · retrying in %ds · attempt %d of %d"):format(
-					wait.reason, math.max(1, (wait.due_ms - now + 500) // 1000), wait.attempt, wait.max_attempts)
+					wait.reason,
+					math.max(1, (wait.due_ms - now + 500) // 1000),
+					wait.attempt,
+					wait.max_attempts
+				)
 			end
 			if #turn.running > 0 then text.tools = table.concat(turn.running, ", ") end
 			if usage.input_tokens then text.input = count(usage.input_tokens) .. " in" end
@@ -110,7 +125,9 @@ return {
 			for key, value in pairs(turn) do
 				if type(value) == "table" then
 					local inner = {}
-					for k, v in pairs(value) do inner[k] = v end
+					for k, v in pairs(value) do
+						inner[k] = v
+					end
 					value = inner
 				end
 				out[key] = value
@@ -120,12 +137,20 @@ return {
 
 		local function changed()
 			turn.running = {}
-			for _, call in ipairs(calls) do turn.running[#turn.running + 1] = call.name end
+			for _, call in ipairs(calls) do
+				turn.running[#turn.running + 1] = call.name
+			end
 			-- Calls run one at a time, in order. The last one stays until the
 			-- next reply.
 			local call = calls[1]
 			if call then
-				turn.call = { id = call.id, name = call.name, argument = call.argument, status = "running", waiting = #calls - 1 }
+				turn.call = {
+					id = call.id,
+					name = call.name,
+					argument = call.argument,
+					status = "running",
+					waiting = #calls - 1,
+				}
 			end
 			describe()
 			if opts.view then mote.ui.request_refresh(VIEW) end
@@ -143,7 +168,9 @@ return {
 			turn.step, turn.attempt, turn.usage = event.step, 1, event.turn_usage or turn.usage
 			turn.retry, turn.call = nil, nil
 			calls = {}
-			for index, call in ipairs(event.calls) do calls[index] = call end
+			for index, call in ipairs(event.calls) do
+				calls[index] = call
+			end
 			changed()
 		end)
 
@@ -179,7 +206,9 @@ return {
 
 		local function join(shown, parts)
 			local out = {}
-			for _, part in ipairs(parts) do out[#out + 1] = shown.text[part] end
+			for _, part in ipairs(parts) do
+				out[#out + 1] = shown.text[part]
+			end
 			return table.concat(out, opts.separator)
 		end
 
@@ -199,7 +228,9 @@ return {
 			call.elapsed_ms = (timed.ended or ctx.now_ms) - timed.began
 			local known = style.icons[call.name] ~= nil
 			local icon = (known and style.icons[call.name] or style.icons.other) .. " "
-			local token = call.status == "failed" and style.tokens.failed or style.tokens[call.name] or style.tokens.other
+			local token = call.status == "failed" and style.tokens.failed
+				or style.tokens[call.name]
+				or style.tokens.other
 			local text = call.argument or call.name
 			if not known and call.argument then text = call.name .. " " .. text end
 			local tail = ""
@@ -247,8 +278,14 @@ return {
 		-- events do not come here.
 		local function elsewhere(shown)
 			return {
-				turn = 0, status = "running", step = shown.step, attempt = 1, running = {},
-				elapsed_ms = 0, usage = {}, text = {},
+				turn = 0,
+				status = "running",
+				step = shown.step,
+				attempt = 1,
+				running = {},
+				elapsed_ms = 0,
+				usage = {},
+				text = {},
 			}
 		end
 
@@ -260,7 +297,10 @@ return {
 				local least = 1
 				for _, name in ipairs(SPARE) do
 					local index = index_of(parts, name)
-					if index then least = index break end
+					if index then
+						least = index
+						break
+					end
 				end
 				table.remove(parts, least)
 				text = opts.summary.prefix .. join(turn, parts)
@@ -276,40 +316,44 @@ return {
 				render = function(outer)
 					opts = restyle.options(mote, "mote.activity", DEFAULTS, given)
 					return restyle.in_margin(mote, opts.margin, outer, function(ctx)
-					-- Both rows have the same place, with blank rows between the text
-					-- and them. A blank one keeps the composer where it is.
-					local function place(row)
-						local lines = {}
-						for index = 1, turn and opts.gap or 0 do lines[index] = "" end
-						if type(row) == "table" and row.spans then row.spans = mote.ui.truncate_spans(row.spans, ctx.width, true) end
-						lines[#lines + 1] = row or ""
-						return { lines = lines }
-					end
-					local blank = place()
-					local running = turn and turn.status == "running"
-					if running then
-						began = began or ctx.now_ms
-						turn.elapsed_ms = ctx.now_ms - began
-					end
-					if ctx.shown then
-						local style, there = opts.working, elsewhere(ctx.shown)
-						if not (ctx.shown.active and style) then return blank end
-						local row = working(ctx, there)
-						if style.render then row = style.render(there, ctx, row) end
+						-- Both rows have the same place, with blank rows between the text
+						-- and them. A blank one keeps the composer where it is.
+						local function place(row)
+							local lines = {}
+							for index = 1, turn and opts.gap or 0 do
+								lines[index] = ""
+							end
+							if type(row) == "table" and row.spans then
+								row.spans = mote.ui.truncate_spans(row.spans, ctx.width, true)
+							end
+							lines[#lines + 1] = row or ""
+							return { lines = lines }
+						end
+						local blank = place()
+						local running = turn and turn.status == "running"
+						if running then
+							began = began or ctx.now_ms
+							turn.elapsed_ms = ctx.now_ms - began
+						end
+						if ctx.shown then
+							local style, there = opts.working, elsewhere(ctx.shown)
+							if not (ctx.shown.active and style) then return blank end
+							local row = working(ctx, there)
+							if style.render then row = style.render(there, ctx, row) end
+							return place(row)
+						end
+						if turn == nil then return blank end
+						local style, draw = opts.summary, summary
+						if running then
+							style, draw = opts.working, working
+						else
+							ended = ended or ctx.now_ms
+						end
+						if not style then return blank end
+						describe(ctx.now_ms, running and ctx.data.turn.retry)
+						local row = draw(ctx, turn)
+						if style.render then row = style.render(copy(), ctx, row) end
 						return place(row)
-					end
-					if turn == nil then return blank end
-					local style, draw = opts.summary, summary
-					if running then
-						style, draw = opts.working, working
-					else
-						ended = ended or ctx.now_ms
-					end
-					if not style then return blank end
-					describe(ctx.now_ms, running and ctx.data.turn.retry)
-					local row = draw(ctx, turn)
-					if style.render then row = style.render(copy(), ctx, row) end
-					return place(row)
 					end)
 				end,
 			})

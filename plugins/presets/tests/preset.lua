@@ -18,10 +18,26 @@ end
 
 -- The rows of a failed command, or nil in the native look.
 local function drawn(s)
-	return (s:draw("tool_group", { width = 100, calls = { {
-		id = "1", name = "shell", kind = "command", status = "error", label = "shell", argument = "make", command = "make",
-		exit = "exit 2", output = "no rule", output_lines = 1, children_count = 0,
-	} } }))
+	return (
+		s:draw("tool_group", {
+			width = 100,
+			calls = {
+				{
+					id = "1",
+					name = "shell",
+					kind = "command",
+					status = "error",
+					label = "shell",
+					argument = "make",
+					command = "make",
+					exit = "exit 2",
+					output = "no rule",
+					output_lines = 1,
+					children_count = 0,
+				},
+			},
+		})
+	)
 end
 
 local FRESH = {}
@@ -41,9 +57,14 @@ local function preset(s, level, text, ...)
 end
 
 test("it lists every look and marks the current one", function()
-	eq(preset(start(), "info", "presets"), "presets: mote (current), quiet, codex, claude-code. Switch with /preset <name>.")
-	eq(preset(start("{ preset = 'quiet' }"), "info", "presets"),
-		"presets: mote, quiet (current), codex, claude-code. Switch with /preset <name>.")
+	eq(
+		preset(start(), "info", "presets"),
+		"presets: mote (current), quiet, codex, claude-code. Switch with /preset <name>."
+	)
+	eq(
+		preset(start("{ preset = 'quiet' }"), "info", "presets"),
+		"presets: mote, quiet (current), codex, claude-code. Switch with /preset <name>."
+	)
 end)
 
 test("it switches the look and says so once", function()
@@ -102,20 +123,28 @@ test("another plugin adds a look, which Tab offers and a restart finds", functio
 end)
 
 test("a look that fails keeps the one before", function()
-	local s = start("{ preset = 'quiet' }", adds("broken",
-		"mote.ui.register_tool_group(function() return { lines = { 'BROKEN' } } end) error('this look is broken')"))
+	local s = start(
+		"{ preset = 'quiet' }",
+		adds(
+			"broken",
+			"mote.ui.register_tool_group(function() return { lines = { 'BROKEN' } } end) error('this look is broken')"
+		)
+	)
 	preset(s, "error", "this look is broken", "broken")
 	eq(drawn(s), look("quiet"))
 	preset(s, "info", "preset: codex", "codex")
 end)
 
 test("a name for a new look has to be new, simple and not `mote`", function()
-	local s = start("{}", [[{ name = "me.names", setup = function()
+	local s = start(
+		"{}",
+		[[{ name = "me.names", setup = function()
 		local add = mote.extensions.get("mote.ui.presets", "add")
 		for _, name in ipairs({ "quiet", "Bad Name", "mote" }) do
 			mote.ui.notify(select(2, pcall(add, name, function() end)))
 		end
-	end }]])
+	end }]]
+	)
 	local said = s:notices()
 	has(said[1][2], 'preset "quiet" is already defined')
 	has(said[2][2], "lowercase letters")

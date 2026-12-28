@@ -11,7 +11,8 @@ end
 
 -- A session in `work`, with others saved in `work/sub` and `other`.
 local function start(opts, more, files)
-	local s = open({ store = "jsonl", files = files, plugins = ("{ 'mote.history', opts = %s }%s"):format(opts, more or "") })
+	local s =
+		open({ store = "jsonl", files = files, plugins = ("{ 'mote.history', opts = %s }%s"):format(opts, more or "") })
 	s:write_file("sub/file", "")
 	s:write_file("../other/file", "")
 	save(s, "a", s:work() .. "/sub", { "from below", "fix the retry countdown\n\none\ntwo\nthree\nfour\nfive\nsix" })
@@ -27,7 +28,10 @@ local REPOSITORY = { [".git/HEAD"] = "ref: refs/heads/main\n", [".git/refs/x"] =
 test("Up on an empty composer finds a prompt by any word in it", function()
 	local s, t = start("{}", "", REPOSITORY)
 	t:press("up")
-	local live = t:shows({ "Prompt history · repo", "first here", "from below", "Tab all" }, { "elsewhere", "loading" })
+	local live = t:shows(
+		{ "Prompt history · repo", "first here", "from below", "Tab all" },
+		{ "elsewhere", "loading" }
+	)
 	eq(live:find("second here") < live:find("first here"), true, "the newest first")
 	t:press("tab")
 	live = t:shows({ "Prompt history · all", "elsewhere" }, "loading")

@@ -1,8 +1,6 @@
 -- The row for the turn. The events it is built on are tested in Rust.
 
-local function start(opts)
-	return open({ plugins = ("{ 'mote.activity', opts = %s }"):format(opts or "{}") })
-end
+local function start(opts) return open({ plugins = ("{ 'mote.activity', opts = %s }"):format(opts or "{}") }) end
 
 local function row(s, now_ms, width)
 	local rows = s:view("activity", { width = width or 80, now_ms = now_ms, data = {} })

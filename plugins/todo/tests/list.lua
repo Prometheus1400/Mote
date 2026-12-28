@@ -3,13 +3,21 @@ local List = require("../list.lua")
 -- The list after each change in turn, as the model reads it.
 local function after(changes, list)
 	list = list or List.new()
-	for _, change in ipairs(changes) do list = List.changed(list, change) end
+	for _, change in ipairs(changes) do
+		list = List.changed(list, change)
+	end
 	return List.text(list), list
 end
 
-test("titles are one line, and each gets the next number", function()
-	eq(after({ { add = { "Read it", "  Write\n tests " } } }), "0 of 2 done\n1  open  Read it\n2  open  Write tests")
-end)
+test(
+	"titles are one line, and each gets the next number",
+	function()
+		eq(
+			after({ { add = { "Read it", "  Write\n tests " } } }),
+			"0 of 2 done\n1  open  Read it\n2  open  Write tests"
+		)
+	end
+)
 
 test("one change can finish, start and add", function()
 	local text = after({
@@ -19,9 +27,15 @@ test("one change can finish, start and add", function()
 	eq(text, "1 of 3 done\n1  done  Read it\n3  open  Fix it\n2  now   Write tests")
 end)
 
-test("a change can start what it adds", function()
-	eq(after({ { add = { "Read it", "Write it" }, start = { 1 } } }), "0 of 2 done\n1  now   Read it\n2  open  Write it")
-end)
+test(
+	"a change can start what it adds",
+	function()
+		eq(
+			after({ { add = { "Read it", "Write it" }, start = { 1 } } }),
+			"0 of 2 done\n1  now   Read it\n2  open  Write it"
+		)
+	end
+)
 
 test("starting one puts the other back", function()
 	local text = after({ { add = { "a", "b" }, start = { 1 } }, { start = { 2 } } })
@@ -29,9 +43,10 @@ test("starting one puts the other back", function()
 	eq(after({ { add = { "a", "b" }, start = { 1, 2 } }, { start = {} } }), "0 of 2 done\n1  open  a\n2  open  b")
 end)
 
-test("removing one keeps the numbers of the others", function()
-	eq(after({ { add = { "a", "b", "c" } }, { remove = { 2 } } }), "0 of 2 done\n1  open  a\n3  open  c")
-end)
+test(
+	"removing one keeps the numbers of the others",
+	function() eq(after({ { add = { "a", "b", "c" } }, { remove = { 2 } } }), "0 of 2 done\n1  open  a\n3  open  c") end
+)
 
 test("a finished list makes room for a new one", function()
 	local text = after({ { add = { "a", "b" } }, { done = { 1, 2 } }, { add = { "Next" } } })

@@ -27,29 +27,66 @@ local DEFAULTS = {
 			generic = verbs("Calling", "Called", "Call failed", "Cancelled call", "Call unresolved"),
 		},
 		explored = true,
-		result = { first = "  └ ", rest = "    ", child = "    └ ", rows = 5, tail = true, diff_rows = 8, status = false, hint = "" },
+		result = {
+			first = "  └ ",
+			rest = "    ",
+			child = "    └ ",
+			rows = 5,
+			tail = true,
+			diff_rows = 8,
+			status = false,
+			hint = "",
+		},
 		words = {
-			exited = "Exited (status %d)", not_applied = "not applied",
-			explored = "Explored", exploring = "Exploring", explored_file = "Read ",
-			running = "Running", more_to_come = "…", unresolved = "Unresolved",
-			cancelled = "Cancelled", cancelled_edit = "Cancelled; not applied",
-			failed = "Error: failed", failed_shell = "Error", failed_edit = "Error; not applied", exit = "Error: exit %d",
-			read = "Read %s", edit = "Added %s, removed %s", write = "Wrote %s to %s",
-			empty = "Done", empty_shell = "(No output)",
+			exited = "Exited (status %d)",
+			not_applied = "not applied",
+			explored = "Explored",
+			exploring = "Exploring",
+			explored_file = "Read ",
+			running = "Running",
+			more_to_come = "…",
+			unresolved = "Unresolved",
+			cancelled = "Cancelled",
+			cancelled_edit = "Cancelled; not applied",
+			failed = "Error: failed",
+			failed_shell = "Error",
+			failed_edit = "Error; not applied",
+			exit = "Error: exit %d",
+			read = "Read %s",
+			edit = "Added %s, removed %s",
+			write = "Wrote %s to %s",
+			empty = "Done",
+			empty_shell = "(No output)",
 		},
 		tokens = {
-			mark = "text.muted", verb = "text.primary", name = "tool.name", command = "text.primary",
-			argument = "tool.argument", output = "text.secondary", failed_output = "text.primary",
-			error = "tool.error", muted = "text.muted",
+			mark = "text.muted",
+			verb = "text.primary",
+			name = "tool.name",
+			command = "text.primary",
+			argument = "tool.argument",
+			output = "text.secondary",
+			failed_output = "text.primary",
+			error = "tool.error",
+			muted = "text.muted",
 		},
 	},
 	summary = {
 		icons = {
-			shell = "\u{e795}", read = "\u{f0219}", edit = "\u{f03eb}", write = "\u{f0752}", codemode = "\u{f031e}",
-			skill = "\u{f00ba}", other = "\u{f013}", failed = "\u{f0156}",
+			shell = "\u{e795}",
+			read = "\u{f0219}",
+			edit = "\u{f03eb}",
+			write = "\u{f0752}",
+			codemode = "\u{f031e}",
+			skill = "\u{f00ba}",
+			other = "\u{f013}",
+			failed = "\u{f0156}",
 		},
 		tokens = {
-			shell = "tool.shell", read = "tool.read", edit = "tool.edit", write = "tool.write", codemode = "tool.codemode",
+			shell = "tool.shell",
+			read = "tool.read",
+			edit = "tool.edit",
+			write = "tool.write",
+			codemode = "tool.codemode",
 			other = "tool.read",
 		},
 		layouts = { edit = "one", write = "one" },
@@ -69,9 +106,7 @@ return {
 		local kit = make_kit(mote)
 
 		-- The options now: a look can offer some, and the user's win.
-		local function style()
-			return restyle.options(mote, "mote.tools", DEFAULTS, given)
-		end
+		local function style() return restyle.options(mote, "mote.tools", DEFAULTS, given) end
 
 		-- What draws them, or nil for Mote itself.
 		local function layout(look)

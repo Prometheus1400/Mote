@@ -26,8 +26,14 @@ function M.setup(mote, opts, blocks, runtime)
 		local snapshot_bound = snapshot.through or snapshot.bound or snapshot.facts and snapshot.facts.through
 		local snapshot_session = snapshot.session_id or snapshot.facts and snapshot.facts.session_id
 		local session_id = current_session_id or runtime.session_id
-		if type(session_id) ~= "string" or snapshot_session ~= session_id or type(snapshot_bound) ~= "number"
-			or snapshot_bound > bound then return nil end
+		if
+			type(session_id) ~= "string"
+			or snapshot_session ~= session_id
+			or type(snapshot_bound) ~= "number"
+			or snapshot_bound > bound
+		then
+			return nil
+		end
 		return snapshot
 	end
 
@@ -46,9 +52,18 @@ function M.setup(mote, opts, blocks, runtime)
 			local count = math.min(3, #spans)
 			for index = 1, count do
 				local span = spans[index]
-				out[#out + 1] = string.format("Current alternative T%s %s–%s tokens≈%s", tostring(span.tier), tostring(span.first), tostring(span.last), tostring(span.tokens))
+				out[#out + 1] = string.format(
+					"Current alternative T%s %s–%s tokens≈%s",
+					tostring(span.tier),
+					tostring(span.first),
+					tostring(span.last),
+					tostring(span.tokens)
+				)
 			end
-			if #spans > count then out[#out + 1] = string.format("INCOMPLETE: %d more alternatives; inspect with memory_status.", #spans - count) end
+			if #spans > count then
+				out[#out + 1] =
+					string.format("INCOMPLETE: %d more alternatives; inspect with memory_status.", #spans - count)
+			end
 		end
 		return table.concat(out, "\n")
 	end
@@ -71,7 +86,9 @@ function M.setup(mote, opts, blocks, runtime)
 				if type(child) == "table" then visit(child) end
 			end
 		end
-		for _, block in ipairs(roots or {}) do visit(block) end
+		for _, block in ipairs(roots or {}) do
+			visit(block)
+		end
 		return found
 	end
 
@@ -90,9 +107,7 @@ function M.setup(mote, opts, blocks, runtime)
 
 		local spans = {}
 		local function add_span(start_pos, end_pos)
-			if start_pos <= end_pos then
-				spans[#spans + 1] = { first = start_pos, last = end_pos }
-			end
+			if start_pos <= end_pos then spans[#spans + 1] = { first = start_pos, last = end_pos } end
 		end
 		if args.full == true then
 			add_span(first, last)
@@ -125,7 +140,11 @@ function M.setup(mote, opts, blocks, runtime)
 		local s, status_err = status()
 		if not s then return "Memory unavailable: " .. tostring(status_err) end
 		local token_cap = tonumber(s.available_tokens)
-		if token_cap and token_cap > 0 then token_cap = math.max(1, token_cap - 64) else token_cap = nil end
+		if token_cap and token_cap > 0 then
+			token_cap = math.max(1, token_cap - 64)
+		else
+			token_cap = nil
+		end
 
 		local header_reserve = 96
 		local output, bytes, tokens, emitted = {}, 0, 0, 0
@@ -141,7 +160,14 @@ function M.setup(mote, opts, blocks, runtime)
 					local row, cost
 					if span.summary then
 						local child = span.summary
-						row = string.format("summary %s [%d–%d] %s — %s", child.id, child.first, child.last, child.topic, child.summary)
+						row = string.format(
+							"summary %s [%d–%d] %s — %s",
+							child.id,
+							child.first,
+							child.last,
+							child.topic,
+							child.summary
+						)
 						cost = mote.tokens.estimate_message({ kind = "instruction", text = row })
 					else
 						local pos = span.first + local_start
@@ -155,8 +181,11 @@ function M.setup(mote, opts, blocks, runtime)
 							cost = 1
 						end
 					end
-					if #row > byte_cap or bytes + #row + 1 + header_reserve > byte_cap
-						or (token_cap and tokens + (cost or 0) > token_cap) then
+					if
+						#row > byte_cap
+						or bytes + #row + 1 + header_reserve > byte_cap
+						or (token_cap and tokens + (cost or 0) > token_cap)
+					then
 						if emitted == 0 then
 							return "Evidence item exceeds the recall output budget; request a narrower range. For a large tool result, memory_search can return a bounded matching excerpt."
 						end
@@ -175,7 +204,9 @@ function M.setup(mote, opts, blocks, runtime)
 		end
 
 		local out = { string.format("Evidence page offset=%d; items=%d; total_items=%d", offset, emitted, total_items) }
-		for _, row in ipairs(output) do out[#out + 1] = row end
+		for _, row in ipairs(output) do
+			out[#out + 1] = row
+		end
 		if offset + emitted < total_items then
 			out[#out + 1] = string.format("MORE: continue with offset=%d", offset + emitted)
 		end
@@ -192,11 +223,20 @@ function M.setup(mote, opts, blocks, runtime)
 		return { type = "object", properties = properties, required = required or mote.json.array() }
 	end
 	local compression_schema = object({
-		ranges = { type = "array", items = { type = "object", properties = {
-			first = { type = "integer" }, last = { type = "integer" },
-			topic = { type = "string" }, summary = { type = "string" },
-			block_id = { type = "string" },
-		}, required = { "first", "last", "topic", "summary" } } },
+		ranges = {
+			type = "array",
+			items = {
+				type = "object",
+				properties = {
+					first = { type = "integer" },
+					last = { type = "integer" },
+					topic = { type = "string" },
+					summary = { type = "string" },
+					block_id = { type = "string" },
+				},
+				required = { "first", "last", "topic", "summary" },
+			},
+		},
 	}, { "ranges" })
 
 	mote.tools.register({
@@ -217,8 +257,12 @@ function M.setup(mote, opts, blocks, runtime)
 		display = { label = "memory", describe = describe.recall },
 		description = "Recall exact evidence in bounded pages. Default includes immediate child summaries; full returns original parent evidence once.",
 		schema = object({
-			block_id = { type = "string" }, full = { type = "boolean" }, first = { type = "integer" },
-			last = { type = "integer" }, offset = { type = "integer" }, page_size = { type = "integer" },
+			block_id = { type = "string" },
+			full = { type = "boolean" },
+			first = { type = "integer" },
+			last = { type = "integer" },
+			offset = { type = "integer" },
+			page_size = { type = "integer" },
 		}, { "block_id" }),
 		execute = function(call) return recall(call.args or {}) end,
 	})
@@ -226,7 +270,10 @@ function M.setup(mote, opts, blocks, runtime)
 		name = "memory_search",
 		display = { label = "memory", describe = describe.search },
 		description = "Search nested summaries and folded originals with bounded reads and excerpts.",
-		schema = object({ query = { type = "string" }, limit = { type = "integer" }, first = { type = "integer" } }, { "query" }),
+		schema = object(
+			{ query = { type = "string" }, limit = { type = "integer" }, first = { type = "integer" } },
+			{ "query" }
+		),
 		execute = function(call)
 			local s, err = status()
 			if not s then return "Search unavailable: " .. tostring(err) end
@@ -238,9 +285,12 @@ function M.setup(mote, opts, blocks, runtime)
 		name = "memory_status",
 		display = { label = "memory", describe = describe.status },
 		description = "Inspect current memory ranges, messages, and the latest bounded decision snapshot.",
-		schema = object({ scope = { type = "string", enum = { "uncompressed", "compressed" } },
+		schema = object({
+			scope = { type = "string", enum = { "uncompressed", "compressed" } },
 			view = { type = "string", enum = { "ranges", "messages" } },
-			first = { type = "integer" }, limit = { type = "integer" } }, mote.json.array()),
+			first = { type = "integer" },
+			limit = { type = "integer" },
+		}, mote.json.array()),
 		execute = function(call)
 			local context = call.context or call.ctx
 			local session_id = call.session_id
@@ -252,8 +302,11 @@ function M.setup(mote, opts, blocks, runtime)
 		name = "memory_cache",
 		display = { label = "memory", describe = describe.cache },
 		description = "Inspect the bounded cache and fold economics report.",
-		schema = object({ detail = { type = "string", enum = { "summary", "full" } },
-			first = { type = "integer" }, limit = { type = "integer" } }, mote.json.array()),
+		schema = object({
+			detail = { type = "string", enum = { "summary", "full" } },
+			first = { type = "integer" },
+			limit = { type = "integer" },
+		}, mote.json.array()),
 		execute = function(call)
 			local args = call.args or {}
 			local detail = args.detail == "full" and "full" or "summary"
@@ -262,14 +315,24 @@ function M.setup(mote, opts, blocks, runtime)
 	})
 	local function answer(command, session_id)
 		local detail, first, limit = command:match("^cache%s*(%S*)%s*(%d*)%s*(%d*)")
-		if command:match("^cache") then return cache(detail == "full" and "full" or "summary", tonumber(first), tonumber(limit)) end
+		if command:match("^cache") then
+			return cache(detail == "full" and "full" or "summary", tonumber(first), tonumber(limit))
+		end
 		local id, first, last, offset = command:match("^recall%s+(%S+)%s*(%d*)%s*(%d*)%s*(%d*)")
-		if id then return recall({ block_id = id, first = tonumber(first), last = tonumber(last), offset = tonumber(offset) }) end
+		if id then
+			return recall({ block_id = id, first = tonumber(first), last = tonumber(last), offset = tonumber(offset) })
+		end
 		local scope, view, page, limit = command:match("^status%s*(%S*)%s*(%S*)%s*(%d*)%s*(%d*)")
-		if scope and scope ~= "" then return inspect({ scope = scope, view = view, first = tonumber(page), limit = tonumber(limit) }, session_id) end
+		if scope and scope ~= "" then
+			return inspect({ scope = scope, view = view, first = tonumber(page), limit = tonumber(limit) }, session_id)
+		end
 		return inspect({}, session_id)
 	end
-	mote.commands.register("memory", function(ctx) mote.ui.notify(answer(ctx.args or "", ctx.session_id)) end, { description = "Inspect memory; /memory cache [full], /memory recall <id> [first] [last] [offset]." })
+	mote.commands.register(
+		"memory",
+		function(ctx) mote.ui.notify(answer(ctx.args or "", ctx.session_id)) end,
+		{ description = "Inspect memory; /memory cache [full], /memory recall <id> [first] [last] [offset]." }
+	)
 	return true
 end
 

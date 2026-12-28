@@ -39,7 +39,8 @@ return function(call)
 	if how then
 		out.verb, out.body = "Asked", answer
 	elseif call.status == "success" then
-		out.body = args.action == "output" and (output:match("\nAnswer:\n(.*)$") or output:match("\nLatest:\n(.*)$")) or false
+		out.body = args.action == "output" and (output:match("\nAnswer:\n(.*)$") or output:match("\nLatest:\n(.*)$"))
+			or false
 	end
 	if call.status == "running" and args.wait and args.action == "start" then out.verb = "Asking" end
 	return out

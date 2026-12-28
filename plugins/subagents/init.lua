@@ -33,10 +33,23 @@ local DEFAULTS = {
 		separator = " · ",
 		parts = { "name", "title", "tokens", "time", "activity" },
 		rail = { row = "│ ", last = "╰ " },
-		words = { starting = "starting", thinking = "thinking", open = "open", stopping = "stopping", more = "+%d more" },
+		words = {
+			starting = "starting",
+			thinking = "thinking",
+			open = "open",
+			stopping = "stopping",
+			more = "+%d more",
+		},
 		tokens = {
-			heading = "accent", rail = "text.muted", mark = "accent", name = "text.secondary", title = "text.primary",
-			facts = "text.muted", activity = "text.secondary", open = "accent", stopping = "warning",
+			heading = "accent",
+			rail = "text.muted",
+			mark = "accent",
+			name = "text.secondary",
+			title = "text.primary",
+			facts = "text.muted",
+			activity = "text.secondary",
+			open = "accent",
+			stopping = "warning",
 		},
 		render = nil,
 	},
@@ -88,7 +101,9 @@ local function schema(models)
 	}
 	if #models > 0 then
 		local names = {}
-		for index, model in ipairs(models) do names[index] = model.name end
+		for index, model in ipairs(models) do
+			names[index] = model.name
+		end
 		out.properties.model = { type = "string", enum = names, description = "start: instead of the agent's own" }
 	end
 	return out
@@ -117,7 +132,12 @@ return {
 		local models, by_name = {}, {}
 		for index, model in ipairs(opts.models) do
 			if type(model) == "string" then model = { model = model } end
-			model = { name = model.name or model.model, model = model.model, connection = model.connection, effort = model.effort }
+			model = {
+				name = model.name or model.model,
+				model = model.model,
+				connection = model.connection,
+				effort = model.effort,
+			}
 			models[index], by_name[model.name] = model, model
 		end
 
@@ -136,7 +156,10 @@ return {
 				loaded[directory] = load_agents(opts.dirs, directory)
 				local problems = loaded[directory].problems
 				if #problems > 0 then
-					mote.ui.notify("Some agents were not loaded.\n" .. table.concat(problems, "\n"), { level = "warning" })
+					mote.ui.notify(
+						"Some agents were not loaded.\n" .. table.concat(problems, "\n"),
+						{ level = "warning" }
+					)
 				end
 			end
 			return loaded[directory]
@@ -174,26 +197,44 @@ return {
 		-- A run as other plugins, `notify` and `dock.row` see it.
 		local function describe(run)
 			return {
-				id = run.id, agent = run.agent, title = run.title, task = run.task, status = run.status,
-				running = live(run), seconds = seconds(run), calls = run.calls, tokens = run.tokens,
-				activity = live(run) and run.log[#run.log] or nil, answer = run.answer, error = run.error,
-				session = run.session, model = run.model, connection = run.connection, cwd = run.cwd, pid = run.handle and run.handle.pid,
+				id = run.id,
+				agent = run.agent,
+				title = run.title,
+				task = run.task,
+				status = run.status,
+				running = live(run),
+				seconds = seconds(run),
+				calls = run.calls,
+				tokens = run.tokens,
+				activity = live(run) and run.log[#run.log] or nil,
+				answer = run.answer,
+				error = run.error,
+				session = run.session,
+				model = run.model,
+				connection = run.connection,
+				cwd = run.cwd,
+				pid = run.handle and run.handle.pid,
 			}
 		end
 
 		local function label(run) return ("%s (%s)"):format(run.agent, run.id) end
 
-		local redraw = opts.widget and widget(mote, function() return restyle.options(mote, "mote.subagents", DEFAULTS, given).widget end, function()
-			local out = {}
-			for _, run in ipairs(runs) do
-				if live(run) then
-					local row = describe(run)
-					row.color, row.open = color(run), run.session ~= nil and mote.session.shown() == run.session
-					out[#out + 1] = row
+		local redraw = opts.widget
+			and widget(
+				mote,
+				function() return restyle.options(mote, "mote.subagents", DEFAULTS, given).widget end,
+				function()
+					local out = {}
+					for _, run in ipairs(runs) do
+						if live(run) then
+							local row = describe(run)
+							row.color, row.open = color(run), run.session ~= nil and mote.session.shown() == run.session
+							out[#out + 1] = row
+						end
+					end
+					return out
 				end
-			end
-			return out
-		end)
+			)
 
 		local function changed(run, what)
 			if redraw then redraw() end
@@ -220,13 +261,13 @@ return {
 		local function outcome(run)
 			local first = ("Agent %s %s after %s: %s"):format(label(run), run.status, duration(seconds(run)), run.title)
 			if run.by_user then first = "The user wrote to this agent. " .. first end
-			if run.status == "stopped" then return first .. "\n\n" .. (run.stopped_by == "user" and "The user stopped it." or "It was stopped.") end
+			if run.status == "stopped" then
+				return first .. "\n\n" .. (run.stopped_by == "user" and "The user stopped it." or "It was stopped.")
+			end
 			local rest = run.error or run.answer
 			if not rest or rest == "" then rest = "It gave no answer." end
 			local kept = text.cut(rest, MAX_ANSWER)
-			if kept ~= rest then
-				kept = ("%s\n[%d more bytes: use the output action]"):format(kept, #rest - #kept)
-			end
+			if kept ~= rest then kept = ("%s\n[%d more bytes: use the output action]"):format(kept, #rest - #kept) end
 			return first .. "\n\n" .. kept
 		end
 
@@ -241,9 +282,16 @@ return {
 					local ok, err = pcall(mote.history.record_extension, "run", {
 						count = newest,
 						[run.id] = {
-							agent = run.agent, title = run.title, task = run.task, session = run.session, cwd = run.cwd,
-							connection = run.connection, model = run.model, effort = run.effort,
-							prompt = run.prompt, tools = run.tools,
+							agent = run.agent,
+							title = run.title,
+							task = run.task,
+							session = run.session,
+							cwd = run.cwd,
+							connection = run.connection,
+							model = run.model,
+							effort = run.effort,
+							prompt = run.prompt,
+							tools = run.tools,
 						},
 					})
 					local failure = not ok and mote.errors.of(err)
@@ -256,8 +304,13 @@ return {
 						run.unsaved = true
 						return
 					elseif not ok and not reported then
-						mote.ui.notify(("Agent %s cannot be continued after a restart. It is not saved: %s"):format(
-							label(run), failure and failure.message or tostring(err)), { level = "error" })
+						mote.ui.notify(
+							("Agent %s cannot be continued after a restart. It is not saved: %s"):format(
+								label(run),
+								failure and failure.message or tostring(err)
+							),
+							{ level = "error" }
+						)
 					end
 					reported = not ok
 				end
@@ -288,7 +341,9 @@ return {
 			end
 			run.id, run.status, run.calls, run.log, run.held = id, "saved", 0, {}, 0
 			local place = 1
-			while runs[place] and tonumber(runs[place].id:sub(2)) < tonumber(id:sub(2)) do place = place + 1 end
+			while runs[place] and tonumber(runs[place].id:sub(2)) < tonumber(id:sub(2)) do
+				place = place + 1
+			end
 			table.insert(runs, place, run)
 			return run
 		end
@@ -299,7 +354,9 @@ return {
 
 		local function all()
 			restore_count()
-			for index = 1, newest do look_up("a" .. index) end
+			for index = 1, newest do
+				look_up("a" .. index)
+			end
 			return runs
 		end
 
@@ -341,8 +398,16 @@ return {
 			if opts.quiet_after <= 0 or not live(run) then return end
 			pcall(mote.timers.after, "quiet-" .. run.id, opts.quiet_after * 1000, function()
 				if not live(run) or run.held > 0 then return end
-				tell(run, "quiet", ("Agent %s has shown no progress for %s: %s\nLast: %s"):format(
-					label(run), duration(opts.quiet_after), run.title, run.log[#run.log] or "nothing yet"))
+				tell(
+					run,
+					"quiet",
+					("Agent %s has shown no progress for %s: %s\nLast: %s"):format(
+						label(run),
+						duration(opts.quiet_after),
+						run.title,
+						run.log[#run.log] or "nothing yet"
+					)
+				)
 			end)
 		end
 
@@ -364,7 +429,9 @@ return {
 			if kind == "accepted" and event.record.entry.kind == "assistant" then
 				local reply = event.record.entry.reply
 				local usage = reply.usage
-				if usage then run.tokens = usage.total_tokens or (usage.input_tokens or 0) + (usage.output_tokens or 0) end
+				if usage then
+					run.tokens = usage.total_tokens or (usage.input_tokens or 0) + (usage.output_tokens or 0)
+				end
 				for _, call in ipairs(reply.calls or {}) do
 					local ok, args = pcall(mote.json.decode, call.args)
 					run.calls = run.calls + 1
@@ -409,11 +476,20 @@ return {
 
 		local function session_spec(run)
 			return {
-				cwd = run.cwd, store = run.store, session = run.session,
-				connection = run.connection, model = run.model, effort = run.effort,
-				env = { [child.VARIABLE] = mote.json.encode({
-					agent = run.agent, depth = depth + 1, prompt = run.prompt, tools = run.tools,
-				}) },
+				cwd = run.cwd,
+				store = run.store,
+				session = run.session,
+				connection = run.connection,
+				model = run.model,
+				effort = run.effort,
+				env = {
+					[child.VARIABLE] = mote.json.encode({
+						agent = run.agent,
+						depth = depth + 1,
+						prompt = run.prompt,
+						tools = run.tools,
+					}),
+				},
 			}
 		end
 
@@ -478,7 +554,9 @@ return {
 			end
 			-- A short task may be over by now.
 			if run.status == "starting" then run.status = "running" end
-			if run.session ~= run.handle.id then run.session, run.unsaved = run.handle.id, true end
+			if run.session ~= run.handle.id then
+				run.session, run.unsaved = run.handle.id, true
+			end
 			save()
 			changed(run, "running")
 			watch_silence(run)
@@ -525,16 +603,24 @@ return {
 			local chosen = spec.model or agent.model
 			local model = by_name[chosen] or { model = chosen }
 			local run = {
-				agent = name, task = spec.task, title = short(spec.title or spec.task, 60), tools = spec.tools or agent.tools,
-				connection = spec.connection or model.connection, model = model.model,
+				agent = name,
+				task = spec.task,
+				title = short(spec.title or spec.task, 60),
+				tools = spec.tools or agent.tools,
+				connection = spec.connection or model.connection,
+				model = model.model,
 				effort = spec.effort or not spec.model and agent.effort or model.effort,
-				cwd = spec.cwd or mote.session.directory(), prompt = agent.prompt, depth = depth + 1,
+				cwd = spec.cwd or mote.session.directory(),
+				prompt = agent.prompt,
+				depth = depth + 1,
 			}
 			-- Callbacks outside a call may have no list of tools.
 			local known = mote.tools.definitions()
 			for _, tool in ipairs(#known > 0 and run.tools or {}) do
 				local found = false
-				for _, definition in ipairs(known) do found = found or child.matches(tool, definition.name) end
+				for _, definition in ipairs(known) do
+					found = found or child.matches(tool, definition.name)
+				end
 				if not found then error(("agent %s wants a tool that does not exist: %s"):format(name, tool), 0) end
 			end
 			if opts.launch then
@@ -670,18 +756,28 @@ return {
 		local actions = {
 			list = table_text,
 			start = function(args)
-				if args.model and not by_name[args.model] then error("no such model for an agent: " .. args.model, 0) end
+				if args.model and not by_name[args.model] then
+					error("no such model for an agent: " .. args.model, 0)
+				end
 				local spec = { task = args.task, title = args.title, agent = args.agent, model = args.model }
 				local wait = waits(args)
 				local run = start(spec, wait)
-				return perform(run, run.task, wait,
-					("Agent %s started: %s\nYou get a message with its answer."):format(label(run), run.title))
+				return perform(
+					run,
+					run.task,
+					wait,
+					("Agent %s started: %s\nYou get a message with its answer."):format(label(run), run.title)
+				)
 			end,
 			message = function(args)
 				local run, wait = find(args.id), waits(args)
 				if send(run, args.text, wait) == "continued" then
-					return perform(run, args.text, wait,
-						("Agent %s goes on: %s\nYou get a message with its answer."):format(label(run), run.title))
+					return perform(
+						run,
+						args.text,
+						wait,
+						("Agent %s goes on: %s\nYou get a message with its answer."):format(label(run), run.title)
+					)
 				end
 				if not wait then return ("Agent %s reads this at its next step."):format(label(run)) end
 				holding(run, function() settle(run) end)
@@ -715,7 +811,9 @@ return {
 
 		mote.extensions.export("list", function()
 			local out = mote.json.array()
-			for index, run in ipairs(all()) do out[index] = describe(run) end
+			for index, run in ipairs(all()) do
+				out[index] = describe(run)
+			end
 			return out
 		end)
 		mote.extensions.export("get", function(id) return describe(find(id)) end)
@@ -740,10 +838,16 @@ return {
 				if live(run) then
 					local about = describe(run)
 					local row = {
-						id = run.id, singular = opts.dock.singular, plural = opts.dock.plural,
-						label = run.agent, label_token = color(run), status = numbers(run), token = opts.dock.tokens[run.status],
+						id = run.id,
+						singular = opts.dock.singular,
+						plural = opts.dock.plural,
+						label = run.agent,
+						label_token = color(run),
+						status = numbers(run),
+						token = opts.dock.tokens[run.status],
 						detail = about.activity and run.title .. " · " .. about.activity or run.title,
-						open = function() show(run) end, session = run.session,
+						open = function() show(run) end,
+						session = run.session,
 						stop = function() stop(run, "user") end,
 					}
 					if opts.dock.row then row = opts.dock.row(about, row) end

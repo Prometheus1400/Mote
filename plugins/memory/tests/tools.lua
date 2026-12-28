@@ -9,14 +9,20 @@ local PLUGIN = [[{ "mote.memory", opts = {
 -- Positions: 1 the user, 3 two calls, 4 the code, 5 a long file, 7 the answer.
 -- 2 and 6 are what memory records about the requests.
 local function investigated(store)
-	local s = open({ plugins = PLUGIN, store = store, files = { ["code.rs"] = CODE, ["long.txt"] = ("oversized-evidence-"):rep(80) } })
+	local s = open({
+		plugins = PLUGIN,
+		store = store,
+		files = { ["code.rs"] = CODE, ["long.txt"] = ("oversized-evidence-"):rep(80) },
+	})
 	s:expect_calls({ { "read", { path = "code.rs" } }, { "read", { path = "long.txt" } } })
 	s:turn("Investigate")
 	return s
 end
 
 local function fold(s, first, last, summary)
-	return (s:call("memory_compress", { ranges = { { first = first, last = last, topic = "code", summary = summary } } }))
+	return (
+		s:call("memory_compress", { ranges = { { first = first, last = last, topic = "code", summary = summary } } })
+	)
 end
 
 for _, store in ipairs({ "sqlite", "jsonl" }) do
@@ -39,7 +45,10 @@ test("recall pages through the originals and stays within its budget", function(
 	local first = s:call("memory_recall", { block_id = "b1", full = true, page_size = 1 })
 	has(first, "items=1; total_items=3")
 	has(first, "MORE: continue with offset=1")
-	has((s:call("memory_recall", { block_id = "b1", full = true, offset = 2, page_size = 1 })), "exceeds the recall output budget")
+	has(
+		(s:call("memory_recall", { block_id = "b1", full = true, offset = 2, page_size = 1 })),
+		"exceeds the recall output budget"
+	)
 end)
 
 test("recall shows the summary of a fold inside before its originals", function()
@@ -63,7 +72,10 @@ end)
 
 test("the status reads the same as a tool and as a command", function()
 	local s = investigated()
-	has((s:call("memory_status", { scope = "uncompressed", view = "ranges", limit = 1 })), "current ranges (first=1 limit=1 total=")
+	has(
+		(s:call("memory_status", { scope = "uncompressed", view = "ranges", limit = 1 })),
+		"current ranges (first=1 limit=1 total="
+	)
 	has((s:call("memory_status", { view = "messages" })), "position 4 (tool): fn refresh()")
 	has((s:call("memory_cache", {})), "relative token-cost assumptions")
 	local full = s:call("memory_cache", { detail = "full" })
@@ -92,7 +104,9 @@ test("guidance goes to the model, and only with the plugin", function()
 		"T2 to consolidate adjacent T1 blocks",
 		"T3 to consolidate adjacent T2 blocks",
 		"Search first, then recall",
-	}) do has(sent, part) end
+	}) do
+		has(sent, part)
+	end
 	local without = open({ plugins = "" })
 	without:turn("Hello")
 	lacks(without:requests()[1], "Reversible memory:")
@@ -101,7 +115,11 @@ end)
 test("a fold that is made is reported although noting its savings fails", function()
 	local tools, compress = require("../tools.lua"), nil
 	local mote = {
-		tools = { register = function(tool) if tool.name == "memory_compress" then compress = tool.execute end end },
+		tools = {
+			register = function(tool)
+				if tool.name == "memory_compress" then compress = tool.execute end
+			end,
+		},
 		commands = { register = function() end },
 		prompt = { register_contributor = function() end },
 		json = { array = function(value) return value or {} end },
@@ -109,7 +127,12 @@ test("a fold that is made is reported although noting its savings fails", functi
 	local asked = 0
 	tools.setup(mote, {}, {
 		compress = function() return { blocks = { { id = "b1", first = 1, last = 2, topic = "code" } } } end,
-	}, { record_fold = function() asked = asked + 1; error("the store is gone") end })
+	}, {
+		record_fold = function()
+			asked = asked + 1
+			error("the store is gone")
+		end,
+	})
 	eq(compress({ id = "c1", args = {} }), "Compressed blocks:\nb1 [1–2] code")
 	eq(asked, 1)
 end)

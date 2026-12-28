@@ -25,14 +25,20 @@ function M.run(mote, query, limit, blocks, first_position)
 	local structure_cap, structure_seen = 2000, 0
 	local function add_summary(block)
 		structure_seen = structure_seen + 1
-		if structure_seen > structure_cap then incomplete = true; return end
+		if structure_seen > structure_cap then
+			incomplete = true
+			return
+		end
 		summaries[#summaries + 1] = block
 		for _, child in ipairs(block.children or {}) do
 			if type(child) == "table" then add_summary(child) end
 		end
 	end
 	for _, block in ipairs(blocks or {}) do
-		if #folded >= structure_cap then incomplete = true; break end
+		if #folded >= structure_cap then
+			incomplete = true
+			break
+		end
 		folded[#folded + 1] = block
 		add_summary(block)
 	end
@@ -55,11 +61,19 @@ function M.run(mote, query, limit, blocks, first_position)
 	if first_position == nil then
 		for _, block in ipairs(summaries) do
 			local summary = tostring(block.summary or "")
-			if #summary > text_cap then summary = summary:sub(1, text_cap); incomplete = true end
+			if #summary > text_cap then
+				summary = summary:sub(1, text_cap)
+				incomplete = true
+			end
 			local haystack = (block.topic or "") .. " " .. summary
-			if add(block.first, block.id, haystack, function()
-				return presentation.excerpt(summary, block.first, excerpt_limit, query)
-			end) then
+			if
+				add(
+					block.first,
+					block.id,
+					haystack,
+					function() return presentation.excerpt(summary, block.first, excerpt_limit, query) end
+				)
+			then
 				result_limited = true
 				break
 			end
@@ -94,9 +108,14 @@ function M.run(mote, query, limit, blocks, first_position)
 						incomplete, oversized_record = true, record.pos
 					end
 					scanned_bytes = scanned_bytes + #haystack
-					if add(record.pos, block.id, haystack, function()
-						return presentation.excerpt(haystack, record.pos, excerpt_limit, query)
-					end) then
+					if
+						add(
+							record.pos,
+							block.id,
+							haystack,
+							function() return presentation.excerpt(haystack, record.pos, excerpt_limit, query) end
+						)
+					then
 						result_limited = true
 						break
 					end
@@ -115,15 +134,26 @@ function M.run(mote, query, limit, blocks, first_position)
 
 	local out = { "Search results:" }
 	for _, result in ipairs(found) do
-		out[#out + 1] = string.format("position %s, block %s\n%s", tostring(result.position), tostring(result.block_id or "?"), result.excerpt)
+		out[#out + 1] = string.format(
+			"position %s, block %s\n%s",
+			tostring(result.position),
+			tostring(result.block_id or "?"),
+			result.excerpt
+		)
 	end
 	if #found == 0 then out[#out + 1] = "No matches." end
 	if result_limited then out[#out + 1] = "RESULT LIMIT reached; results may be incomplete." end
 	if incomplete then
 		if read_next then
-			out[#out + 1] = string.format("INCOMPLETE: search cap reached; continue with first=%d (earlier summaries are skipped).", read_next)
+			out[#out + 1] = string.format(
+				"INCOMPLETE: search cap reached; continue with first=%d (earlier summaries are skipped).",
+				read_next
+			)
 			if oversized_record then
-				out[#out + 1] = string.format("OVERSIZED: position %d was only partially searched; continuation skips the remainder of that record.", oversized_record)
+				out[#out + 1] = string.format(
+					"OVERSIZED: position %d was only partially searched; continuation skips the remainder of that record.",
+					oversized_record
+				)
 			end
 		else
 			out[#out + 1] = "INCOMPLETE: search cap reached; narrow the search or inspect fewer blocks."

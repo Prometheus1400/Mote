@@ -24,9 +24,7 @@ local function mention_at_end(line)
 	local from = 1
 	while true do
 		local at = line:find("@", from, true)
-		if not at then
-			return nil
-		end
+		if not at then return nil end
 		if at > 1 and not line:sub(at - 1, at - 1):match("[%s%(%[{<'\"`]") then
 			from = at + 1
 		elseif line:sub(at + 1, at + 1) == '"' then
@@ -34,15 +32,11 @@ local function mention_at_end(line)
 			while index <= #line and line:sub(index, index) ~= '"' do
 				index = index + (line:sub(index, index + 1) == '\\"' and 2 or 1)
 			end
-			if index > #line then
-				return { at = at, query = (line:sub(at + 2):gsub('\\"', '"')), quoted = true }
-			end
+			if index > #line then return { at = at, query = (line:sub(at + 2):gsub('\\"', '"')), quoted = true } end
 			from = index + 1
 		else
 			local space = line:find("%s", at + 1)
-			if not space then
-				return { at = at, query = line:sub(at + 1), quoted = false }
-			end
+			if not space then return { at = at, query = line:sub(at + 1), quoted = false } end
 			from = space
 		end
 	end
@@ -95,17 +89,13 @@ end
 ---@return MoteSuggestionSpec[]?
 local function suggest(ctx)
 	-- A shell command: an @ means what the command says it means.
-	if ctx.draft:sub(1, 1) == "!" then
-		return nil
-	end
+	if ctx.draft:sub(1, 1) == "!" then return nil end
 	local split = utf8.offset(ctx.draft, ctx.cursor + 1) or (#ctx.draft + 1)
 	local before = ctx.draft:sub(1, split - 1)
 	local line = before:match("[^\n]*$")
 	local mention = mention_at_end(line)
 	-- Paths that leave the directory are sent as typed.
-	if not mention or mention.query:match("^[/~]") or mention.query:match("^%.%./") then
-		return nil
-	end
+	if not mention or mention.query:match("^[/~]") or mention.query:match("^%.%./") then return nil end
 	local found = mote.fs.search(mention.query, { limit = LIMIT, refresh = ctx.refresh })
 
 	local rest = rest_of(ctx.draft:sub(split), mention.quoted)
@@ -127,8 +117,6 @@ end
 return {
 	setup = function()
 		mote.autocomplete.register_contributor("files", suggest, { trigger = "@" })
-		mote.prompt.register_contributor(function()
-			return GUIDANCE
-		end)
+		mote.prompt.register_contributor(function() return GUIDANCE end)
 	end,
 }

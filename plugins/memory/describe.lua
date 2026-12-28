@@ -2,13 +2,9 @@
 -- The tools report most problems as an ordinary result, so the text of the
 -- result decides whether a call worked.
 
-local function one_line(text)
-	return (tostring(text or ""):gsub("%s+", " "):match("^%s*(.-)%s*$"))
-end
+local function one_line(text) return (tostring(text or ""):gsub("%s+", " "):match("^%s*(.-)%s*$")) end
 
-local function plural(count, word)
-	return ("%d %s%s"):format(count, word, count == 1 and "" or "s")
-end
+local function plural(count, word) return ("%d %s%s"):format(count, word, count == 1 and "" or "s") end
 
 -- running, done and failed words for one call; `good` starts a good result.
 local function verb(call, good, running, done, failed)
@@ -55,7 +51,8 @@ end
 ---@param call MoteDescribeCall
 ---@return MoteToolDescription
 function M.search(call)
-	local text, worked = verb(call, "Search results:", "Searching memory for", "Searched memory for", "Could not search memory for")
+	local text, worked =
+		verb(call, "Search results:", "Searching memory for", "Searched memory for", "Could not search memory for")
 	local out = { verb = text, subject = one_line(call.args.query) }
 	if worked then
 		-- At the start of a line, so that text inside an excerpt is not counted.
@@ -76,7 +73,13 @@ end
 ---@param call MoteDescribeCall
 ---@return MoteToolDescription
 function M.cache(call)
-	local text, worked = verb(call, "Cache report:", "Checking the memory cache", "Checked the memory cache", "Could not check the memory cache")
+	local text, worked = verb(
+		call,
+		"Cache report:",
+		"Checking the memory cache",
+		"Checked the memory cache",
+		"Could not check the memory cache"
+	)
 	local hit = worked and tonumber(call.output:match("hit_pct=(%S+)"))
 	return done({ verb = text, detail = hit and ("%.0f%% cached"):format(hit) or nil }, worked)
 end
