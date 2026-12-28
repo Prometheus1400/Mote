@@ -187,8 +187,17 @@ async fn stopping_asks_first_and_then_kills_the_whole_tree() {
     assert_eq!(said.last(), Some(&"bye"), "{said:?}");
     assert_eq!(out["deaf"], json!({ "signal": 9, "stopped": true }));
     assert!(!alive(&out["deaf_pid"]));
+    // Mote can only wait for the end of its own child. These have been killed
+    // too, but the system may take a moment to remove them.
     for pid in out["pids"].as_array().unwrap() {
-        assert!(!alive(pid), "{pid} outlived its parent");
+        let killed = std::time::Instant::now();
+        while alive(pid) {
+            assert!(
+                killed.elapsed() < Duration::from_secs(2),
+                "{pid} outlived its parent"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 }
 
