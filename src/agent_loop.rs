@@ -2,12 +2,15 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use tracing::Instrument;
+use tracing::field::Empty;
 
 use crate::contracts::{
     ActiveTurn, Call, CancelToken, EffortBoundary, Entry, Fault, Feedback, Model, ModelError, Next,
     Outcome, Pending, Phase, Pos, Prepare, Preview, READ_TIMEOUT_CODE, Reply, Request, ResultOf,
-    RetryWait, Status, StepEnd, Stop, Tools,
+    RetryWait, Status, StepEnd, Stop, Tools, Usage,
 };
 use crate::retry::{RetryPolicy, jitter_sample};
 
@@ -88,6 +91,315 @@ impl LoopHooks {
     }
 }
 
+struct StepTrace {
+    span: tracing::Span,
+    step: u64,
+    through: Pos,
+    started: Instant,
+    outcome: &'static str,
+    calls: Option<usize>,
+}
+
+impl StepTrace {
+    fn new(span: tracing::Span, step: u64, through: Pos) -> Self {
+        StepTrace {
+            span,
+            step,
+            through,
+            started: Instant::now(),
+            outcome: "incomplete",
+            calls: None,
+        }
+    }
+
+    fn finish(&mut self, outcome: &'static str) {
+        self.outcome = outcome;
+    }
+}
+
+impl Drop for StepTrace {
+    fn drop(&mut self) {
+        let elapsed_ms = self.started.elapsed().as_millis() as u64;
+        self.span.record("outcome", self.outcome);
+        self.span.record("elapsed_ms", elapsed_ms);
+        if let Some(calls) = self.calls {
+            self.span.record("calls", calls);
+        }
+        tracing::event!(
+            name: "step.finished",
+            target: "mote::agent_loop",
+            parent: &self.span,
+            tracing::Level::DEBUG,
+            step = self.step,
+            through = self.through,
+            outcome = self.outcome,
+            calls = self.calls,
+            elapsed_ms = elapsed_ms
+        );
+    }
+}
+
+struct PrepareTrace {
+    span: tracing::Span,
+    step: u64,
+    phase: &'static str,
+    started: Instant,
+    outcome: &'static str,
+    messages: usize,
+    tools: usize,
+    output_reserve: usize,
+}
+
+impl PrepareTrace {
+    fn new(span: tracing::Span, step: u64, phase: &'static str) -> Self {
+        PrepareTrace {
+            span,
+            step,
+            phase,
+            started: Instant::now(),
+            outcome: "incomplete",
+            messages: 0,
+            tools: 0,
+            output_reserve: 0,
+        }
+    }
+
+    fn finish(&mut self, outcome: &'static str) {
+        self.outcome = outcome;
+    }
+
+    fn ready(&mut self, request: &Request) {
+        self.outcome = "ready";
+        self.messages = request.input.len();
+        self.tools = request.tools.len();
+        self.output_reserve = request.effort.output_reserve;
+    }
+}
+
+impl Drop for PrepareTrace {
+    fn drop(&mut self) {
+        let elapsed_ms = self.started.elapsed().as_millis() as u64;
+        self.span.record("outcome", self.outcome);
+        self.span.record("elapsed_ms", elapsed_ms);
+        self.span.record("messages", self.messages);
+        self.span.record("tools", self.tools);
+        self.span.record("output_reserve", self.output_reserve);
+        tracing::event!(
+            name: "prepare.finished",
+            target: "mote::agent_loop",
+            parent: &self.span,
+            tracing::Level::DEBUG,
+            step = self.step,
+            phase = self.phase,
+            outcome = self.outcome,
+            messages = self.messages,
+            tools = self.tools,
+            output_reserve = self.output_reserve,
+            elapsed_ms = elapsed_ms
+        );
+    }
+}
+
+struct AttemptTrace<'a> {
+    span: tracing::Span,
+    step: u64,
+    attempt: u64,
+    connection: &'a str,
+    model: &'a str,
+    started: Instant,
+    outcome: &'static str,
+    stop: &'static str,
+    provider: Option<String>,
+    http_status: Option<u16>,
+    calls: Option<usize>,
+    usage: Option<Usage>,
+}
+
+impl<'a> AttemptTrace<'a> {
+    fn new(
+        span: tracing::Span,
+        step: u64,
+        attempt: u64,
+        connection: &'a str,
+        model: &'a str,
+    ) -> Self {
+        AttemptTrace {
+            span,
+            step,
+            attempt,
+            connection,
+            model,
+            started: Instant::now(),
+            outcome: "incomplete",
+            stop: "",
+            provider: None,
+            http_status: None,
+            calls: None,
+            usage: None,
+        }
+    }
+
+    fn succeed(&mut self, reply: &Reply) {
+        self.outcome = "ok";
+        self.stop = "";
+        self.calls = Some(reply.calls.len());
+        self.usage = reply.usage.clone();
+        self.provider = reply
+            .metadata
+            .as_ref()
+            .map(|metadata| metadata.provider.clone());
+    }
+
+    fn fail(&mut self, error: &ModelError) {
+        self.outcome = if error.is_cancelled() {
+            "cancelled"
+        } else {
+            "error"
+        };
+        self.stop = error.stop.category();
+        self.http_status = error.http_status;
+        self.provider = error.provider.as_deref().map(str::to_string);
+    }
+}
+
+impl Drop for AttemptTrace<'_> {
+    fn drop(&mut self) {
+        let elapsed_ms = self.started.elapsed().as_millis() as u64;
+        self.span.record("outcome", self.outcome);
+        self.span.record("stop", self.stop);
+        if let Some(provider) = self.provider.as_deref() {
+            self.span.record("provider", provider);
+        }
+        self.span.record("http_status", self.http_status);
+        self.span.record("calls", self.calls);
+        self.span.record("elapsed_ms", elapsed_ms);
+        if let Some(usage) = &self.usage {
+            self.span.record("input_tokens", usage.input_tokens);
+            self.span.record("output_tokens", usage.output_tokens);
+            self.span.record("cached_tokens", usage.cached_tokens);
+            self.span.record("reasoning_tokens", usage.reasoning_tokens);
+        }
+        let input_tokens = self.usage.as_ref().and_then(|usage| usage.input_tokens);
+        let output_tokens = self.usage.as_ref().and_then(|usage| usage.output_tokens);
+        let cached_tokens = self.usage.as_ref().and_then(|usage| usage.cached_tokens);
+        let reasoning_tokens = self.usage.as_ref().and_then(|usage| usage.reasoning_tokens);
+        tracing::event!(
+            name: "model.attempt.finished",
+            target: "mote::agent_loop",
+            parent: &self.span,
+            tracing::Level::DEBUG,
+            step = self.step,
+            attempt = self.attempt,
+            connection = self.connection,
+            model = self.model,
+            provider = self.provider.as_deref(),
+            outcome = self.outcome,
+            stop = self.stop,
+            http_status = self.http_status,
+            calls = self.calls,
+            input_tokens = input_tokens,
+            output_tokens = output_tokens,
+            cached_tokens = cached_tokens,
+            reasoning_tokens = reasoning_tokens,
+            elapsed_ms = elapsed_ms
+        );
+    }
+}
+
+struct RetryWaitTrace {
+    span: tracing::Span,
+    step: u64,
+    attempt: u64,
+    max_attempts: u64,
+    delay_ms: u64,
+    stop: &'static str,
+    http_status: Option<u16>,
+    started: Instant,
+    outcome: &'static str,
+}
+
+impl RetryWaitTrace {
+    fn new(
+        span: tracing::Span,
+        step: u64,
+        attempt: u64,
+        max_attempts: u64,
+        delay: Duration,
+        stop: &'static str,
+        http_status: Option<u16>,
+    ) -> Self {
+        RetryWaitTrace {
+            span,
+            step,
+            attempt,
+            max_attempts,
+            delay_ms: delay.as_millis() as u64,
+            stop,
+            http_status,
+            started: Instant::now(),
+            outcome: "incomplete",
+        }
+    }
+
+    fn finish(&mut self, outcome: &'static str) {
+        self.outcome = outcome;
+    }
+}
+
+impl Drop for RetryWaitTrace {
+    fn drop(&mut self) {
+        let elapsed_ms = self.started.elapsed().as_millis() as u64;
+        self.span.record("outcome", self.outcome);
+        self.span.record("elapsed_ms", elapsed_ms);
+        tracing::event!(
+            name: "retry.wait.finished",
+            target: "mote::agent_loop",
+            parent: &self.span,
+            tracing::Level::DEBUG,
+            step = self.step,
+            attempt = self.attempt,
+            max_attempts = self.max_attempts,
+            delay_ms = self.delay_ms,
+            stop = self.stop,
+            http_status = self.http_status,
+            outcome = self.outcome,
+            elapsed_ms = elapsed_ms
+        );
+    }
+}
+
+fn trace_skipped_calls(parent: &tracing::Span, step: u64, calls: &[Call], reason: &'static str) {
+    for call in calls {
+        tracing::event!(
+            name: "tool.outcome",
+            target: "mote::agent_loop",
+            parent: parent,
+            tracing::Level::DEBUG,
+            step = step,
+            call_id = %call.id,
+            tool = %call.name,
+            outcome = "cancelled",
+            reason = reason,
+            elapsed_ms = 0u64
+        );
+    }
+}
+
+fn trace_unresolved_call(parent: &tracing::Span, step: u64, call: &Call, elapsed_ms: u64) {
+    tracing::event!(
+        name: "tool.outcome",
+        target: "mote::agent_loop",
+        parent: parent,
+        tracing::Level::DEBUG,
+        step = step,
+        call_id = %call.id,
+        tool = %call.name,
+        outcome = "unresolved",
+        reason = "cancellation_grace_expired",
+        elapsed_ms = elapsed_ms
+    );
+}
+
 pub async fn run(
     turn: Arc<dyn ActiveTurn>,
     through: Pos,
@@ -111,13 +423,77 @@ pub async fn run_with(
     // linked into every dispatched tool context. Nested tool reports
     // flow to this turn for the duration of the run.
     let cancel = turn.cancel_token();
+    let parent = turn.trace_span();
+    let loop_span = if parent.is_none() {
+        tracing::debug_span!(
+            target: "mote::agent_loop",
+            "loop",
+            outcome = Empty,
+            elapsed_ms = Empty
+        )
+    } else {
+        tracing::debug_span!(
+            target: "mote::agent_loop",
+            parent: &parent,
+            "loop",
+            outcome = Empty,
+            elapsed_ms = Empty
+        )
+    };
+    let started = Instant::now();
     let sink_turn = Arc::clone(&turn);
     tools.set_report_sink(Some(Arc::new(move |report| {
         sink_turn.report_call(report);
     })));
-    let result = run_inner(&turn, through, &model, &tools, &hooks, &cancel).await;
+    let result = run_inner(&turn, through, &model, &tools, &hooks, &cancel, &loop_span)
+        .instrument(loop_span.clone())
+        .await;
     tools.set_report_sink(None);
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let (outcome, category, stop, http_status) = match &result {
+        Ok(()) => ("ok", "", "", None),
+        Err(Fault::Cancelled) => ("cancelled", "cancelled", "cancelled", None),
+        Err(fault) => {
+            let (stop, http_status) = match fault {
+                Fault::Model(error) => (error.stop.category(), error.http_status),
+                _ => ("", None),
+            };
+            ("failed", fault.category(), stop, http_status)
+        }
+    };
+    loop_span.record("outcome", outcome);
+    loop_span.record("elapsed_ms", elapsed_ms);
+    tracing::debug!(
+        name: "loop.finished",
+        target: "mote::agent_loop",
+        parent: &loop_span,
+        outcome = outcome,
+        category = category,
+        stop = stop,
+        http_status = http_status,
+        elapsed_ms = elapsed_ms
+    );
+    if outcome == "failed" {
+        tracing::warn!(
+            name: "loop.failed",
+            target: "mote::agent_loop",
+            parent: &loop_span,
+            outcome = outcome,
+            category = category,
+            stop = stop,
+            http_status = http_status,
+            elapsed_ms = elapsed_ms
+        );
+    }
     result
+}
+
+fn fault_outcome(fault: &Fault, cancel: &CancelToken) -> &'static str {
+    if *fault == Fault::Cancelled || cancel.is_cancelled() {
+        "cancelled"
+    } else {
+        "failed"
+    }
 }
 
 async fn run_inner(
@@ -127,17 +503,59 @@ async fn run_inner(
     tools: &Arc<dyn Tools>,
     hooks: &LoopHooks,
     cancel: &CancelToken,
+    loop_span: &tracing::Span,
 ) -> ResultOf<()> {
     let prepare = &hooks.prepare;
+    let mut step_number = 0u64;
 
     loop {
+        step_number += 1;
+        let step = step_number;
+        let step_span = tracing::debug_span!(
+            target: "mote::agent_loop",
+            parent: loop_span,
+            "step",
+            step = step,
+            through = through,
+            outcome = Empty,
+            calls = Empty,
+            elapsed_ms = Empty
+        );
+        let mut step_trace = StepTrace::new(step_span.clone(), step, through);
+
         turn.set_phase(Phase::Preparing);
+        let prepare_span = tracing::debug_span!(
+            target: "mote::agent_loop",
+            parent: &step_span,
+            "prepare",
+            step = step,
+            phase = "initial",
+            outcome = Empty,
+            messages = Empty,
+            tools = Empty,
+            output_reserve = Empty,
+            elapsed_ms = Empty
+        );
+        let mut prepare_trace = PrepareTrace::new(prepare_span.clone(), step, "initial");
         // Freeze the confirmed effort selection before anything else in this
         // step is read. A change accepted later applies to the next step.
-        let boundary = match race_cancel(turn.effort_boundary(through), cancel).await {
-            Raced::Cancelled => return interrupt_turn(turn, Vec::new()).await,
+        let boundary = match race_cancel(
+            prepare_span
+                .in_scope(|| turn.effort_boundary(through))
+                .instrument(prepare_span.clone()),
+            cancel,
+        )
+        .await
+        {
+            Raced::Cancelled => {
+                prepare_trace.finish("cancelled");
+                step_trace.finish("cancelled");
+                return interrupt_turn(turn, Vec::new()).await;
+            }
             Raced::Done(Ok(boundary)) => boundary,
             Raced::Done(Err(fault)) => {
+                prepare_trace.finish("failed");
+                step_trace.finish(fault_outcome(&fault, cancel));
                 return fail_or_interrupt(turn, cancel, Vec::new(), fault).await;
             }
         };
@@ -145,13 +563,28 @@ async fn run_inner(
         // restrictions + dynamic filters) inside the same
         // cancellation race as preparation itself.
         let listing_ctx = tools.context_for("prepare", cancel.clone());
-        let definitions = match race_cancel(tools.definitions_scoped(&listing_ctx), cancel).await {
-            Raced::Cancelled => return interrupt_turn(turn, Vec::new()).await,
+        let definitions = match race_cancel(
+            prepare_span
+                .in_scope(|| tools.definitions_scoped(&listing_ctx))
+                .instrument(prepare_span.clone()),
+            cancel,
+        )
+        .await
+        {
+            Raced::Cancelled => {
+                prepare_trace.finish("cancelled");
+                step_trace.finish("cancelled");
+                return interrupt_turn(turn, Vec::new()).await;
+            }
             Raced::Done(definitions) => definitions,
         };
-        let resolved = match prepare.resolve_effort(boundary.requested) {
+        let resolved = match prepare_span.in_scope(|| prepare.resolve_effort(boundary.requested)) {
             Ok(resolved) => resolved,
-            Err(fault) => return fail_or_interrupt(turn, cancel, Vec::new(), fault).await,
+            Err(fault) => {
+                prepare_trace.finish("failed");
+                step_trace.finish(fault_outcome(&fault, cancel));
+                return fail_or_interrupt(turn, cancel, Vec::new(), fault).await;
+            }
         };
         let effort = EffortBoundary {
             through: boundary.through,
@@ -159,17 +592,33 @@ async fn run_inner(
             resolved,
         };
         let mut request = match race_cancel(
-            prepare.build_at_boundary(turn.view(through), effort.clone(), definitions.clone()),
+            prepare_span
+                .in_scope(|| {
+                    prepare.build_at_boundary(
+                        turn.view(through),
+                        effort.clone(),
+                        definitions.clone(),
+                    )
+                })
+                .instrument(prepare_span.clone()),
             cancel,
         )
         .await
         {
-            Raced::Cancelled => return interrupt_turn(turn, Vec::new()).await,
+            Raced::Cancelled => {
+                prepare_trace.finish("cancelled");
+                step_trace.finish("cancelled");
+                return interrupt_turn(turn, Vec::new()).await;
+            }
             Raced::Done(Ok(request)) => Arc::new(request),
             Raced::Done(Err(fault)) => {
+                prepare_trace.finish("failed");
+                step_trace.finish(fault_outcome(&fault, cancel));
                 return fail_or_interrupt(turn, cancel, Vec::new(), fault).await;
             }
         };
+        prepare_trace.ready(&request);
+        drop(prepare_trace);
         // Retries reuse this exact request; the published settings describe it.
         turn.set_active_effort(Some(request.effort.clone()));
 
@@ -183,6 +632,8 @@ async fn run_inner(
                 cancel.clone(),
                 hooks,
                 &mut silent,
+                &step_span,
+                step,
             ),
             cancel,
         )
@@ -192,15 +643,38 @@ async fn run_inner(
         {
             // Estimates can be too low. Ask once for a smaller request; if
             // there is none, the provider's own error is the useful one.
-            let rebuilt = prepare.build_after_overflow(
-                turn.view(through),
-                effort,
-                definitions,
-                Arc::clone(&request),
+            let overflow_span = tracing::debug_span!(
+                target: "mote::agent_loop",
+                parent: &step_span,
+                "prepare",
+                step = step,
+                phase = "overflow",
+                outcome = Empty,
+                messages = Empty,
+                tools = Empty,
+                output_reserve = Empty,
+                elapsed_ms = Empty
             );
+            let mut overflow_trace = PrepareTrace::new(overflow_span.clone(), step, "overflow");
+            let rebuilt = overflow_span
+                .in_scope(|| {
+                    prepare.build_after_overflow(
+                        turn.view(through),
+                        effort,
+                        definitions,
+                        Arc::clone(&request),
+                    )
+                })
+                .instrument(overflow_span.clone());
             match race_cancel(rebuilt, cancel).await {
-                Raced::Cancelled => return interrupt_turn(turn, Vec::new()).await,
+                Raced::Cancelled => {
+                    overflow_trace.finish("cancelled");
+                    step_trace.finish("cancelled");
+                    return interrupt_turn(turn, Vec::new()).await;
+                }
                 Raced::Done(Ok(Some(smaller))) if smaller.input != request.input => {
+                    overflow_trace.ready(&smaller);
+                    drop(overflow_trace);
                     request = Arc::new(smaller);
                     turn.set_active_effort(Some(request.effort.clone()));
                     turn.retrying(None);
@@ -212,22 +686,32 @@ async fn run_inner(
                             cancel.clone(),
                             hooks,
                             &mut silent,
+                            &step_span,
+                            step,
                         ),
                         cancel,
                     )
                     .await;
                 }
                 // A context that cannot shrink keeps the original error.
-                Raced::Done(Ok(_) | Err(Fault::Budget)) => {}
+                Raced::Done(Ok(_) | Err(Fault::Budget)) => {
+                    overflow_trace.finish("none");
+                }
                 Raced::Done(Err(fault)) => {
+                    overflow_trace.finish("failed");
+                    step_trace.finish(fault_outcome(&fault, cancel));
                     return fail_or_interrupt(turn, cancel, Vec::new(), fault).await;
                 }
             }
         }
         let mut reply = match attempted {
-            Raced::Cancelled => return interrupt_turn(turn, Vec::new()).await,
+            Raced::Cancelled => {
+                step_trace.finish("cancelled");
+                return interrupt_turn(turn, Vec::new()).await;
+            }
             Raced::Done(Ok(reply)) => reply,
             Raced::Done(Err(fault)) => {
+                step_trace.finish(fault_outcome(&fault, cancel));
                 return fail_or_interrupt(turn, cancel, Vec::new(), fault).await;
             }
         };
@@ -238,17 +722,32 @@ async fn run_inner(
             reply.effort = Some(Box::new(request.effort.clone()));
         }
         let calls = reply.calls.clone();
+        step_trace.calls = Some(calls.len());
         let proposal = reply.text.clone();
         let assistant_pos = match turn.record(Entry::Assistant(reply)).await {
             Ok(pos) => pos,
-            Err(fault) => return fail_or_interrupt(turn, cancel, Vec::new(), fault).await,
+            Err(fault) => {
+                step_trace.finish(fault_outcome(&fault, cancel));
+                return fail_or_interrupt(turn, cancel, Vec::new(), fault).await;
+            }
         };
         if let Some(hook) = &hooks.after_assistant {
-            match race_cancel(hook(assistant_pos), cancel).await {
+            match race_cancel(
+                step_span
+                    .in_scope(|| hook(assistant_pos))
+                    .instrument(step_span.clone()),
+                cancel,
+            )
+            .await
+            {
                 Raced::Cancelled => {
+                    trace_skipped_calls(&step_span, step, &calls, "cancelled_before_dispatch");
+                    step_trace.finish("cancelled");
                     return interrupt_turn(turn, skipped_outcomes(&calls)).await;
                 }
                 Raced::Done(Err(fault)) => {
+                    trace_skipped_calls(&step_span, step, &calls, "cancelled_before_dispatch");
+                    step_trace.finish(fault_outcome(&fault, cancel));
                     return fail_or_interrupt(turn, cancel, Vec::new(), fault).await;
                 }
                 Raced::Done(Ok(())) => {}
@@ -258,16 +757,46 @@ async fn run_inner(
         turn.set_phase(Phase::Executing);
         for (index, call) in calls.iter().enumerate() {
             if cancel.is_cancelled() {
+                trace_skipped_calls(
+                    &step_span,
+                    step,
+                    &calls[index..],
+                    "cancelled_before_dispatch",
+                );
+                step_trace.finish("cancelled");
                 return interrupt_turn(turn, skipped_outcomes(&calls[index..])).await;
             }
             match turn.check_active().await {
                 Ok(()) => {}
                 Err(Fault::Cancelled) => {
+                    trace_skipped_calls(
+                        &step_span,
+                        step,
+                        &calls[index..],
+                        "cancelled_before_dispatch",
+                    );
+                    step_trace.finish("cancelled");
                     return interrupt_turn(turn, skipped_outcomes(&calls[index..])).await;
                 }
-                Err(fault) => return fail(turn, fault).await,
+                Err(fault) => {
+                    trace_skipped_calls(
+                        &step_span,
+                        step,
+                        &calls[index..],
+                        "cancelled_before_dispatch",
+                    );
+                    step_trace.finish("failed");
+                    return fail(turn, fault).await;
+                }
             }
             if cancel.is_cancelled() {
+                trace_skipped_calls(
+                    &step_span,
+                    step,
+                    &calls[index..],
+                    "cancelled_before_dispatch",
+                );
+                step_trace.finish("cancelled");
                 return interrupt_turn(turn, skipped_outcomes(&calls[index..])).await;
             }
             // Dispatch boundary: tools receive the turn token in
@@ -275,8 +804,12 @@ async fn run_inner(
             // pending operation; it gets the grace to settle with its
             // real outcome, after which remaining calls are skipped.
             let ctx = tools.context_for(&call.id, cancel.clone());
-            let mut dispatched: Pin<Box<dyn Future<Output = Outcome> + Send>> =
-                Box::pin(tools.run_ctx(call.clone(), ctx));
+            let started_tool = Instant::now();
+            let mut dispatched: Pin<Box<dyn Future<Output = Outcome> + Send>> = Box::pin(
+                step_span
+                    .in_scope(|| tools.run_ctx(call.clone(), ctx))
+                    .instrument(step_span.clone()),
+            );
             let outcome = tokio::select! {
                 biased;
                 outcome = &mut dispatched => outcome,
@@ -286,9 +819,23 @@ async fn run_inner(
                             if let Err(fault) =
                                 turn.record(Entry::Tool(outcome)).await
                             {
+                                trace_skipped_calls(
+                                    &step_span,
+                                    step,
+                                    &calls[index + 1..],
+                                    "cancelled_before_dispatch",
+                                );
+                                step_trace.finish(fault_outcome(&fault, cancel));
                                 return fail_or_interrupt(turn, cancel, Vec::new(), fault)
                                     .await;
                             }
+                            trace_skipped_calls(
+                                &step_span,
+                                step,
+                                &calls[index + 1..],
+                                "cancelled_before_dispatch",
+                            );
+                            step_trace.finish("cancelled");
                             return interrupt_turn(
                                 turn,
                                 skipped_outcomes(&calls[index + 1..]),
@@ -297,7 +844,20 @@ async fn run_inner(
                         }
                         Err(_) => {
                             let mut outcomes = vec![unresolved_outcome(call)];
+                            trace_unresolved_call(
+                                &step_span,
+                                step,
+                                call,
+                                started_tool.elapsed().as_millis() as u64,
+                            );
+                            trace_skipped_calls(
+                                &step_span,
+                                step,
+                                &calls[index + 1..],
+                                "cancelled_before_dispatch",
+                            );
                             outcomes.extend(skipped_outcomes(&calls[index + 1..]));
+                            step_trace.finish("cancelled");
                             return interrupt_turn(turn, outcomes).await;
                         }
                     }
@@ -305,16 +865,46 @@ async fn run_inner(
             };
             let recorded = match turn.record(Entry::Tool(outcome.clone())).await {
                 Ok(pos) => pos,
-                Err(fault) => return fail_or_interrupt(turn, cancel, Vec::new(), fault).await,
+                Err(fault) => {
+                    trace_skipped_calls(
+                        &step_span,
+                        step,
+                        &calls[index + 1..],
+                        "cancelled_before_dispatch",
+                    );
+                    step_trace.finish(fault_outcome(&fault, cancel));
+                    return fail_or_interrupt(turn, cancel, Vec::new(), fault).await;
+                }
             };
             if let Some(hook) = &hooks.after_outcome {
-                match race_cancel(hook(call.clone(), outcome, recorded), cancel).await {
+                match race_cancel(
+                    step_span
+                        .in_scope(|| hook(call.clone(), outcome, recorded))
+                        .instrument(step_span.clone()),
+                    cancel,
+                )
+                .await
+                {
                     // This call's outcome is already recorded; every
                     // later call was never dispatched.
                     Raced::Cancelled => {
+                        trace_skipped_calls(
+                            &step_span,
+                            step,
+                            &calls[index + 1..],
+                            "cancelled_before_dispatch",
+                        );
+                        step_trace.finish("cancelled");
                         return interrupt_turn(turn, skipped_outcomes(&calls[index + 1..])).await;
                     }
                     Raced::Done(Err(fault)) => {
+                        trace_skipped_calls(
+                            &step_span,
+                            step,
+                            &calls[index + 1..],
+                            "cancelled_before_dispatch",
+                        );
+                        step_trace.finish(fault_outcome(&fault, cancel));
                         return fail_or_interrupt(turn, cancel, Vec::new(), fault).await;
                     }
                     Raced::Done(Ok(())) => {}
@@ -326,28 +916,45 @@ async fn run_inner(
             // No cap on completion-requested continuations (ADR 0054):
             // each check decides when to stop asking for another step.
             if let Some(check) = &hooks.completion_check {
-                match race_cancel(check(Arc::clone(turn), assistant_pos, proposal), cancel).await {
-                    Raced::Cancelled => return interrupt_turn(turn, Vec::new()).await,
+                match race_cancel(
+                    step_span
+                        .in_scope(|| check(Arc::clone(turn), assistant_pos, proposal))
+                        .instrument(step_span.clone()),
+                    cancel,
+                )
+                .await
+                {
+                    Raced::Cancelled => {
+                        step_trace.finish("cancelled");
+                        return interrupt_turn(turn, Vec::new()).await;
+                    }
                     Raced::Done(Err(fault)) => {
+                        step_trace.finish(fault_outcome(&fault, cancel));
                         return fail_or_interrupt(turn, cancel, Vec::new(), fault).await;
                     }
                     Raced::Done(Ok(CompletionCheck::Feedback(items))) if !items.is_empty() => {
                         match turn.end_step(StepEnd::Workflow(items)).await {
                             Ok(Next::Continue(next)) => {
+                                step_trace.finish("continued");
                                 through = next;
                                 continue;
                             }
                             Ok(Next::Closed) => {
-                                return if cancel.is_cancelled() {
-                                    Err(Fault::Cancelled)
-                                } else {
-                                    Ok(())
-                                };
+                                if cancel.is_cancelled() {
+                                    step_trace.finish("cancelled");
+                                    return Err(Fault::Cancelled);
+                                }
+                                step_trace.finish("completed");
+                                return Ok(());
                             }
                             Err(Fault::Cancelled) => {
+                                step_trace.finish("cancelled");
                                 return interrupt_turn(turn, Vec::new()).await;
                             }
-                            Err(fault) => return Err(fault),
+                            Err(fault) => {
+                                step_trace.finish("failed");
+                                return Err(fault);
+                            }
                         }
                     }
                     Raced::Done(Ok(_)) => {}
@@ -362,19 +969,30 @@ async fn run_inner(
         };
 
         match turn.end_step(reason).await {
-            Ok(Next::Continue(next)) => through = next,
+            Ok(Next::Continue(next)) => {
+                step_trace.finish("continued");
+                through = next;
+            }
             // A closed step converted to an interruption by a
             // cancellation racing this boundary reports cancelled;
             // cancellation after final saving begins never reaches
             // here with the token fired.
             Ok(Next::Closed) => {
                 if cancel.is_cancelled() {
+                    step_trace.finish("cancelled");
                     return Err(Fault::Cancelled);
                 }
+                step_trace.finish("completed");
                 return Ok(());
             }
-            Err(Fault::Cancelled) => return interrupt_turn(turn, Vec::new()).await,
-            Err(fault) => return Err(fault),
+            Err(Fault::Cancelled) => {
+                step_trace.finish("cancelled");
+                return interrupt_turn(turn, Vec::new()).await;
+            }
+            Err(fault) => {
+                step_trace.finish("failed");
+                return Err(fault);
+            }
         }
     }
 }
@@ -463,25 +1081,73 @@ async fn attempt(
     cancel: CancelToken,
     hooks: &LoopHooks,
     silent: &mut u64,
+    step_span: &tracing::Span,
+    step: u64,
 ) -> ResultOf<Reply> {
     let mut failed = 0;
 
     loop {
         turn.check_active().await?;
+        let attempt_number = failed + 1;
+        let attempt_span = tracing::debug_span!(
+            target: "mote::agent_loop",
+            parent: step_span,
+            "model.attempt",
+            step = step,
+            attempt = attempt_number,
+            connection = %request.connection,
+            model = %request.model,
+            provider = Empty,
+            outcome = Empty,
+            stop = Empty,
+            http_status = Empty,
+            calls = Empty,
+            input_tokens = Empty,
+            output_tokens = Empty,
+            cached_tokens = Empty,
+            reasoning_tokens = Empty,
+            elapsed_ms = Empty
+        );
 
-        let progress_turn = Arc::clone(turn);
-        let emit: Arc<dyn Fn(Preview) + Send + Sync> =
-            Arc::new(move |preview| progress_turn.progress(preview));
+        let result = {
+            let mut trace = AttemptTrace::new(
+                attempt_span.clone(),
+                step,
+                attempt_number,
+                &request.connection,
+                &request.model,
+            );
+            let progress_turn = Arc::clone(turn);
+            let emit: Arc<dyn Fn(Preview) + Send + Sync> =
+                Arc::new(move |preview| progress_turn.progress(preview));
 
-        let result = match &hooks.reply_filter {
-            None => {
-                model
-                    .attempt(Arc::clone(&request), cancel.clone(), emit)
-                    .await
+            let result = match &hooks.reply_filter {
+                None => {
+                    attempt_span
+                        .in_scope(|| model.attempt(Arc::clone(&request), cancel.clone(), emit))
+                        .instrument(attempt_span.clone())
+                        .await
+                }
+                Some(filter) => {
+                    attempt_span
+                        .in_scope(|| {
+                            filtered_attempt(
+                                model,
+                                Arc::clone(&request),
+                                cancel.clone(),
+                                emit,
+                                filter,
+                            )
+                        })
+                        .instrument(attempt_span.clone())
+                        .await
+                }
+            };
+            match &result {
+                Ok(reply) => trace.succeed(reply),
+                Err(error) => trace.fail(error),
             }
-            Some(filter) => {
-                filtered_attempt(model, Arc::clone(&request), cancel.clone(), emit, filter).await
-            }
+            result
         };
         let mut error = match result {
             Ok(reply) => return Ok(reply),
@@ -493,17 +1159,57 @@ async fn attempt(
         }
         let max_attempts = hooks.retry.limit(failed, *silent, &error);
         let Some(delay) = hooks.retry.delay(failed, *silent, &error, jitter_sample()) else {
+            tracing::warn!(
+                name: "model.failed",
+                target: "mote::agent_loop",
+                parent: step_span,
+                step = step,
+                attempt = failed,
+                connection = %request.connection,
+                model = %request.model,
+                stop = error.stop.category(),
+                http_status = error.http_status
+            );
             error.attempts = failed;
             return Err(Fault::Model(error));
         };
+        let stop = error.stop.category();
+        let http_status = error.http_status;
         turn.retrying(Some(RetryWait {
             attempt: failed + 1,
             max_attempts,
             delay,
             error,
         }));
+        let wait_span = tracing::debug_span!(
+            target: "mote::agent_loop",
+            parent: step_span,
+            "retry.wait",
+            step = step,
+            attempt = failed + 1,
+            max_attempts = max_attempts,
+            delay_ms = delay.as_millis() as u64,
+            stop = stop,
+            http_status = http_status,
+            outcome = Empty,
+            elapsed_ms = Empty
+        );
+        let mut wait_trace = RetryWaitTrace::new(
+            wait_span.clone(),
+            step,
+            failed + 1,
+            max_attempts,
+            delay,
+            stop,
+            http_status,
+        );
         if !delay.is_zero() {
-            tokio::time::sleep(delay).await;
+            tokio::time::sleep(delay)
+                .instrument(wait_span.clone())
+                .await;
+            wait_trace.finish("waited");
+        } else {
+            wait_trace.finish("immediate");
         }
     }
 }

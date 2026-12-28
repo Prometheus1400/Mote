@@ -138,8 +138,13 @@ return {
 | Accounts and keys | `$XDG_DATA_HOME/mote`, or `~/.local/share/mote` |
 | Sessions | `$XDG_DATA_HOME/mote/sessions`, or `~/.local/share/mote/sessions` |
 | Cached model lists | `$XDG_CACHE_HOME/mote`, or `~/.cache/mote` |
+| Diagnostic logs | `$XDG_DATA_HOME/mote/logs`, or `~/.local/share/mote/logs` |
 
 Mote also reads `AGENTS.md` files and `.agents/skills` folders, in your home directory and from the project root down to the working directory.
+
+## Diagnostics
+
+Mote records warnings and errors to private log files in debug and release builds. Run `RUST_LOG=mote=debug mote` for lifecycle events and timings, or `RUST_LOG=off mote` to disable logging. Logs rotate at 5 MiB and keep five files total (25 MiB), shared across launches and concurrent Mote processes. They do not include prompts, replies, tool arguments or output. See [diagnostics](docs/design/diagnostics.md) for filtering, metadata and limits.
 
 ## Work on Mote
 

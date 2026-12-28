@@ -36,9 +36,12 @@ pub use transport::{
 };
 
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use tracing::Instrument;
+use tracing::field::Empty;
 
 use crate::contracts::{
     CancelToken, DirectModel, DirectRequest, Fault, Limits, Model, ModelError, Pending, Preview,
@@ -570,6 +573,130 @@ fn stamp(mut error: ModelError, resolved: &ResolvedModel) -> ModelError {
     error
 }
 
+/// Metadata-only trace of one provider request attempt. Owns a span that
+/// becomes the parent of all work inside the attempt; on drop it records the
+/// outcome/usage and emits `provider.request.finished`. It carries route and
+/// typed outcome metadata only: never request content, messages, bodies,
+/// credentials, endpoints or raw errors.
+pub(super) struct RequestTrace {
+    pub(super) span: tracing::Span,
+    started: Instant,
+    provider: String,
+    connection: String,
+    model: String,
+    mode: &'static str,
+    outcome: &'static str,
+    stop: &'static str,
+    http_status: Option<u16>,
+    calls: Option<usize>,
+    usage: Option<crate::contracts::Usage>,
+}
+
+impl RequestTrace {
+    pub(super) fn begin(
+        provider: &str,
+        connection: &str,
+        model: &str,
+        mode: &'static str,
+    ) -> RequestTrace {
+        let span = tracing::debug_span!(
+            target: "mote::providers",
+            "provider.request",
+            provider = %provider,
+            connection = %connection,
+            model = %model,
+            mode = mode,
+            outcome = Empty,
+            stop = Empty,
+            http_status = Empty,
+            calls = Empty,
+            input_tokens = Empty,
+            output_tokens = Empty,
+            cached_tokens = Empty,
+            reasoning_tokens = Empty,
+            elapsed_ms = Empty
+        );
+        RequestTrace {
+            span,
+            started: Instant::now(),
+            provider: provider.to_string(),
+            connection: connection.to_string(),
+            model: model.to_string(),
+            mode,
+            outcome: "incomplete",
+            stop: "",
+            http_status: None,
+            calls: None,
+            usage: None,
+        }
+    }
+
+    pub(super) fn succeed(&mut self, reply: &crate::contracts::Reply) {
+        self.outcome = "ok";
+        self.stop = "";
+        self.calls = Some(reply.calls.len());
+        self.usage = reply.usage.clone();
+    }
+
+    pub(super) fn fail(&mut self, error: &ModelError) {
+        self.outcome = if error.is_cancelled() {
+            "cancelled"
+        } else {
+            "error"
+        };
+        self.stop = error.stop.category();
+        self.http_status = error.http_status;
+    }
+}
+
+impl Drop for RequestTrace {
+    fn drop(&mut self) {
+        let elapsed_ms = self.started.elapsed().as_millis() as u64;
+        self.span.record("outcome", self.outcome);
+        self.span.record("stop", self.stop);
+        self.span.record("http_status", self.http_status);
+        self.span.record("calls", self.calls);
+        self.span.record("elapsed_ms", elapsed_ms);
+        if let Some(usage) = &self.usage {
+            self.span.record("input_tokens", usage.input_tokens);
+            self.span.record("output_tokens", usage.output_tokens);
+            self.span.record("cached_tokens", usage.cached_tokens);
+            self.span.record("reasoning_tokens", usage.reasoning_tokens);
+        }
+        if self.mode == "direct" && self.outcome == "error" {
+            tracing::warn!(
+                name: "provider.request.finished",
+                target: "mote::providers",
+                parent: &self.span,
+                provider = %self.provider,
+                connection = %self.connection,
+                model = %self.model,
+                mode = self.mode,
+                outcome = self.outcome,
+                stop = self.stop,
+                http_status = self.http_status,
+                calls = self.calls,
+                elapsed_ms = elapsed_ms
+            );
+        } else {
+            tracing::debug!(
+                name: "provider.request.finished",
+                target: "mote::providers",
+                parent: &self.span,
+                provider = %self.provider,
+                connection = %self.connection,
+                model = %self.model,
+                mode = self.mode,
+                outcome = self.outcome,
+                stop = self.stop,
+                http_status = self.http_status,
+                calls = self.calls,
+                elapsed_ms = elapsed_ms
+            );
+        }
+    }
+}
+
 /// Shared injected provider client: one implementation behind both core
 /// traits, parameterized by alias catalog, credential source, transport
 /// and provider decoder. Fully offline-testable; production wiring is
@@ -618,6 +745,31 @@ impl ProviderClient {
     }
 
     async fn run(
+        &self,
+        resolved: &ResolvedModel,
+        req: &Request,
+        cancel: CancelToken,
+        emit: Arc<dyn Fn(Preview) + Send + Sync>,
+        mode: &'static str,
+    ) -> Result<Reply, ModelError> {
+        let mut trace = RequestTrace::begin(
+            &resolved.provider,
+            &resolved.connection_id,
+            &resolved.model_id,
+            mode,
+        );
+        let result = self
+            .run_request(resolved, req, cancel, emit)
+            .instrument(trace.span.clone())
+            .await;
+        match &result {
+            Ok(reply) => trace.succeed(reply),
+            Err(error) => trace.fail(error),
+        }
+        result
+    }
+
+    async fn run_request(
         &self,
         resolved: &ResolvedModel,
         req: &Request,
@@ -794,8 +946,22 @@ impl Model for ProviderClient {
         emit: Arc<dyn Fn(Preview) + Send + Sync>,
     ) -> Pending<'_, Result<Reply, ModelError>> {
         Box::pin(async move {
-            let resolved = self.resolve_step(&req)?;
-            self.run(&resolved, &req, cancel, emit).await
+            let resolved = match self.resolve_step(&req) {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    tracing::debug!(
+                        name: "provider.resolve_failed",
+                        target: "mote::providers",
+                        mode = "loop",
+                        connection = %req.connection,
+                        model = %req.model,
+                        stop = error.stop.category(),
+                        http_status = error.http_status
+                    );
+                    return Err(error);
+                }
+            };
+            self.run(&resolved, &req, cancel, emit, "loop").await
         })
     }
 }
@@ -806,7 +972,21 @@ impl DirectModel for ProviderClient {
             // Direct requests resolve their alias exactly once, then run
             // the same address-bound attempt with no history/tools added.
             let alias = req.model.as_deref().unwrap_or("");
-            let resolved = self.catalog.resolve(alias).map_err(Fault::Model)?;
+            let resolved = match self.catalog.resolve(alias) {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    tracing::debug!(
+                        name: "provider.resolve_failed",
+                        target: "mote::providers",
+                        mode = "direct",
+                        connection = "",
+                        model = %alias,
+                        stop = error.stop.category(),
+                        http_status = error.http_status
+                    );
+                    return Err(Fault::Model(error));
+                }
+            };
             let request = Request {
                 effort: Default::default(),
                 model: resolved.model_id.clone(),
@@ -816,7 +996,13 @@ impl DirectModel for ProviderClient {
                 web_search: req.web_search,
             };
             match self
-                .run(&resolved, &request, cancel, Arc::clone(&self.preview))
+                .run(
+                    &resolved,
+                    &request,
+                    cancel,
+                    Arc::clone(&self.preview),
+                    "direct",
+                )
                 .await
             {
                 Ok(reply) => Ok(reply),

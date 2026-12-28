@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::sync::watch;
+use tracing::Instrument;
 
 use mote::context_usage::WindowSource;
 use mote::contracts::{
@@ -42,7 +43,7 @@ use mote::providers::{
 };
 use mote::terminal::frontend::picker::{LoginChoice, ProviderActionReply};
 
-use super::{ClientDeps, finish};
+use super::{ClientDeps, RouteTrace, finish};
 
 /// Browser sign-in seam. Production adapts the siwc flow; tests inject
 /// an offline fake. Returns the local account id, never a token.
@@ -592,15 +593,31 @@ impl Model for GuardedModel {
         let key = self.key.clone();
         let snapshot = self.snapshot;
         let inner = self.inner.clone();
+        let mut trace = RouteTrace::begin(
+            "guard",
+            RuntimeState::provider_for(&key.connection),
+            &key.connection,
+            &key.model,
+        );
         Box::pin(async move {
-            if let Some(error) = state.revocation_error(&key, snapshot) {
-                return Err(error);
+            let span = trace.span.clone();
+            let result = async {
+                if let Some(error) = state.revocation_error(&key, snapshot) {
+                    return Err(error);
+                }
+                let result = inner.attempt(req, cancel, emit).await;
+                if let Some(error) = state.revocation_error(&key, snapshot) {
+                    return Err(error);
+                }
+                result.map_err(RuntimeState::apply_recovery_hint)
             }
-            let result = inner.attempt(req, cancel, emit).await;
-            if let Some(error) = state.revocation_error(&key, snapshot) {
-                return Err(error);
+            .instrument(span)
+            .await;
+            match &result {
+                Ok(_) => trace.succeed(),
+                Err(error) => trace.fail(error),
             }
-            result.map_err(RuntimeState::apply_recovery_hint)
+            result
         })
     }
 }
@@ -616,6 +633,15 @@ struct GuardedResolver {
 impl ModelResolver for GuardedResolver {
     fn resolve(&self, alias: Option<&str>) -> ResultOf<ModelAddress> {
         if let Some(error) = self.state.revocation_error(&self.key, self.snapshot) {
+            tracing::debug!(
+                name: "route.rejected",
+                target: "mote::launcher",
+                kind = "resolver",
+                provider = RuntimeState::provider_for(&self.key.connection),
+                connection = %self.key.connection,
+                model = %self.key.model,
+                stop = error.stop.category()
+            );
             return Err(Fault::Model(error));
         }
         self.inner.resolve(alias)
@@ -1596,16 +1622,32 @@ impl ProviderActions for Runtime {
     fn prepare_route(&self, key: &ModelKey) -> Pending<'_, ResultOf<PreparedRoute>> {
         let key = key.clone();
         Box::pin(async move {
-            let snapshot = self.state.logout_seq.load(Ordering::SeqCst);
-            if key.connection == CHATGPT_CONNECTION_ID {
-                self.prepare_chatgpt_route(&key, snapshot).await
-            } else {
-                self.prepare_key_route(&key, snapshot)
-                    .await
-                    .map_err(|error| {
-                        RuntimeState::model_fault(RuntimeState::apply_recovery_hint(error))
-                    })
+            let mut trace = RouteTrace::begin(
+                "prepare",
+                RuntimeState::provider_for(&key.connection),
+                &key.connection,
+                &key.model,
+            );
+            let span = trace.span.clone();
+            let result = async {
+                let snapshot = self.state.logout_seq.load(Ordering::SeqCst);
+                if key.connection == CHATGPT_CONNECTION_ID {
+                    self.prepare_chatgpt_route(&key, snapshot).await
+                } else {
+                    self.prepare_key_route(&key, snapshot)
+                        .await
+                        .map_err(|error| {
+                            RuntimeState::model_fault(RuntimeState::apply_recovery_hint(error))
+                        })
+                }
             }
+            .instrument(span)
+            .await;
+            match &result {
+                Ok(_) => trace.succeed(),
+                Err(fault) => trace.fail_fault(fault),
+            }
+            result
         })
     }
 

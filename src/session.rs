@@ -1,9 +1,12 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle};
+use tracing::Instrument;
+use tracing::field::Empty;
 
 use crate::context_usage::{ContextUse, UsageTotals};
 use crate::contracts::FEEDBACK_KIND;
@@ -24,6 +27,31 @@ use crate::effort::{EffortChoice, ResolvedEffort};
 use crate::store::BackendWriter;
 
 type Submitted = (TurnId, Pos, Arc<dyn ActiveTurn>);
+
+#[derive(Clone)]
+struct SaveOrigin {
+    session_id: String,
+    turn_id: TurnId,
+    span: tracing::Span,
+}
+
+struct QueuedRecord {
+    record: Record,
+    origin: SaveOrigin,
+    kind: &'static str,
+}
+
+type WriterSender = mpsc::UnboundedSender<QueuedRecord>;
+
+fn entry_kind(entry: &Entry) -> &'static str {
+    match entry {
+        Entry::User(_) => "user",
+        Entry::Message(_) => "message",
+        Entry::Assistant(_) => "assistant",
+        Entry::Tool(_) => "tool",
+        Entry::Extension(_) => "extension",
+    }
+}
 
 enum Command {
     Submit {
@@ -131,7 +159,7 @@ enum Command {
 }
 
 enum Report {
-    Confirmed(Pos),
+    Confirmed { ack: Pos, origin: SaveOrigin },
     Failed(Fault),
 }
 
@@ -247,7 +275,7 @@ fn start_inner(
     session_id: Option<SessionId>,
 ) -> Session {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-    let (writer_tx, writer_rx) = mpsc::unbounded_channel::<Record>();
+    let (writer_tx, writer_rx) = mpsc::unbounded_channel::<QueuedRecord>();
     let (report_tx, report_rx) = mpsc::unbounded_channel::<Report>();
     let (save_tx, save_rx) = watch::channel(None);
     let (confirmed_tx, confirmed_rx) = watch::channel(start_confirmed);
@@ -257,6 +285,21 @@ fn start_inner(
     let active = Arc::new(AtomicBool::new(false));
     let context_use = Arc::default();
     let queue = Arc::default();
+    let session_span = tracing::info_span!(
+        target: "mote::session",
+        "session",
+        session_id = session_id.as_deref().unwrap_or("")
+    );
+    let inbox_span = tracing::info_span!(
+        target: "mote::session",
+        parent: &session_span,
+        "session.inbox"
+    );
+    let writer_span = tracing::info_span!(
+        target: "mote::session",
+        parent: &session_span,
+        "session.writer"
+    );
     let state = InboxState::new(
         Arc::clone(&history),
         Arc::clone(&confirmed),
@@ -270,18 +313,23 @@ fn start_inner(
         Arc::clone(&context_use),
         Arc::clone(&queue),
         confirmed_tx,
+        session_span,
     );
-    let inbox = tokio::spawn(inbox_task(
-        state,
-        cmd_rx,
-        writer_tx,
-        report_rx,
-        save_rx.clone(),
-        // Weak: the inbox must not keep its own command channel alive
-        // after the session and every turn handle are dropped.
-        cmd_tx.downgrade(),
-    ));
-    let writer = tokio::spawn(writer_task(store, writer_rx, report_tx, save_tx));
+    let inbox = tokio::spawn(
+        inbox_task(
+            state,
+            cmd_rx,
+            writer_tx,
+            report_rx,
+            save_rx.clone(),
+            // Weak: the inbox must not keep its own command channel alive
+            // after the session and every turn handle are dropped.
+            cmd_tx.downgrade(),
+        )
+        .instrument(inbox_span),
+    );
+    let writer =
+        tokio::spawn(writer_task(store, writer_rx, report_tx, save_tx).instrument(writer_span));
 
     Session {
         cmd_tx,
@@ -856,9 +904,14 @@ struct TurnHandle {
     backend: Option<Arc<dyn SessionBackend>>,
     session_id: Option<SessionId>,
     cancel: CancelToken,
+    turn_span: tracing::Span,
 }
 
 impl ActiveTurn for TurnHandle {
+    fn trace_span(&self) -> tracing::Span {
+        self.turn_span.clone()
+    }
+
     fn view(&self, through: Pos) -> Arc<dyn HistoryView> {
         bound_view(
             Arc::clone(&self.history),
@@ -1255,6 +1308,9 @@ struct InboxState {
     /// Resolved settings of the request currently being prepared or run.
     effort_active: Option<ResolvedEffort>,
     subscribers: Vec<Subscriber>,
+    session_span: tracing::Span,
+    turn_span: Option<tracing::Span>,
+    turn_started: Option<Instant>,
 }
 
 /// A message the user wrote that waits to be sent.
@@ -1283,6 +1339,7 @@ impl InboxState {
         context_use: Arc<Mutex<ContextUse>>,
         queue: Arc<Mutex<Vec<PendingInput>>>,
         confirmed_tx: watch::Sender<Pos>,
+        session_span: tracing::Span,
     ) -> InboxState {
         InboxState {
             history,
@@ -1323,6 +1380,9 @@ impl InboxState {
             effort_pending: VecDeque::new(),
             effort_active: None,
             subscribers: Vec::new(),
+            session_span,
+            turn_span: None,
+            turn_started: None,
         }
     }
 
@@ -1485,6 +1545,16 @@ impl InboxState {
         if let Some(token) = &self.turn_cancel {
             token.cancel();
         }
+        let session_id = self.session_id.clone().unwrap_or_default();
+        let span = self.trace_span();
+        tracing::debug!(
+            name: "turn.cancel",
+            target: "mote::session",
+            parent: &span,
+            session_id = %session_id,
+            turn_id = turn,
+            outcome = "stopping"
+        );
         Ok(ControlReply::Stopping(turn))
     }
 
@@ -1552,6 +1622,38 @@ impl InboxState {
         self.broadcast_reliable(LiveEvent::Effort(state));
     }
 
+    fn trace_span(&self) -> tracing::Span {
+        self.turn_span
+            .clone()
+            .unwrap_or_else(|| self.session_span.clone())
+    }
+
+    fn save_origin(&self, turn_id: TurnId) -> SaveOrigin {
+        let span = if turn_id == 0 || self.active.is_none() || self.turn_span.is_none() {
+            self.session_span.clone()
+        } else {
+            self.turn_span.clone().expect("active turn has a span")
+        };
+        SaveOrigin {
+            session_id: self.session_id.clone().unwrap_or_default(),
+            turn_id,
+            span,
+        }
+    }
+
+    fn turn_end_fields(&mut self, outcome: &'static str) -> (String, TurnId, tracing::Span, u64) {
+        let elapsed_ms = self
+            .turn_started
+            .map(|started| started.elapsed().as_millis() as u64)
+            .unwrap_or(0);
+        let session_id = self.session_id.clone().unwrap_or_default();
+        let turn_id = self.active_turn_id();
+        let span = self.trace_span();
+        span.record("outcome", outcome);
+        span.record("elapsed_ms", elapsed_ms);
+        (session_id, turn_id, span, elapsed_ms)
+    }
+
     fn begin_turn(&mut self) {
         self.ended_undelivered = None;
         self.step = 1;
@@ -1564,6 +1666,26 @@ impl InboxState {
         self.cancelling = false;
         self.resume_requested = false;
         self.steering.clear();
+        let turn_id = self.active_turn_id();
+        let session_id = self.session_id.clone().unwrap_or_default();
+        let span = tracing::info_span!(
+            target: "mote::session",
+            parent: &self.session_span,
+            "turn",
+            session_id = %session_id,
+            turn_id = turn_id,
+            outcome = Empty,
+            elapsed_ms = Empty
+        );
+        tracing::info!(
+            name: "turn.started",
+            target: "mote::session",
+            parent: &span,
+            session_id = %session_id,
+            turn_id = turn_id
+        );
+        self.turn_span = Some(span);
+        self.turn_started = Some(Instant::now());
     }
 
     fn next_step(&mut self) {
@@ -1589,6 +1711,8 @@ impl InboxState {
         self.resume_requested = false;
         self.steering.clear();
         self.clear_preview_slots();
+        self.turn_span = None;
+        self.turn_started = None;
     }
 
     fn make_handle(&self, turn: TurnId, tx: mpsc::UnboundedSender<Command>) -> Arc<dyn ActiveTurn> {
@@ -1600,6 +1724,7 @@ impl InboxState {
             backend: self.backend.clone(),
             session_id: self.session_id.clone(),
             cancel: self.turn_cancel.clone().unwrap_or_default(),
+            turn_span: self.trace_span(),
         }) as Arc<dyn ActiveTurn>
     }
 
@@ -1614,11 +1739,7 @@ impl InboxState {
 
     /// Record queued steering for this turn, once each, returning the
     /// newest accepted position.
-    fn drain_steering(
-        &mut self,
-        turn: TurnId,
-        writer_tx: &mpsc::UnboundedSender<Record>,
-    ) -> ResultOf<Pos> {
+    fn drain_steering(&mut self, turn: TurnId, writer_tx: &WriterSender) -> ResultOf<Pos> {
         let mut through = self.accepted_max();
         let mut drained = false;
         while let Some(queued) = self.steering.pop_front() {
@@ -1633,11 +1754,7 @@ impl InboxState {
 
     /// Record every waiting plugin message for this turn, returning the newest
     /// accepted position if there was one.
-    fn drain_messages(
-        &mut self,
-        turn: TurnId,
-        writer_tx: &mpsc::UnboundedSender<Record>,
-    ) -> ResultOf<Option<Pos>> {
+    fn drain_messages(&mut self, turn: TurnId, writer_tx: &WriterSender) -> ResultOf<Option<Pos>> {
         let mut through = None;
         while let Some((message, _)) = self.messages.pop_front() {
             through = Some(self.accept(turn, turn, Entry::Message(message), writer_tx)?);
@@ -1662,7 +1779,7 @@ impl InboxState {
     /// held.
     fn start_next_followup(
         &mut self,
-        writer_tx: &mpsc::UnboundedSender<Record>,
+        writer_tx: &WriterSender,
         turn_tx: &mpsc::WeakUnboundedSender<Command>,
     ) -> bool {
         if self.active.is_some() || self.held.is_some() || self.save_fault.is_some() {
@@ -1856,6 +1973,33 @@ impl InboxState {
         }
         let had_turn = self.active.is_some();
         let turn = self.active_turn_id();
+        if had_turn {
+            let (session_id, turn_id, span, elapsed_ms) = self.turn_end_fields("failed");
+            let category = fault.category();
+            tracing::warn!(
+                name: "turn.failed",
+                target: "mote::session",
+                parent: &span,
+                session_id = %session_id,
+                turn_id = turn_id,
+                outcome = "failed",
+                category = category,
+                save_fault = true,
+                through = self.accepted_max(),
+                elapsed_ms = elapsed_ms
+            );
+        } else {
+            let session_id = self.session_id.clone().unwrap_or_default();
+            tracing::warn!(
+                name: "session.save_failed",
+                target: "mote::session",
+                parent: &self.session_span,
+                session_id = %session_id,
+                turn_id = 0u64,
+                outcome = "failed",
+                category = fault.category()
+            );
+        }
         let undelivered = if had_turn {
             self.take_undelivered()
         } else {
@@ -1890,10 +2034,12 @@ impl InboxState {
     /// position, observe `Confirmed`, and broadcast it live (turn
     /// 0 sentinel on the live stream when idle). Returns true when
     /// the ack advanced the confirmed position.
-    fn apply_confirmed(&mut self, ack: Pos) -> bool {
+    fn apply_confirmed(&mut self, ack: Pos, origin: &SaveOrigin) -> bool {
         if ack <= self.confirmed_through {
             return false;
         }
+        let previous = self.confirmed_through;
+        let batch_size = ack.saturating_sub(previous);
         self.confirmed_through = ack;
         self.confirmed.store(ack, Ordering::SeqCst);
         let _ = self.confirmed_tx.send(ack);
@@ -1904,6 +2050,18 @@ impl InboxState {
                 .expect("accepted records lock poisoned")
                 .drop_through(ack);
         }
+        let remaining = self.accepted_max().saturating_sub(ack);
+        tracing::debug!(
+            name: "save.confirmed",
+            target: "mote::session",
+            parent: &origin.span,
+            session_id = %origin.session_id,
+            turn_id = origin.turn_id,
+            pos = ack,
+            through = ack,
+            batch_size = batch_size,
+            remaining = remaining
+        );
         let turn = self.active_turn_id();
         (self.observe)(turn, Event::Confirmed(ack));
         // Idle confirmations (external appends) use the turn 0 live
@@ -1925,7 +2083,7 @@ impl InboxState {
         turn: TurnId,
         live_turn: TurnId,
         entry: Entry,
-        writer_tx: &mpsc::UnboundedSender<Record>,
+        writer_tx: &WriterSender,
     ) -> ResultOf<Pos> {
         if let Some(fault) = self.save_fault.clone() {
             return Err(fault);
@@ -1937,7 +2095,14 @@ impl InboxState {
             .expect("accepted records lock poisoned")
             .push(record.clone());
         let accepted_record = record.clone();
-        if writer_tx.send(record).is_err() {
+        let origin = self.save_origin(live_turn);
+        let kind = entry_kind(&record.entry);
+        let queued = QueuedRecord {
+            record,
+            origin: origin.clone(),
+            kind,
+        };
+        if writer_tx.send(queued).is_err() {
             self.history
                 .lock()
                 .expect("accepted records lock poisoned")
@@ -1947,6 +2112,15 @@ impl InboxState {
             return Err(fault);
         }
         self.next_pos += 1;
+        tracing::debug!(
+            name: "save.enqueued",
+            target: "mote::session",
+            parent: &origin.span,
+            session_id = %origin.session_id,
+            turn_id = origin.turn_id,
+            pos = pos,
+            kind = kind
+        );
         if let Some(context_use) = ContextUse::after(&accepted_record.entry) {
             *self.context_use.lock().expect("context use lock poisoned") = context_use;
         }
@@ -1960,7 +2134,7 @@ impl InboxState {
 
     fn resolve_held(
         &mut self,
-        writer_tx: &mpsc::UnboundedSender<Record>,
+        writer_tx: &WriterSender,
         turn_tx: &mpsc::WeakUnboundedSender<Command>,
     ) {
         let Some(through) = self.held.as_ref().map(HeldEnd::through) else {
@@ -1983,7 +2157,7 @@ impl InboxState {
         &mut self,
         through: Pos,
         reply: oneshot::Sender<ResultOf<Next>>,
-        writer_tx: &mpsc::UnboundedSender<Record>,
+        writer_tx: &WriterSender,
         turn_tx: &mpsc::WeakUnboundedSender<Command>,
     ) {
         let Some(turn) = self.active.take() else {
@@ -1992,6 +2166,17 @@ impl InboxState {
         };
         self.last_turn_id = turn;
         self.sync_active_flag();
+        let (session_id, turn_id, span, elapsed_ms) = self.turn_end_fields("completed");
+        tracing::info!(
+            name: "turn.completed",
+            target: "mote::session",
+            parent: &span,
+            session_id = %session_id,
+            turn_id = turn_id,
+            outcome = "completed",
+            through = through,
+            elapsed_ms = elapsed_ms
+        );
         (self.observe)(turn, Event::Completed(through));
         self.broadcast_reliable(LiveEvent::Completed { turn, through });
         self.clear_finished_turn();
@@ -2008,6 +2193,17 @@ impl InboxState {
         };
         self.last_turn_id = turn;
         self.sync_active_flag();
+        let (session_id, turn_id, span, elapsed_ms) = self.turn_end_fields("interrupted");
+        tracing::info!(
+            name: "turn.interrupted",
+            target: "mote::session",
+            parent: &span,
+            session_id = %session_id,
+            turn_id = turn_id,
+            outcome = "interrupted",
+            through = through,
+            elapsed_ms = elapsed_ms
+        );
         (self.observe)(turn, Event::Interrupted(through));
         self.hold_messages();
         // Follow-ups pause until an explicit resume or removal.
@@ -2036,6 +2232,26 @@ impl InboxState {
         };
         self.last_turn_id = turn;
         self.sync_active_flag();
+        let through = self.accepted_max();
+        let (session_id, turn_id, span, elapsed_ms) = self.turn_end_fields("failed");
+        let category = fault.category();
+        let (stop, http_status) = match &fault {
+            Fault::Model(error) => (error.stop.category(), error.http_status),
+            _ => ("", None),
+        };
+        tracing::warn!(
+            name: "turn.failed",
+            target: "mote::session",
+            parent: &span,
+            session_id = %session_id,
+            turn_id = turn_id,
+            outcome = "failed",
+            category = category,
+            stop = stop,
+            http_status = http_status,
+            through = through,
+            elapsed_ms = elapsed_ms
+        );
         (self.observe)(turn, Event::Failed(fault.clone()));
         self.hold_messages();
         // A failed turn pauses queued follow-ups just as an interrupt does.
@@ -2094,7 +2310,7 @@ fn merge_call(calls: &mut Vec<CallActivity>, incoming: CallActivity) -> CallActi
 async fn inbox_task(
     mut state: InboxState,
     mut cmd_rx: mpsc::UnboundedReceiver<Command>,
-    writer_tx: mpsc::UnboundedSender<Record>,
+    writer_tx: WriterSender,
     mut report_rx: mpsc::UnboundedReceiver<Report>,
     save_rx: watch::Receiver<Option<Fault>>,
     turn_tx: mpsc::WeakUnboundedSender<Command>,
@@ -2510,7 +2726,20 @@ async fn inbox_task(
                         let _ = reply.send(result);
                     }
                     Command::Cancel { turn, reply } => {
-                        let _ = reply.send(state.cancel(turn));
+                        let result = state.cancel(turn);
+                        if let Err(fault) = &result {
+                            let session_id = state.session_id.clone().unwrap_or_default();
+                            let span = state.trace_span();
+                            tracing::debug!(
+                                name: "turn.cancel",
+                                target: "mote::session",
+                                parent: &span,
+                                session_id = %session_id,
+                                turn_id = turn,
+                                outcome = fault.category()
+                            );
+                        }
+                        let _ = reply.send(result);
                     }
                     Command::ResumeFollowUps { reply } => {
                         let result = if let Some(fault) = state.save_fault.clone() {
@@ -2707,11 +2936,11 @@ async fn inbox_task(
                 };
                 state.sync_save_fault(&save_rx);
                 match report {
-                    Report::Confirmed(ack) => {
+                    Report::Confirmed { ack, origin } => {
                         if state.save_fault.is_some() {
                             continue;
                         }
-                        if state.apply_confirmed(ack) {
+                        if state.apply_confirmed(ack, &origin) {
                             state.resolve_held(&writer_tx, &turn_tx);
                         }
                     }
@@ -2750,9 +2979,9 @@ async fn drain_reports(
     while let Some(report) = report_rx.recv().await {
         state.sync_save_fault(save_rx);
         match report {
-            Report::Confirmed(ack) => {
+            Report::Confirmed { ack, origin } => {
                 if state.save_fault.is_none() {
-                    state.apply_confirmed(ack);
+                    state.apply_confirmed(ack, &origin);
                 }
             }
             Report::Failed(fault) => {
@@ -2769,13 +2998,34 @@ async fn drain_reports(
 
 async fn writer_task(
     store: Arc<dyn Store>,
-    mut rx: mpsc::UnboundedReceiver<Record>,
+    mut rx: mpsc::UnboundedReceiver<QueuedRecord>,
     report_tx: mpsc::UnboundedSender<Report>,
     save_tx: watch::Sender<Option<Fault>>,
 ) -> ResultOf<()> {
-    while let Some(record) = rx.recv().await {
+    while let Some(queued) = rx.recv().await {
+        let QueuedRecord {
+            record,
+            origin,
+            kind,
+        } = queued;
         let expected = record.pos;
-        let result = match store.append(record).await {
+        let started = Instant::now();
+        let span = tracing::debug_span!(
+            target: "mote::session",
+            parent: &origin.span,
+            "save.record",
+            session_id = %origin.session_id,
+            turn_id = origin.turn_id,
+            pos = expected,
+            kind = kind,
+            outcome = Empty,
+            elapsed_ms = Empty
+        );
+        let result = match span
+            .in_scope(|| store.append(record))
+            .instrument(span.clone())
+            .await
+        {
             Ok(confirmed) if confirmed == expected => Ok(confirmed),
             Ok(confirmed) => Err(Fault::Save(format!(
                 "store acknowledged position {confirmed} for record {expected}"
@@ -2783,11 +3033,41 @@ async fn writer_task(
             Err(Fault::Save(message)) => Err(Fault::Save(message)),
             Err(other) => Err(Fault::Save(format!("store append failed: {other:?}"))),
         };
+        let elapsed_ms = started.elapsed().as_millis() as u64;
         match result {
             Ok(confirmed) => {
-                let _ = report_tx.send(Report::Confirmed(confirmed));
+                span.record("outcome", "confirmed");
+                span.record("elapsed_ms", elapsed_ms);
+                tracing::debug!(
+                    name: "save.ack",
+                    target: "mote::session",
+                    parent: &span,
+                    session_id = %origin.session_id,
+                    turn_id = origin.turn_id,
+                    pos = expected,
+                    confirmed = confirmed,
+                    kind = kind,
+                    elapsed_ms = elapsed_ms
+                );
+                let _ = report_tx.send(Report::Confirmed {
+                    ack: confirmed,
+                    origin,
+                });
             }
             Err(fault) => {
+                span.record("outcome", "failed");
+                span.record("elapsed_ms", elapsed_ms);
+                tracing::warn!(
+                    name: "save.failed",
+                    target: "mote::session",
+                    parent: &span,
+                    session_id = %origin.session_id,
+                    turn_id = origin.turn_id,
+                    pos = expected,
+                    kind = kind,
+                    category = fault.category(),
+                    elapsed_ms = elapsed_ms
+                );
                 save_tx.send_replace(Some(fault.clone()));
                 let _ = report_tx.send(Report::Failed(fault.clone()));
                 return Err(fault);

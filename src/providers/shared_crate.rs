@@ -64,6 +64,7 @@ use genai::chat::{
 use genai::resolver::{AuthData, ProviderConfig};
 use genai::{Client, ModelIden};
 use serde_json::{Value, json};
+use tracing::Instrument;
 
 use crate::contracts::{
     Call, CancelToken, Definition, DirectModel, DirectRequest, Entry, Fault, Message, Model,
@@ -76,7 +77,8 @@ use crate::images;
 use super::endpoints::Endpoint;
 use super::transport::is_silence;
 use super::{
-    ConnectionKind, CredentialSource, ResolvedModel, SessionUpdate, default_http_error, stamp,
+    ConnectionKind, CredentialSource, RequestTrace, ResolvedModel, SessionUpdate,
+    default_http_error, stamp,
 };
 
 /// Catalog `provider` value an Anthropic route must resolve to.
@@ -1725,6 +1727,106 @@ impl AnthropicGenaiModel {
     }
 }
 
+impl AnthropicGenaiModel {
+    async fn attempt_inner(
+        &self,
+        req: Arc<Request>,
+        cancel: CancelToken,
+        emit: Arc<dyn Fn(Preview) + Send + Sync>,
+    ) -> Result<Reply, ModelError> {
+        let mut prepared = self.prepare_attempt(&req, cancel.clone()).await?;
+        let resolved = &self.resolved;
+        // genai's own events leave out what a search cites.
+        let sources = Arc::new(Mutex::new(Vec::new()));
+        if req.web_search {
+            let sources = Arc::clone(&sources);
+            prepared.options = prepared.options.with_raw_frame_fn(move |_, frame| {
+                if frame.event == Some("content_block_delta")
+                    && let Some(data) = frame.json()
+                    && let Some(citation) = data.pointer("/delta/citation")
+                {
+                    Source::collect(&mut sources.lock().unwrap(), citation);
+                }
+            });
+        }
+        let finished = |mut reply: Reply| {
+            reply.sources = std::mem::take(&mut *sources.lock().unwrap());
+            stamp_effort(reply, &req)
+        };
+
+        // One genai client per attempt, bound to Anthropic only,
+        // authenticated solely with the fetched secret. The
+        // adapter's environment-key default is never consulted:
+        // the provider-config auth below takes precedence.
+        let builder = Client::builder()
+            .with_reqwest(self.http.clone())
+            .with_adapter_kind(AdapterKind::Anthropic)
+            .append_provider_config(
+                AdapterKind::Anthropic,
+                ProviderConfig::from_auth(self.auth(prepared.secret)),
+            );
+        #[cfg(test)]
+        let builder = match self.endpoint.clone() {
+            Some(url) => {
+                builder.with_service_target_resolver_fn(move |mut target: genai::ServiceTarget| {
+                    target.endpoint = genai::resolver::Endpoint::from_owned(url.clone());
+                    Ok(target)
+                })
+            }
+            None => builder,
+        };
+        let client = builder
+            .build()
+            .map_err(|e| stamp(classify_genai_error(&e), resolved))?;
+
+        let iden = ModelIden::new(AdapterKind::Anthropic, resolved.model_id.clone());
+        let response = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(ModelError::new(Stop::Cancelled)),
+            result =
+                client.exec_chat_stream(iden, prepared.chat_request, Some(&prepared.options)) =>
+            {
+                result.map_err(|e| stamp(classify_genai_error(&e), resolved))?
+            }
+        };
+
+        let stream = response.stream;
+        futures_util::pin_mut!(stream);
+        let mut translator = AnthropicStreamTranslator::new(resolved.clone());
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    // Dropping `stream` aborts the download.
+                    return Err(ModelError::new(Stop::Cancelled));
+                }
+                item = stream.next() => match item {
+                    Some(Ok(event)) => match translator.push(event, &*emit) {
+                        SessionUpdate::Pending => {}
+                        SessionUpdate::Completed(reply) => return Ok(finished(reply)),
+                        SessionUpdate::Stopped(error) => return Err(stamp(error, resolved)),
+                    },
+                    Some(Err(error)) => return Err(stamp(classify_genai_error(&error), resolved)),
+                    None => match translator.finish() {
+                        SessionUpdate::Completed(reply) => return Ok(finished(reply)),
+                        SessionUpdate::Stopped(error) => return Err(stamp(error, resolved)),
+                        SessionUpdate::Pending => {
+                            return Err(stamp(
+                                ModelError::with_code(
+                                    Stop::Transient,
+                                    "early_eof",
+                                    "provider stream ended before a complete response",
+                                ),
+                                resolved,
+                            ));
+                        }
+                    },
+                },
+            }
+        }
+    }
+}
+
 impl Model for AnthropicGenaiModel {
     fn attempt(
         &self,
@@ -1732,126 +1834,63 @@ impl Model for AnthropicGenaiModel {
         cancel: CancelToken,
         emit: Arc<dyn Fn(Preview) + Send + Sync>,
     ) -> Pending<'_, Result<Reply, ModelError>> {
+        let mut trace = RequestTrace::begin(
+            &self.resolved.provider,
+            &self.resolved.connection_id,
+            &self.resolved.model_id,
+            "loop",
+        );
         Box::pin(async move {
-            let mut prepared = self.prepare_attempt(&req, cancel.clone()).await?;
-            let resolved = &self.resolved;
-            // genai's own events leave out what a search cites.
-            let sources = Arc::new(Mutex::new(Vec::new()));
-            if req.web_search {
-                let sources = Arc::clone(&sources);
-                prepared.options = prepared.options.with_raw_frame_fn(move |_, frame| {
-                    if frame.event == Some("content_block_delta")
-                        && let Some(data) = frame.json()
-                        && let Some(citation) = data.pointer("/delta/citation")
-                    {
-                        Source::collect(&mut sources.lock().unwrap(), citation);
-                    }
-                });
+            let span = trace.span.clone();
+            let result = self.attempt_inner(req, cancel, emit).instrument(span).await;
+            match &result {
+                Ok(reply) => trace.succeed(reply),
+                Err(error) => trace.fail(error),
             }
-            let finished = |mut reply: Reply| {
-                reply.sources = std::mem::take(&mut *sources.lock().unwrap());
-                stamp_effort(reply, &req)
-            };
-
-            // One genai client per attempt, bound to Anthropic only,
-            // authenticated solely with the fetched secret. The
-            // adapter's environment-key default is never consulted:
-            // the provider-config auth below takes precedence.
-            let builder = Client::builder()
-                .with_reqwest(self.http.clone())
-                .with_adapter_kind(AdapterKind::Anthropic)
-                .append_provider_config(
-                    AdapterKind::Anthropic,
-                    ProviderConfig::from_auth(self.auth(prepared.secret)),
-                );
-            #[cfg(test)]
-            let builder = match self.endpoint.clone() {
-                Some(url) => builder.with_service_target_resolver_fn(
-                    move |mut target: genai::ServiceTarget| {
-                        target.endpoint = genai::resolver::Endpoint::from_owned(url.clone());
-                        Ok(target)
-                    },
-                ),
-                None => builder,
-            };
-            let client = builder
-                .build()
-                .map_err(|e| stamp(classify_genai_error(&e), resolved))?;
-
-            let iden = ModelIden::new(AdapterKind::Anthropic, resolved.model_id.clone());
-            let response = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(ModelError::new(Stop::Cancelled)),
-                result =
-                    client.exec_chat_stream(iden, prepared.chat_request, Some(&prepared.options)) =>
-                {
-                    result.map_err(|e| stamp(classify_genai_error(&e), resolved))?
-                }
-            };
-
-            let stream = response.stream;
-            futures_util::pin_mut!(stream);
-            let mut translator = AnthropicStreamTranslator::new(resolved.clone());
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => {
-                        // Dropping `stream` aborts the download.
-                        return Err(ModelError::new(Stop::Cancelled));
-                    }
-                    item = stream.next() => match item {
-                        Some(Ok(event)) => match translator.push(event, &*emit) {
-                            SessionUpdate::Pending => {}
-                            SessionUpdate::Completed(reply) => return Ok(finished(reply)),
-                            SessionUpdate::Stopped(error) => return Err(stamp(error, resolved)),
-                        },
-                        Some(Err(error)) => return Err(stamp(classify_genai_error(&error), resolved)),
-                        None => match translator.finish() {
-                            SessionUpdate::Completed(reply) => return Ok(finished(reply)),
-                            SessionUpdate::Stopped(error) => return Err(stamp(error, resolved)),
-                            SessionUpdate::Pending => {
-                                return Err(stamp(
-                                    ModelError::with_code(
-                                        Stop::Transient,
-                                        "early_eof",
-                                        "provider stream ended before a complete response",
-                                    ),
-                                    resolved,
-                                ));
-                            }
-                        },
-                    },
-                }
-            }
+            result
         })
     }
 }
 
 impl DirectModel for AnthropicGenaiModel {
     fn request(&self, req: DirectRequest, cancel: CancelToken) -> Pending<'_, ResultOf<Reply>> {
+        let mut trace = RequestTrace::begin(
+            &self.resolved.provider,
+            &self.resolved.connection_id,
+            &self.resolved.model_id,
+            "direct",
+        );
         Box::pin(async move {
-            // Direct requests name this adapter's single alias
-            // exactly; anything else is unknown here, never rerouted.
-            let alias = req.model.as_deref().unwrap_or("");
-            if alias != self.resolved.alias {
-                return Err(Fault::Model(ModelError::with_code(
-                    Stop::Failed,
-                    "unknown_alias",
-                    format!("no model alias `{alias}` in the catalog"),
-                )));
+            let span = trace.span.clone();
+            let traced: Result<Reply, ModelError> = async {
+                // Direct requests name this adapter's single alias
+                // exactly; anything else is unknown here, never rerouted.
+                let alias = req.model.as_deref().unwrap_or("");
+                if alias != self.resolved.alias {
+                    return Err(ModelError::with_code(
+                        Stop::Failed,
+                        "unknown_alias",
+                        format!("no model alias `{alias}` in the catalog"),
+                    ));
+                }
+                let request = Request {
+                    effort: Default::default(),
+                    model: self.resolved.model_id.clone(),
+                    connection: self.resolved.connection_id.clone(),
+                    input: req.input,
+                    tools: req.tools,
+                    web_search: req.web_search,
+                };
+                self.attempt_inner(Arc::new(request), cancel, Arc::clone(&self.preview))
+                    .await
             }
-            let request = Request {
-                effort: Default::default(),
-                model: self.resolved.model_id.clone(),
-                connection: self.resolved.connection_id.clone(),
-                input: req.input,
-                tools: req.tools,
-                web_search: req.web_search,
-            };
-            match self
-                .attempt(Arc::new(request), cancel, Arc::clone(&self.preview))
-                .await
-            {
+            .instrument(span)
+            .await;
+            match &traced {
+                Ok(reply) => trace.succeed(reply),
+                Err(error) => trace.fail(error),
+            }
+            match traced {
                 Ok(reply) => Ok(reply),
                 Err(error) if error.is_cancelled() => Err(Fault::Cancelled),
                 Err(error) => Err(Fault::Model(error)),
