@@ -21,7 +21,7 @@
 //! User plugins and `init.lua` are never part of this table: the
 //! host loader always reads them from disk (see `host::load_inner`).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// When the host runs an embedded component's `setup`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,11 +175,10 @@ pub struct BundledSources {
 impl BundledSources {
     /// The build's default: disk in debug, embedded in release.
     pub fn default_mode() -> BundledSources {
-        if cfg!(debug_assertions) {
-            BundledSources::from_manifest()
-        } else {
-            BundledSources::embedded_only()
-        }
+        #[cfg(debug_assertions)]
+        return BundledSources::from_manifest();
+        #[cfg(not(debug_assertions))]
+        BundledSources::embedded_only()
     }
 
     /// Embedded-only loader (release semantics, any build).
@@ -189,9 +188,11 @@ impl BundledSources {
         }
     }
 
-    /// Disk loader rooted at the repository.
+    /// Disk loader rooted at the repository. Not in a release, which would
+    /// otherwise name the folder it was built in.
+    #[cfg(debug_assertions)]
     pub fn from_manifest() -> BundledSources {
-        BundledSources::with_disk_root(Path::new(env!("CARGO_MANIFEST_DIR")))
+        BundledSources::with_disk_root(env!("CARGO_MANIFEST_DIR"))
     }
 
     /// Disk loader rooted at an arbitrary tree (tests point this at a
@@ -279,6 +280,7 @@ fn module_family(owner: &str) -> &str {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+    use std::path::Path;
 
     fn write_asset(root: &Path, relative_path: &str, source: &str) {
         let path = root.join(relative_path);
