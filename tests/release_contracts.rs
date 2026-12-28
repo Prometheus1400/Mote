@@ -55,10 +55,7 @@ use mote::terminal::{
     run_terminal,
 };
 
-use anthropic_support::{
-    anthropic_resolved, expected_tool_reply, neutral_request, text_complete_events,
-    tool_exchange_events,
-};
+use anthropic_support::{anthropic_resolved, text_complete_events, tool_exchange_events};
 use transport_support::{Expect, ScriptedResponse, StrictTransport};
 
 const DEADLOCK: Duration = Duration::from_secs(20);
@@ -559,49 +556,6 @@ fn assert_anthropic_converted(model: &SyntheticAnthropic) {
         !converted[0].contains("broken_tool") && !converted[1].contains("broken_tool"),
         "rolled-back tool never converted: {converted:?}"
     );
-}
-
-// ---------------------------------------------------------------------------
-// Pure Anthropic seams (same neutral request as the OpenAI tests).
-// ---------------------------------------------------------------------------
-
-#[test]
-fn anthropic_conversion_and_translation_are_exact() {
-    let resolved = anthropic_resolved();
-    let (chat_req, _opts) =
-        to_genai_chat_request(&resolved, &neutral_request()).expect("conversion succeeds");
-    let debug = format!("{chat_req:?}");
-    for needle in [
-        "Be terse.",
-        "Weather in Paris?",
-        "Let me look that up. One moment.",
-        "toolu_01",
-        "lookup",
-        "sunny, 21C",
-    ] {
-        assert!(
-            debug.contains(needle),
-            "converted request contains {needle:?}: {debug}"
-        );
-    }
-
-    let mut translator = AnthropicStreamTranslator::new(resolved);
-    let mut update = SessionUpdate::Pending;
-    for event in tool_exchange_events() {
-        update = translator.push(event, &|_| {});
-    }
-    let reply = match update {
-        SessionUpdate::Completed(reply) => reply,
-        other => panic!("tool exchange must complete, got {other:?}"),
-    };
-    let expected = expected_tool_reply();
-    assert_eq!(reply.text, expected.text);
-    assert_eq!(reply.calls, expected.calls, "exact call identity/args");
-    assert_eq!(reply.usage, expected.usage, "exact usage");
-    let metadata = reply.metadata.expect("metadata stamped");
-    assert_eq!(metadata.provider, "anthropic");
-    assert_eq!(metadata.model, "claude-fake");
-    assert_eq!(metadata.response_id.as_deref(), Some("msg_ant_1"));
 }
 
 /// Braille spinner glyphs shared by the core and the bundled

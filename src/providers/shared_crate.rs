@@ -1927,6 +1927,10 @@ mod tests {
             chat_req.messages[0].role,
             genai::chat::ChatRole::User
         ));
+        assert_eq!(
+            chat_req.messages[0].content.texts(),
+            vec!["Weather in Paris?"]
+        );
         // Assistant: text part followed by the tool call, ids and
         // JSON arguments preserved as a value.
         let assistant_parts = chat_req.messages[1].content.parts();
@@ -2094,11 +2098,7 @@ mod tests {
         assert_eq!(reply.calls.len(), 1);
         assert_eq!(reply.calls[0].id, "toolu_01");
         assert_eq!(reply.calls[0].name, "lookup");
-        let args: Value = serde_json::from_str(&reply.calls[0].args).expect("args parse");
-        assert_eq!(
-            args,
-            serde_json::json!({"city": "Paris", "units": "metric"})
-        );
+        assert_eq!(reply.calls[0].args, r#"{"city":"Paris","units":"metric"}"#);
         let usage = reply.usage.expect("usage preserved");
         assert_eq!(usage.input_tokens, Some(42));
         assert_eq!(usage.output_tokens, Some(17));

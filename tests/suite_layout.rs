@@ -1,25 +1,75 @@
 //! `autotests` is off, so a test file that no suite lists would never run.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
 
-/// The file of each `#[path = "..."] mod name;` in a file.
+/// The file of each `mod name;`, with or without `#[path = "..."]`, and of each
+/// `include!("...")` in a file.
 fn includes(file: &Path) -> Vec<PathBuf> {
     let source = fs::read_to_string(file).unwrap();
     let folder = file.parent().unwrap();
     let mut found = Vec::new();
     let mut path = None;
-    for line in source.lines() {
-        if let Some(rest) = line.trim().strip_prefix("#[path = \"") {
+    for line in source.lines().map(str::trim) {
+        if let Some(rest) = line.strip_prefix("#[path = \"") {
             path = rest.strip_suffix("\"]").map(|name| folder.join(name));
-        } else if line.contains("mod ") && line.ends_with(';') {
-            found.extend(path.take());
+        } else if let Some(rest) = line.strip_prefix("include!(\"") {
+            found.extend(rest.strip_suffix("\");").map(|name| folder.join(name)));
+        } else if let Some(rest) = line.strip_suffix(';') {
+            let Some(name) = rest.split_once("mod ").map(|(_, name)| name) else {
+                continue;
+            };
+            let inner = folder.join(file.file_stem().unwrap());
+            let places = [
+                folder.join(format!("{name}.rs")),
+                inner.join(format!("{name}.rs")),
+            ];
+            let plain = places.into_iter().find(|place| place.is_file());
+            found.extend(path.take().or(plain));
         }
     }
     found
+}
+
+fn rust_files(folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(rust_files(&path));
+        } else if path.extension().is_some_and(|kind| kind == "rs") {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// A module in a folder and a helper compile only when another file names them.
+#[test]
+fn every_nested_test_file_and_helper_is_used() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .canonicalize()
+        .unwrap();
+    // Unit tests in `src/` use a few of the helpers.
+    let mut todo = rust_files(&root.join("tests/suites"));
+    todo.extend(rust_files(&root.join("src")));
+    let mut used = BTreeSet::new();
+    while let Some(file) = todo.pop() {
+        if let Ok(file) = file.canonicalize()
+            && used.insert(file.clone())
+        {
+            todo.extend(includes(&file));
+        }
+    }
+    let unused: Vec<String> = rust_files(&root.join("tests"))
+        .iter()
+        .filter(|file| !used.contains(*file))
+        .map(|file| file.strip_prefix(&root).unwrap().display().to_string())
+        .collect();
+    assert!(unused.is_empty(), "no suite includes {unused:?}");
 }
 
 #[test]
@@ -68,7 +118,7 @@ fn core_suites_do_not_use_first_party_plugins() {
         root.join("tests/suites/agent.rs"),
         root.join("tests/suites/ui.rs"),
     ];
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     let mut problems = Vec::new();
     while let Some(file) = todo.pop() {
         let file = file.canonicalize().unwrap();
