@@ -1,0 +1,13 @@
+Mote
+Copyright 2026 The Mote authors
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+Mote contains code and data from other projects. Their licences and notices are
+in third_party/:
+
+- OpenAI Codex, Apache License 2.0, which includes code from Ratatui, MIT:
+  third_party/codex/LICENSE and third_party/codex/NOTICE
+- models.dev, MIT: third_party/models.dev/LICENSE
+- Catppuccin and Rosé Pine, MIT, and Tokyo Night, Apache License 2.0:
+  third_party/themes/

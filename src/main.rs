@@ -193,7 +193,7 @@ fn parse_cli() -> anyhow::Result<Option<Cli>> {
 #[command(
     name = "mote",
     about = "Persistent session client",
-    disable_version_flag = true,
+    version = env!("MOTE_VERSION"),
     args_override_self = true,
     after_help = "\
 Plugin repositories:
@@ -336,7 +336,12 @@ struct CliArgs {
 fn parse_cli_from(args: impl Iterator<Item = String>) -> anyhow::Result<Option<Cli>> {
     let parsed = match CliArgs::try_parse_from(std::iter::once("mote".to_string()).chain(args)) {
         Ok(parsed) => parsed,
-        Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => {
+        Err(error)
+            if matches!(
+                error.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) =>
+        {
             error.print()?;
             return Ok(None);
         }
@@ -1662,6 +1667,20 @@ mod tests {
             "Per-user files:",
         ] {
             assert!(help.contains(text), "missing {text:?}: {help}");
+        }
+    }
+
+    #[test]
+    fn version_is_printed_without_starting_anything() {
+        for flag in ["--version", "-V"] {
+            assert!(
+                parse_cli_from([flag.to_string()].into_iter())
+                    .unwrap()
+                    .is_none()
+            );
+            let shown = CliArgs::try_parse_from(["mote", flag]).unwrap_err();
+            let expected = format!("mote {}", env!("CARGO_PKG_VERSION"));
+            assert!(shown.to_string().starts_with(&expected), "{shown}");
         }
     }
 
