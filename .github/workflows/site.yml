@@ -61,7 +61,8 @@ jobs:
           tag=$(git tag --list 'v*' --sort=-version:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed -n 1p || true)
           if [ -n "$tag" ] && git cat-file -e "$tag:docs/book/book.toml" 2>/dev/null; then
             git worktree add --detach "$RUNNER_TEMP/release" "$tag"
-            python3 -B .github/book/build.py --root "$RUNNER_TEMP/release" \
+            # With its own script, which knows the pages that release has.
+            python3 -B "$RUNNER_TEMP/release/.github/book/build.py" \
               --title "Mote ${tag#v}" --ref "$tag" "$site"
           else
             python3 -B .github/book/build.py --title "$unreleased" "$site"
