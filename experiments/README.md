@@ -2,6 +2,8 @@
 
 Prototypes and benchmarks, with what they showed. Measurements describe the version they were run on. [Performance](../docs/performance.md) has the current summary.
 
+**Active benchmarks:** 06 (storage, interactive resume, infinite-context), 08 (file mentions), 09 (agent processes), 03 and 07 where tests and latency probes still use them, and the runner `run_benchmarks.py` with its workload tiers. The rest are **historical prototypes**: they answered a design question and their result led to a decision or shipped code. Scripts from 03 and 06 are still used by tests and benchmarks, so do not delete them without checking `tests/`.
+
 | Experiment | Question | Result |
 | --- | --- | --- |
 | [02 Replaceable services](02-replaceable-services/README.md) | Can a Pi event reliably answer a question? What happens to an aborted edit? | Pi fixtures only. They showed late and competing replies, and edits that land after an abort |

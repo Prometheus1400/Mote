@@ -13,7 +13,7 @@ Agreed with Kaleb on 2026-12-28. Mote and its plugins get one version, one tag a
 
 ## Then: terminal features
 
-[The open plans](plans/README.md) close the remaining gaps against Pi, Codex and Claude Code. The [comparison](research/ux-gaps.md) explains the ranking. Interrupt and queue is partly built, and Lua cannot name composer edits yet.
+[The open plans](plans/README.md) close the remaining gaps against Pi, Codex and Claude Code. The [comparison](research/ux-gaps.md) explains the ranking. Interrupt and queue is partly built: Esc stops the turn and returns undelivered steering, follow-ups pause after a stop, but Alt+Up, `/edit-queue`, undoable clearing and the second Ctrl+C to quit are not built. Lua cannot name composer edits yet.
 
 ## Unverified against real services
 

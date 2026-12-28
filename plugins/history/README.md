@@ -37,7 +37,7 @@ These are the defaults. Give only what you want to change.
 ```lua
 { "mote.history", opts = {
     key = "up",                          -- on an empty composer; false: no key
-    command = false,                     -- a name, such as "history": /history retry
+    command = false,                     -- a command name of your own, e.g. "old": /old retry; not "history", which is Mote's
     tabs = { "session", "repo", "all" },
     tab = "repo",                        -- the one it opens with
     preview_rows = 5,                    -- 0: no preview
@@ -50,5 +50,7 @@ These are the defaults. Give only what you want to change.
 ```
 
 [`types.lua`](types.lua) lists every word. Colours and markers are those the look gives Mote's lists. A look can also bring its own options with [`ui.options`](../README.md#restyle-a-plugin-from-a-look). Yours win.
+
+The `command` option is off by default because Mote has a built-in `/history` that redraws older output. A plugin command with a built-in's name replaces it when it is the only one registered ([0069](../../docs/decisions/0069-command-replacements.md)), so `command = "history"` would replace Mote's `/history`; pick another name unless that is what you want.
 
 `mote.extensions.get("mote.history", "open")(query)` opens the list from another plugin. It is built on `mote.history.prompts` and [`mote.ui.pick`](../../docs/design/frontend.md#who-gets-a-key-press), which you can use for lists of your own.

@@ -1,0 +1,34 @@
+name: Docs
+
+# Markdown links, anchors and the plugin tables. No tests here: these only
+# need Python's standard library and take a moment.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  links:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check the script
+        run: python3 -B -m unittest discover -s .github -p 'test_check_docs.py'
+
+      - name: Check the Markdown links and the plugin tables
+        run: python3 -B .github/check_docs.py

@@ -23,7 +23,7 @@ Mote is in beta. Know this first:
 curl -fsSL https://raw.githubusercontent.com/Prometheus1400/Mote/main/install.sh | sh
 ```
 
-This puts the newest [release](https://github.com/Prometheus1400/Mote/releases) in `~/.local/bin`, or in `MOTE_INSTALL_DIR`. It works on Macs with Apple silicon, and on Linux with glibc 2.35 or newer, such as Ubuntu 22.04 and Debian 12. Then run `mote` in a project directory. Plugins also need `git`.
+This puts the newest [release](https://github.com/Prometheus1400/Mote/releases) in `~/.local/bin`, or in `MOTE_INSTALL_DIR`. It works on Macs with Apple silicon, and on Linux x86-64 and ARM (aarch64) with glibc 2.35 or newer, such as Ubuntu 22.04 and Debian 12. Then run `mote` in a project directory. Plugins also need `git`.
 
 **To update, run `mote update`.** It installs the newest release and updates your plugins with it, because during the beta, plugins and Mote from different releases may not work with each other. The [release notes](CHANGELOG.md) say what breaks.
 
@@ -160,11 +160,12 @@ return {
         "mote.line", "mote.tools", "mote.activity",
         { "mote.ui.presets", opts = { preset = "quiet" } },
     } },
-    { "./my-plugin.lua", opts = { answer = 42 } },
 }
 ```
 
 `mote plugins install` downloads the plugins it names from git, and `mote plugins update` moves them to the newest release that fits your Mote. `/plugins` does the same inside Mote. Run `/reload` to apply changes. The [plugin guide](plugins/README.md) lists the plugins, looks and themes.
+
+**Plugins are trusted code.** A plugin runs in Mote's process without a sandbox and can do everything you can: read files, run commands and use your sign-ins. Install only plugins whose source you trust, and check what changed when you update.
 
 **[Write an extension](docs/writing-extensions.md)** to add a command, a tool, a key or something on screen. It starts with three lines of Lua and ends with a plugin that others can install.
 
