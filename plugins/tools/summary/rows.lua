@@ -173,19 +173,15 @@ return function(mote, options, helpers)
         return out
     end
     local function error_rails(calls, width)
-        local rows = {}
+        local out = {}
         for _, call in ipairs(calls) do
-            if helpers.is_error(call) then
-                local text = helpers.error_line(call.output or "")
-                if text ~= "" then rows[#rows + 1] = text end
+            local text = helpers.is_error(call) and helpers.error_line(call.output or "") or ""
+            if text ~= "" then
+                for _, row in ipairs(mote.ui.split_span_lines({ helpers.sp(text, "error") })) do
+                    out[#out + 1] = helpers.rail(row, true, width)
+                end
             end
         end
-        if #rows == 0 then return {} end
-        local body = {}
-        for _, row in ipairs(rows) do body[#body + 1] = { type = "text", text = row, token = "error", max_rows = 1, overflow = "head" } end
-        local previews = mote.ui.preview({ body = body, gutter = "╰ " }, width)
-        local out = {}
-        for _, row in ipairs(previews or {}) do out[#out + 1] = helpers.line_obj(row.spans) end
         return out
     end
     local function expanded(calls, width, summary, whole)

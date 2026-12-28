@@ -1720,40 +1720,6 @@ function mote.store.io.close(handle) end
 ---@field gap? number
 ---@field content_gap? number
 
----@class MoteUiPreviewText
----@field type "text"
----@field text string
----@field token? string
----@field max_rows? number
----@field overflow? "head"|"tail"
----@field truncated? boolean
----@field total_lines? number
----@field omitted_bytes? number
----@field recorded_omitted_bytes? number
-
----@class MoteUiPreviewCode
----@field type "code"
----@field spans MoteStyledSpan[]
----@field max_rows? number
----@field first_line? "inline"
-
----@class MoteUiPreviewDiff
----@field type "diff"
----@field rows MoteDiffRow[]
----@field max_rows? number
----@field omitted_rows? number
-
----@alias MoteUiPreviewBody MoteUiPreviewText|MoteUiPreviewCode|MoteUiPreviewDiff
-
----@class MoteUiPreviewSpec
----@field header? MoteUiRowSpec
----@field body? MoteUiPreviewBody[]
----@field gutter? string
----@field final_gutter? string
----@field gutter_token? string
----@field tab_width? number
----@field show_omitted? boolean
-
 ---@class MoteUiApi
 mote.ui = {}
 
@@ -1806,11 +1772,6 @@ function mote.ui.detail_diff_rows(rows, width) end
 ---@param width number
 ---@return MoteUiLine
 function mote.ui.row(spec, width) end
-
----@param spec MoteUiPreviewSpec
----@param width number
----@return MoteUiLine[]
-function mote.ui.preview(spec, width) end
 
 ---@param text string
 ---@return string

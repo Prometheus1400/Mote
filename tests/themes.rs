@@ -915,6 +915,9 @@ async fn default_tool_rows_keep_one_glyph_and_token_per_status() {
     ] {
         let mut context = json!({
             "name": "shell",
+            "label": "shell",
+            "kind": "shell",
+            "server": "",
             "status": status,
             "argument": "cargo test",
             "summary": "distinct summary",

@@ -4144,22 +4144,6 @@ end"#,
             })?,
         )?;
         ui.raw_set(
-            "preview",
-            lua.create_function(|lua, (value, width): (Value, Option<f64>)| {
-                let json = lua_to_json(&value).map_err(runtime_err)?;
-                let lines =
-                    crate::terminal::frontend::ui_helpers::preview(&json, ui_width(width, 0));
-                let array = lua.create_table()?;
-                for (index, spans) in lines.iter().enumerate() {
-                    let line = lua.create_table()?;
-                    line.raw_set("spans", ui_spans_to_lua(lua, spans)?)?;
-                    array.raw_set(index + 1, line)?;
-                }
-                mark_array(lua, &array)?;
-                Ok(array)
-            })?,
-        )?;
-        ui.raw_set(
             "detail_diff_rows",
             lua.create_function(|lua, (value, width): (Value, Option<f64>)| {
                 let width = ui_width(width, 0);
