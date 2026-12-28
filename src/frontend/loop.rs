@@ -27,7 +27,7 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 
 use crate::commands::{COMMAND_HELP, COMMAND_RELOAD, HelpFocus, help_report};
 use crate::contracts::{
-    CallActivity, CancelToken, Entry, Fault, InvokeOutcome, LiveEvent, Pending, Preview,
+    Call, CallActivity, CancelToken, Entry, Fault, InvokeOutcome, LiveEvent, Pending, Preview,
     QueueChange, Record, ResultOf,
 };
 use crate::extensions::host::{Loaded, UiComponent};
@@ -229,6 +229,42 @@ fn schedule_stale_retry(
         }
         Some(StaleRetry::Replace) => *replace_retry_immediate = true,
         None => {}
+    }
+}
+
+/// Show an accepted record to the tool tracker before the core prints it.
+/// Returns the rows of a tool group that its text closes, which come first,
+/// and whether the tracker draws the calls of the record.
+async fn track_record(
+    bridge: &mut UiBridge,
+    loaded: &Arc<Loaded>,
+    record: &Record,
+) -> (Vec<StyledLine>, bool) {
+    let closing = match &record.entry {
+        Entry::Assistant(reply) if !reply.text.trim().is_empty() => {
+            bridge
+                .on_assistant_text_styled_loaded(loaded, &reply.text)
+                .await
+        }
+        _ => Vec::new(),
+    };
+    (closing, bridge.feed_tool_record(record))
+}
+
+/// Calls from history that still run, as the record the tracker pairs their
+/// results with.
+fn calls_record(calls: Vec<Call>) -> Record {
+    Record {
+        pos: 0,
+        entry: Entry::Assistant(crate::contracts::Reply {
+            sources: Vec::new(),
+            effort: None,
+            replay: None,
+            text: String::new(),
+            calls,
+            usage: None,
+            metadata: None,
+        }),
     }
 }
 
@@ -1739,18 +1775,7 @@ where
                                         })
                                         .collect();
                                     bridge.seed_tool_calls(&activities);
-                                    let _ = bridge.feed_tool_record(&Record {
-                                        pos: 0,
-                                        entry: Entry::Assistant(crate::contracts::Reply {
-                                            sources: Vec::new(),
-            effort: None,
-            replay: None,
-                                            text: String::new(),
-                                            calls: pending,
-                                            usage: None,
-                                            metadata: None,
-                                        }),
-                                    });
+                                    let _ = bridge.feed_tool_record(&calls_record(pending));
                                 }
                             } else {
                                 let tail = history_summary
@@ -1844,20 +1869,12 @@ where
                                     false
                                 }
                                 LiveEvent::Accepted { record, .. } => {
-                                    if let Entry::Assistant(reply) = &record.entry {
-                                        if !reply.text.trim().is_empty() {
-                                            let closing = bridge
-                                                .on_assistant_text_styled_loaded(
-                                                    loaded,
-                                                    &reply.text,
-                                                )
-                                                .await;
-                                            if !closing.is_empty() {
-                                                pending_closing_commits.push(core.place_commit(BlockKind::ToolGroup, closing));
-                                            }
-                                        }
+                                    let (closing, owned) =
+                                        track_record(&mut bridge, loaded, record).await;
+                                    if !closing.is_empty() {
+                                        pending_closing_commits.push(core.place_commit(BlockKind::ToolGroup, closing));
                                     }
-                                    bridge.feed_tool_record(record)
+                                    owned
                                 }
                                 LiveEvent::Completed { .. }
                                 | LiveEvent::Failed { .. }
@@ -2001,11 +2018,46 @@ where
                             .map_err(|error| Fault::Read(error.to_string()))?;
                             core.set_last_block(replay.last_block);
                             core.release_composer_hold();
+                            let host = bridge.host().cloned();
+                            let held = match &host {
+                                Some(_) => core.take_held_records(&replay.boundary),
+                                None => Vec::new(),
+                            };
                             let effects = core.adopt_replayed_transcript(&replay.boundary);
                             pending_effects.extend(effects);
                             let open_calls = core.open_calls();
                             if core.paging_done() && !open_calls.is_empty() {
                                 bridge.seed_tool_calls(&open_calls);
+                            }
+                            // The replay leaves out the calls that still ran,
+                            // and the tracker has seen neither them nor what
+                            // was accepted during the read. Show it both, so a
+                            // result joins its call.
+                            if let Some(loaded) = host {
+                                if !replay.open_calls.is_empty() {
+                                    bridge.feed_tool_record(&calls_record(replay.open_calls));
+                                }
+                                let caught_up = !held.is_empty();
+                                for record in held {
+                                    let (closing, owned) =
+                                        track_record(&mut bridge, &loaded, &record).await;
+                                    if !closing.is_empty() {
+                                        pending_effects
+                                            .push(core.emit_block(BlockKind::ToolGroup, closing));
+                                    }
+                                    core.set_tracker_active(owned);
+                                    // Turn 0: the turn may have ended since.
+                                    pending_effects.extend(
+                                        core.on_live(LiveEvent::Accepted { turn: 0, record }),
+                                    );
+                                }
+                                if caught_up && core.active_turn().is_none() {
+                                    let closing = bridge.on_turn_end_styled_loaded(&loaded).await;
+                                    if !closing.is_empty() {
+                                        pending_effects
+                                            .push(core.emit_block(BlockKind::ToolGroup, closing));
+                                    }
+                                }
                             }
                             initial_resume_pending = false;
                             initial_resume_error = false;

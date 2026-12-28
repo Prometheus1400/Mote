@@ -31,9 +31,9 @@ pub use pick::PickChoice;
 
 use crate::commands::{CommandDefinition, CommandTarget, command_text};
 use crate::contracts::{
-    ControlReply, Entry, Fault, InvokeOutcome, LiveEvent, MAX_PAGE_ENTRIES, Page, PendingInput,
-    PendingKind, Phase, Pos, Preview, QueueId, Record, ResultOf, SessionId, Snapshot, TurnId,
-    Undelivered,
+    Call, ControlReply, Entry, Fault, InvokeOutcome, LiveEvent, MAX_PAGE_ENTRIES, Page,
+    PendingInput, PendingKind, Phase, Pos, Preview, QueueId, Record, ResultOf, SessionId, Snapshot,
+    TurnId, Undelivered,
 };
 use crate::providers::catalog::management::ModelKey;
 use crate::terminal::frontend::clock::{Clock, SystemClock};
@@ -280,12 +280,15 @@ pub struct TranscriptBoundary {
 /// Rows rendered from retained source at a target width, paired with
 /// the boundary they represent. The sink replacement operation takes
 /// only the rows; scheduling uses the boundary to reject stale work.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TranscriptReplay {
     pub boundary: TranscriptBoundary,
     pub rows: Vec<StyledLine>,
     /// Kind of the last replayed block, so live commits continue the gap rule.
     pub last_block: Option<BlockKind>,
+    /// Calls in history that have no result there. They have no row here: the
+    /// tool tracker draws them, and needs their arguments for it.
+    pub open_calls: Vec<Call>,
     /// Work counters for the replay pass (pages/records/source/rows/time).
     pub stats: ReplayStats,
 }
@@ -1463,7 +1466,8 @@ impl TerminalCore {
         )
     }
 
-    fn emit_block(&mut self, kind: BlockKind, rows: Vec<StyledLine>) -> Effect {
+    /// Commit one block of rows in order with the effects of the core.
+    pub fn emit_block(&mut self, kind: BlockKind, rows: Vec<StyledLine>) -> Effect {
         let placed = self.place_commit(kind, rows);
         self.emit_commit(placed)
     }
@@ -2016,14 +2020,26 @@ impl TerminalCore {
         effects
     }
 
-    /// Finish an initial long-session replay. Commits any buffered stable
-    /// preview blocks and preserves live accepted records newer than the
-    /// replayed boundary exactly once.
     /// Continue the gap rule from the last block a replay printed.
     pub fn set_last_block(&mut self, kind: Option<BlockKind>) {
         self.last_block = kind;
     }
 
+    /// Records accepted while the first history page was read, beyond what it
+    /// covers. The caller shows each to the tool tracker and then accepts it,
+    /// as it does with a live one. Take them before
+    /// [`TerminalCore::adopt_replayed_transcript`], which prints what is left.
+    pub fn take_held_records(&mut self, boundary: &TranscriptBoundary) -> Vec<Record> {
+        if boundary.session != self.session {
+            return Vec::new();
+        }
+        let held = self.buffered.split_off(&(boundary.through + 1));
+        held.into_values().map(|(record, _, _)| record).collect()
+    }
+
+    /// Finish an initial long-session replay. Commits any buffered stable
+    /// preview blocks and preserves live accepted records newer than the
+    /// replayed boundary exactly once.
     pub fn adopt_replayed_transcript(&mut self, boundary: &TranscriptBoundary) -> Vec<Effect> {
         if boundary.session != self.session {
             return vec![self.live()];

@@ -27,7 +27,7 @@ use super::{
     ReplayStats, ReplayStream, ReplayView, TRANSCRIPT_STREAM_BYTE_BUDGET, TranscriptBoundary,
     TranscriptReplay, bounded_suffix, record_block_kind,
 };
-use crate::contracts::{Entry, Fault, MAX_PAGE_ENTRIES, Pos, Record, ResultOf};
+use crate::contracts::{Call, Entry, Fault, MAX_PAGE_ENTRIES, Pos, Record, ResultOf};
 use crate::extensions::host::Loaded;
 use crate::terminal::frontend::render::markdown::{self, MarkdownStyle};
 use crate::terminal::frontend::render::{
@@ -90,12 +90,14 @@ pub(super) fn prepare_replay<P: SessionPort + 'static>(
     async move {
         let started = Instant::now();
         let mut stats = ReplayStats::default();
-        let (rows, last_block) = replay_inner(port, host, &snapshot, &mut stats).await?;
+        let (rows, last_block, open_calls) =
+            replay_inner(port, host, &snapshot, &mut stats).await?;
         stats.elapsed_nanos = started.elapsed().as_nanos() as u64;
         Ok(TranscriptReplay {
             boundary: snapshot.boundary.clone(),
             rows,
             last_block,
+            open_calls,
             stats,
         })
     }
@@ -106,7 +108,7 @@ async fn replay_inner<P: SessionPort + 'static>(
     host: Option<Arc<Loaded>>,
     snapshot: &ReplaySnapshot,
     stats: &mut ReplayStats,
-) -> ResultOf<(Vec<StyledLine>, Option<BlockKind>)> {
+) -> ResultOf<(Vec<StyledLine>, Option<BlockKind>, Vec<Call>)> {
     let width = snapshot.width.max(1);
     let boundary = &snapshot.boundary;
     let budget = snapshot.view.budget();
@@ -348,7 +350,9 @@ async fn replay_inner<P: SessionPort + 'static>(
     }
     stats.rendered_rows = rebuilt.len();
     stats.truncated = history_truncated;
-    Ok((rebuilt, last_block))
+    let records: Vec<Record> = retained.into_values().collect();
+    let open_calls = open_calls(&records, snapshot);
+    Ok((rebuilt, last_block, open_calls))
 }
 
 /// Fetch the contiguous accepted positions `window_start..=cursor` (wrapping
@@ -797,6 +801,24 @@ pub(super) fn replay_notice_rows(notice: &ReplayNotice, width: usize) -> Vec<Sty
         .split('\n')
         .flat_map(|line| wrap_line(line, width.max(1)))
         .map(|text| StyledLine::new(vec![Span::new(text, Token::new(token))]))
+        .collect()
+}
+
+/// The calls that [`unresolved_call_positions`] leaves out of the rows.
+fn open_calls(records: &[Record], snapshot: &ReplaySnapshot) -> Vec<Call> {
+    let open = unresolved_call_positions(records, snapshot.active_turn, &snapshot.open_call_ids);
+    records
+        .iter()
+        .filter_map(|record| match &record.entry {
+            Entry::Assistant(reply) => Some((record.pos, &reply.calls)),
+            _ => None,
+        })
+        .flat_map(|(pos, calls)| {
+            let open = &open;
+            let calls = calls.iter().enumerate();
+            calls
+                .filter_map(move |(index, call)| open.contains(&(pos, index)).then(|| call.clone()))
+        })
         .collect()
 }
 
