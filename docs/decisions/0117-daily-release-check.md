@@ -1,6 +1,6 @@
 # 0117. Look for a new release once a day
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-28
 Decision maker: Kaleb
 
