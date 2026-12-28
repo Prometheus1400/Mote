@@ -27,7 +27,7 @@ An option can have a preview: a mockup, some code or a config, for choices you h
   ↑/↓ select · enter answer · esc skip
 ```
 
-The question takes the place of the composer. Whatever you type is an answer in your own words and goes into the last row, from any option, with the keys you have in the composer. A message you had begun is put aside and comes back with its cursor when the question closes.
+The question takes the place of the composer. Whatever you type is an answer in your own words and goes into the last row, from any option, with the keys you have in the composer. The cursor shows there while that row is selected, and is hidden while an option is. A message you had begun is put aside and comes back with its cursor when the question closes.
 
 | Key | Result |
 | --- | --- |
@@ -66,7 +66,6 @@ These are the defaults. Give only what you want to change.
             top = "", bottom = "",      -- repeated from side to side; "" is a blank row, false none
             background = "message.userBackground",
         },
-        cursor = "▏",
         indent = "  ",          -- before an option
         numbers = true,
         preview = {             -- false: none

@@ -2,6 +2,7 @@
 //! boundaries, line-local Home/End, wrapped vertical movement and
 //! bounded draft/menu indicators.
 
+use crate::caret;
 use mote::commands::{CommandDefinition, CommandTarget};
 use mote::extensions::host::{self, Loaded};
 use mote::terminal::frontend::composer::{
@@ -186,8 +187,7 @@ fn tabs_expand_to_four_column_stops_and_preserve_the_raw_draft() {
     let mut composer = Composer::new();
     composer.load_draft("\tx\ty", 4);
     let frame = composer.styled_frame(20, 8, &presentation);
-    let row = frame.content_rows[0].plain_text();
-    assert_eq!(row, "    x   y▌");
+    assert_eq!(caret::with_caret(&frame.content_rows), ["    x   y‸ "]);
     assert_eq!(composer.draft(), "\tx\ty");
     assert_eq!(composer.cursor(), 4);
 }

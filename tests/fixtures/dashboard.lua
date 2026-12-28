@@ -4,7 +4,6 @@ return {
 	setup = function()
 		mote.ui.register_composer({
 			prompt = "",
-			cursor = "▏",
 			border = false,
 			gap_above = 1,
 			background = "message.userBackground",

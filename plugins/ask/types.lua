@@ -66,7 +66,6 @@
 
 ---@class MoteAskWidget
 ---@field frame? MoteAskFrame|false what sets it apart, from side to side
----@field cursor? string in the row for the user's own words
 ---@field preview? MoteAskPreview|false `false` shows none
 ---@field mark? string before the question
 ---@field marker? string before the option under the cursor

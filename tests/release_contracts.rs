@@ -566,19 +566,18 @@ const SPINNER_GLYPHS: [char; 10] = [
     '\u{2807}', '\u{280f}',
 ];
 
-/// Idle-applied live frame: the visible composer is empty (legacy
-/// `"> \u{258c}"`, or the bundled structured composer's cursor and
-/// placeholder) and no spinner glyph is active anywhere in the frame. An active turn also draws an empty composer, so
-/// spinner-glyph absence is what separates "still working" from
-/// "idle displayed" \u2014 gating Ctrl-C on anything weaker
+/// Idle-applied live frame: the visible composer is empty (its
+/// placeholder, after the prompt if it has one) and no spinner glyph is
+/// active anywhere in the frame. An active turn also draws an empty composer,
+/// so spinner-glyph absence is what separates "still working" from
+/// "idle displayed" \u{2014} gating Ctrl-C on anything weaker
 /// interrupts the turn instead of quitting.
 fn idle_composer_frame(lines: &[String]) -> bool {
     let empty_composer = lines.iter().any(|line| {
-        let line = line.trim_end();
-        line == "> \u{258c}"
-            || line == "\u{203a} \u{258c} Write a message\u{2026}"
-            || line == "\u{258f} Write a message\u{2026}"
-            || line == "\u{258c} Write a message\u{2026}"
+        matches!(
+            line.trim(),
+            "Write a message\u{2026}" | "\u{203a} Write a message\u{2026}"
+        )
     });
     let spinner_active = lines
         .iter()

@@ -46,7 +46,9 @@ use std::time::Instant;
 use serde_json::json;
 
 use super::clock::{Clock, SystemClock};
-use super::composer::{KeyStroke, RouteContext, RouteOutcome, ShortcutResolution};
+use super::composer::{
+    EditorPresentation, KeyStroke, RouteContext, RouteOutcome, ShortcutResolution,
+};
 use super::core::{Effect, Notice, NoticeLevel, PickChoice, ReplayNotice, TerminalCore};
 use super::input::{
     EXTERNAL_EDITOR_KEY, InputEvent, PROMPT_SEARCH_KEY, PointerInput, PointerKind,
@@ -1097,7 +1099,12 @@ impl UiBridge {
         self.work_started = None;
         self.last_work_active = false;
         self.dirty = true;
-        core.composer_mut().reset_editor();
+        let editor = self.host.as_ref().and_then(|host| host.selected_editor());
+        let registered = editor.and_then(|editor| editor.presentation);
+        // Registration checked it.
+        let initial = (registered.and_then(|given| EditorPresentation::from_json(&given).ok()))
+            .unwrap_or_default();
+        core.composer_mut().set_editor(initial);
         core.on_ui_host_changed();
         if self.host.is_none() {
             core.set_above_composer_rows(Vec::new());
@@ -1830,7 +1837,6 @@ impl UiBridge {
         if self.views.view_focus().is_some() {
             return Some(self.route_view_key(core, &loaded, &stroke).await);
         }
-        core.reset_cursor_blink();
         core.note_input(event);
         let draft_before = core.composer().draft().to_string();
         let recalls_before = core.composer().recall_count();

@@ -1,5 +1,6 @@
 //! The composer, picker and footer of the quiet look.
 
+use crate::caret;
 use crate::presets;
 use mote::contracts::{Phase, Snapshot};
 use mote::extensions::assets::BundledSources;
@@ -112,11 +113,9 @@ fn default_ui_composer_is_banded_inset_and_keeps_menu_and_short_cursor_visible()
             panic!("default composer is structured");
         };
         assert_eq!(presentation.prompt, "");
-        assert_eq!(presentation.cursor, "▏");
-        assert!(presentation.cursor_blink);
+        assert!(presentation.show_cursor);
         assert!(!presentation.border);
         assert_eq!(presentation.tokens.placeholder, "composer.placeholder");
-        assert_eq!(presentation.tokens.cursor, "composer.prompt");
 
         let mut composer = Composer::new();
         let frame = composer.styled_frame(24, 8, &presentation);
@@ -124,20 +123,13 @@ fn default_ui_composer_is_banded_inset_and_keeps_menu_and_short_cursor_visible()
         assert_eq!(frame.padding_bottom.len(), 1);
         assert!(frame.border_top.is_none() && frame.border_bottom.is_none());
         assert_eq!(frame.lines().len(), 3, "spaced band around one draft row");
-        assert_eq!(frame.content_rows[0].plain_text(), "▏ Write a message…");
-        assert!(
-            frame.content_rows[0]
-                .spans
-                .iter()
-                .any(|span| span.text == "▏" && span.token == Token::new("composer.prompt"))
+        assert_eq!(
+            caret::with_caret(&frame.content_rows),
+            ["‸Write a message…"]
         );
-        assert!(
-            frame.content_rows[0]
-                .spans
-                .iter()
-                .any(|span| span.text.contains("Write a message")
-                    && span.token == Token::new("composer.placeholder"))
-        );
+        for span in &frame.content_rows[0].spans {
+            assert_eq!(span.token, Token::new("composer.placeholder"), "{span:?}");
+        }
         for line in frame.lines() {
             assert_eq!(line.background, Some(Token::new("message.userBackground")));
             assert_eq!(line.padding, Padding::new(0, 1, 0, 1));
@@ -150,12 +142,7 @@ fn default_ui_composer_is_banded_inset_and_keeps_menu_and_short_cursor_visible()
             let frame = composer.styled_frame(width, height, &presentation);
             assert!(frame.lines().len() <= height, "{width}x{height}: {frame:?}");
             assert!(!frame.content_rows.is_empty());
-            assert!(
-                frame
-                    .content_rows
-                    .iter()
-                    .any(|line| line.plain_text().contains('▏'))
-            );
+            assert_eq!(caret::shape(&frame.content_rows), Some("default"));
             for line in frame.lines() {
                 assert_eq!(line.background, Some(Token::new("message.userBackground")));
                 assert!(line.padding.left + line.padding.right < width);

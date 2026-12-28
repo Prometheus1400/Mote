@@ -1114,7 +1114,8 @@ struct PendingRegs {
         Vec<ActionCondition>,
         Value,
     )>,
-    editors: Vec<Value>,
+    /// The input callback and the presentation it starts from.
+    editors: Vec<(Value, Option<JsonValue>)>,
     /// Source, callback and trigger.
     autocomplete_contributors: Vec<(String, Value, Option<String>)>,
     autocomplete_filters: Vec<Value>,
@@ -2108,7 +2109,7 @@ impl Shared {
                 export,
             });
         }
-        for value in pending.editors {
+        for (value, presentation) in pending.editors {
             let export = "editor.input".to_string();
             self.insert_callback(owner, &export, value);
             let mut editors = self.editors.lock().unwrap();
@@ -2116,6 +2117,7 @@ impl Shared {
             editors.push(EditorRef {
                 owner: owner.to_string(),
                 export,
+                presentation,
             });
         }
         for (source, value, trigger) in pending.autocomplete_contributors {

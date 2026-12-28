@@ -17,6 +17,10 @@ A rebuild prints the newest 1,000 rows, or 4,000 when expanded. `/history` print
 
 The [terminal writer](../../src/frontend/writer.rs) compares each frame with the last one and sends only the changed cells, inside a synchronized update. A submitted prompt leaves the composer in the frame that prints it, and a queued message leaves the queue the same way; Mote holds the previous frame for up to 100 ms while it waits for the prompt's record. Its cell drawing is [adapted from Codex](../../third_party/codex/README.md). Mote never asks the terminal where the cursor is.
 
+The cursor is the terminal's own, so the terminal and its theme decide its colour, and an input method opens its window at it. The row where text is typed marks a cell: the one the next character goes before, or a blank one after the last. The text keeps its place, and an empty composer has the cursor on the first character of its placeholder. A mark cannot be made from Lua. Of several the lowest row wins, and a mark clipped off the screen is none. Without a mark the cursor is hidden.
+
+Mote's [writer](../../src/frontend/writer/caret.rs) moves the cursor there at the end of a frame and goes back to the last live row before it writes again, so a frame that has not changed writes nothing and an idle Mote does not wake to blink anything. After a resize it goes up from the cursor to the top of the live area and clears downward, because a terminal that got shorter may have dropped the rows below the cursor. On leaving, suspending or panicking, the cursor goes below the frame with the user's own shape.
+
 ## Streaming replies
 
 Finished paragraphs move into scrollback while the reply is still arriving. A table stays live until it is complete, because a later row can change its columns ([0047](../decisions/0047-streaming-markdown.md)). Mote remembers how much of the source text it has printed, not how many rows, so a resize in the middle of a reply loses nothing.
@@ -73,7 +77,7 @@ Mote shows no prices.
 
 A plugin can put [a session it runs](extension-host.md#sessions-of-a-plugin) in place of the open one, with `session:show()`. [`mote.subagents`](../../plugins/subagents/README.md) opens an agent this way. Its transcript replaces the one on screen, as after `/resume`.
 
-- **Looks different:** a bar over the whole width above the composer has its `title` and `detail`, and so has the first row of its transcript. The prompt, border and cursor of the composer have the colour of the bar, `token`, and `placeholder` stands in the empty composer. `mote.ui.register_shown` draws the bar in another way.
+- **Looks different:** a bar over the whole width above the composer has its `title` and `detail`, and so has the first row of its transcript. The prompt, border and placeholder of the composer have the colour of the bar, `token`, and `placeholder` stands in the empty composer. `mote.ui.register_shown` draws the bar in another way.
 - **Views:** those of plugins are hidden, since plugins hear of the open session. A view that is about either says so with [`when`](#order-and-visibility), as do the footer items of [`mote.line`](../../plugins/line/README.md).
 
 - **To the shown session:** messages, corrections, follow-ups, their queue, and Ctrl+C.
@@ -118,7 +122,7 @@ Escape first closes whatever is open. Then it [stops a running turn and keeps th
 
 ## Composer
 
-Rust owns the text, cursor, selection and undo. An [editor plugin](../decisions/0026-composer-editing-behavior.md) can replace what keys do. It learns whether a turn is running and which rows are on screen, and can draw a block cursor and a mode label ([0093](../decisions/0093-editor-contract.md)). The [Vim plugin](../../plugins/vim/README.md) uses only this.
+Rust owns the text, cursor, selection and undo. An [editor plugin](../decisions/0026-composer-editing-behavior.md) can replace what keys do. It learns whether a turn is running and which rows are on screen, and can set the cursor's shape and a mode label ([0093](../decisions/0093-editor-contract.md), [0119](../decisions/0119-terminal-cursor.md)). The shape is `default` (the user's own), `block` (steady) or `bar` (blinking). It can also register the shape and label a new draft starts with. The [Vim plugin](../../plugins/vim/README.md) uses only this.
 
 A paste of more than 10 lines or 1,000 characters is drawn as `[Pasted text #1, 312 lines]`. In the draft it is one character, from U+10F000 up, so the cursor steps over it, every deletion takes all of it, and undo, Ctrl+Y and an editor plugin's registers carry it without knowing what it is.
 
@@ -265,7 +269,7 @@ A plugin that shows what another view shows can suggest to hide that one, with `
 
 With `area = "composer"` a view is drawn in place of the composer while it has rows. [`mote.ask`](../../plugins/ask/README.md) shows its questions so, and [`mote.dock`](../../plugins/dock/README.md) the details of a row.
 
-- The composer keeps the keys. What is typed shows after the row that `input.after` of the view names, in the style that `input` gives. The view can ask for `data = { "composer" }`, and Rust draws the text without asking the view again.
+- The composer keeps the keys. What is typed shows after the row that `input.after` of the view names, in the style that `input` gives. `show_cursor = false` there hides the cursor while the view's keys act on something else. The view can ask for `data = { "composer" }`, and Rust draws the text without asking the view again.
 - The draft from before is set aside with its session, and comes back with its cursor when the view has no rows. What was typed meanwhile is dropped, so take it with an action first.
 - `ctx.height` is the room there is. Rows beyond it are cut off.
 - One view can have the place. Others wait until it has no rows.

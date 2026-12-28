@@ -39,7 +39,7 @@ use crate::contracts::{
 use crate::providers::catalog::management::ModelKey;
 use crate::terminal::frontend::clock::{Clock, SystemClock};
 use crate::terminal::frontend::composer::{
-    Composer, ComposerPresentation, ComposerStyle, DefaultAction, KeyStroke,
+    Composer, ComposerPresentation, ComposerStyle, ComposerTokens, DefaultAction, KeyStroke,
 };
 use crate::terminal::frontend::input::{
     EXTERNAL_EDITOR_KEY, InputEvent, PROMPT_SEARCH_KEY, TOGGLE_EXPANDED_KEYS, TOGGLE_THINKING_KEY,
@@ -73,8 +73,6 @@ const PROMPT_HANDOVER: Duration = Duration::from_millis(100);
 
 /// Said when a correction comes just as its turn ends.
 const TOO_LATE: &str = "too late for this turn: your message is back in the composer";
-
-const CURSOR_BLINK_HALF_PERIOD: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PagePurpose {
@@ -689,8 +687,6 @@ pub struct TerminalCore {
     /// Native masked `/login` prompt; secrets never reach the draft.
     masked: Option<MaskedPrompt>,
     clock: Arc<dyn Clock>,
-    cursor_blink_origin: std::cell::Cell<Instant>,
-    last_cursor_blink_visible: std::cell::Cell<Option<bool>>,
     /// Monotonic revision of retained transcript source. Width-only
     /// changes do not alter source; commits, preview corrections and
     /// source invalidations do.
@@ -751,7 +747,6 @@ pub struct TerminalCore {
 impl TerminalCore {
     pub fn new(width: u16, height: u16) -> TerminalCore {
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-        let cursor_blink_origin = clock.now();
         TerminalCore {
             width: width.max(1),
             height: height.max(1),
@@ -826,8 +821,6 @@ impl TerminalCore {
             theme_previewed: None,
             masked: None,
             clock,
-            cursor_blink_origin: std::cell::Cell::new(cursor_blink_origin),
-            last_cursor_blink_visible: std::cell::Cell::new(Some(true)),
             transcript_revision: std::cell::Cell::new(0),
             replay_notices: Vec::new(),
             pending_notices: Vec::new(),
@@ -866,8 +859,6 @@ impl TerminalCore {
     }
 
     pub fn set_clock(&mut self, clock: Arc<dyn Clock>) {
-        self.cursor_blink_origin.set(clock.now());
-        self.last_cursor_blink_visible.set(Some(true));
         self.clock = clock;
     }
 
@@ -942,40 +933,8 @@ impl TerminalCore {
         self.composer_hold_released = true;
     }
 
-    /// Show the cursor and start its blink again, as after any key.
-    pub(super) fn reset_cursor_blink(&mut self) {
-        self.cursor_blink_origin.set(self.clock.now());
-        self.last_cursor_blink_visible.set(Some(true));
-    }
-
-    fn cursor_blink_active(&self) -> bool {
-        // Mirrors the composer the live frame draws: a structured style, or
-        // the native default when no style (or only an empty legacy one) is
-        // set and no collection replaces the composer.
-        let blinks = match &self.composer_style {
-            Some(ComposerStyle::Structured(presentation)) => presentation.cursor_blink,
-            Some(ComposerStyle::Legacy(lines)) if !lines.is_empty() => false,
-            _ => {
-                self.collecting.is_none()
-                    && native::default_composer_presentation(self.width()).cursor_blink
-            }
-        };
-        blinks && !self.provider_modal_active()
-    }
-
-    fn cursor_blink_visible(&self) -> bool {
-        if !self.cursor_blink_active() {
-            return true;
-        }
-        let elapsed = self
-            .clock
-            .now()
-            .saturating_duration_since(self.cursor_blink_origin.get());
-        (elapsed.as_millis() / CURSOR_BLINK_HALF_PERIOD.as_millis()).is_multiple_of(2)
-    }
-
     pub fn wants_tick(&self) -> bool {
-        self.active_turn.is_some() || self.shell_running() || self.cursor_blink_active()
+        self.active_turn.is_some() || self.shell_running()
     }
 
     pub fn printed_through(&self, session: &Option<SessionId>) -> Pos {
@@ -1502,7 +1461,6 @@ impl TerminalCore {
             return false;
         }
         self.composer_style = style;
-        self.reset_cursor_blink();
         true
     }
 
@@ -1687,7 +1645,6 @@ impl TerminalCore {
 
     /// The external editor returned. An error keeps the draft as it was.
     pub fn on_external_editor(&mut self, result: anyhow::Result<String>) -> Vec<Effect> {
-        self.reset_cursor_blink();
         match result {
             Ok(text) => {
                 self.composer.replace_edited(&text);
@@ -1702,7 +1659,6 @@ impl TerminalCore {
     /// Submit the draft as it is. The UI bridge uses this once an editor,
     /// menu or default key has already decided to submit.
     pub fn submit_composer(&mut self, followup: bool) -> Vec<Effect> {
-        self.reset_cursor_blink();
         self.completion = None;
         self.pending_completion = None;
         self.submit_draft(followup)
@@ -2935,12 +2891,6 @@ impl TerminalCore {
         if !matches!(&input, InputEvent::Tick | InputEvent::Resize { .. }) {
             self.note_input(&input);
         }
-        if !matches!(
-            &input,
-            InputEvent::Tick | InputEvent::Resize { .. } | InputEvent::Pointer(_)
-        ) {
-            self.reset_cursor_blink();
-        }
         // Two Escapes only count with no other input between them.
         let escaped = match &input {
             InputEvent::Tick | InputEvent::Resize { .. } | InputEvent::Pointer(_) => None,
@@ -3096,12 +3046,7 @@ impl TerminalCore {
                 ]
             }
             InputEvent::Tick => {
-                if self.active_turn.is_some()
-                    || self.shell_running()
-                    || (self.cursor_blink_active()
-                        && self.last_cursor_blink_visible.get()
-                            != Some(self.cursor_blink_visible()))
-                {
+                if self.wants_tick() {
                     vec![self.live()]
                 } else {
                     Vec::new()
@@ -4325,8 +4270,6 @@ impl TerminalCore {
     /// compatibility API is its projection.
     fn styled_live_frame(&self) -> Vec<StyledLine> {
         let width = self.width();
-        let cursor_visible = self.cursor_blink_visible();
-        self.last_cursor_blink_visible.set(Some(cursor_visible));
         // Live blocks take the gap and gutter they will have in scrollback, so
         // committing them moves nothing on screen.
         let gap = self.transcript_style.gap;
@@ -4461,16 +4404,17 @@ impl TerminalCore {
                     masked_prompt_frame(masked, width, input_budget).lines
                 }
                 _ => {
-                    let prompt_lines = wrap_line(&masked.rendered(), width);
+                    let prompt_lines = wrap_line(&format!("{}_", masked.rendered()), width);
                     let budget = input_budget.saturating_sub(prompt_lines.len());
                     let hint = wrap_line("input hidden — Enter submit · Esc cancel", width);
                     let mut lines = legacy_prompt(prompt_lines);
+                    styled::mark_trailing_caret(&mut lines);
                     lines.extend(legacy_menu(hint.into_iter().take(budget).collect(), false));
                     lines
                 }
             }
         } else if let Some(picker) = &self.theme_picker {
-            let prompt_lines = wrap_line(&format!("theme> {}▏", picker.query()), width);
+            let prompt_lines = wrap_line(&format!("theme> {}_", picker.query()), width);
             let hint = wrap_line("↑↓ preview · Enter save · Esc cancel", width);
             let menu_budget = input_budget
                 .saturating_sub(prompt_lines.len())
@@ -4486,6 +4430,7 @@ impl TerminalCore {
             };
             menu_lines.extend(hint);
             let mut lines = legacy_prompt(prompt_lines);
+            styled::mark_trailing_caret(&mut lines);
             lines.extend(legacy_menu(menu_lines, true));
             lines
         } else if let Some(list) = (self.session_picker.as_ref().map(|picker| &picker.list))
@@ -4511,7 +4456,7 @@ impl TerminalCore {
                     .lines(),
                 Some(PickerStyle::Legacy(lines)) if !lines.is_empty() => lines.clone(),
                 _ => {
-                    let prompt_lines = wrap_line(&format!("models> {}▏", picker.query()), width);
+                    let prompt_lines = wrap_line(&format!("models> {}_", picker.query()), width);
                     let hint = wrap_line(
                         "Enter/Ctrl+S save default · Ctrl+P cycle · Esc close",
                         width,
@@ -4522,6 +4467,7 @@ impl TerminalCore {
                     let mut menu_lines = picker.lines(width, menu_budget);
                     menu_lines.extend(hint);
                     let mut lines = legacy_prompt(prompt_lines);
+                    styled::mark_trailing_caret(&mut lines);
                     lines.extend(legacy_menu(menu_lines, false));
                     lines
                 }
@@ -4591,9 +4537,7 @@ impl TerminalCore {
                     let room = input_budget.saturating_sub(gap);
                     let editor = |look: &ComposerPresentation, taken: usize| {
                         let room = room.saturating_sub(taken).max(1);
-                        self.composer
-                            .styled_frame_with_cursor(width, room, look, cursor_visible)
-                            .lines()
+                        self.composer.styled_frame(width, room, look).lines()
                     };
                     match replacement {
                         None => lines.extend(editor(presentation, 0)),
@@ -4612,11 +4556,12 @@ impl TerminalCore {
                 None => match &self.composer_style {
                     Some(ComposerStyle::Legacy(lines)) if !lines.is_empty() => lines.clone(),
                     _ => {
-                        let prompt = self.prompt_line();
-                        let prompt_lines = wrap_line(&prompt, width);
-                        let menu_budget = input_budget.saturating_sub(prompt_lines.len());
+                        let look = self.argument_look();
+                        let room = input_budget.max(1);
+                        let frame = self.composer.styled_frame(width, room, &look);
+                        let mut lines = frame.lines();
+                        let menu_budget = input_budget.saturating_sub(lines.len());
                         let menu_lines = self.menu_lines(width, menu_budget);
-                        let mut lines = legacy_prompt(prompt_lines);
                         lines.extend(legacy_menu(menu_lines, false));
                         lines
                     }
@@ -4710,26 +4655,23 @@ impl TerminalCore {
             .collect()
     }
 
-    fn prompt_line(&self) -> String {
-        let prefix = match &self.collecting {
-            Some(collecting) => format!("/{name}› ", name = collecting.name),
-            None => "> ".to_string(),
-        };
-        let chars: Vec<char> = self.composer.draft().chars().collect();
-        let cursor = self.composer.cursor().min(chars.len());
-        let labels = self.composer.labels();
-        let mut rendered = String::with_capacity(chars.len() + prefix.len() + 3);
-        rendered.push_str(&prefix);
-        for (index, c) in chars.iter().enumerate() {
-            if index == cursor {
-                rendered.push('▏');
-            }
-            rendered.push_str(&labels.show(c.encode_utf8(&mut [0; 4])));
+    /// The composer that asks for the argument of a command when the look
+    /// has no composer of its own: the command's name, then what is typed.
+    fn argument_look(&self) -> ComposerPresentation {
+        let name = self.collecting.as_ref().map(|collecting| &collecting.name);
+        ComposerPresentation {
+            prompt: name.map(|name| format!("/{name}›")).unwrap_or_default(),
+            placeholder: String::new(),
+            border: false,
+            menu_rows: 0,
+            tokens: ComposerTokens {
+                prompt: tokens::COMPOSER_PROMPT.to_string(),
+                text: tokens::COMPOSER_PROMPT.to_string(),
+                continuation: tokens::COMPOSER_PROMPT.to_string(),
+                ..ComposerTokens::default()
+            },
+            ..ComposerPresentation::default()
         }
-        if cursor == chars.len() {
-            rendered.push('▏');
-        }
-        rendered
     }
 }
 
@@ -4778,7 +4720,6 @@ mod tests {
         Call, CallActivity, CallState, ChildCallRecord, Entry, Fault, Outcome, Reply, Status,
     };
     use crate::terminal::frontend::clock::ManualClock;
-    use crate::terminal::frontend::composer::ComposerPresentation;
 
     fn user(pos: Pos, text: &str) -> Record {
         Record {
@@ -4835,20 +4776,6 @@ mod tests {
             calls: Vec::new(),
             effort: Default::default(),
         }
-    }
-
-    fn live_lines(effects: &[Effect]) -> Option<Vec<String>> {
-        effects.iter().find_map(|effect| match effect {
-            Effect::Live(lines) => Some(lines.clone()),
-            _ => None,
-        })
-    }
-
-    fn blinking_composer() -> ComposerStyle {
-        let mut presentation = ComposerPresentation::default();
-        presentation.cursor = "▏".to_string();
-        presentation.cursor_blink = true;
-        ComposerStyle::Structured(presentation)
     }
 
     #[test]
@@ -5210,9 +5137,8 @@ mod tests {
         assert!(committed[1].contains("interrupted"));
         assert!(committed[2].contains("interrupted"));
         assert!(!core.live_frame().iter().any(|l| l.contains("unfinished")));
-        // The native default composer blinks, so the only idle tick left is
-        // its cursor; no working or activity tick remains.
-        assert!(core.wants_tick());
+        // No working or activity tick remains.
+        assert!(!core.wants_tick());
         // Interrupted handler (Phase 3B event) behaves the same way.
         let _ = core.on_live(LiveEvent::Preview {
             turn: 5,
@@ -5993,7 +5919,9 @@ mod tests {
             "queued message row: {frame:?}"
         );
         assert!(
-            frame.iter().any(|line| line.contains("▏ Write a message")),
+            styled::plain_with_caret(&core.live_frame_styled())
+                .iter()
+                .any(|line| line.contains("‸Write a message")),
             "native composer placeholder: {frame:?}"
         );
     }
@@ -7054,7 +6982,9 @@ mod tests {
         let frame = core.live_frame();
         assert!(frame.len() <= 4, "frame fits the height: {frame:?}");
         assert!(
-            frame.iter().any(|line| line == "/▏"),
+            styled::plain_with_caret(&core.live_frame_styled())
+                .iter()
+                .any(|line| line == "/‸ "),
             "draft and cursor stay visible under a large menu: {frame:?}"
         );
         assert!(
@@ -7251,151 +7181,83 @@ mod tests {
         assert!(row(&core).is_empty());
     }
 
+    fn caret_rows(core: &TerminalCore) -> Vec<String> {
+        styled::plain_with_caret(&core.live_frame_styled())
+    }
+
+    /// A look without a composer of its own asks for the argument in Mote's.
     #[test]
-    fn cursor_blink_ticks_emit_live_only_when_phase_changes() {
-        let clock = Arc::new(ManualClock::new());
-        let mut core = TerminalCore::new(40, 10);
-        core.set_clock(clock.clone());
-        assert!(core.set_composer_style(Some(blinking_composer())));
-        assert!(core.wants_tick());
-
-        let initial = core.live_frame();
-        assert!(initial.iter().any(|line| line.contains('▏')));
-        assert!(core.on_input(InputEvent::Tick).is_empty());
-
-        clock.advance(Duration::from_millis(499));
-        assert!(core.on_input(InputEvent::Tick).is_empty());
-        clock.advance(Duration::from_millis(1));
-        let hidden_effects = core.on_input(InputEvent::Tick);
-        assert!(commits(&hidden_effects).is_empty(), "ticks never commit");
-        let hidden = live_lines(&hidden_effects).expect("phase change emits live");
-        assert!(!hidden.iter().any(|line| line.contains('▏')));
-        assert_eq!(hidden.len(), initial.len());
-        assert_eq!(
-            hidden
-                .iter()
-                .map(|line| styled::display_width(line))
-                .sum::<usize>(),
-            initial
-                .iter()
-                .map(|line| styled::display_width(line))
-                .sum::<usize>(),
-            "hidden cursor preserves row and cell geometry"
-        );
-        assert!(core.on_input(InputEvent::Tick).is_empty());
-
-        clock.advance(Duration::from_millis(500));
-        let shown_effects = core.on_input(InputEvent::Tick);
-        assert!(commits(&shown_effects).is_empty(), "ticks never commit");
-        let shown = live_lines(&shown_effects).expect("visible phase emits live");
-        assert!(shown.iter().any(|line| line.contains('▏')));
-        assert!(core.on_input(InputEvent::Tick).is_empty());
+    fn the_argument_of_a_command_is_typed_after_its_name_with_the_cursor_there() {
+        for style in [None, Some(ComposerStyle::Legacy(Vec::new()))] {
+            let mut core = TerminalCore::new(40, 10);
+            let _ = core.on_attached(idle_snapshot(0));
+            let _ = core.on_definitions(Ok(vec![definition("goal", CommandTarget::Session, 1)]));
+            core.set_composer_style(style);
+            type_text(&mut core, "/goal");
+            let rows = caret_rows(&core);
+            assert!(rows.contains(&"/goal› ‸ ".to_string()), "{rows:?}");
+            let _ = core.on_input(InputEvent::Char('a'));
+            let _ = core.on_input(InputEvent::Char('b'));
+            let _ = core.on_input(InputEvent::Left);
+            let rows = caret_rows(&core);
+            assert!(rows.contains(&"/goal› a‸b".to_string()), "{rows:?}");
+        }
     }
 
     #[test]
-    fn cursor_blink_resets_on_edit_and_pauses_for_modals() {
-        let clock = Arc::new(ManualClock::new());
+    fn a_masked_prompt_has_the_cursor_after_its_dots() {
+        let mut core = TerminalCore::new(60, 20);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_provider_login(Ok(ProviderActionReply::Secret {
+            prompt: "API key".to_string(),
+        }));
+        let rows = caret_rows(&core);
+        assert!(rows.contains(&"API key: ‸ ".to_string()), "{rows:?}");
+        let _ = core.on_input(InputEvent::Char('k'));
+        let rows = caret_rows(&core);
+        assert!(rows.contains(&"API key: •‸ ".to_string()), "{rows:?}");
+    }
+
+    #[test]
+    fn a_text_picker_has_the_cursor_after_its_query() {
         let mut core = TerminalCore::new(40, 10);
-        core.set_clock(clock.clone());
-        core.set_composer_style(Some(blinking_composer()));
-        let _ = core.live_frame();
-
-        clock.advance(Duration::from_millis(500));
-        let hidden_effects = core.on_input(InputEvent::Tick);
-        let hidden = live_lines(&hidden_effects).expect("hidden phase");
-        assert!(!hidden.iter().any(|line| line.contains('▏')));
-
-        let edit_effects = core.on_input(InputEvent::Char('a'));
-        assert!(commits(&edit_effects).is_empty());
-        let edited = live_lines(&edit_effects).expect("editing redraws live");
-        assert!(edited.iter().any(|line| line.contains('▏')));
-        clock.advance(Duration::from_millis(499));
-        assert!(core.on_input(InputEvent::Tick).is_empty());
-        clock.advance(Duration::from_millis(1));
-        let hidden_again = core.on_input(InputEvent::Tick);
-        assert!(
-            live_lines(&hidden_again)
-                .expect("edited cursor can blink again")
-                .iter()
-                .all(|line| !line.contains('▏'))
-        );
-
         core.open_theme_picker(vec!["default".to_string()], "default");
-        assert!(!core.wants_tick(), "modal suppresses idle blink ticks");
-        assert!(core.on_input(InputEvent::Tick).is_empty());
-        clock.advance(Duration::from_millis(600));
-        assert!(core.on_input(InputEvent::Tick).is_empty());
-        // The picker's own query caret stays; the composer caret row must not show.
-        assert!(!core.live_frame().iter().any(|line| line.starts_with('▏')));
-
-        let close_effects = core.on_input(InputEvent::Escape);
-        assert!(commits(&close_effects).is_empty());
-        let closed = live_lines(&close_effects).expect("modal close redraws live");
-        assert!(closed.iter().any(|line| line.contains('▏')));
-        assert!(core.on_input(InputEvent::Tick).is_empty());
-    }
-
-    #[test]
-    fn native_default_composer_blinks_and_redraws_only_on_phase_change() {
-        let clock = Arc::new(ManualClock::new());
-        let mut core = TerminalCore::new(40, 10);
-        core.set_clock(clock.clone());
-        assert!(core.wants_tick(), "the native default cursor blinks");
-        let first = core.live_frame();
-        assert!(first.iter().any(|line| line.contains("▏ Write a message")));
         assert!(
-            core.on_input(InputEvent::Tick).is_empty(),
-            "same phase, no redraw"
+            caret_rows(&core).contains(&"theme> ‸ ".to_string()),
+            "{:?}",
+            caret_rows(&core)
         );
-
-        clock.advance(Duration::from_millis(500));
-        let hidden = live_lines(&core.on_input(InputEvent::Tick)).expect("phase change redraws");
-        assert!(!hidden.iter().any(|line| line.contains('▏')), "{hidden:?}");
+        let _ = core.on_input(InputEvent::Char('d'));
         assert!(
-            hidden.iter().any(|line| line.contains("Write a message")),
-            "hiding the cursor never shifts the placeholder text: {hidden:?}"
-        );
-
-        clock.advance(Duration::from_millis(500));
-        let shown = live_lines(&core.on_input(InputEvent::Tick)).expect("blink shows again");
-        assert!(shown.iter().any(|line| line.contains("▏ Write a message")));
-
-        clock.advance(Duration::from_millis(500));
-        let _ = core.on_input(InputEvent::Tick);
-        let typed = core.on_input(InputEvent::Char('a'));
-        let edited = live_lines(&typed).expect("typing redraws live");
-        assert!(edited.iter().any(|line| line.contains("a▏")), "{edited:?}");
-        assert!(
-            core.on_input(InputEvent::Tick).is_empty(),
-            "typing restarts the blink"
+            caret_rows(&core).contains(&"theme> d‸ ".to_string()),
+            "{:?}",
+            caret_rows(&core)
         );
     }
 
     #[test]
-    fn explicit_structured_and_legacy_composers_do_not_blink_or_request_idle_ticks() {
+    fn no_composer_asks_for_idle_ticks_and_a_legacy_one_has_no_cursor() {
         let clock = Arc::new(ManualClock::new());
         let mut core = TerminalCore::new(40, 10);
         core.set_clock(clock.clone());
-
-        core.set_composer_style(Some(ComposerStyle::Structured(
-            ComposerPresentation::default(),
-        )));
-        clock.advance(Duration::from_millis(2_000));
         assert!(!core.wants_tick());
-        assert!(core.on_input(InputEvent::Tick).is_empty());
-        assert!(core.live_frame().iter().any(|line| line.contains('▌')));
+        assert!(
+            caret_rows(&core)
+                .iter()
+                .any(|line| line.contains("‸Write a message…"))
+        );
 
         core.set_composer_style(Some(ComposerStyle::Legacy(vec![StyledLine::new(vec![
             Span::new("legacy composer", Token::new(tokens::TEXT_PRIMARY)),
         ])])));
+        clock.advance(Duration::from_millis(2_000));
         assert!(!core.wants_tick());
         assert!(core.on_input(InputEvent::Tick).is_empty());
-        assert!(
-            core.live_frame()
-                .iter()
-                .any(|line| line.contains("legacy composer"))
-        );
+        let rows = caret_rows(&core);
+        assert!(rows.iter().any(|line| line.contains("legacy composer")));
+        assert!(!rows.iter().any(|line| line.contains('‸')), "{rows:?}");
     }
+
     #[test]
     fn thinking_toggles_live_and_retries_without_changing_draft_queue_or_effort() {
         let mut core = TerminalCore::new(80, 20);

@@ -2237,7 +2237,7 @@ mod tests {
         }
 
         fn is_idle_prompt(line: &str) -> bool {
-            line.trim() == "▏ Write a message…"
+            line.trim() == "Write a message…"
         }
 
         fn has_idle_status(trace: &Trace, status: &str) -> bool {

@@ -753,10 +753,11 @@
 ---@field turn_active boolean whether a turn is running
 ---@field draft_epoch number changes when the draft is submitted, cleared, restored, loaded or edited externally
 
----How the composer is drawn, until the next one. It resets when `draft_epoch`
----changes, on reload and when the editor fails.
+---How the composer is shown, until the next one. When `draft_epoch` changes
+---and on reload it returns to the one the editor registered with, and when the
+---editor fails to the default.
 ---@class MoteEditorPresentation
----@field cursor? "default"|"block" `default` is the look's own cursor; `block` covers the character at the cursor
+---@field cursor? "default"|"block"|"bar" the shape of the terminal cursor: `default` is the user's own, `block` a steady block, `bar` a blinking bar
 ---@field label? string short text shown in a row the composer already has, or left out when there is no room
 
 ---@alias MoteEditOpName
@@ -828,6 +829,7 @@
 ---@alias MoteEditorHandler fun(ctx: MoteEditorContext): MoteEditorResult
 
 ---@class MoteEditorSpec
+---@field presentation? MoteEditorPresentation what the composer starts from, before the first reply
 ---@field input? MoteEditorHandler
 ---@field handle? MoteEditorHandler
 ---@field handle_input? MoteEditorHandler
@@ -911,7 +913,6 @@
 ---@field prompt? MoteSemanticToken
 ---@field text? MoteSemanticToken
 ---@field placeholder? MoteSemanticToken
----@field cursor? MoteSemanticToken
 ---@field border? MoteSemanticToken
 ---@field continuation? MoteSemanticToken
 ---@field element? MoteSemanticToken the label of a large paste
@@ -926,8 +927,7 @@
 ---@class MoteComposerStyle
 ---@field prompt? string
 ---@field placeholder? string|MoteComposerPlaceholder
----@field cursor? string
----@field cursor_blink? boolean
+---@field show_cursor? boolean false hides the terminal cursor, because the input is not what keys act on at the moment; default true
 ---@field border? boolean
 ---@field border_glyph? string
 ---@field max_rows? number
@@ -1095,7 +1095,6 @@
 ---@field title? MoteSemanticToken
 ---@field query_prefix? MoteSemanticToken
 ---@field query_text? MoteSemanticToken
----@field cursor? MoteSemanticToken
 ---@field marker_selected? MoteSemanticToken
 ---@field marker_unselected? MoteSemanticToken
 ---@field group? MoteSemanticToken
@@ -1116,7 +1115,6 @@
 ---@class MotePickerStyle
 ---@field title? string
 ---@field query_prefix? string
----@field query_cursor? string
 ---@field hint? string
 ---@field empty? string
 ---@field empty_filtered? string

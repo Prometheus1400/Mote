@@ -30,7 +30,7 @@ A wrong mode, key pair, action or label is reported at startup, and the plugin d
 
 ## Keys
 
-A new prompt starts in Insert mode. The other modes show a block cursor and their name.
+A new prompt starts in Insert mode, where the cursor is a blinking bar. The other modes show a block cursor and their name.
 
 | | |
 | --- | --- |

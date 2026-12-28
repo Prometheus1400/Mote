@@ -6,6 +6,9 @@
 //! Run one file with `cargo test --test ui <file>::`.
 
 // Helpers, once for the whole suite. No suite uses all of each.
+#[path = "../support/caret.rs"]
+#[allow(dead_code)]
+mod caret;
 #[path = "../support/escapes.rs"]
 #[allow(dead_code)]
 mod escapes;

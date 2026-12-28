@@ -5,15 +5,17 @@
 use mote::extensions::host::{self, Loaded};
 use mote::terminal::StyledLine;
 use mote::terminal::frontend::composer::{
-    Composer, ComposerFrame, ComposerPresentation, KeyStroke, RouteContext, RouteOutcome,
+    Composer, ComposerFrame, ComposerPresentation, EditorPresentation, KeyStroke, RouteContext,
+    RouteOutcome,
 };
-use mote::terminal::frontend::styled::Padding;
+use mote::terminal::frontend::styled::{Caret, Padding};
 use serde_json::json;
 
 /// `f1` begins a group and deletes the draft, `f2` ends the group, `f3`
 /// undoes. `f4` shows a block and a label, `f5` resets them, `f6` fails.
 /// `f7` selects 1..3 with the cursor on 2, `f8` deletes one character and
-/// dismisses the menu. Everything else is deferred.
+/// dismisses the menu, `f9` asks for a shape there is none of and `f10` for a
+/// bar. Everything else is deferred.
 const EDITOR: &str = r#"return { setup = function()
     mote.ui.register_editor(function(ctx)
         if ctx.key == "f1" then
@@ -34,6 +36,8 @@ const EDITOR: &str = r#"return { setup = function()
             return { ops = { { op = "delete_range", start = 0, ["end"] = 1 } }, menu = "dismiss" }
         elseif ctx.key == "f9" then
             return { presentation = { cursor = "beam" } }
+        elseif ctx.key == "f10" then
+            return { presentation = { cursor = "bar" } }
         end
         return { handled = false }
     end)
@@ -69,7 +73,6 @@ fn draft(text: &str, cursor: usize) -> Composer {
 fn plain(border: bool, padding: usize) -> ComposerPresentation {
     ComposerPresentation {
         prompt: String::new(),
-        cursor: "▏".into(),
         border,
         padding: Padding::new(padding, 0, padding, 0),
         ..ComposerPresentation::default()
@@ -80,14 +83,14 @@ fn texts(lines: &[StyledLine]) -> Vec<String> {
     lines.iter().map(StyledLine::plain_text).collect()
 }
 
-/// Text drawn with swapped colours, which is how a block cursor looks.
-fn blocks(frame: &ComposerFrame) -> Vec<String> {
+/// The text the cursor is on, with its shape.
+fn carets(frame: &ComposerFrame) -> Vec<(String, Caret)> {
     frame
         .lines()
         .iter()
         .flat_map(|line| line.spans.clone())
-        .filter(|span| span.attributes.reverse)
-        .map(|span| span.text)
+        .filter_map(|span| Some((span.attributes.caret?, span.text)))
+        .map(|(shape, text)| (text, shape))
         .collect()
 }
 
@@ -220,7 +223,7 @@ async fn a_new_draft_changes_the_epoch_and_resets_the_presentation() {
 
     press(&mut composer, &loaded, &["f4", "a", "backspace", "f3"]).await;
     assert_eq!(composer.draft_epoch(), epoch, "editing keeps the draft");
-    assert!(composer.editor_presentation().block_cursor);
+    assert_eq!(composer.editor_presentation().cursor, Caret::Block);
 
     type Replace = fn(&mut Composer);
     let replacements: [(&str, Replace); 3] = [
@@ -265,8 +268,10 @@ async fn an_invalid_presentation_warns_and_keeps_the_current_one() {
     let loaded = load(EDITOR).await;
     let mut composer = draft("text", 0);
     press(&mut composer, &loaded, &["f4", "f9"]).await;
-    assert!(composer.editor_presentation().block_cursor);
-    assert!(composer.take_warnings()[0].contains("'default' or 'block'"));
+    assert_eq!(composer.editor_presentation().cursor, Caret::Block);
+    assert!(composer.take_warnings()[0].contains("'default', 'block' or 'bar', got \"beam\""),);
+    press(&mut composer, &loaded, &["f10"]).await;
+    assert_eq!(composer.editor_presentation().cursor, Caret::Bar);
     press(&mut composer, &loaded, &["f5"]).await;
     assert_eq!(composer.editor_presentation(), &Default::default());
 }
@@ -287,15 +292,73 @@ async fn a_block_cursor_covers_text_without_moving_it() {
         let mut composer = draft(text, cursor);
         press(&mut composer, &loaded, &["f4"]).await;
         let frame = composer.styled_frame(10, 8, &plain(true, 0));
-        assert_eq!(blocks(&frame), vec![covered], "{text:?} at {cursor}");
+        assert_eq!(
+            carets(&frame),
+            vec![(covered.to_string(), Caret::Block)],
+            "{text:?} at {cursor}"
+        );
         assert_eq!(texts(&frame.content_rows), rows, "{text:?} at {cursor}");
     }
 
-    // The default cursor still takes a cell between characters.
+    // The other shapes cover text the same way.
     let composer = draft("abc", 1);
     let frame = composer.styled_frame(10, 8, &plain(false, 0));
-    assert!(blocks(&frame).is_empty());
-    assert_eq!(texts(&frame.content_rows), vec!["a▏bc"]);
+    assert_eq!(carets(&frame), vec![("b".to_string(), Caret::Default)]);
+    assert_eq!(texts(&frame.content_rows), vec!["abc"]);
+}
+
+/// What the frontend does with the `presentation` an editor registered with.
+#[tokio::test]
+async fn a_reset_returns_to_the_registered_shape_and_a_failure_to_the_default() {
+    let loaded = load(
+        r#"return { setup = function()
+            mote.ui.register_editor({
+                presentation = { cursor = "bar" },
+                input = function(ctx)
+                    if ctx.key == "f4" then return { presentation = { cursor = "block" } } end
+                    if ctx.key == "f6" then error("broken editor") end
+                    return { handled = false }
+                end,
+            })
+        end }"#,
+    )
+    .await;
+    let registered = loaded.selected_editor().expect("editor").presentation;
+    let mut composer = draft("text", 0);
+    composer.set_editor(
+        EditorPresentation::from_json(&registered.expect("registered")).expect("valid"),
+    );
+    let shape = |composer: &Composer| composer.editor_presentation().cursor;
+    assert_eq!(shape(&composer), Caret::Bar, "before the first key");
+
+    press(&mut composer, &loaded, &["f4"]).await;
+    assert_eq!(shape(&composer), Caret::Block);
+    composer.take_draft();
+    assert_eq!(shape(&composer), Caret::Bar, "after a submit");
+
+    press(&mut composer, &loaded, &["f6"]).await;
+    assert_eq!(shape(&composer), Caret::Default, "after a failure");
+    composer.load_draft("again", 0);
+    assert_eq!(shape(&composer), Caret::Bar, "the editor is still selected");
+
+    // Without an editor, as after a reload that drops it.
+    composer.set_editor(EditorPresentation::default());
+    composer.take_draft();
+    assert_eq!(shape(&composer), Caret::Default);
+}
+
+#[tokio::test]
+async fn an_invalid_registered_presentation_fails_the_setup() {
+    let source = r#"return { setup = function()
+        mote.ui.register_editor({ input = function() end, presentation = { cursor = "beam" } })
+    end }"#;
+    let loaded = load(source).await;
+    assert!(loaded.selected_editor().is_none());
+    let messages = format!("{:?}", loaded.live_diagnostics());
+    assert!(
+        messages.contains("mote.ui.register_editor: editor presentation cursor must be"),
+        "{messages}"
+    );
 }
 
 #[tokio::test]

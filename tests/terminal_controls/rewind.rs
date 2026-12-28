@@ -203,7 +203,8 @@ async fn a_double_escape_picks_a_prompt_and_puts_it_back_in_the_composer() {
     input.push(InputEvent::Backspace);
     input.push(InputEvent::Escape);
     input.push(InputEvent::Char('z'));
-    wait_for(|| latest_live_contains(&trace, "z▏")).await;
+    // The blank cell after it is where the cursor is.
+    wait_for(|| latest_live_contains(&trace, "z ")).await;
     assert!(!trace_contains(&trace, PICKER));
     input.push(InputEvent::Backspace);
 

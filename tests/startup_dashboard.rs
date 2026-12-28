@@ -2,6 +2,7 @@
 //! replaceable `mote.ui.register_startup`, fresh-vs-resumed eligibility, dismissal and
 //! latch behavior, width/height safety, and full composer band padding.
 
+use crate::caret;
 use crate::jsonl;
 use crate::scripted::Resolver;
 
@@ -396,7 +397,7 @@ async fn a_fresh_startup_is_ephemeral_adaptive_and_keeps_the_composer_band() {
     );
     assert!(
         initial[band_start].plain_text().is_empty()
-            && initial[band_start + 1].plain_text().contains('▏')
+            && caret::with_caret(&initial[band_start + 1..][..1]) == ["‸Write a message…"]
             && initial[band_start + 2].plain_text().is_empty(),
         "fresh composer band has painted top, content and bottom rows: {initial_rows:?}"
     );
@@ -405,7 +406,9 @@ async fn a_fresh_startup_is_ephemeral_adaptive_and_keeps_the_composer_band() {
         "one unpainted separator between dashboard and composer: {initial_rows:?}"
     );
     assert!(
-        initial_rows.iter().any(|row| row.contains('▏')),
+        caret::with_caret(&initial)
+            .iter()
+            .any(|row| row.contains("‸Write a message")),
         "caret remains accessible in the compact band: {initial_rows:?}"
     );
     assert!(
@@ -450,7 +453,9 @@ async fn a_fresh_startup_is_ephemeral_adaptive_and_keeps_the_composer_band() {
             "{width}x{height}: fresh composer keeps its full painted band"
         );
         assert!(
-            live.iter().any(|line| line.plain_text().contains('▏')),
+            caret::with_caret(&live)
+                .iter()
+                .any(|row| row.contains("‸Write a ")),
             "{width}x{height}: caret stays accessible when height clips dashboard: {:?}",
             row_texts(&live)
         );
@@ -614,7 +619,10 @@ async fn resumed_empty_session_never_shows_startup_and_keeps_normal_empty_compos
 
     let terminal = Terminal::start(Arc::clone(&hl), 40, 24);
     terminal
-        .wait_live(|lines| row_texts(lines).iter().any(|row| row.contains('▏')))
+        .wait_live(|lines| {
+            let rows = caret::with_caret(lines);
+            rows.iter().any(|row| row.contains("‸Write a message"))
+        })
         .await;
     let initial = terminal.latest_live();
     let rows = row_texts(&initial);
@@ -735,7 +743,9 @@ end }"#,
     terminal
         .wait_live(|lines| {
             let rows = row_texts(lines);
-            rows.iter().any(|row| row.contains('▏'))
+            caret::with_caret(lines)
+                .iter()
+                .any(|row| row.contains("‸Write a message"))
                 && rows.iter().all(|row| !row.contains("CUSTOM_STARTUP"))
         })
         .await;

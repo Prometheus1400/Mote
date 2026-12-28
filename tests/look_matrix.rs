@@ -3,6 +3,7 @@
 //! over a fixture SessionPort with a fixed size, manual clock, bundled themes
 //! and styling, and no provider, account, model, or shell side effects.
 
+use crate::caret;
 use std::{
     collections::{BTreeSet, VecDeque},
     io::{self, IsTerminal, Write},
@@ -140,14 +141,10 @@ fn all_scenarios() -> Vec<Scenario> {
                 "Mote ",
                 "model  none connected",
                 "/login connect a model   /help commands",
-                "▏ Write a message…",
+                "‸Write a message…",
             ],
             absent: &["> ", "────"],
-            expected_tokens: &[
-                tokens::COMPOSER_PROMPT,
-                tokens::COMPOSER_PLACEHOLDER,
-                tokens::ACCENT,
-            ],
+            expected_tokens: &[tokens::COMPOSER_PLACEHOLDER, tokens::ACCENT],
         },
         Scenario {
             name: "idle",
@@ -157,9 +154,9 @@ fn all_scenarios() -> Vec<Scenario> {
             events: Vec::new(),
             inputs: Vec::new(),
             kind: FrameKind::Live,
-            expected: &["▏ Write a message…"],
+            expected: &["‸Write a message…"],
             absent: &["> ", "────"],
-            expected_tokens: &[tokens::COMPOSER_PROMPT, tokens::COMPOSER_PLACEHOLDER],
+            expected_tokens: &[tokens::COMPOSER_PLACEHOLDER],
         },
         Scenario {
             name: "multiline_draft",
@@ -173,7 +170,7 @@ fn all_scenarios() -> Vec<Scenario> {
             kind: FrameKind::Live,
             expected: &["first line", "second line", "wide 你好"],
             absent: &["first line second line"],
-            expected_tokens: &[tokens::COMPOSER_PROMPT],
+            expected_tokens: &[tokens::TEXT_PRIMARY],
         },
         Scenario {
             name: "streaming",
@@ -1151,7 +1148,7 @@ async fn appearance_matrix_invariants_across_sizes_all_bundled_themes_and_no_col
                     );
                 }
             }
-            let frame_text = plain_frame(&run.frame);
+            let frame_text = caret::with_caret(&run.frame).join("\n");
             for expected in scenario.expected {
                 assert!(
                     frame_text.contains(expected),

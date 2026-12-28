@@ -2,6 +2,7 @@
 //! views below or in place of the composer. All through the real UI bridge.
 //! The rules of `mote.widgets`, which is built on this, are tested beside it.
 
+use crate::caret;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -431,19 +432,22 @@ async fn a_view_in_place_of_the_composer_takes_the_text_and_gives_the_draft_back
 
     // It is alone in its place, and the draft is out of sight.
     let tail = |screen: &Screen| {
-        let rows = screen.rows();
+        let rows = caret::with_caret(&screen.bridge.compose_live_frame(&screen.core));
         let start = rows.iter().position(|row| row == "last").unwrap() + 1;
         rows[start..].join("|").trim_matches('|').to_string()
     };
     let shown = tail(&screen);
     assert!(
-        shown.starts_with("height 2") && shown.contains("empty|pick a|name: ▏ nobody|the end"),
+        shown.starts_with("height 2") && shown.contains("empty|pick a|name: ‸nobody|the end"),
         "{shown}"
     );
     screen.core.on_input(InputEvent::Paste("Ada".into()));
     screen.bridge.refresh(&mut screen.core).await;
     let shown = tail(&screen);
-    assert!(shown.contains("typed|pick a|name: Ada▏|the end"), "{shown}");
+    assert!(
+        shown.contains("typed|pick a|name: Ada‸ |the end"),
+        "{shown}"
+    );
 
     // Clicks reach its rows, on both sides of the text field.
     let rows = screen.rows();
@@ -464,7 +468,7 @@ async fn a_view_in_place_of_the_composer_takes_the_text_and_gives_the_draft_back
     assert_eq!(tail(&screen), "the other");
     screen.bridge.route_input(&mut screen.core, &open).await;
     screen.bridge.refresh(&mut screen.core).await;
-    assert!(tail(&screen).contains("a dra▏ft"), "{}", tail(&screen));
+    assert!(tail(&screen).contains("a dra‸ft"), "{}", tail(&screen));
 }
 
 #[tokio::test]
