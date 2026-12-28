@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const KEY: &str = "sk-endpoint-secret";
+const SEARCH_KEY: &str = "sk-search-secret";
 
 struct Seen {
     request_line: String,
@@ -65,17 +66,25 @@ fn read_request(stream: &mut TcpStream) -> Seen {
 
 /// Serve one scripted reply and hand back the request that asked for it.
 fn serve(reply: String) -> (String, mpsc::Receiver<Seen>) {
+    serve_in_order(vec![reply])
+}
+
+/// Serve scripted replies in order, one for each request. A request past the
+/// last one is refused.
+fn serve_in_order(replies: Vec<String>) -> (String, mpsc::Receiver<Seen>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept");
-        let seen = read_request(&mut stream);
-        let head =
-            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
-        let _ = stream.write_all(head.as_bytes());
-        let _ = stream.write_all(reply.as_bytes());
-        let _ = sender.send(seen);
+        for reply in replies {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let seen = read_request(&mut stream);
+            let head =
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(reply.as_bytes());
+            let _ = sender.send(seen);
+        }
     });
     (origin, receiver)
 }
@@ -144,6 +153,8 @@ fn mote(root: &Path, args: &[&str]) -> Output {
         .env("HOME", root.join("home"))
         .env("NO_PROXY", "127.0.0.1")
         .env("MOTE_TEST_ENDPOINT_KEY", KEY)
+        .env("MOTE_TEST_SEARCH_KEY", SEARCH_KEY)
+        .env_remove("MOTE_TEST_UNSET_KEY")
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("OPENCODE_GO_API_KEY")
@@ -347,4 +358,129 @@ fn a_bad_file_or_unknown_name_stops_the_launch_with_the_reason() {
         error.contains("connection `box`: missing field `base_url`"),
         "{error}"
     );
+}
+
+/// A Responses reply that calls `ask` once for each of `args`.
+fn responses_calls(args: &[Value]) -> String {
+    let calls: Vec<Value> = args
+        .iter()
+        .enumerate()
+        .map(|(index, args)| {
+            json!({"type": "function_call", "id": format!("fc_{index}"),
+                "call_id": format!("call_{index}"), "name": "ask",
+                "arguments": args.to_string()})
+        })
+        .collect();
+    events(&[json!({
+        "type": "response.completed",
+        "response": {"id": "resp_0", "status": "completed", "model": "m", "output": calls},
+    })])
+}
+
+/// Asks a model directly, as a plugin such as web search does.
+const ASK_TOOL: &str = r#"
+mote.tools.register({
+    name = "ask",
+    description = "Ask a model a side question.",
+    schema = { type = "object", properties = { model = { type = "string" } } },
+    execute = function(call)
+        local ok, reply = pcall(mote.model.request, {
+            model = call.args.model,
+            input = { { kind = "conversation", entry = { kind = "user", text = "side question" } } },
+        })
+        if ok then return reply.text end
+        local failure = mote.errors.of(reply)
+        return "failed with " .. (failure and failure.code or tostring(reply))
+    end,
+})
+return {}
+"#;
+
+#[test]
+fn a_plugin_request_reaches_the_connection_it_names() {
+    let root = TempDir::new().unwrap();
+    // The conversation's server gets the turn, the two side questions that
+    // stay on its connection, and the end of the turn.
+    let (coding, coding_requests) = serve_in_order(vec![
+        responses_calls(&[
+            json!({"model": "search:search-model"}),
+            json!({}),
+            json!({"model": "coding:other-model"}),
+            json!({"model": "nowhere:search-model"}),
+            json!({"model": "locked:search-model"}),
+        ]),
+        responses_reply(),
+        responses_reply(),
+        responses_reply(),
+    ]);
+    let (search, search_requests) = serve_in_order(vec![anthropic_reply()]);
+    write_connections(
+        root.path(),
+        &json!({
+            "coding": {"api": "openai-responses", "base_url": format!("{coding}/v1"),
+                       "key_env": "MOTE_TEST_ENDPOINT_KEY", "models": [{"id": "coding-model"}]},
+            "search": {"api": "anthropic-messages", "base_url": search,
+                       "key_env": "MOTE_TEST_SEARCH_KEY", "models": [{"id": "search-model"}]},
+            "locked": {"api": "anthropic-messages", "base_url": "http://127.0.0.1:9",
+                       "key_env": "MOTE_TEST_UNSET_KEY", "models": [{"id": "search-model"}]},
+        })
+        .to_string(),
+    );
+    std::fs::write(root.path().join("config/mote/init.lua"), ASK_TOOL).unwrap();
+
+    let output = mote(
+        root.path(),
+        &[
+            "--headless",
+            "--connection",
+            "coding",
+            "--model",
+            "coding-model",
+            "--prompt",
+            "hello",
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("responses answer"),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+
+    let next =
+        |requests: &mpsc::Receiver<Seen>| requests.recv_timeout(Duration::from_secs(10)).unwrap();
+    let asked = next(&search_requests);
+    assert_eq!(asked.request_line, "POST /v1/messages HTTP/1.1");
+    assert_eq!(asked.header("x-api-key"), Some(SEARCH_KEY));
+    assert_eq!(asked.header("authorization"), None);
+    assert_eq!(asked.body["model"], "search-model");
+    assert!(asked.body.to_string().contains("side question"));
+
+    let seen: Vec<Seen> = (0..4).map(|_| next(&coding_requests)).collect();
+    for request in &seen {
+        assert_eq!(request.request_line, "POST /v1/responses HTTP/1.1");
+        assert_eq!(
+            request.header("authorization"),
+            Some(format!("Bearer {KEY}").as_str())
+        );
+    }
+    let mut sides: Vec<&Value> = seen[1..3].iter().map(|seen| &seen.body["model"]).collect();
+    sides.sort_by_key(|model| model.to_string());
+    assert_eq!(sides, ["coding-model", "other-model"]);
+
+    // The turn goes on with its own model, and reads what each call gave.
+    assert_eq!(seen[3].body["model"], "coding-model");
+    let results: Vec<&str> = seen[3].body["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["type"] == "function_call_output")
+        .map(|item| item["output"].as_str().unwrap())
+        .collect();
+    assert_eq!(results.len(), 5, "{results:?}");
+    assert!(results[0].contains("messages answer"), "{results:?}");
+    assert!(results[1].contains("responses answer"), "{results:?}");
+    assert!(results[2].contains("responses answer"), "{results:?}");
+    assert!(results[3].contains("unknown_connection"), "{results:?}");
+    assert!(results[4].contains("credential_unavailable"), "{results:?}");
 }

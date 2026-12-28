@@ -21,7 +21,7 @@ These are the defaults. Give only what you want to change.
 ```lua
 { "mote.web-search", opts = {
     about = "…",           -- what the model reads about when to search
-    model = nil,           -- an alias to search with, instead of the model in use
+    model = nil,           -- "connection:model-id" to search with, instead of the model in use
     effort = nil,          -- reasoning effort for the search; nil is the session's
     instructions = "…",    -- what the searching model is told
     max_sources = 10,

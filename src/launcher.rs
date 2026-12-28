@@ -575,6 +575,12 @@ pub struct LauncherTask {
 }
 
 impl LauncherTask {
+    pub fn is_finished(&self) -> bool {
+        self.handle
+            .as_ref()
+            .is_none_or(|handle| handle.is_finished())
+    }
+
     pub fn cancel(&self) {
         self.cancel.cancel();
     }

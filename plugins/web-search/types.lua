@@ -12,7 +12,7 @@
 ---@class MoteWebSearchOptions
 ---@field about? string what the model reads about when to search
 ---@field search? fun(request: MoteWebSearchRequest, mote: table): MoteWebSearchResult|string searches with another service
----@field model? string an alias to search with, instead of the model in use
+---@field model? string `connection:model-id` to search with, instead of the model in use
 ---@field effort? string for the search only
 ---@field instructions? string what the searching model is told
 ---@field max_sources? integer
