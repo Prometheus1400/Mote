@@ -547,7 +547,7 @@ fn malformed_thinking(message: &str) -> ModelError {
 /// Record the effort this request was sent with on its completed
 /// reply, so history shows the effective setting that produced it.
 fn stamp_effort(mut reply: Reply, req: &Request) -> Reply {
-    reply.effort = Some(req.effort.clone());
+    reply.effort = Some(Box::new(req.effort.clone()));
     reply
 }
 
@@ -600,13 +600,9 @@ struct CallFragment {
 /// Strict translator from genai [`ChatStreamEvent`]s to a core
 /// [`Reply`].
 ///
-/// Text chunks append and emit cumulative [`Preview::Text`]s.
-/// Tool-call chunks are cumulative snapshots in genai (each chunk
-/// carries the full argument text so far), so they replace the
-/// fragment's arguments — never append — and emit cumulative
-/// [`Preview::Tool`]s, mirroring the OpenAI decoder. Reasoning and
-/// heartbeat events carry nothing the core reply can hold and are
-/// ignored.
+/// Text and readable thinking chunks append to their own previews.
+/// Tool-call chunks carry the full argument text so far and replace the
+/// fragment's arguments. Signature and heartbeat events are not displayed.
 ///
 /// Only an `End` event produces a reply, and only when it carries
 /// affirmative evidence of a complete response:
@@ -633,6 +629,7 @@ struct CallFragment {
 pub struct AnthropicStreamTranslator {
     resolved: ResolvedModel,
     text: String,
+    thinking: String,
     calls: Vec<CallFragment>,
     terminal: Option<SessionUpdate>,
 }
@@ -642,6 +639,7 @@ impl AnthropicStreamTranslator {
         AnthropicStreamTranslator {
             resolved,
             text: String::new(),
+            thinking: String::new(),
             calls: Vec::new(),
             terminal: None,
         }
@@ -655,7 +653,12 @@ impl AnthropicStreamTranslator {
         }
         let update = match event {
             ChatStreamEvent::Start | ChatStreamEvent::Heartbeat => SessionUpdate::Pending,
-            ChatStreamEvent::ReasoningChunk(_) | ChatStreamEvent::ThoughtSignatureChunk(_) => {
+            ChatStreamEvent::ThoughtSignatureChunk(_) => SessionUpdate::Pending,
+            ChatStreamEvent::ReasoningChunk(chunk) => {
+                if !chunk.content.is_empty() {
+                    self.thinking.push_str(&chunk.content);
+                    emit(Preview::Thinking(self.thinking.clone()));
+                }
                 SessionUpdate::Pending
             }
             ChatStreamEvent::Chunk(chunk) => {
@@ -808,6 +811,7 @@ impl AnthropicStreamTranslator {
             Err(error) => return stopped(error),
         };
         SessionUpdate::Completed(Reply {
+            thinking: self.thinking.clone(),
             // Added by `attempt`, which sees the citations.
             sources: Vec::new(),
             effort: None,
@@ -3358,10 +3362,13 @@ mod tests {
 
         // Effective effort is recorded on each completed reply; plain
         // answers keep no replay material.
-        assert_eq!(replies[0].effort, Some(ResolvedEffort::default()));
         assert_eq!(
-            replies[3].effort,
-            Some(effort_for(OPUS_4_5, EffortLevel::Low))
+            replies[0].effort.as_deref(),
+            Some(&ResolvedEffort::default())
+        );
+        assert_eq!(
+            replies[3].effort.as_deref(),
+            Some(&effort_for(OPUS_4_5, EffortLevel::Low))
         );
         assert!(replies.iter().all(|reply| reply.replay.is_none()));
     }
@@ -3379,9 +3386,10 @@ mod tests {
         )
         .await
         .expect("tool turn completes");
-        assert_eq!(first.effort, Some(effort.clone()));
+        assert_eq!(first.effort.as_deref(), Some(&effort));
         assert_eq!(first.calls.len(), 1);
         assert_eq!(first.text, "Let me look.");
+        assert_eq!(first.thinking, "Weighing the lookup.");
         let replay = first.replay.clone().expect("thinking material retained");
         assert_eq!(replay.version, 1);
         assert_eq!(
@@ -3473,8 +3481,9 @@ mod tests {
     #[test]
     fn retained_reply_round_trips_through_serialization() {
         let reply = Reply {
+            thinking: String::new(),
             sources: Vec::new(),
-            effort: Some(effort_for(SONNET, EffortLevel::High)),
+            effort: Some(Box::new(effort_for(SONNET, EffortLevel::High))),
             replay: Some(Box::new(ProviderReplay {
                 version: 1,
                 provider: ANTHROPIC_PROVIDER.to_string(),
@@ -3498,6 +3507,7 @@ mod tests {
     #[test]
     fn replay_is_sent_only_to_its_matching_origin() {
         let reply = Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: Some(Box::new(ProviderReplay {
@@ -3542,6 +3552,7 @@ mod tests {
     #[test]
     fn malformed_retained_thinking_fails_before_dispatch() {
         let reply = Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: Some(Box::new(ProviderReplay {

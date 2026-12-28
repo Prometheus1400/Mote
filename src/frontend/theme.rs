@@ -113,10 +113,10 @@ impl Palette for ThemePalette {
     fn resolve(&self, token: &Token) -> ResolvedStyle {
         self.styles
             .get(token.as_str())
-            .or_else(|| {
-                (token.as_str() == tokens::MARKDOWN_INLINE_CODE)
-                    .then(|| self.styles.get(tokens::MARKDOWN_CODE))
-                    .flatten()
+            .or_else(|| match token.as_str() {
+                tokens::MARKDOWN_INLINE_CODE => self.styles.get(tokens::MARKDOWN_CODE),
+                tokens::MESSAGE_THINKING => self.styles.get(tokens::TEXT_MUTED),
+                _ => None,
             })
             .copied()
             .unwrap_or_default()
@@ -756,7 +756,7 @@ impl ThemePicker {
 }
 
 /// All semantic tokens expected from a complete bundled theme.
-pub const SEMANTIC_TOKENS: [&str; 37] = [
+pub const SEMANTIC_TOKENS: [&str; 38] = [
     tokens::TEXT_PRIMARY,
     tokens::TEXT_SECONDARY,
     tokens::TEXT_MUTED,
@@ -769,6 +769,7 @@ pub const SEMANTIC_TOKENS: [&str; 37] = [
     tokens::COMPOSER_PLACEHOLDER,
     tokens::MESSAGE_USER,
     tokens::MESSAGE_ASSISTANT,
+    tokens::MESSAGE_THINKING,
     tokens::TOOL_NAME,
     tokens::TOOL_ARGUMENT,
     tokens::TOOL_RUNNING,

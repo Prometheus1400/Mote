@@ -1605,6 +1605,7 @@ return {
         .await
         .unwrap();
         let direct = ScriptedDirect::new(vec![Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,
@@ -1667,6 +1668,7 @@ return {
             record(
                 2,
                 Entry::Assistant(Reply {
+                    thinking: String::new(),
                     sources: Vec::new(),
                     effort: None,
                     replay: None,
@@ -1770,6 +1772,7 @@ return {
             vec![
                 Message::Instruction("retrieved note".into()),
                 Message::Conversation(Entry::Assistant(Reply {
+                    thinking: String::new(),
                     sources: Vec::new(),
                     effort: None,
                     replay: None,

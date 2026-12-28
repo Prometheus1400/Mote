@@ -127,6 +127,7 @@ impl SessionPort for FakePort {
                 confirmed_through: through,
                 pending_input: Vec::new(),
                 partial_reply: String::new(),
+                partial_thinking: String::new(),
                 provisional_tool: None,
                 calls: calls.unwrap_or_default(),
                 effort: Default::default(),
@@ -331,6 +332,7 @@ fn assistant(pos: Pos, text: &str) -> Record {
     Record {
         pos,
         entry: Entry::Assistant(Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,
@@ -1303,7 +1305,7 @@ async fn streaming_acceptance_during_held_replacement_commits_once_and_replays_l
         turn: 1,
         step: 1,
         attempt: 1,
-        preview: Preview::Text("stream tail".to_string()),
+        preview: Preview::Text("stream tail".to_string()).into(),
     });
     wait_until("preview visible during held replacement", || {
         live_contains(&trace_handle, "stream tail")
@@ -1423,6 +1425,7 @@ async fn attach_to_a_running_call(arrival: Arrival) -> Vec<String> {
     let asking = Record {
         pos: 2,
         entry: Entry::Assistant(Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,

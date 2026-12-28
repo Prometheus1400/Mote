@@ -54,7 +54,7 @@
 //! context layer turns anything model-facing into instructions or
 //! conversation items before building a [`Request`]).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Map, Value, json};
 
@@ -62,11 +62,11 @@ use crate::contracts::{
     Call, Definition, Entry, Message, ModelError, Preview, ProviderMetadata, ProviderReplay, Reply,
     Request, Source, Stop, ToolPreview, Usage,
 };
-use crate::effort::{EffortLevel, NativeEffort};
+use crate::effort::{EffortLevel, NativeEffort, capability};
 use crate::images;
 use crate::providers::{
-    ConnectionKind, DecodeSession, EncodedRequest, ProviderDecoder, RequestAuth, ResolvedModel,
-    SessionUpdate, default_http_error, encode_json,
+    ConnectionKind, DecodeSession, EffortRoute, EncodedRequest, ProviderDecoder, RequestAuth,
+    ResolvedModel, SessionUpdate, default_http_error, encode_json,
 };
 
 /// The one route both connection kinds post to.
@@ -157,14 +157,26 @@ pub(super) fn encode_body(
     if let Some(instructions) = instructions {
         body.insert("instructions".to_string(), Value::String(instructions));
     }
+    let mut reasoning = Map::new();
     if let Some(effort) = reasoning_effort {
-        // Reasoning in play: ask for the encrypted reasoning items so a
-        // later turn can replay them (stateless continuation, store=false).
-        body.insert("reasoning".to_string(), json!({ "effort": effort }));
+        // Encrypted continuation remains independent of readable summaries.
+        reasoning.insert("effort".to_string(), json!(effort));
         body.insert(
             "include".to_string(),
             json!(["reasoning.encrypted_content"]),
         );
+    }
+    let route = EffortRoute::new(&resolved.provider, &resolved.kind);
+    let reasoning_supported = capability(&route.provider, route.protocol, &model)
+        .levels()
+        .is_some();
+    if reasoning_effort.is_some_and(|effort| effort != "none")
+        || (reasoning_effort.is_none() && reasoning_supported)
+    {
+        reasoning.insert("summary".to_string(), json!("auto"));
+    }
+    if !reasoning.is_empty() {
+        body.insert("reasoning".to_string(), Value::Object(reasoning));
     }
 
     if resolved.kind == ConnectionKind::ChatGptSubscription {
@@ -243,9 +255,8 @@ fn encode_tools(definitions: &[Definition]) -> Result<Vec<Value>, ModelError> {
 }
 
 /// Map the resolved native effort to the Responses `reasoning.effort`
-/// value. `Omitted` sends no reasoning field. A budget or boolean is not
-/// a Responses shape, so it fails closed instead of silently dropping an
-/// explicit effort.
+/// value. `Omitted` lets the provider choose effort; the request can still
+/// ask for a summary. A budget or boolean is not a Responses effort shape.
 fn reasoning_effort_value(native: &NativeEffort) -> Result<Option<&'static str>, ModelError> {
     match native {
         NativeEffort::Omitted => Ok(None),
@@ -627,6 +638,8 @@ pub struct OpenAiSession {
     text_part_key: Option<String>,
     text_part_start: usize,
     text_part_done: bool,
+    /// Readable summaries, keyed by output item and summary part in wire order.
+    summaries: BTreeMap<(u64, u64), String>,
     fragments: Vec<Fragment>,
     fragment_keys: HashMap<String, usize>,
     terminal: Option<SessionUpdate>,
@@ -646,6 +659,7 @@ impl OpenAiSession {
             text_part_key: None,
             text_part_start: 0,
             text_part_done: false,
+            summaries: BTreeMap::new(),
             fragments: Vec::new(),
             fragment_keys: HashMap::new(),
             terminal: None,
@@ -830,6 +844,34 @@ impl OpenAiSession {
                     .or_else(|| value.get("type").and_then(Value::as_str));
                 Some(self.stop(classify_stream_failure(code, error_type)))
             }
+            "response.reasoning_summary_text.delta"
+            | "response.reasoning_summary_text.done"
+            | "response.reasoning_summary_part.done" => {
+                if let (Some(output), Some(index)) = (
+                    value.get("output_index").and_then(Value::as_u64),
+                    value.get("summary_index").and_then(Value::as_u64),
+                ) {
+                    let (text, append) = match kind {
+                        "response.reasoning_summary_text.delta" => {
+                            (value.get("delta").and_then(Value::as_str), true)
+                        }
+                        "response.reasoning_summary_text.done" => {
+                            (value.get("text").and_then(Value::as_str), false)
+                        }
+                        _ => (value.get("part").and_then(summary_text), false),
+                    };
+                    if let Some(text) = text {
+                        let part = self.summaries.entry((output, index)).or_default();
+                        if append {
+                            part.push_str(text);
+                        } else {
+                            *part = text.to_string();
+                        }
+                        emit(Preview::Thinking(join_summaries(&self.summaries)));
+                    }
+                }
+                None
+            }
             "response.output_text.delta" => {
                 if let Some(delta) = value.get("delta").and_then(Value::as_str) {
                     let key = text_part_key(value);
@@ -935,15 +977,24 @@ impl OpenAiSession {
                 None
             }
             "response.output_item.done" => {
-                if let Some(item) = value.get("item")
-                    && item.get("type").and_then(Value::as_str) == Some("function_call")
-                {
-                    let index = fragment_index(self, value, item);
-                    // Validate before mutating.
-                    if let Some(update) = self.check_item(index, item) {
-                        return Some(update);
+                if let Some(item) = value.get("item") {
+                    match item.get("type").and_then(Value::as_str) {
+                        Some("function_call") => {
+                            let index = fragment_index(self, value, item);
+                            if let Some(update) = self.check_item(index, item) {
+                                return Some(update);
+                            }
+                            self.touch_fragment(index, value, item);
+                        }
+                        Some("reasoning") => {
+                            if let Some(index) = value.get("output_index").and_then(Value::as_u64)
+                                && replace_summaries(&mut self.summaries, index, item)
+                            {
+                                emit(Preview::Thinking(join_summaries(&self.summaries)));
+                            }
+                        }
+                        _ => {}
                     }
-                    self.touch_fragment(index, value, item);
                 }
                 None
             }
@@ -955,8 +1006,8 @@ impl OpenAiSession {
                     .and_then(Value::as_str);
                 Some(self.stop(classify_stream_failure(code, error_type)))
             }
-            // Lifecycle, reasoning, content-part and unknown events are
-            // informational only; completion evidence decides.
+            // Raw reasoning is not displayable. Lifecycle, content-part
+            // and unknown events are informational only.
             _ => None,
         }
     }
@@ -1145,9 +1196,8 @@ impl OpenAiSession {
         let mut text = String::new();
         let mut sources = Vec::new();
         let mut final_calls: Vec<FinalCall> = Vec::new();
-        // Reasoning items are continuation material, not reply content.
-        // They replay only when complete and when every one precedes the
-        // turn's visible output, since replay places them first.
+        // Replay is independent of the readable summary. It requires
+        // complete reasoning items that all precede visible output.
         let mut reasoning: Vec<Value> = Vec::new();
         let mut replay_faithful = true;
         let mut seen_visible_output = false;
@@ -1160,6 +1210,7 @@ impl OpenAiSession {
             }
             match item.get("type").and_then(Value::as_str) {
                 Some("reasoning") => {
+                    replace_summaries(&mut self.summaries, index as u64, item);
                     if seen_visible_output || !is_replayable_reasoning(item) {
                         replay_faithful = false;
                     } else {
@@ -1448,6 +1499,7 @@ impl OpenAiSession {
         });
 
         Some(self.complete(Reply {
+            thinking: join_summaries(&self.summaries),
             sources,
             text,
             effort: None,
@@ -1462,6 +1514,34 @@ impl OpenAiSession {
             })),
         }))
     }
+}
+
+fn summary_text(part: &Value) -> Option<&str> {
+    (part.get("type")?.as_str()? == "summary_text").then_some(part.get("text")?.as_str()?)
+}
+
+fn replace_summaries(
+    summaries: &mut BTreeMap<(u64, u64), String>,
+    output: u64,
+    item: &Value,
+) -> bool {
+    let Some(parts) = item.get("summary").and_then(Value::as_array) else {
+        return false;
+    };
+    summaries.retain(|&(index, _), _| index != output);
+    summaries.extend(parts.iter().enumerate().filter_map(|(index, part)| {
+        Some(((output, index as u64), summary_text(part)?.to_string()))
+    }));
+    true
+}
+
+fn join_summaries(summaries: &BTreeMap<(u64, u64), String>) -> String {
+    summaries
+        .values()
+        .map(String::as_str)
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// Identity of the text part an `output_text` delta/done event
@@ -1667,6 +1747,7 @@ mod tests {
 
     fn request() -> Request {
         let assistant = Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,
@@ -2630,6 +2711,61 @@ mod tests {
     }
 
     #[test]
+    fn reasoning_summaries_do_not_set_default_effort_or_request_encrypted_replay() {
+        for kind in [ConnectionKind::ApiKey, ConnectionKind::ChatGptSubscription] {
+            let mut model = resolved(kind);
+            model.model_id = "gpt-5.4".into();
+            let body = encode_body(&model, &request());
+            assert_eq!(body["reasoning"], json!({"summary":"auto"}));
+            assert!(body.get("include").is_none());
+        }
+    }
+
+    #[test]
+    fn thinking_is_only_the_readable_responses_summary() {
+        let events = [
+            json!({"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":1,"delta":"second"}),
+            json!({"type":"response.reasoning_text.delta","output_index":0,"delta":"raw reasoning"}),
+            json!({"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"first"}),
+            json!({"type":"response.reasoning_summary_text.done","output_index":0,"summary_index":0,"text":"first final"}),
+            json!({"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","summary":[
+                {"type":"summary_text","text":"first final"},{"type":"summary_text","text":"second final"}],
+                "encrypted_content":"encrypted"}}),
+            json!({"type":"response.completed","response":{"status":"completed","output":[
+                {"type":"reasoning","id":"rs_first","encrypted_content":"encrypted"},
+                {"type":"reasoning","id":"rs_second","encrypted_content":"encrypted","summary":[
+                    {"type":"summary_text","text":"completed only"}, {"type":"reasoning_text","text":"raw"}]},
+                {"type":"message","content":[{"type":"output_text","text":"answer"}]}]}}),
+        ];
+        let stream: String = events
+            .iter()
+            .map(|event| format!("data: {event}\n\n"))
+            .collect();
+        let mut session = make_session(ConnectionKind::ChatGptSubscription);
+        let (update, previews) = feed(&mut session, stream.as_bytes(), 5);
+        let reply = completed(update);
+        assert_eq!(
+            previews,
+            [
+                "second",
+                "first\n\nsecond",
+                "first final\n\nsecond",
+                "first final\n\nsecond final"
+            ]
+            .map(|part| Preview::Thinking(part.into()))
+        );
+        assert_eq!(reply.text, "answer");
+        assert_eq!(
+            reply.thinking,
+            "first final\n\nsecond final\n\ncompleted only"
+        );
+        assert_eq!(
+            reply.replay.unwrap().payload[0]["encrypted_content"],
+            "encrypted"
+        );
+    }
+
+    #[test]
     fn reasoning_effort_encodes_native_levels_on_both_connection_kinds() {
         let cases: [(NativeEffort, Option<&str>); 8] = [
             (NativeEffort::Omitted, None),
@@ -2657,6 +2793,14 @@ mod tests {
                     }
                     Some(level) => {
                         assert_eq!(body["reasoning"]["effort"], level, "{kind:?}");
+                        assert_eq!(
+                            body["reasoning"]["summary"],
+                            if level == "none" {
+                                Value::Null
+                            } else {
+                                json!("auto")
+                            }
+                        );
                         assert_eq!(
                             body["include"],
                             json!(["reasoning.encrypted_content"]),

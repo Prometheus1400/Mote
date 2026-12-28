@@ -489,6 +489,7 @@ impl SessionPort for LoopPort {
             confirmed_through: self.snapshot_through,
             pending_input: Vec::new(),
             partial_reply: String::new(),
+            partial_thinking: String::new(),
             provisional_tool: None,
             calls: Vec::new(),
             effort: Default::default(),
@@ -739,15 +740,14 @@ async fn actual_loop_explicit_builtin_command_does_not_invoke_plugin_replacement
 
 #[tokio::test]
 async fn rebound_toggle_key_moves_expansion_and_the_default_keys_stop() {
-    // Registering `toggle-expanded` moves the binding: the new key expands
-    // the transcript and the default Ctrl+O, Ctrl+T and F2 keys do nothing.
+    // The global binding replaces Ctrl+O and F2. Ctrl+T is independent.
     let rebind = r#"return { setup = function()
         mote.ui.register_action("toggle-expanded", function() end, { scope = "global", shortcut = "ctrl+y" })
     end }"#;
     for (pressed, replays) in [
         ("ctrl+y", true),
         ("ctrl+o", false),
-        ("ctrl+t", false),
+        ("ctrl+t", true),
         ("f2", false),
     ] {
         let loaded: Arc<Loaded> = host::load_with_home(
@@ -780,6 +780,80 @@ async fn rebound_toggle_key_moves_expansion_and_the_default_keys_stop() {
             replaced > 0,
             replays,
             "{pressed}: {replaced} replacement(s)"
+        );
+    }
+}
+
+#[tokio::test]
+async fn rebound_thinking_uses_its_condition_and_exposes_visibility_to_the_look() {
+    let source = r#"return { setup = function()
+        local asked = 0
+        mote.ui.register_messages(function(ctx)
+            if ctx.role ~= 'thinking' then return '' end
+            asked = asked + 1
+            return { { spans = { { text = 'Reasoning: ', token = 'message.thinking' } } } }
+        end)
+        mote.ui.register_status(function(ctx)
+            return { 'visibility=' .. tostring(ctx.thinking_visible) .. '; prefix calls=' .. asked }
+        end)
+        mote.ui.register_action('toggle-thinking', function() end,
+            { scope = 'global', shortcut = 'ctrl+y', when = { 'idle' } })
+    end }"#;
+    for (key, turn, visible) in [
+        ("ctrl+t", None, false),
+        ("ctrl+y", Some(7), false),
+        ("ctrl+y", None, true),
+    ] {
+        let host: Arc<Loaded> =
+            host::load_with_home(None, vec![("thinking-fixture".into(), source.into())], None)
+                .await
+                .unwrap()
+                .into();
+        let registry = command_registry(&host);
+        let mut port = LoopPort::new(host, registry);
+        port.turn = turn;
+        port.snapshot_through = 2;
+        port.records = vec![
+            Record {
+                pos: 1,
+                entry: mote::contracts::Entry::User("question".into()),
+            },
+            Record {
+                pos: 2,
+                entry: mote::contracts::Entry::Assistant(mote::contracts::Reply {
+                    text: "plain answer".into(),
+                    thinking: "thinking body".into(),
+                    calls: vec![],
+                    sources: vec![],
+                    replay: None,
+                    effort: None,
+                    metadata: None,
+                    usage: None,
+                }),
+            },
+        ];
+        let trace = run_port(
+            port,
+            vec![InputEvent::Key(KeyStroke::named(key, None))],
+            80,
+            24,
+        )
+        .await;
+        let text = typed_plain(&trace);
+        assert!(text.contains("plain answer"), "{key}: {text}");
+        assert!(
+            text.contains("visibility=false; prefix calls=0"),
+            "{key}: {text}"
+        );
+        assert_eq!(
+            text.contains("Reasoning: thinking body"),
+            visible,
+            "{key}: {text}"
+        );
+        assert_eq!(
+            text.contains("visibility=true; prefix calls=1"),
+            visible,
+            "{key}: {text}"
         );
     }
 }

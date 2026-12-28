@@ -179,6 +179,7 @@ async fn successful_turn(drop_preview: bool) {
         serde_json::json!({"path": "README.md", "old": "recieve", "new": "receive"}),
     );
     let read_reply = Reply {
+        thinking: String::new(),
         sources: Vec::new(),
         effort: None,
         replay: None,
@@ -188,6 +189,7 @@ async fn successful_turn(drop_preview: bool) {
         calls: vec![read_call],
     };
     let edit_reply = Reply {
+        thinking: String::new(),
         sources: Vec::new(),
         effort: None,
         replay: None,
@@ -197,6 +199,7 @@ async fn successful_turn(drop_preview: bool) {
         calls: vec![edit_call],
     };
     let explanation_reply = Reply {
+        thinking: String::new(),
         sources: Vec::new(),
         effort: None,
         replay: None,
@@ -466,6 +469,7 @@ async fn save_failure_while_response_held() {
     let (started, started_opener) = gate();
     let (held, _held_opener) = gate();
     let reply = Reply {
+        thinking: String::new(),
         sources: Vec::new(),
         effort: None,
         replay: None,

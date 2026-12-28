@@ -11,7 +11,7 @@
 ---@field token? MoteSemanticToken
 ---@field spans? MoteStyledSpan[]
 
----@alias MoteLineBuiltIn "cwd"|"branch"|"provider"|"model"|"effort"|"context"|"queued"|"phase"|"elapsed"
+---@alias MoteLineBuiltIn "cwd"|"branch"|"provider"|"model"|"effort"|"thinking"|"context"|"queued"|"phase"|"elapsed"
 
 ---@class MoteLineItemSettings
 ---@field label? string put before it

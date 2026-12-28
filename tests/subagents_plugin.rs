@@ -106,6 +106,9 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<Value>>, held: &AtomicBool) {
     let delta = match text.split_once("CALL ").filter(|_| role == "user") {
         Some((_, args)) => json!({"tool_calls": [{"index": 0, "id": "c1", "type": "function",
             "function": {"name": "agent", "arguments": args}}]}),
+        None if text == "and four?" => {
+            json!({"content": format!("answer to {text}"), "reasoning": "child thinking is not its answer"})
+        }
         None => json!({"content": format!("answer to {text}")}),
     };
     let reason = if delta.get("content").is_some() {
@@ -251,6 +254,7 @@ async fn an_agent_answers_with_a_message_and_goes_on_when_told_more() {
     let (status, text) = session.call("agent", more).await;
     assert_eq!(status, Status::Succeeded, "{text}");
     assert!(text.ends_with("answer to and four?"), "{text}");
+    assert!(!text.contains("child thinking is not its answer"), "{text}");
     let asked = endpoint.asked("and four?")[0]["messages"].to_string();
     assert!(
         asked.contains("count to HOLD three"),

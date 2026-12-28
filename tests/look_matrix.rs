@@ -71,6 +71,7 @@ fn assistant(pos: Pos, text: &str, calls: Vec<Call>) -> Record {
     Record {
         pos,
         entry: Entry::Assistant(Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,
@@ -188,7 +189,7 @@ fn all_scenarios() -> Vec<Scenario> {
                     turn: 1,
                     step: 1,
                     attempt: 1,
-                    preview: Preview::Text("streaming reply still arriving".to_string()),
+                    preview: Preview::Text("streaming reply still arriving".to_string()).into(),
                 },
             ],
             inputs: vec![InputEvent::Tick],
@@ -438,7 +439,7 @@ fn all_scenarios() -> Vec<Scenario> {
                 turn: 1,
                 step: 1,
                 attempt: 1,
-                preview: Preview::Text("partial output".to_string()),
+                preview: Preview::Text("partial output".to_string()).into(),
             },
             LiveEvent::Interrupted {
                 turn: 1,
@@ -491,6 +492,7 @@ impl SessionPort for PreviewScriptPort {
             confirmed_through: through,
             pending_input: Vec::new(),
             partial_reply: String::new(),
+            partial_thinking: String::new(),
             provisional_tool: None,
             calls: Vec::new(),
             effort: Default::default(),
@@ -712,6 +714,112 @@ async fn run_scenario(
         typed,
         frame,
         committed_sample,
+    }
+}
+
+#[tokio::test]
+async fn every_look_shows_thinking_and_tool_detail_independently() {
+    let specs = BundledSources::embedded_only().specs_for(&["bundled.theme.default-dark"]);
+    let mut plan = assistant(
+        2,
+        "",
+        vec![Call {
+            id: "call1".into(),
+            name: "shell".into(),
+            args: r#"{"command":"seq 100"}"#.into(),
+        }],
+    );
+    let Entry::Assistant(reply) = &mut plan.entry else {
+        unreachable!()
+    };
+    reply.thinking = "**provider plan**".into();
+    let output: String = (1..=100).map(|n| format!("result row {n:03}\n")).collect();
+    let records = vec![
+        user(1, "run it"),
+        plan,
+        tool(3, Outcome::new("call1", Status::Succeeded, output)),
+        assistant(4, "final answer", Vec::new()),
+    ];
+    for preset in [None, Some("quiet"), Some("codex"), Some("claude-code")] {
+        let loaded = match preset {
+            Some(name) => crate::presets::load(specs.clone(), Some(name))
+                .await
+                .unwrap(),
+            None => host::load_with_home(None, specs.clone(), None)
+                .await
+                .unwrap(),
+        };
+        let loaded = Arc::new(loaded);
+        for expanded in [false, true] {
+            for thinking in [false, true] {
+                let mut inputs = Vec::new();
+                if expanded {
+                    inputs.push(ctrl_o());
+                }
+                if thinking {
+                    inputs.push(InputEvent::Key(KeyStroke::named("ctrl+t", None)));
+                }
+                let scenario = Scenario {
+                    name: "think and expand",
+                    note: "",
+                    fresh: false,
+                    records: records.clone(),
+                    events: Vec::new(),
+                    inputs,
+                    kind: FrameKind::Expanded,
+                    expected: &[],
+                    absent: &[],
+                    expected_tokens: &[],
+                };
+                let run = run_scenario(&loaded, &scenario, 100, 28).await;
+                let frame = plain_frame(&run.frame);
+                let description =
+                    format!("{preset:?} thinking={thinking} expanded={expanded}:\n{frame}");
+                assert!(frame.contains("final answer"), "{description}");
+                assert_eq!(frame.contains("provider plan"), thinking, "{description}");
+                assert_eq!(
+                    frame.contains("Thinking"),
+                    thinking && preset != Some("quiet"),
+                    "{description}"
+                );
+                assert!(!frame.contains("**provider plan**"), "{description}");
+                assert_eq!(frame.contains("result row 050"), expanded, "{description}");
+                if thinking {
+                    let styled_plan = match preset {
+                        None => "  Thinking\n  provider plan",
+                        Some("quiet") => " provider plan",
+                        Some("codex") => "• Thinking\n  provider plan",
+                        Some("claude-code") => "⏺ Thinking\n  ⎿  provider plan",
+                        _ => unreachable!(),
+                    };
+                    assert!(frame.contains(styled_plan), "{description}");
+                    let next = if expanded {
+                        "result row 050"
+                    } else {
+                        "final answer"
+                    };
+                    assert!(
+                        frame.find("provider plan").unwrap() < frame.find(next).unwrap(),
+                        "{description}"
+                    );
+                    assert!(
+                        run.frame
+                            .iter()
+                            .any(|line| line.spans.iter().any(|span| span
+                                .text
+                                .contains("provider plan")
+                                && span.token.as_str() == tokens::MESSAGE_THINKING
+                                && span.attributes.bold)),
+                        "{description}"
+                    );
+                }
+            }
+        }
+        assert!(
+            loaded.live_diagnostics().is_empty(),
+            "{:?}",
+            loaded.live_diagnostics()
+        );
     }
 }
 

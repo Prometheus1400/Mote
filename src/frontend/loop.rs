@@ -27,8 +27,8 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 
 use crate::commands::{COMMAND_HELP, COMMAND_RELOAD, HelpFocus, help_report};
 use crate::contracts::{
-    Call, CallActivity, CancelToken, Entry, Fault, InvokeOutcome, LiveEvent, Pending, Preview,
-    QueueChange, Record, ResultOf,
+    Call, CallActivity, CancelToken, Entry, Fault, InvokeOutcome, LiveEvent, Pending, QueueChange,
+    Record, ResultOf,
 };
 use crate::extensions::host::{Loaded, UiComponent};
 use crate::prompt_history::SavedPrompt;
@@ -239,12 +239,18 @@ async fn track_record(
     bridge: &mut UiBridge,
     loaded: &Arc<Loaded>,
     record: &Record,
+    thinking_visible: bool,
 ) -> (Vec<StyledLine>, bool) {
     let closing = match &record.entry {
-        Entry::Assistant(reply) if !reply.text.trim().is_empty() => {
-            bridge
-                .on_assistant_text_styled_loaded(loaded, &reply.text)
-                .await
+        Entry::Assistant(reply) => {
+            close_group_for_reply(
+                bridge,
+                loaded,
+                &reply.text,
+                &reply.thinking,
+                thinking_visible,
+            )
+            .await
         }
         _ => Vec::new(),
     };
@@ -268,12 +274,30 @@ async fn draw_agent_message(core: &mut TerminalCore, loaded: &Loaded, record: &R
     core.set_buffered_rendered(vec![(record.pos, rows)]);
 }
 
+async fn close_group_for_reply(
+    bridge: &mut UiBridge,
+    loaded: &Loaded,
+    text: &str,
+    thinking: &str,
+    thinking_visible: bool,
+) -> Vec<StyledLine> {
+    let boundary = if thinking_visible && !thinking.trim().is_empty() {
+        thinking
+    } else {
+        text
+    };
+    bridge
+        .on_assistant_text_styled_loaded(loaded, boundary)
+        .await
+}
+
 /// Calls from history that still run, as the record the tracker pairs their
 /// results with.
 fn calls_record(calls: Vec<Call>) -> Record {
     Record {
         pos: 0,
         entry: Entry::Assistant(crate::contracts::Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             effort: None,
             replay: None,
@@ -463,6 +487,26 @@ async fn load_ui_message_prefixes(host: &Loaded) -> Result<Option<MessagePrefixe
         assistant,
         message,
     }))
+}
+
+async fn load_ui_thinking_prefix(host: &Loaded) -> Result<Option<Vec<StyledLine>>, UiHookFailure> {
+    let Some(component) = host.ui_component("messages") else {
+        return Ok(None);
+    };
+    let owner = component.owner().map(str::to_string);
+    let value = invoke_ui_callback(
+        host,
+        "messages",
+        &component,
+        vec![serde_json::json!({ "role": "thinking" })],
+    )
+    .await?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    let lines = parse_ui_lines(&value)
+        .map_err(|error| invalid_ui_output("messages", owner.as_deref(), error))?;
+    Ok((!lines.is_empty()).then_some(lines))
 }
 
 async fn load_ui_composer_style(host: &Loaded) -> Result<Option<ComposerStyle>, UiHookFailure> {
@@ -704,6 +748,7 @@ where
     // state on a switch (the first attach is `None` here).
     let mut attached_session: Option<Option<crate::contracts::SessionId>> = None;
     let mut ui_hooks_loaded = false;
+    let mut thinking_prefix_loaded = false;
     let mut ui_hooks_key: Option<u64> = None;
     let mut look_seen = port.ui_host().map(|loaded| loaded.look_revision());
     let mut history_summary = ToolHistorySummaryState::new().with_gap(core.transcript_style().gap);
@@ -839,6 +884,7 @@ where
         }
         let current_ui_key = current_host.as_ref().map(|loaded| loaded.ui_revision());
         if !ui_hooks_loaded || ui_hooks_key != current_ui_key {
+            thinking_prefix_loaded = false;
             let (style, prefixes, composer_style, picker_style, transcript_style, warnings) =
                 if let Some(loaded) = current_host.as_deref() {
                     let mut warnings = Vec::new();
@@ -901,6 +947,25 @@ where
             {
                 pending_effects.push(core.render_live());
             }
+            if !warnings.is_empty() {
+                pending_effects.extend(
+                    core.notify_text(NoticeLevel::Warning, format!("ui: {}", warnings.join("; "))),
+                );
+            }
+        }
+        if core.thinking_visible() && !thinking_prefix_loaded {
+            thinking_prefix_loaded = true;
+            let mut warnings = Vec::new();
+            let prefix = match current_host.as_deref() {
+                Some(loaded) => apply_ui_load(
+                    loaded,
+                    load_ui_thinking_prefix(loaded).await,
+                    super::render::thinking_prefix(),
+                    &mut warnings,
+                ),
+                None => super::render::thinking_prefix(),
+            };
+            core.set_thinking_prefix(prefix);
             if !warnings.is_empty() {
                 pending_effects.extend(
                     core.notify_text(NoticeLevel::Warning, format!("ui: {}", warnings.join("; "))),
@@ -1733,6 +1798,7 @@ where
                             history_summary = ToolHistorySummaryState::new().with_gap(core.transcript_style().gap);
                             history_catchup_active = true;
                         }
+                        history_summary.set_thinking_visible(core.thinking_visible());
                         let blocks = history_summary
                             .render_page_styled(
                                 &loaded,
@@ -1868,13 +1934,10 @@ where
                                     let _ = bridge.on_tool_call_styled(call.clone());
                                     false
                                 }
-                                LiveEvent::Preview {
-                                    preview: Preview::Text(text),
-                                    ..
-                                } => {
-                                    let closing = bridge
-                                        .on_assistant_text_styled_loaded(loaded, text)
-                                        .await;
+                                LiveEvent::Preview { preview, .. } => {
+                                    let closing = close_group_for_reply(
+                                        &mut bridge, loaded, &preview.text, &preview.thinking, core.thinking_visible(),
+                                    ).await;
                                     if !closing.is_empty() {
                                         pending_closing_commits.push(core.place_commit(BlockKind::ToolGroup, closing));
                                     }
@@ -1882,7 +1945,7 @@ where
                                 }
                                 LiveEvent::Accepted { record, .. } => {
                                     let (closing, owned) =
-                                        track_record(&mut bridge, loaded, record).await;
+                                        track_record(&mut bridge, loaded, record, core.thinking_visible()).await;
                                     if !closing.is_empty() {
                                         pending_closing_commits.push(core.place_commit(BlockKind::ToolGroup, closing));
                                     }
@@ -2054,8 +2117,13 @@ where
                                 }
                                 let caught_up = !held.is_empty();
                                 for record in held {
-                                    let (closing, owned) =
-                                        track_record(&mut bridge, &loaded, &record).await;
+                                    let (closing, owned) = track_record(
+                                        &mut bridge,
+                                        &loaded,
+                                        &record,
+                                        core.thinking_visible(),
+                                    )
+                                    .await;
                                     if !closing.is_empty() {
                                         pending_effects
                                             .push(core.emit_block(BlockKind::ToolGroup, closing));
@@ -2110,7 +2178,7 @@ where
                             if !open_calls.is_empty() {
                                 bridge.seed_tool_calls(&open_calls);
                             }
-                            pending_effects.push(core.render_live());
+                            pending_effects.extend(core.on_transcript_replaced(replay.last_block));
                         }
                         (ReplayKind::Replace, Err(fault)) => {
                             pending_effects.extend(core.notify_text(NoticeLevel::Error, format!(
@@ -2201,6 +2269,7 @@ mod tests {
                 confirmed_through: self.snapshot_through,
                 pending_input: self.state.lock().unwrap().pending_input.clone(),
                 partial_reply: String::new(),
+                partial_thinking: String::new(),
                 provisional_tool: None,
                 calls: Vec::new(),
                 effort: Default::default(),
@@ -2367,13 +2436,15 @@ mod tests {
                     attempt: 1,
                     preview: crate::contracts::Preview::Text(
                         "Answer block.\n\ntail end".to_string(),
-                    ),
+                    )
+                    .into(),
                 },
                 LiveEvent::Accepted {
                     turn: 1,
                     record: Record {
                         pos: 2,
                         entry: Entry::Assistant(crate::contracts::Reply {
+                            thinking: String::new(),
                             sources: Vec::new(),
                             effort: None,
                             replay: None,
@@ -2496,7 +2567,8 @@ mod tests {
                 attempt: 1,
                 preview: crate::contracts::Preview::Text(
                     "l1\n\nl2\n\nl3\n\nl4\n\nl5\n\nl6\n\nl7\n\nopen".to_string(),
-                ),
+                )
+                .into(),
             }],
             source_never_eof: false,
         });
@@ -2604,13 +2676,15 @@ mod tests {
                     turn: 1,
                     step: 1,
                     attempt: 1,
-                    preview: crate::contracts::Preview::Text("answer block\n\ntail".to_string()),
+                    preview: crate::contracts::Preview::Text("answer block\n\ntail".to_string())
+                        .into(),
                 },
                 LiveEvent::Accepted {
                     turn: 1,
                     record: Record {
                         pos: 1,
                         entry: Entry::Assistant(crate::contracts::Reply {
+                            thinking: String::new(),
                             sources: Vec::new(),
                             effort: None,
                             replay: None,
@@ -2947,7 +3021,7 @@ mod tests {
             turn: 1,
             step: 1,
             attempt: 1,
-            preview: crate::contracts::Preview::Text("working".to_string()),
+            preview: crate::contracts::Preview::Text("working".to_string()).into(),
         }];
         let (interrupts, frames) = run_editor(events(), running).await;
         assert_eq!(interrupts, vec![1]);
@@ -2985,7 +3059,7 @@ mod tests {
                 turn: 1,
                 step: 1,
                 attempt: 1,
-                preview: crate::contracts::Preview::Text("working".to_string()),
+                preview: crate::contracts::Preview::Text("working".to_string()).into(),
             }],
         ));
         // 'a' opens the plugin menu; Escape dismisses ONLY the
@@ -3072,13 +3146,14 @@ mod tests {
                     turn: 1,
                     step: 1,
                     attempt: 1,
-                    preview: crate::contracts::Preview::Text("answer".to_string()),
+                    preview: crate::contracts::Preview::Text("answer".to_string()).into(),
                 },
                 LiveEvent::Accepted {
                     turn: 1,
                     record: Record {
                         pos: 1,
                         entry: Entry::Assistant(crate::contracts::Reply {
+                            thinking: String::new(),
                             sources: Vec::new(),
                             effort: None,
                             replay: None,
@@ -3162,7 +3237,7 @@ mod tests {
                 turn: 1,
                 step: 1,
                 attempt: 1,
-                preview: crate::contracts::Preview::Text("working".to_string()),
+                preview: crate::contracts::Preview::Text("working".to_string()).into(),
             }],
         ));
         run_terminal(
@@ -3217,6 +3292,7 @@ mod tests {
             page_records: vec![Record {
                 pos: 1,
                 entry: Entry::Assistant(crate::contracts::Reply {
+                    thinking: String::new(),
                     sources: Vec::new(),
                     effort: None,
                     replay: None,
@@ -3250,6 +3326,7 @@ mod tests {
                     record: Record {
                         pos: 2,
                         entry: Entry::Assistant(crate::contracts::Reply {
+                            thinking: String::new(),
                             sources: Vec::new(),
                             effort: None,
                             replay: None,
@@ -3283,6 +3360,7 @@ mod tests {
                     record: Record {
                         pos: 4,
                         entry: Entry::Assistant(crate::contracts::Reply {
+                            thinking: String::new(),
                             sources: Vec::new(),
                             effort: None,
                             replay: None,

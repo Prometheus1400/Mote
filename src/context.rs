@@ -1176,6 +1176,7 @@ mod tests {
             record(
                 2,
                 Entry::Assistant(Reply {
+                    thinking: String::new(),
                     sources: Vec::new(),
                     effort: None,
                     replay: None,
@@ -1212,6 +1213,7 @@ mod tests {
             record(
                 6,
                 Entry::Assistant(Reply {
+                    thinking: String::new(),
                     sources: Vec::new(),
                     effort: None,
                     replay: None,
@@ -1322,6 +1324,7 @@ mod tests {
             record(
                 2,
                 Entry::Assistant(Reply {
+                    thinking: String::new(),
                     sources: Vec::new(),
                     effort: None,
                     replay: None,
@@ -1349,6 +1352,7 @@ mod tests {
             record(
                 4,
                 Entry::Assistant(Reply {
+                    thinking: String::new(),
                     sources: Vec::new(),
                     effort: None,
                     replay: None,

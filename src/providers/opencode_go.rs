@@ -401,6 +401,7 @@ mod tests {
                 Message::Instruction("sys two".to_string()),
                 Message::Conversation(Entry::User("hi".to_string())),
                 Message::Conversation(Entry::Assistant(Reply {
+                    thinking: String::new(),
                     sources: Vec::new(),
                     effort: None,
                     replay: None,
@@ -424,6 +425,7 @@ mod tests {
                     payload: json!({"hidden": true}),
                 })),
                 Message::Conversation(Entry::Assistant(Reply {
+                    thinking: String::new(),
                     sources: Vec::new(),
                     effort: None,
                     replay: None,
@@ -1405,6 +1407,7 @@ mod tests {
 
     fn assistant(text: &str, calls: Vec<Call>, replay: Option<ProviderReplay>) -> Message {
         Message::Conversation(Entry::Assistant(Reply {
+            thinking: String::new(),
             sources: Vec::new(),
             text: text.to_string(),
             effort: None,
@@ -1688,6 +1691,7 @@ mod tests {
             .attempt(Arc::new(first), CancelToken::new(), Arc::new(|_| {}))
             .await
             .expect("tool reply completes");
+        assert_eq!(reply.thinking, "Need to read. Use the read tool.");
         assert_eq!(reply.calls.len(), 1);
         assert_eq!(
             reply.replay,

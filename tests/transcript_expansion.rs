@@ -340,7 +340,7 @@ fn toggle_during_streaming_keeps_the_streamed_text_once() {
         turn: 1,
         step: 1,
         attempt: 1,
-        preview: Preview::Text("streamed words".to_string()),
+        preview: Preview::Text("streamed words".to_string()).into(),
     });
     let effects = core.toggle_expanded();
     assert!(
@@ -370,6 +370,107 @@ fn toggle_during_streaming_keeps_the_streamed_text_once() {
     assert!(
         !live.contains("streamed words"),
         "live tail cleared: {live}"
+    );
+}
+
+#[tokio::test]
+async fn thinking_and_tool_expansion_are_independent_and_tool_only_steps_stay_in_order() {
+    let host = lua_host(
+        r#"return { setup = function()
+        mote.ui.register_tool_group(function(ctx)
+            local outputs = {}
+            for _, call in ipairs(ctx.calls) do outputs[#outputs+1] = call.output end
+            return { (ctx.expanded and 'detail:' or 'compact:') .. table.concat(outputs, ',') }
+        end)
+    end }"#,
+    )
+    .await;
+    let reply = |pos, text, thinking: &str, calls| {
+        let mut record = assistant(pos, text, calls);
+        let Entry::Assistant(reply) = &mut record.entry else {
+            unreachable!()
+        };
+        reply.thinking = thinking.into();
+        record
+    };
+    let records = vec![
+        user(1, "question"),
+        reply(2, "", "first plan", vec![read_call("c1")]),
+        tool(3, "c1", Status::Succeeded, "first"),
+        reply(4, "", "second plan", vec![read_call("c2")]),
+        tool(5, "c2", Status::Succeeded, "second"),
+        reply(6, "the answer", "final plan", Vec::new()),
+    ];
+    let (port, _) = ReplayPort::new(records);
+    for expanded in [false, true] {
+        for thinking in [false, true] {
+            let mut core = TerminalCore::new(80, 24);
+            core.on_attached_replaying(snapshot(6));
+            if expanded {
+                core.toggle_expanded();
+            }
+            if thinking {
+                core.toggle_thinking();
+            }
+            let replay = core
+                .prepare_replay(port.clone(), Some(host.clone()))
+                .await
+                .unwrap();
+            let text = joined(&replay.rows);
+            let label = if expanded { "detail:" } else { "compact:" };
+            if thinking {
+                let ordered = [
+                    "first plan".into(),
+                    format!("{label}first"),
+                    "second plan".into(),
+                    format!("{label}second"),
+                    "final plan".into(),
+                    "the answer".into(),
+                ];
+                let positions: Vec<_> = ordered
+                    .iter()
+                    .map(|s| {
+                        text.find(s)
+                            .unwrap_or_else(|| panic!("missing {s}: {text}"))
+                    })
+                    .collect();
+                assert!(positions.windows(2).all(|p| p[0] < p[1]), "{text}");
+            } else {
+                assert!(!text.contains("Thinking"), "{text}");
+                assert!(!text.contains("plan"), "{text}");
+                assert!(text.contains(&format!("{label}first,second")), "{text}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn hidden_thinking_does_not_spend_the_history_source_budget() {
+    let mut large = assistant(2, "newest answer", Vec::new());
+    let Entry::Assistant(reply) = &mut large.entry else {
+        unreachable!()
+    };
+    reply.thinking = "long thinking row\n".repeat(40_000);
+    let (port, _) = ReplayPort::new(vec![user(1, "earlier prompt"), large]);
+    let mut core = TerminalCore::new(80, 24);
+    core.on_attached_replaying(snapshot(2));
+    let hidden = core.prepare_replay(port.clone(), None).await.unwrap();
+    assert!(!hidden.stats.truncated);
+    assert_eq!(
+        hidden.stats.retained_source_bytes,
+        "earlier promptnewest answer".len()
+    );
+    core.toggle_thinking();
+    let visible = core.prepare_replay(port, None).await.unwrap();
+    assert!(visible.stats.truncated);
+    assert!(
+        visible.stats.retained_source_bytes
+            <= mote::terminal::frontend::core::TRANSCRIPT_SOURCE_BYTE_BUDGET
+    );
+    let text = joined(&visible.rows);
+    assert!(
+        text.contains("long thinking row") && text.contains("newest answer"),
+        "{text}"
     );
 }
 

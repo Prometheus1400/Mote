@@ -170,6 +170,7 @@ return {
 					["text.primary"] = c.text,
 					["text.secondary"] = c.subtext1,
 					["text.muted"] = c.subtext0,
+					["message.thinking"] = c.subtext0,
 					accent = c.mauve,
 					success = c.green,
 					warning = c.yellow,

@@ -12,6 +12,8 @@ A command you run in [shell mode](frontend.md#shell-mode) with `!` is such an en
 
 A reader is fixed to one session and one last position. It combines saved and pending records, so a step sees results that are still being saved and never sees later ones.
 
+Both stores keep readable provider thinking in the reply's `thinking` field. Resume and fork keep it with the original reply. Hiding it in the terminal is display-only, not storage protection. Model input and token estimates exclude that field; providers still apply their own continuation rules. Summaries and memory search use the conversation, not the displayed thinking.
+
 ## Building a request
 
 The session calls the prompt builder, then the context manager.

@@ -32,6 +32,7 @@ fn resolved(provider: &str, connection_id: &str, model_id: &str) -> ResolvedMode
 /// A reply that says how much context its request took.
 fn measured(text: &str, calls: Vec<Call>, input: u64) -> Reply {
     Reply {
+        thinking: String::new(),
         usage: Some(Usage {
             input_tokens: Some(input),
             ..Default::default()

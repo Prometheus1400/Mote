@@ -75,6 +75,7 @@ pub fn neutral_request() -> Request {
             Message::Instruction("Be terse.".to_string()),
             Message::Conversation(Entry::User("Weather in Paris?".to_string())),
             Message::Conversation(Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,
@@ -102,6 +103,7 @@ pub fn neutral_request() -> Request {
 #[allow(dead_code)] // for 6D suites; lib tests load JSON directly
 pub fn expected_tool_reply() -> Reply {
     Reply {
+        thinking: String::new(),
         sources: Vec::new(),
         effort: None,
         replay: None,

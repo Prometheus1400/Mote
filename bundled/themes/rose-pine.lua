@@ -125,6 +125,7 @@ return {
 					["text.primary"] = c.text,
 					["text.secondary"] = c.subtle,
 					["text.muted"] = muted,
+					["message.thinking"] = muted,
 					accent = c.iris,
 					success = c.pine,
 					warning = c.gold,

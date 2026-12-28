@@ -36,6 +36,7 @@ impl Default for TranscriptStyle {
 pub enum BlockKind {
     User,
     Prose,
+    Thinking,
     ToolGroup,
     Notice,
     Extension,
@@ -80,7 +81,15 @@ pub fn is_unpainted_blank(line: &StyledLine) -> bool {
 pub fn separation(previous: Option<BlockKind>, next: BlockKind, gap: usize) -> usize {
     match previous {
         None => 0,
-        Some(prev) if prev == next && !matches!(next, BlockKind::User | BlockKind::Shell) => 0,
+        Some(prev)
+            if prev == next
+                && !matches!(
+                    next,
+                    BlockKind::User | BlockKind::Shell | BlockKind::Thinking
+                ) =>
+        {
+            0
+        }
         Some(_) => gap,
     }
 }

@@ -355,6 +355,39 @@ pub fn agent_message_prefix() -> Vec<StyledLine> {
     )])]
 }
 
+/// Native label, aligned with the indented body rows.
+pub fn thinking_prefix() -> Vec<StyledLine> {
+    let token = Token::new(tokens::MESSAGE_THINKING);
+    vec![
+        StyledLine::new(vec![Span::new("  Thinking", token.clone())]),
+        StyledLine::new(vec![Span::new("  ", token)]),
+    ]
+}
+
+pub fn render_thinking(
+    text: &str,
+    width: usize,
+    style: &markdown::MarkdownStyle,
+    prefix: &[StyledLine],
+) -> Vec<StyledLine> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut body = markdown::render(
+        text.trim_matches('\n'),
+        message_body_width(width, prefix),
+        style,
+    );
+    for line in &mut body {
+        line.background = None;
+        for span in &mut line.spans {
+            span.token = Token::new(tokens::MESSAGE_THINKING);
+            span.background = None;
+        }
+    }
+    apply_message_prefix(prefix, body, true)
+}
+
 /// Columns occupied by the inline prefix on the first message row.
 pub fn message_prefix_width(prefix: &[StyledLine]) -> usize {
     prefix
@@ -746,6 +779,70 @@ pub fn fault_label(fault: &Fault) -> String {
 mod tests {
     use super::*;
     use crate::contracts::{ChildCallRecord, Status};
+
+    #[test]
+    fn thinking_renders_muted_markdown_with_an_aligned_label() {
+        let rows = render_thinking(
+            "**Inspecting main diff**\n\nCheck `src/main.rs` and *tests*.\n\n```rust\nlet ready = true;\n```",
+            60,
+            &markdown::MarkdownStyle::default(),
+            &thinking_prefix(),
+        );
+        let text = rows.iter().map(StyledLine::plain_text).collect::<Vec<_>>();
+        assert_eq!(text[0], "  Thinking");
+        assert_eq!(text[1], "  Inspecting main diff");
+        assert!(
+            text.iter()
+                .any(|line| line.contains("Check src/main.rs and tests."))
+        );
+        assert!(text.iter().any(|line| line.contains("let ready = true;")));
+        assert!(
+            text.iter()
+                .all(|line| line.is_empty() || line.starts_with("  "))
+        );
+        assert!(
+            text.iter()
+                .all(|line| !line.contains("**") && !line.contains('`'))
+        );
+        assert!(
+            rows.iter()
+                .flat_map(|line| &line.spans)
+                .any(|span| { span.text.contains("Inspecting main diff") && span.attributes.bold })
+        );
+        for line in &rows {
+            assert!(line.background.is_none());
+            for span in line
+                .spans
+                .iter()
+                .filter(|span| !span.text.trim().is_empty())
+            {
+                assert_eq!(span.token, Token::new(tokens::MESSAGE_THINKING));
+                assert!(span.background.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn thinking_markdown_wraps_with_custom_prefixes_and_omits_empty_content() {
+        let style = markdown::MarkdownStyle::default();
+        let prefix = vec![StyledLine::plain("~ ")];
+        for width in [12, 20, 40] {
+            let rows = render_thinking(
+                "**Inspecting main diff**\n\n- Check the current branch before changing files.",
+                width,
+                &style,
+                &prefix,
+            );
+            assert!(rows[0].plain_text().starts_with("~ Inspecting"));
+            assert!(
+                rows.iter()
+                    .all(|line| display_width(line.plain_text().trim_end()) <= width),
+                "width {width}: {rows:?}"
+            );
+            assert!(rows.iter().all(|line| !line.plain_text().contains("**")));
+        }
+        assert!(render_thinking(" \n ", 40, &style, &prefix).is_empty());
+    }
 
     #[test]
     fn wrap_breaks_on_words_and_hard_breaks_long_words() {

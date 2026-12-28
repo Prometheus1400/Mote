@@ -1,4 +1,4 @@
--- The `/preset` command and what it keeps. How each look draws is tested in Rust.
+-- The `/preset` command, its saved choice and each look's message prefixes.
 
 local function start(opts, entries, files)
 	return open({
@@ -55,6 +55,29 @@ local function preset(s, level, text, ...)
 	has(said[1][2], text)
 	return said[1][2]
 end
+
+test("each look draws thinking in its own transcript style", function()
+	local s = start()
+	eq(s:draw("messages", { role = "thinking" }), nil)
+	for _, look in ipairs({
+		{ "quiet", { " " } },
+		{ "codex", { "• Thinking", "  " } },
+		{ "claude-code", { "⏺ Thinking", "  ⎿  " } },
+	}) do
+		preset(s, "info", "preset: " .. look[1], look[1])
+		local rows, spans = s:draw("messages", { role = "thinking" })
+		eq(rows, look[2])
+		for _, row in ipairs(spans) do
+			for _, span in ipairs(row) do
+				eq(span.token, "message.thinking")
+			end
+		end
+		s:restart()
+		eq(s:draw("messages", { role = "thinking" }), look[2])
+	end
+	preset(s, "info", "preset: mote", "mote")
+	eq(s:draw("messages", { role = "thinking" }), nil)
+end)
 
 test("it lists every look and marks the current one", function()
 	eq(

@@ -77,6 +77,7 @@ fn active_core() -> TerminalCore {
             held: false,
         }],
         partial_reply: String::new(),
+        partial_thinking: String::new(),
         provisional_tool: None,
         calls: Vec::new(),
         effort: Default::default(),

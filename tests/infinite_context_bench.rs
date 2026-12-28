@@ -59,6 +59,7 @@ impl Model for ScriptedModel {
         };
         Box::pin(async move {
             Ok(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,

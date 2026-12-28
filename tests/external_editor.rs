@@ -186,6 +186,7 @@ impl SessionPort for Port {
                     confirmed_through: 0,
                     pending_input: Vec::new(),
                     partial_reply: partial,
+                    partial_thinking: String::new(),
                     provisional_tool: None,
                     calls: Vec::new(),
                     effort: Default::default(),
@@ -422,7 +423,7 @@ fn preview(text: &str) -> LiveEvent {
         turn: 7,
         step: 1,
         attempt: 1,
-        preview: Preview::Text(text.to_string()),
+        preview: Preview::Text(text.to_string()).into(),
     }
 }
 

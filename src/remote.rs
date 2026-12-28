@@ -471,7 +471,7 @@ mod tests {
     use super::*;
     use crate::contracts::{
         CallActivity, CallState, ModelError, Outcome, PendingInput, PendingKind, Phase, Preview,
-        Status, Stop, ToolPreview, Undelivered,
+        PreviewState, Status, Stop, ToolPreview, Undelivered,
     };
 
     fn preview(text: &str) -> LiveEvent {
@@ -479,7 +479,7 @@ mod tests {
             turn: 1,
             step: 1,
             attempt: 1,
-            preview: Preview::Text(text.into()),
+            preview: Preview::Text(text.into()).into(),
         }
     }
 
@@ -574,7 +574,11 @@ mod tests {
                 turn: 1,
                 step: 1,
                 attempt: 1,
-                preview: Preview::Tool(ToolPreview::new("edit", "{\"path")),
+                preview: PreviewState {
+                    text: "answer so far".into(),
+                    thinking: "readable thought".into(),
+                    tool: Some(ToolPreview::new("edit", "{\"path")),
+                },
             },
             LiveEvent::Retrying {
                 turn: 1,
@@ -627,6 +631,7 @@ mod tests {
             pending_input: vec![input],
             ended_undelivered: undelivered,
             partial_reply: "so far".into(),
+            partial_thinking: "summary so far".into(),
             provisional_tool: Some(ToolPreview::new("edit", "{")),
             calls: vec![call],
             effort: Default::default(),

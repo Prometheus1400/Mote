@@ -11,6 +11,7 @@ return {
 				["text.primary"] = "default",
 				["text.secondary"] = "default",
 				["text.muted"] = "bright-black",
+				["message.thinking"] = "bright-black",
 				accent = "cyan",
 				success = "green",
 				warning = "yellow",

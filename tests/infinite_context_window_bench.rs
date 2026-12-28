@@ -34,6 +34,7 @@ struct ScriptedModel {
 
 fn reply(text: &str, calls: Vec<Call>) -> Reply {
     Reply {
+        thinking: String::new(),
         sources: Vec::new(),
         effort: None,
         replay: None,

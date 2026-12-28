@@ -147,6 +147,7 @@ return {
 					["text.primary"] = c.fg,
 					["text.secondary"] = c.fg_dark,
 					["text.muted"] = muted,
+					["message.thinking"] = muted,
 					accent = c.blue,
 					success = c.green,
 					warning = c.yellow,

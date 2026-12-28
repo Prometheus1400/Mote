@@ -54,6 +54,7 @@ fn records_with(name: &str, content: &str) -> Vec<Record> {
         Record {
             pos: 1,
             entry: Entry::Assistant(Reply {
+                thinking: String::new(),
                 sources: Vec::new(),
                 effort: None,
                 replay: None,

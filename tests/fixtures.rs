@@ -33,6 +33,7 @@ fn request(tag: &str) -> Request {
 
 fn reply(text: &str) -> Reply {
     Reply {
+        thinking: String::new(),
         sources: Vec::new(),
         effort: None,
         replay: None,

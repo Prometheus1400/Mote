@@ -131,6 +131,7 @@ fn scripted_call(id: &str, name: &str, args: serde_json::Value) -> Call {
 
 fn reply(text: &str, calls: Vec<Call>) -> Reply {
     Reply {
+        thinking: String::new(),
         sources: Vec::new(),
         effort: None,
         replay: None,
