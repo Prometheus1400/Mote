@@ -24,9 +24,15 @@ mod plugin_session;
 #[path = "../support/prepare.rs"]
 #[allow(dead_code)]
 mod prepare;
+#[path = "../support/program.rs"]
+#[allow(dead_code)]
+mod program;
 #[path = "../support/pty.rs"]
 #[allow(dead_code)]
 mod pty;
+#[path = "../support/rex.rs"]
+#[allow(dead_code)]
+mod rex;
 #[path = "../support/runner.rs"]
 #[allow(dead_code)]
 mod runner;

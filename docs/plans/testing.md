@@ -189,7 +189,7 @@ Consolidate only checks that call the same code and prove the same thing:
 
 ### 9. Exercise the built program from Rust and Lua
 
-Done. [`pty.rs`](../../tests/support/pty.rs) runs the built program in a pseudo terminal and is shared by Rust and Lua (`launch`). [Testing](../design/testing.md#the-built-program) describes it.
+Done. [`program.rs`](../../tests/support/program.rs) runs the built program in a pseudo terminal and is shared by Rust and Lua (`launch`). [Testing](../design/testing.md#the-built-program) describes it.
 
 - [x] Rust: prompt → stream → interrupt → resume. Checks the rows, that the provider's connection is closed, the messages of the next request, the exit status and the terminal's modes.
 - [x] Lua: queue → steer → resize → release, in [`plugins/queue/tests/program.lua`](../../plugins/queue/tests/program.lua). Checks that Mote redraws a streaming answer at the new width, and what was sent in which order.
@@ -201,11 +201,13 @@ Found, for Kaleb: in the terminal, SIGHUP and SIGTERM end Mote at once and a com
 
 ### 10. Use Rex for actual terminal behaviour
 
-- [ ] Adapt [RexDriver](../../experiments/03-inline-terminal-rendering/replay_probe.py) and the [binary probe](../../experiments/03-inline-terminal-rendering/release_reflow_probe.py). Confirm the installed Rex API first. Launch a disposable session, target its returned IDs, wait for observable output, resize and capture the active screen separately from scrollback. Close only the created session, including on timeout. Rex was inspected, not exercised in this audit.
+Done. `MOTE_TEST_TERMINAL=rex` runs the scenarios of item 9 in disposable Rex sessions. [Testing](../design/testing.md#in-rex) has the commands.
 
-Run the same scenarios against PTY and Rex where practical. Add streaming Markdown through resize, queue/steer/interrupt, Vim with history and ask while Lua is busy, a look swap during a tool call, reload with a draft, resume without duplicated scrollback, todo/stash across restart and native fallback on plugin failure. Assert the expected text occurs once in the right area, not merely somewhere in an old capture.
+- [x] One driver for both terminals, so there is no second set of scenarios. Rex encodes the keys, breaks the lines, keeps the scrollback, and reports the modes and the exit code.
+- [x] Long output is in the scrollback once after a resize and `/reload`, in both terminals.
+- [x] A missing `rex` or an unknown terminal name fails with a clear message.
 
-**Verify:** publish a local command and prerequisites. An explicitly requested Rex run must fail clearly if unavailable. Keep it out of required Linux checks. Use only a trusted, isolated macOS environment for automation, never unreviewed PR code on a personal Rex session.
+Checked on macOS with the Rex installed there: six rounds without a failure and no session left. Leaving the old scrollback in place fails the scenario in both terminals. New here: keys typed while Lua is busy (`plugins/vim/tests/program.lua`) and a draft typed during `/reload` (`plugins/vim/tests/session.lua`), which no test covered. The other cases the plan listed were not repeated in the built program, because sessions cover them: ask with the queue, history and Vim (`ask.lua`), a look switch during a call (`running_tool_rows`), todo and stash across a restart (their Lua tests) and a view that fails (`view_layout`).
 
 ### 11. Make GitHub CI show which contract failed
 

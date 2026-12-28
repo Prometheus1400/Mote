@@ -60,7 +60,7 @@ Each case gets a Lua state of its own. `open` starts a real session, in which th
 
 A few scenarios run the built `mote` in a pseudo terminal, with a home, store and work folder of its own and a model on loopback. They cover what no other test sees: key decoding, the terminal's modes, the exit status and the saved session of a real process. Test everything else in a session, which is faster and says more when it fails.
 
-[`pty.rs`](../../tests/support/pty.rs) starts the program and keeps its screen. The screen breaks and joins lines when its size changes, as most terminals do, because Mote counts on that. A sequence it doesn't know fails the test. [`fixture_provider.rs`](../../tests/support/fixture_provider.rs) has a queue of replies, which can call a tool or stop halfway until the test releases them.
+[`program.rs`](../../tests/support/program.rs) starts the program and drives it. The terminal is normally the pseudo terminal in [`pty.rs`](../../tests/support/pty.rs), which keeps a screen. The screen breaks and joins lines when its size changes, as most terminals do, because Mote counts on that. A sequence it doesn't know fails the test. [`fixture_provider.rs`](../../tests/support/fixture_provider.rs) has a queue of replies, which can call a tool or stop halfway until the test releases them.
 
 In Lua, `launch` uses the same driver:
 
@@ -77,7 +77,18 @@ test("in the built program", function()
 end)
 ```
 
-An answer is on screen a little before its turn ends, and until then Ctrl+C and Enter mean something else. The driver adds a small plugin that shows a row `[idle]` once no turn runs, and `idle` waits for it. `quit` does that first, then checks the exit status and that every terminal mode is off again. A case that doesn't quit fails. [`lua_program.rs`](../../tests/support/lua_program.rs) lists the methods.
+An answer is on screen a little before its turn ends, and until then Ctrl+C and Enter mean something else. The driver adds a small plugin that shows a row `[idle]` once no turn runs, and `idle` waits for it. `quit` does that first, then checks the exit status and that every terminal mode is off again. A case that doesn't quit fails. [`lua_program.rs`](../../tests/support/lua_program.rs) lists the methods. Use `launch` too when a test needs Lua to be busy: in a session, Lua shares the test's thread and the test would wait with it.
+
+### In Rex
+
+The same scenarios run in [Rex](../../tests/support/rex.rs), which has its own ideas about keys, line breaks and scrollback:
+
+```sh
+MOTE_TEST_TERMINAL=rex cargo test --locked --test agent program_terminal::
+MOTE_TEST_TERMINAL=rex MOTE_LUA_TESTS=queue/program cargo test --locked --test plugins plugin_tests
+```
+
+This needs the `rex` command and a Rex server that it can reach or start, and fails without them. Each program gets a session called `mote-test`, which is ended with it. Other sessions aren't touched. Run it by hand after changing how Mote draws, resizes or reads keys. No CI job does: a Rex server is a person's own, and code from a pull request must not run there.
 
 ## Waiting
 

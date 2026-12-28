@@ -6,21 +6,23 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use crate::fixture_provider::FixtureProvider;
-use crate::pty::{Pty, Screen, program};
+use crate::program::{Plugins, Program};
+use crate::pty::Screen;
 
 #[test]
 fn a_turn_streams_is_interrupted_and_is_there_after_a_resume() {
     let root = tempfile::tempdir().unwrap();
     let provider = FixtureProvider::start();
 
-    let first = Pty::spawn(
-        program(root.path(), &provider, "", &["--new", "s1"]),
-        80,
-        24,
+    let first = Program::launch(
+        root.path(),
+        &provider,
+        Plugins::default(),
+        &["--new", "s1"],
+        (80, 24),
     );
-    let screen = first.shows("Write a message");
     // So that the check for them at the end means something.
-    assert!(screen.left_on().contains(&"?2004".into()));
+    assert!(first.view().left_on.contains(&"2004".into()));
     provider.reply("The first answer.");
     first.send("first question");
     first.shows("The first answer.");
@@ -29,19 +31,21 @@ fn a_turn_streams_is_interrupted_and_is_there_after_a_resume() {
     let hold = provider.reply_held("Half of an answer\n\n", "never shown");
     first.send("second question");
     first.shows("Half of an answer");
-    first.write("\x1b");
+    first.press("escape");
     first.shows("interrupted");
     first.until("hung up", |_| hold.hung_up());
     let all = first.quit();
     assert!(!all.contains("never shown"), "{all}");
     assert_eq!(all.matches("first question").count(), 1, "{all}");
 
-    let second = Pty::spawn(
-        program(root.path(), &provider, "", &["--resume", "s1"]),
-        80,
-        24,
+    let second = Program::launch(
+        root.path(),
+        &provider,
+        Plugins::default(),
+        &["--resume", "s1"],
+        (80, 24),
     );
-    let screen = second.shows("second question").text();
+    let screen = second.shows("second question");
     let at = |text: &str| {
         screen
             .find(text)
@@ -79,17 +83,59 @@ fn a_turn_streams_is_interrupted_and_is_there_after_a_resume() {
     provider.check_exhausted();
 }
 
+#[test]
+fn long_output_is_in_the_scrollback_once_after_a_resize_and_a_reload() {
+    let root = tempfile::tempdir().unwrap();
+    let provider = FixtureProvider::start();
+    let mote = Program::launch(
+        root.path(),
+        &provider,
+        Plugins::default(),
+        &["--new", "s1"],
+        (80, 24),
+    );
+    let rows: Vec<String> = (1..=60)
+        .map(|row| format!("- row {row} of an answer that a narrow terminal breaks"))
+        .collect();
+    provider.reply(&rows.join("\n"));
+    mote.send("a long one");
+    mote.shows("row 60 of");
+    mote.idle();
+    let once = |when: &str| {
+        let all = mote.all();
+        for text in (1..=60)
+            .map(|row| format!("row {row} of"))
+            .chain(["a long one".into()])
+        {
+            assert_eq!(all.matches(&text).count(), 1, "{text} {when}:\n{all}");
+        }
+    };
+    once("after the answer");
+    mote.resize(40, 12);
+    // Mote's own break is after a word, the terminal's is not.
+    mote.until("drew the answer again", |view| {
+        view.text.contains("\n   terminal breaks") || view.text.contains("\n  terminal breaks")
+    });
+    once("after a resize");
+    mote.send("/reload");
+    mote.shows("reloaded");
+    once("after a reload");
+    mote.quit();
+    provider.check_exhausted();
+}
+
 /// About these tests, not about Mote, which has no chance to clean up here.
 #[test]
 fn a_scenario_that_stops_halfway_leaves_no_process_behind() {
     let root = tempfile::tempdir().unwrap();
     let provider = FixtureProvider::start();
-    let mote = Pty::spawn(
-        program(root.path(), &provider, "", &["--new", "s1"]),
-        80,
-        24,
+    let mote = Program::launch(
+        root.path(),
+        &provider,
+        Plugins::default(),
+        &["--new", "s1"],
+        (80, 24),
     );
-    mote.shows("Write a message");
     let command = "echo $$ > ../pid.new; mv ../pid.new ../pid; exec sleep 60";
     provider.call("shell", json!({"command": command}));
     mote.send("run it");
@@ -139,7 +185,7 @@ fn the_screen_breaks_and_joins_lines_as_a_terminal_does() {
         screen.feed(&[byte]);
     }
     assert_eq!(screen.text(), " 789\n漢");
-    assert_eq!(screen.left_on(), ["?2004", "keyboard protocol"]);
+    assert_eq!(screen.left_on(), ["2004", "keyboard protocol"]);
     assert!(screen.unknown.is_empty());
     screen.feed(b"\x1b[5L");
     assert_eq!(screen.unknown, ["ESC [ 5L"]);

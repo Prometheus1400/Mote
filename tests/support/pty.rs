@@ -1,4 +1,4 @@
-//! The built program in a pseudo terminal, with a screen that a test can read.
+//! A pseudo terminal with a screen that a test can read.
 //!
 //! The screen knows the sequences that Mote writes. Any other one fails the
 //! test, so a new sequence is added here on purpose and never guessed.
@@ -8,16 +8,12 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use unicode_width::UnicodeWidthChar;
 
-use crate::fixture_provider::{FixtureProvider, SELECT};
-
-const LIMIT: Duration = Duration::from_secs(20);
+use crate::program::{Terminal, View};
 
 #[derive(Clone, PartialEq)]
 struct Cell {
@@ -84,7 +80,7 @@ impl Screen {
 
     /// The terminal's own modes that a program must reset when it ends.
     pub fn left_on(&self) -> Vec<String> {
-        let mut left: Vec<String> = self.modes.iter().map(|mode| format!("?{mode}")).collect();
+        let mut left: Vec<String> = self.modes.iter().map(|mode| mode.to_string()).collect();
         left.extend((self.keyboard > 0).then(|| "keyboard protocol".to_string()));
         left
     }
@@ -353,50 +349,11 @@ fn complete(text: &VecDeque<char>) -> Option<usize> {
     }
 }
 
-/// A row that says whether a turn runs, which decides what Ctrl+C and Enter do.
-/// An answer is on screen a little before its turn is over.
-const TURNS: &str = r#"{ name = "test.turns", setup = function()
-    mote.ui.register_view({ id = "turns", data = { "turn" }, render = function(ctx)
-        return { text = ctx.data.turn.active and "[a turn runs]" or "[idle]" }
-    end })
-end }"#;
-
-/// Mote with the model of `provider`, these `plugins` of this repository and
-/// nothing of the user: no credentials or sessions. All it writes is in `root`.
-pub fn program(root: &Path, provider: &FixtureProvider, plugins: &str, args: &[&str]) -> Command {
-    let home = root.join("home");
-    let work = root.join("work");
-    std::fs::create_dir_all(&work).unwrap();
-    provider.connect(&home.join("cfg"));
-    let folder = env!("CARGO_MANIFEST_DIR");
-    let init = format!("return {{ {TURNS}, {{ dir = {folder:?}, plugins = {{ {plugins} }} }} }}");
-    std::fs::write(home.join("cfg/mote/init.lua"), init).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_mote"));
-    command
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("TERM", "xterm-256color")
-        .env("LANG", "en_US.UTF-8")
-        .env("HOME", &home)
-        .env("XDG_CONFIG_HOME", home.join("cfg"))
-        .env("XDG_DATA_HOME", home.join("data"))
-        .env("XDG_CACHE_HOME", home.join("cache"))
-        .arg("--dir")
-        .arg(work)
-        .arg("--store")
-        .arg(root.join("store"))
-        .args(args)
-        .args(SELECT);
-    command
-}
-
-/// The program, its terminal and what it drew.
+/// A program in a pseudo terminal.
 pub struct Pty {
     child: Child,
     terminal: File,
     screen: Arc<Mutex<Screen>>,
-    /// Keys and sizes so far, for the message of a failure.
-    input: Mutex<Vec<String>>,
 }
 
 impl Pty {
@@ -433,32 +390,36 @@ impl Pty {
             child,
             terminal,
             screen,
-            input: Mutex::new(vec![format!("{width}×{height}")]),
         }
     }
+}
 
-    fn fail(&self, what: &str) -> ! {
-        let input = self.input.lock().unwrap().join(" ");
-        let screen = self.screen.lock().unwrap().all();
-        panic!("{what}\nInput: {input}\nThe terminal:\n{screen}");
+impl Terminal for Pty {
+    fn write(&self, text: &str) {
+        (&self.terminal).write_all(text.as_bytes()).unwrap();
     }
 
-    /// Send keys as the bytes a terminal sends for them.
-    pub fn write(&self, keys: &str) {
-        self.input.lock().unwrap().push(format!("{keys:?}"));
-        (&self.terminal).write_all(keys.as_bytes()).unwrap();
+    fn press(&self, key: &str) {
+        // With the keyboard protocol on, these can't be mistaken for the start
+        // of another key.
+        let protocol = self.screen.lock().unwrap().keyboard > 0;
+        self.write(match key {
+            "escape" if protocol => "\x1b[27u",
+            "ctrl+c" if protocol => "\x1b[99;5u",
+            "enter" => "\r",
+            "escape" => "\x1b",
+            "tab" => "\t",
+            "backspace" => "\x7f",
+            "up" => "\x1b[A",
+            "down" => "\x1b[B",
+            "right" => "\x1b[C",
+            "left" => "\x1b[D",
+            "ctrl+c" => "\x03",
+            _ => panic!("no key {key:?}"),
+        });
     }
 
-    /// Paste text and send it.
-    pub fn send(&self, text: &str) {
-        self.write(&format!("\x1b[200~{text}\x1b[201~"));
-        self.shows(text);
-        self.write("\r");
-    }
-
-    pub fn resize(&self, width: u16, height: u16) {
-        let size = format!("{width}×{height}");
-        self.input.lock().unwrap().push(size);
+    fn resize(&self, width: u16, height: u16) {
         // The program hears of it after the screen has its new size.
         self.screen
             .lock()
@@ -470,108 +431,26 @@ impl Pty {
         assert_eq!(done, 0);
     }
 
-    pub fn screen(&self) -> Screen {
-        let screen = self.screen.lock().unwrap().clone();
-        if !screen.unknown.is_empty() {
-            self.fail(&format!("the screen does not know {:?}", screen.unknown));
-        }
-        screen
-    }
-
-    /// Wait until no turn runs.
-    pub fn idle(&self) -> Screen {
-        self.shows("[idle]")
-    }
-
-    /// Wait until the screen satisfies `found`.
-    pub fn until(&self, what: &str, found: impl Fn(&Screen) -> bool) -> Screen {
-        let start = Instant::now();
-        loop {
-            let screen = self.screen();
-            // A terminal shows nothing of an update that is not complete.
-            if !screen.modes.contains(&2026) && found(&screen) {
-                return screen;
-            }
-            if start.elapsed() > LIMIT {
-                self.fail(&format!("never {what}"));
-            }
-            std::thread::sleep(Duration::from_millis(5));
+    fn view(&self) -> View {
+        let screen = self.screen.lock().unwrap();
+        assert!(screen.unknown.is_empty(), "unknown: {:?}", screen.unknown);
+        View {
+            text: screen.text(),
+            left_on: screen.left_on(),
         }
     }
 
-    pub fn shows(&self, text: &str) -> Screen {
-        self.until(&format!("showed {text:?}"), |screen| {
-            screen.text().contains(text)
-        })
+    fn all(&self) -> String {
+        self.screen.lock().unwrap().all()
     }
 
-    pub fn hides(&self, text: &str) -> Screen {
-        self.until(&format!("hid {text:?}"), |screen| {
-            !screen.text().contains(text)
-        })
+    fn pid(&self) -> i32 {
+        self.child.id() as i32
     }
 
-    /// Ctrl+C ends an idle Mote, with success and the terminal as it was.
-    /// Returns all rows it leaves.
-    pub fn quit(mut self) -> String {
-        self.idle();
-        self.write("\x03");
-        let (status, screen) = self.ended();
-        assert!(status.success(), "{status}: {}", screen.all());
-        screen.all()
+    fn exit(&mut self) -> Option<ExitStatus> {
+        self.child.try_wait().unwrap()
     }
-
-    /// Wait for the program to end by itself, and for all it wrote.
-    pub fn ended(&mut self) -> (ExitStatus, Screen) {
-        let start = Instant::now();
-        loop {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                let screen = self.until("reset the terminal", |screen| screen.left_on().is_empty());
-                return (status, screen);
-            }
-            if start.elapsed() > LIMIT {
-                self.fail("the program still runs");
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-}
-
-/// A test that fails leaves no process behind. Mote runs commands in groups of
-/// their own, so they have to be found before their parent is gone.
-impl Drop for Pty {
-    fn drop(&mut self) {
-        if let Ok(None) = self.child.try_wait() {
-            let own = self.child.id() as i32;
-            let mut tree = vec![own];
-            let processes = processes();
-            let mut next = 0;
-            while let Some(parent) = tree.get(next).copied() {
-                let children = processes.iter().filter(|(_, of)| *of == parent);
-                tree.extend(children.map(|(pid, _)| *pid));
-                next += 1;
-            }
-            // First Mote, or it goes on when it sees its command end.
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-            for pid in &tree[1..] {
-                // SAFETY: a process that was listed a moment ago.
-                unsafe { libc::kill(*pid, libc::SIGKILL) };
-            }
-        }
-    }
-}
-
-/// Every process with its parent.
-fn processes() -> Vec<(i32, i32)> {
-    let listed = Command::new("ps").args(["-Ao", "pid=,ppid="]).output();
-    let listed = listed.map_or(Vec::new(), |output| output.stdout);
-    let numbers = |line: &str| {
-        let mut numbers = line.split_whitespace().map(str::parse);
-        Some((numbers.next()?.ok()?, numbers.next()?.ok()?))
-    };
-    let listed = String::from_utf8_lossy(&listed);
-    listed.lines().filter_map(numbers).collect()
 }
 
 fn window(width: u16, height: u16) -> libc::winsize {

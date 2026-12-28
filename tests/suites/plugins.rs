@@ -31,9 +31,15 @@ mod plugin_terminal;
 #[path = "../support/presets.rs"]
 #[allow(dead_code)]
 mod presets;
+#[path = "../support/program.rs"]
+#[allow(dead_code)]
+mod program;
 #[path = "../support/pty.rs"]
 #[allow(dead_code)]
 mod pty;
+#[path = "../support/rex.rs"]
+#[allow(dead_code)]
+mod rex;
 #[path = "../support/scripted.rs"]
 #[allow(dead_code)]
 mod scripted;
