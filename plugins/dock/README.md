@@ -38,7 +38,7 @@ It follows new output while you are at the end, and keeps its place when you scr
 | x | Stops it |
 | Esc | Back |
 
-While the conversation of a row is on screen, the row says `open`, and a first row, `main`, goes back.
+While the conversation of a row is on screen, the dock is hidden, since it is about the main one. Down still opens it: that row says `open`, and a first row, `main`, goes back.
 
 ## Options
 

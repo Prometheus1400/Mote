@@ -3,17 +3,21 @@
 -- (mote.session). See README.md for the options and types.lua for the types.
 
 local restyle = require("bundled.look")
-local agents_in = require("./agents.lua")
+local agent_files = require("./agents.lua")
 local child = require("./child.lua")
+local models_of = require("./models.lua")
 local text = require("./text.lua")
 local widget = require("./widget.lua")
 local duration, short = text.duration, text.short
 
 local OWNER = "mote.subagents"
 local RETRY_MS = 1000
+-- What `model` can say for the model of the agent that starts it.
+local INHERIT = "inherit"
 
 local DEFAULTS = {
 	dirs = { "~/.agents/agents", ".agents/agents" },
+	general = { model = nil, effort = nil },
 	models = {},
 	hide = { "process", "ask" },
 	background = true,
@@ -30,7 +34,7 @@ local DEFAULTS = {
 		frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" },
 		interval_ms = 100,
 		separator = " · ",
-		parts = { "name", "title", "tokens", "time", "activity" },
+		parts = { "name", "model", "title", "tokens", "time", "activity" },
 		rail = { row = "│ ", last = "╰ " },
 		words = {
 			starting = "starting",
@@ -44,6 +48,7 @@ local DEFAULTS = {
 			rail = "text.muted",
 			mark = "accent",
 			name = "text.secondary",
+			model = "text.secondary",
 			title = "text.primary",
 			facts = "text.muted",
 			activity = "text.secondary",
@@ -77,7 +82,7 @@ local function reason(err)
 	return (tostring(err):match("^[^\n]*"):gsub("^runtime error: ", ""):gsub("^mote%.session: ", ""))
 end
 
-local function schema(models)
+local function schema(configured)
 	local out = {
 		type = "object",
 		properties = {
@@ -87,7 +92,16 @@ local function schema(models)
 				description = "start: all it needs to know. It sees nothing of this conversation",
 			},
 			title = { type = "string", description = "start: the task in 3 to 6 words, for the user" },
-			agent = { type = "string", description = "start: which agent; default general" },
+			agent = { type = "string", description = "start: which agent; default general, if there is one" },
+			model = {
+				type = "string",
+				description = "start: which model it uses, one of those you were told. Needed if the agent has none",
+			},
+			effort = {
+				type = "string",
+				enum = agent_files.EFFORTS,
+				description = "start: how hard it thinks, instead of the usual",
+			},
 			wait = {
 				type = "boolean",
 				description = "start, message: return the answer itself. Only when you cannot go on without it",
@@ -98,12 +112,12 @@ local function schema(models)
 		required = { "action" },
 		additionalProperties = false,
 	}
-	if #models > 0 then
+	if #configured > 0 then
 		local names = {}
-		for index, model in ipairs(models) do
+		for index, model in ipairs(configured) do
 			names[index] = model.name
 		end
-		out.properties.model = { type = "string", enum = names, description = "start: instead of the agent's own" }
+		out.properties.model.enum = names
 	end
 	return out
 end
@@ -126,19 +140,12 @@ return {
 		-- An agent ends with its answer, so it has to wait for its own agents.
 		local always_wait = self ~= nil
 		local limit = self and opts.max_nested or opts.max_running
-		local load_agents = agents_in(mote)
-
-		local models, by_name = {}, {}
-		for index, model in ipairs(opts.models) do
-			if type(model) == "string" then model = { model = model } end
-			model = {
-				name = model.name or model.model,
-				model = model.model,
-				connection = model.connection,
-				effort = model.effort,
-			}
-			models[index], by_name[model.name] = model, model
+		local general = opts.general
+		if general and general.effort and not agent_files.is_effort(general.effort) then
+			error(("mote.subagents: `general.effort` is no effort level: %s"):format(tostring(general.effort)), 0)
 		end
+		local load_agents = agent_files.loader(mote, general ~= false)
+		local models = models_of(mote, opts.models)
 
 		-- Runs of this session, oldest first. The ones from before a restart are
 		-- added when someone asks for them.
@@ -153,6 +160,11 @@ return {
 			local directory = mote.session.directory() or mote.env.cwd()
 			if not loaded[directory] then
 				loaded[directory] = load_agents(opts.dirs, directory)
+				for _, agent in pairs(loaded[directory].by_name) do
+					if agent.bundled then
+						agent.model, agent.effort = general.model, general.effort
+					end
+				end
 				local problems = loaded[directory].problems
 				if #problems > 0 then
 					mote.ui.notify(
@@ -180,9 +192,19 @@ return {
 		mote.prompt.register_contributor(function()
 			local lines = { "Agents you can start with the `agent` tool:" }
 			for _, name in ipairs(visible_names()) do
-				lines[#lines + 1] = ("- %s: %s"):format(name, text.one_line(agents().by_name[name].description))
+				local agent = agents().by_name[name]
+				lines[#lines + 1] = ("- %s (%s): %s"):format(
+					name,
+					agent.model == INHERIT and "your model"
+						or text.model(agent.model, agent.effort)
+						or "needs a `model`",
+					text.one_line(agent.description)
+				)
 			end
-			return #lines > 1 and table.concat(lines, "\n") or nil
+			if #lines == 1 then return nil end
+			local names = models.names()
+			if names ~= "" then lines[#lines + 1] = "Models an agent can have: " .. names end
+			return table.concat(lines, "\n")
 		end)
 
 		-- ---------------------------------------------------------------
@@ -209,14 +231,18 @@ return {
 				answer = run.answer,
 				error = run.error,
 				session = run.session,
-				model = run.model,
-				connection = run.connection,
+				model = run.runs.model or run.model,
+				effort = run.runs.effort or run.effort,
+				connection = run.runs.connection or run.connection,
 				cwd = run.cwd,
 				pid = run.handle and run.handle.pid,
 			}
 		end
 
 		local function label(run) return ("%s (%s)"):format(run.agent, run.id) end
+
+		-- Its model and effort, as in `gpt-6-luna/high`. Nil until that is known.
+		local function model_of(run) return text.model(run.runs.model or run.model, run.runs.effort or run.effort) end
 
 		local redraw = opts.widget
 			and widget(
@@ -260,7 +286,14 @@ return {
 
 		-- How a run ended, for the agent that started it.
 		local function outcome(run)
-			local first = ("Agent %s %s after %s: %s"):format(label(run), run.status, duration(seconds(run)), run.title)
+			local model = model_of(run)
+			local first = ("Agent %s %s after %s%s: %s"):format(
+				label(run),
+				run.status,
+				duration(seconds(run)),
+				model and " on " .. model or "",
+				run.title
+			)
 			if run.by_user then first = "The user wrote to this agent. " .. first end
 			if run.status == "stopped" then
 				return first .. "\n\n" .. (run.stopped_by == "user" and "The user stopped it." or "It was stopped.")
@@ -340,7 +373,7 @@ return {
 			for _, known in ipairs(runs) do
 				if known.id == id then return known end
 			end
-			run.id, run.status, run.calls, run.log, run.held = id, "saved", 0, {}, 0
+			run.id, run.status, run.calls, run.log, run.held, run.runs = id, "saved", 0, {}, 0, {}
 			local place = 1
 			while runs[place] and tonumber(runs[place].id:sub(2)) < tonumber(id:sub(2)) do
 				place = place + 1
@@ -440,6 +473,7 @@ return {
 			if kind == "accepted" and event.record.entry.kind == "assistant" then
 				local reply = event.record.entry.reply
 				local usage = reply.usage
+				if reply.effort and reply.effort.effective then run.runs.effort = reply.effort.effective end
 				if usage then
 					run.tokens = usage.total_tokens or (usage.input_tokens or 0) + (usage.output_tokens or 0)
 				end
@@ -539,7 +573,13 @@ return {
 				run.store = store_folder()
 				open_session(run, run.handle)
 			end
-			run.handle:show({ title = ("%s · %s"):format(run.agent, run.title) })
+			local model = model_of(run)
+			run.handle:show({
+				title = "Agent " .. run.agent,
+				detail = (model and model .. " · " or "") .. run.title,
+				token = color(run),
+				placeholder = ("Message %s…"):format(run.agent),
+			})
 			-- It ends when it is no longer on screen.
 			if not live(run) then run.handle:finish() end
 			mote.emit("dock.changed", { owner = OWNER })
@@ -559,6 +599,8 @@ return {
 				local handle = open_session(run, previous)
 				if run.stopped_by then error("it was stopped", 0) end
 				handle:prompt(message)
+				-- What it was not told, it took from this session.
+				run.runs = { model = handle.model, connection = handle.connection, effort = run.runs.effort }
 			end)
 			if not ok then
 				if live(run) then
@@ -614,10 +656,16 @@ return {
 			local name = spec.agent or "general"
 			local agent = agents().by_name[name]
 			if not agent then
-				error(("there is no agent %s; there is: %s"):format(name, table.concat(visible_names(), ", ")), 0)
+				local names = table.concat(visible_names(), ", ")
+				local wrong = spec.agent and "there is no agent " .. name or "start needs an `agent`"
+				error(("%s; there is: %s"):format(wrong, names ~= "" and names or "none"), 0)
 			end
 			local chosen = spec.model or agent.model
-			local model = by_name[chosen] or { model = chosen }
+			if not chosen then
+				error(("agent %s has no model of its own, so name a `model`: %s"):format(name, models.names()), 0)
+			end
+			-- A connection may have models that no list has.
+			local model = chosen == INHERIT and {} or not spec.connection and models.find(chosen) or { model = chosen }
 			local run = {
 				agent = name,
 				task = spec.task,
@@ -625,7 +673,8 @@ return {
 				tools = spec.tools or agent.tools,
 				connection = spec.connection or model.connection,
 				model = model.model,
-				effort = spec.effort or not spec.model and agent.effort or model.effort,
+				-- That of a model someone chose for this task goes before the agent's.
+				effort = spec.effort or spec.model and model.effort or agent.effort or model.effort,
 				cwd = spec.cwd or mote.session.directory(),
 				prompt = agent.prompt,
 				depth = depth + 1,
@@ -647,7 +696,7 @@ return {
 			local rules = RULES .. (depth + 1 < opts.max_depth and NESTING or "")
 			if opts.prompt then rules = opts.prompt(rules, run) end
 			run.prompt = run.prompt ~= "" and rules .. "\n\n" .. run.prompt or rules
-			run.status, run.calls, run.log, run.held = "waiting", 0, {}, 0
+			run.status, run.calls, run.log, run.held, run.runs = "waiting", 0, {}, 0, {}
 			return run
 		end
 
@@ -706,7 +755,7 @@ return {
 		end
 
 		local function numbers(run)
-			local out = { run.status }
+			local out = { run.status, model_of(run) }
 			if run.began then out[#out + 1] = duration(seconds(run)) end
 			if run.calls > 0 then out[#out + 1] = run.calls == 1 and "1 call" or run.calls .. " calls" end
 			if run.tokens then out[#out + 1] = text.count(run.tokens) .. " tokens" end
@@ -760,7 +809,7 @@ return {
 				launch(run, message)
 				if wait then settle(run) end
 			end)
-			return live(run) and begun or answer(run)
+			return live(run) and begun() or answer(run)
 		end
 
 		-- The same for another plugin: the agent hears of the end.
@@ -772,18 +821,26 @@ return {
 		local actions = {
 			list = table_text,
 			start = function(args)
-				if args.model and not by_name[args.model] then
-					error("no such model for an agent: " .. args.model, 0)
+				if args.model and not models.find(args.model) then
+					error(("an agent cannot have the model %s; there is: %s"):format(args.model, models.names()), 0)
 				end
-				local spec = { task = args.task, title = args.title, agent = args.agent, model = args.model }
+				local spec = {
+					task = args.task,
+					title = args.title,
+					agent = args.agent,
+					model = args.model,
+					effort = args.effort,
+				}
 				local wait = waits(args)
 				local run = start(spec, wait)
-				return perform(
-					run,
-					run.task,
-					wait,
-					("Agent %s started: %s\nYou get a message with its answer."):format(label(run), run.title)
-				)
+				return perform(run, run.task, wait, function()
+					local model = model_of(run)
+					return ("Agent %s started%s: %s\nYou get a message with its answer."):format(
+						label(run),
+						model and " on " .. model or "",
+						run.title
+					)
+				end)
 			end,
 			message = function(args)
 				local run, wait = find(args.id), waits(args)
@@ -792,7 +849,12 @@ return {
 						run,
 						args.text,
 						wait,
-						("Agent %s goes on: %s\nYou get a message with its answer."):format(label(run), run.title)
+						function()
+							return ("Agent %s goes on: %s\nYou get a message with its answer."):format(
+								label(run),
+								run.title
+							)
+						end
 					)
 				end
 				if not wait then return ("Agent %s reads this at its next step."):format(label(run)) end
@@ -811,7 +873,7 @@ return {
 			name = "agent",
 			description = always_wait and ABOUT_NESTED or ABOUT,
 			display = { label = "agent", describe = require("./describe.lua") },
-			schema = schema(models),
+			schema = schema(#opts.models > 0 and models.list() or {}),
 			execute = function(call)
 				local args = call.args or {}
 				local action = actions[args.action]

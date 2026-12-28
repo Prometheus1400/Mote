@@ -9,7 +9,7 @@ use super::{
     json_to_lua, lua_to_json, runtime_err, tool_detail_ui_key, tool_display_from_value,
     ui_diff_style_options, ui_parse_spans, ui_span_rows_to_lua, ui_spans_to_lua, ui_width,
 };
-use crate::contracts::{ActionCondition, ActionScope, ViewData};
+use crate::contracts::{ActionCondition, ActionScope, ViewData, ViewWhen};
 
 pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Result<()> {
     let table = domain(lua, mote, "ui")?;
@@ -51,9 +51,20 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                     }
                 };
                 let (mut area, mut focusable, mut data) = (None, None, Vec::new());
+                let mut when = ViewWhen::default();
                 if let Some(opts) = opts {
                     area = opts.get::<Option<String>>("area")?;
                     focusable = opts.get::<Option<bool>>("focusable")?;
+                    if let Some(name) = opts.get::<Option<String>>("when")? {
+                        let known = ViewWhen::NAMES.iter().find(|(known, _)| *known == name);
+                        let Some((_, wanted)) = known else {
+                            let names = ViewWhen::NAMES.map(|(name, _)| name).join(", ");
+                            return Err(runtime_err(format!(
+                                "mote.ui.register_view: `when` is '{name}'; it can be {names}"
+                            )));
+                        };
+                        when = *wanted;
+                    }
                     for name in opts.get::<Option<Vec<String>>>("data")?.unwrap_or_default() {
                         let known = ViewData::NAMES.iter().find(|(known, _)| *known == name);
                         let Some((_, kind)) = known else {
@@ -74,6 +85,7 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                     view_id,
                     area: area.unwrap_or_else(|| "main".to_string()),
                     focusable: focusable.unwrap_or(false),
+                    when,
                     data,
                     render: Value::Function(func),
                 });

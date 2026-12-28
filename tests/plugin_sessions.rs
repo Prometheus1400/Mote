@@ -139,6 +139,7 @@ async fn a_plugin_runs_a_session_reads_it_and_continues_it_later() {
         out.second = session:wait()
         out.records = session:read(1, 1000)
         out.one = session:read(2, 2)
+        out.runs = { session.connection, session.model }
         session:finish()
         out.late = refusal(session.prompt, session, "three")
         session:wait()
@@ -174,6 +175,7 @@ async fn a_plugin_runs_a_session_reads_it_and_continues_it_later() {
 
     let ready = &out["last"]["ready"];
     assert_eq!(ready["session"], out["id"]);
+    assert_eq!(out["runs"], json!([ready["connection"], ready["model"]]));
     assert!(text(&ready["directory"]).ends_with("/work/sub"), "{ready}");
     let types = out["types"].as_array().unwrap();
     assert_eq!(
@@ -216,7 +218,8 @@ async fn a_shown_session_stays_until_something_else_is_shown() {
         late:stop()
 
         local session = start({})
-        session:show({ title = "helper" })
+        out.color = refusal(session.show, session, { token = "red" })
+        session:show({ title = "helper", detail = "small", token = "warning", placeholder = "Ask it" })
         session:finish()
         while not mote.session.shown() do sleep() end
         out.shown = mote.session.shown() == session.id
@@ -234,6 +237,7 @@ async fn a_shown_session_stays_until_something_else_is_shown() {
     let out = runner.out().await;
     assert_eq!(out["overtaken"], "main", "{out}");
     assert_eq!(out["shown"], true, "{out}");
+    assert!(text(&out["color"]).contains("no token 'red'"), "{out}");
     assert_eq!(out["answer"], "echo: two");
     assert_eq!(out["kept"], true, "{out}");
     assert_eq!(out["after"], "main");

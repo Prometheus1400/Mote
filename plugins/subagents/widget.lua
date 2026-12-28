@@ -1,7 +1,7 @@
 -- The running agents above the composer, one row each:
 --
 --   Agents
---   │ ⠋ reviewer · Check the session diff · 41k · 1m 12s · read src/store.rs
+--   │ ⠋ reviewer · gpt-6-luna/high · Check the session diff · 41k · 1m 12s · read src/store.rs
 --   ╰ +2 more
 
 local restyle = require("bundled.look")
@@ -11,7 +11,7 @@ local text = require("./text.lua")
 local ACTIVITY_ROOM = 12
 -- What a narrow row leaves out, in this order. The end of the title goes next,
 -- and the time stays, since it shows that a run is stuck.
-local SPARE = { "calls", "tokens", "model", "name", "id" }
+local SPARE = { "calls", "effort", "model", "tokens", "name", "id" }
 
 ---@param mote Mote
 ---@param style fun(): table `opts.widget`, with what the look wants
@@ -31,7 +31,7 @@ return function(mote, style, live)
 			-- The bundled agent goes without saying.
 			name = run.agent ~= "general" and { text = run.agent, token = run.color or tokens.name, bold = true }
 				or nil,
-			model = run.model and { text = run.model, token = tokens.facts } or nil,
+			model = run.model and { text = text.model(run.model, run.effort), token = tokens.model } or nil,
 			title = { text = run.title, token = tokens.title },
 			calls = run.calls > 0
 					and { text = run.calls == 1 and "1 call" or run.calls .. " calls", token = tokens.facts }
@@ -54,7 +54,13 @@ return function(mote, style, live)
 			return cells - room
 		end
 		for _, name in ipairs(SPARE) do
-			if over() > 0 then parts[name] = nil end
+			if over() > 0 then
+				if name == "effort" then
+					if parts.model then parts.model.text = run.model end
+				else
+					parts[name] = nil
+				end
+			end
 		end
 		if over() > 0 then
 			parts.title.text = mote.ui.truncate_text(parts.title.text, math.max(width_of(parts.title.text) - over(), 1))

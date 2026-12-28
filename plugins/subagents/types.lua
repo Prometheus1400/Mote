@@ -17,8 +17,9 @@
 ---@field answer? string
 ---@field error? string why it failed
 ---@field session? string id of its session in `store`
----@field connection? string unset: the connection of the open session
----@field model? string unset: the model of the open session
+---@field connection? string
+---@field model? string unset until it is known, when it has the model of the open session
+---@field effort? string how hard it thinks; unset while only its connection knows
 ---@field cwd string
 ---@field pid? integer
 
@@ -40,15 +41,21 @@
 ---@field prompt string the text of its file; the rules for every agent come before it
 ---@field tools? string[] the only tools it gets; `*` stands for anything
 ---@field connection? string needs `model`
----@field model? string
+---@field model? string unset: that of the open session
 ---@field effort? string
 ---@field cwd string
 ---@field depth integer 1 for an agent of the main one, 2 for an agent of that
 
 ---@class MoteSubagentModel
----@field name? string what the agent and `model` in a file call it; default `model`
+---@field name? string what a call, `general` and `model` in a file call it; default `model`
 ---@field model string
 ---@field connection? string default the current one
+---@field effort? string
+
+---The agent `general`, which comes with the plugin. It says nothing about one of
+---your own with that name: that one has a file.
+---@class MoteSubagentsGeneral
+---@field model? string the model it has when a call names none, or `inherit` for that of the agent that starts it; without it, every call has to name one
 ---@field effort? string
 
 ---A running agent in the widget.
@@ -66,7 +73,7 @@
 ---@field parts? ("id"|"name"|"model"|"title"|"calls"|"tokens"|"time"|"activity")[] in this order; a narrow row leaves some out
 ---@field rail? { row?: string, last?: string } what comes before a row, and before the last one
 ---@field words? { starting?: string, thinking?: string, open?: string, stopping?: string, more?: string } `more` has a `%d`
----@field tokens? table<"heading"|"rail"|"mark"|"name"|"title"|"facts"|"activity"|"open"|"stopping", MoteSemanticToken>
+---@field tokens? table<"heading"|"rail"|"mark"|"name"|"model"|"title"|"facts"|"activity"|"open"|"stopping", MoteSemanticToken>
 ---@field render? fun(runs: MoteSubagentRow[], ctx: MoteViewContext, default: MoteViewNode): MoteUiReturn draw it yourself
 
 ---@class MoteSubagentsDock
@@ -77,7 +84,8 @@
 
 ---@class MoteSubagentsOptions
 ---@field dirs? string[] later ones win; a relative one is looked for from the repository's root down to the session's folder
----@field models? (string|MoteSubagentModel)[] what the agent may choose from; empty means it cannot choose
+---@field general? MoteSubagentsGeneral|false `false` leaves the agent `general` out
+---@field models? (string|MoteSubagentModel)[] what a call may choose from; default all that `/model` offers
 ---@field hide? string[] tools no agent gets; `*` stands for anything
 ---@field background? boolean whether `start` returns at once when the call does not say
 ---@field max_running? integer
@@ -95,7 +103,7 @@
 ---@field task string
 ---@field title? string
 ---@field agent? string also a hidden one
----@field model? string a name from `models`, or any model
+---@field model? string a name from `models`, any other model, or `inherit`; needed if the agent has none
 ---@field connection? string
 ---@field effort? string
 ---@field tools? string[]

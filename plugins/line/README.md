@@ -77,7 +77,7 @@ end)
 mote.emit("line.changed", {})   -- after your items change
 ```
 
-Give `spans` instead of `text` for several colours. `ctx` is what a [`status` hook](../../docs/design/terminal-appearance.md#replacing-one-part-of-the-ui) gets. An item that fails is named in the footer, and the rest stays.
+Give `spans` instead of `text` for several colours. `ctx` is what a [`status` hook](../../docs/design/terminal-appearance.md#replacing-one-part-of-the-ui) gets. An item is about the open session, so it is hidden while [another one](../../docs/design/frontend.md#another-session-on-screen) is on screen. `when = "shown"` or `when = "always"` changes that. An item that fails is named in the footer, and the rest stays.
 
 A look can bring its own options for it with [`ui.options`](../README.md#restyle-a-plugin-from-a-look).
 

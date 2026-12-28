@@ -163,6 +163,21 @@ test("an item can be hidden or drawn by the user, and so can the footer", functi
 	eq((draw(start("{ render = function(default) return 'own ' .. #default.lines end }"), 90)), { "own 1" })
 end)
 
+test("an item is about the open session unless it says otherwise", function()
+	local items = {}
+	for _, when in ipairs({ "main", "shown", "always" }) do
+		items[#items + 1] = ("{ id = '%s', text = '%s', when = '%s' }"):format(when, when, when)
+	end
+	local s = open({
+		entries = ("{ name = 'me.when', setup = function() mote.extensions.export('line_items', function() return { %s } end) end },"):format(
+			table.concat(items, ", ")
+		),
+		plugins = "{ 'mote.line', opts = { lines = { { left = { '*' } } } } }",
+	})
+	eq((draw(s, 90, { shown = false })), { "main · always" })
+	eq((draw(s, 90, { shown = true })), { "shown · always" })
+end)
+
 test("an item that fails is named and the rest stays", function()
 	local s = start("{ lines = { { left = { 'model', '*', function() error('oops', 0) end } } } }")
 	eq((draw(s, 90, { phase = "bad" })), { "gpt-5 · 2 behind · +3 -1", "me.weak: no network", "mote.line: oops" })

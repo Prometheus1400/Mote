@@ -2479,9 +2479,40 @@ pub struct ViewRegistration {
     pub view_id: String,
     pub area: String,
     pub focusable: bool,
+    pub when: ViewWhen,
     /// What it is told about in `ctx.data`. It is drawn again when that changes.
     pub data: Vec<ViewData>,
     pub export: String,
+}
+
+/// With which session on screen a view is drawn. Plugins hear of the open one,
+/// so what they draw is about that, unless they say otherwise.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewWhen {
+    /// The open session.
+    #[default]
+    Main,
+    /// Another one in its place.
+    Shown,
+    Always,
+}
+
+impl ViewWhen {
+    pub const NAMES: [(&str, ViewWhen); 3] = [
+        ("main", ViewWhen::Main),
+        ("shown", ViewWhen::Shown),
+        ("always", ViewWhen::Always),
+    ];
+
+    /// `another`: a session other than the open one is on screen.
+    pub fn holds(self, another: bool) -> bool {
+        match self {
+            ViewWhen::Main => !another,
+            ViewWhen::Shown => another,
+            ViewWhen::Always => true,
+        }
+    }
 }
 
 /// Facts about the session on screen that a view can ask for by name.

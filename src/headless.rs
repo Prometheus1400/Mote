@@ -52,7 +52,7 @@ use crate::contracts::{
 use crate::effort::{EffortChoice, EffortLevel};
 use crate::extensions::host::{
     CheckRef, Diagnostic, Loaded, ROLE_CONTEXT_MANAGER, ROLE_PROMPT_BUILDER, ROLE_SESSION_STORE,
-    SessionLink, SessionRun, load_with_settings,
+    SessionLink, SessionRun, UsableModel, load_with_settings,
 };
 use crate::extensions::{CallbackOutcome, collect_feedback};
 use crate::images::{ImageModel, ImageStore};
@@ -2307,6 +2307,11 @@ impl HeadlessCore {
             Box::pin(async move { core.ok_or(Fault::Cancelled)?.session_program(run).await })
         };
         let weak = self.weak_self();
+        let models = move || -> Pending<'static, ResultOf<Vec<UsableModel>>> {
+            let core = weak.as_ref().and_then(Weak::upgrade);
+            Box::pin(async move { core.ok_or(Fault::Cancelled)?.usable_models().await })
+        };
+        let weak = self.weak_self();
         let queue = move || {
             let core = weak.as_ref().and_then(Weak::upgrade);
             core.map(|core| core.port_queue()).unwrap_or_default()
@@ -2333,7 +2338,50 @@ impl HeadlessCore {
             prompts: Arc::new(prompts),
             send: Arc::new(send),
             programs: Arc::new(programs),
+            models: Arc::new(models),
         });
+    }
+
+    /// Models of connected connections, each once: the preferred ones, then
+    /// the rest. The one in use is always there.
+    async fn usable_models(&self) -> ResultOf<Vec<UsableModel>> {
+        let mut keys: Vec<(String, String)> = Vec::new();
+        if let Ok(actions) = self.require_provider_actions() {
+            let entries = actions.list_models(false).await?;
+            let known: Vec<ModelKey> = (entries.into_iter())
+                .filter(|entry| entry.available)
+                .map(|entry| entry.key)
+                .collect();
+            let mut preferred = actions.preferred()?;
+            preferred.retain(|key| known.contains(key));
+            let ordered = preferred.into_iter().chain(known);
+            keys.extend(ordered.map(|key| (key.connection, key.model)));
+        }
+        let address = {
+            let state = self.state.lock().unwrap();
+            let route = state.route.as_ref();
+            route.map(|route| {
+                (
+                    route.address.connection.clone(),
+                    route.address.model.clone(),
+                )
+            })
+        };
+        if let Some(address) = address.as_ref().filter(|address| !keys.contains(address)) {
+            keys.insert(0, address.clone());
+        }
+        // Two accounts of one connection offer the same models.
+        let mut usable: Vec<UsableModel> = Vec::new();
+        for (connection, model) in keys {
+            if !(usable.iter()).any(|one| one.connection == connection && one.model == model) {
+                usable.push(UsableModel {
+                    current: address.as_ref() == Some(&(connection.clone(), model.clone())),
+                    connection,
+                    model,
+                });
+            }
+        }
+        Ok(usable)
     }
 
     /// The command line of a session another program drives. Unless `run` says
@@ -2774,7 +2822,7 @@ impl HeadlessCore {
             if self.state.lock().unwrap().route.is_some() {
                 let support = self.current_effort_support();
                 crate::effort::resolve_explicit(choice, &support).map_err(|error| {
-                    Fault::Invalid(format!("launch effort rejected: {error:?}"))
+                    Fault::Invalid(format!("effort {choice}: {error}; use `default`"))
                 })?;
             }
             return session.restore_effort(choice).await;
@@ -3085,8 +3133,9 @@ impl HeadlessCore {
         let route_active = self.state.lock().unwrap().route.is_some();
         if route_active {
             let support = self.effort_route_identity().2;
-            crate::effort::resolve_explicit(choice, &support)
-                .map_err(|error| Fault::Invalid(format!("launch effort rejected: {error:?}")))?;
+            crate::effort::resolve_explicit(choice, &support).map_err(|error| {
+                Fault::Invalid(format!("effort {choice}: {error}; use `default`"))
+            })?;
         }
         self.state.lock().unwrap().launch_effort = Some(choice);
         Ok(())

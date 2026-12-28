@@ -223,7 +223,7 @@ async fn an_agent_answers_with_a_message_and_goes_on_when_told_more() {
     assert_eq!(status, Status::Succeeded, "{text}");
     assert_eq!(
         text,
-        "Agent general (a1) started: Look around\nYou get a message with its answer."
+        "Agent general (a1) started on m: Look around\nYou get a message with its answer."
     );
     let (_, listed) = session.call("agent", json!({ "action": "list" })).await;
     assert!(listed.starts_with("a1  general  running, "), "{listed}");
@@ -231,7 +231,7 @@ async fn an_agent_answers_with_a_message_and_goes_on_when_told_more() {
     endpoint.release();
     let told = session.message("Agent general (a1) finished after").await;
     assert!(
-        told.ends_with("s: Look around\n\nanswer to count to HOLD three"),
+        told.ends_with("s on m: Look around\n\nanswer to count to HOLD three"),
         "{told}"
     );
 
@@ -264,7 +264,8 @@ async fn an_agent_answers_with_a_message_and_goes_on_when_told_more() {
         .call("agent", json!({ "action": "output", "id": "a1" }))
         .await;
     assert!(
-        text.contains(", 1.2k tokens, Look around\nAnswer:\nanswer to and four?"),
+        text.contains(": finished, m, ")
+            && text.contains(", 1.2k tokens, Look around\nAnswer:\nanswer to and four?"),
         "{text}"
     );
     assert_eq!(session.messages().len(), 1, "a waiting call reports itself");
@@ -312,10 +313,13 @@ async fn agents_come_from_the_nearest_file_and_broken_ones_are_named() {
 
     let first = format!("{:?}", session.model.requests()[0].input);
     assert!(
-        first.contains("- reviewer: Finds bugs in a diff"),
+        first.contains("- reviewer (fast): Finds bugs in a diff"),
         "{first}"
     );
-    assert!(first.contains("- general: Mine: all # of it"), "{first}");
+    assert!(
+        first.contains("- general (needs a `model`): Mine: all # of it"),
+        "{first}"
+    );
     assert!(!first.contains("Not for you"), "{first}");
 
     let (status, text) = session
@@ -332,7 +336,7 @@ async fn agents_come_from_the_nearest_file_and_broken_ones_are_named() {
     let (_, text) = session
         .call(
             "agent",
-            json!({ "action": "start", "agent": "lost", "task": "x" }),
+            json!({ "action": "start", "agent": "lost", "task": "x", "model": "m" }),
         )
         .await;
     assert!(
@@ -348,7 +352,7 @@ async fn agents_come_from_the_nearest_file_and_broken_ones_are_named() {
 async fn an_agent_may_start_one_more_level_and_waits_for_it() {
     let endpoint = Endpoint::start();
     let session = open(&endpoint, "", &[]).await;
-    let nested = json!({ "action": "start", "task": "deep down", "title": "Deep" });
+    let nested = json!({ "action": "start", "task": "deep down", "title": "Deep", "model": "m" });
     let (status, text) = session
         .call("agent", waiting(&format!("CALL {nested}")))
         .await;
@@ -461,13 +465,13 @@ async fn an_agent_from_before_a_reload_still_answers_and_goes_on() {
         .await;
     session.headless.reload().await.unwrap();
     let (_, listed) = session.call("agent", json!({ "action": "list" })).await;
-    assert_eq!(listed, "a1  general  saved  Look around");
+    assert_eq!(listed, "a1  general  saved, m  Look around");
     let (_, text) = session
         .call("agent", json!({ "action": "output", "id": "a1" }))
         .await;
     assert_eq!(
         text,
-        "Agent general (a1): saved, Look around\nAnswer:\nanswer to remember the number 7"
+        "Agent general (a1): saved, m, Look around\nAnswer:\nanswer to remember the number 7"
     );
     let more = json!({ "action": "message", "id": "a1", "text": "which number?", "wait": true });
     let (status, text) = session.call("agent", more).await;
@@ -745,7 +749,14 @@ async fn an_agents_conversation_replaces_the_transcript_and_takes_what_is_typed(
             transcript.contains("count to HOLD three") && live.contains(BACK)
         })
         .await;
-    assert!(live.contains("general · Look around"), "{live}");
+    assert!(live.contains(" Agent general · m · Look around "), "{live}");
+    assert!(live.contains("Message general…"), "{live}");
+    assert!(transcript.starts_with("── Agent general · m · Look around ──"));
+    // The list of agents is about the main conversation.
+    assert!(
+        !live.contains("Agents\n") && !live.contains("1 agent"),
+        "{live}"
+    );
     assert!(live.contains("working"), "{live}");
     assert!(!transcript.contains("started general"), "{transcript}");
     assert!(!live.contains("for main"), "{live}");
@@ -894,7 +905,7 @@ async fn enter_in_the_dock_opens_an_agent_and_the_main_row_goes_back() {
     terminal
         .until("went back", |transcript, live| {
             // It ends while it is shown, or while the terminal asks it again.
-            transcript.contains("general · Look around has ended") && !live.contains(BACK)
+            transcript.contains("Agent general has ended") && !live.contains(BACK)
         })
         .await;
     assert!(!terminal.running.is_finished());
@@ -940,7 +951,7 @@ async fn the_list_of_agents_fits_its_width_and_can_be_changed() {
     let tree = drawn(80).await;
     let wide = rows(&tree);
     assert_eq!(wide[0], "Agents");
-    assert!(wide[1].starts_with("╰ * reviewer · Check the whole session diff · "));
+    assert!(wide[1].starts_with("╰ * reviewer · m · Check the whole session diff · "));
     assert!(wide[1].ends_with(" · thinking"), "{wide:?}");
     let name = &tree["lines"][1]["spans"][3];
     assert_eq!(
@@ -964,7 +975,7 @@ async fn the_list_of_agents_fits_its_width_and_can_be_changed() {
     }
     let many = rows(&drawn(80).await);
     assert_eq!(many.len(), 4, "{many:?}");
-    assert!(many[2].starts_with("│ * Look around · "), "{many:?}");
+    assert!(many[2].starts_with("│ * m · Look around · "), "{many:?}");
     assert_eq!(many[3], "╰ +1 more");
 
     // With less room, the last row still says how many there are.
@@ -1010,12 +1021,16 @@ async fn the_list_of_agents_takes_other_parts_words_and_a_drawing_of_its_own() {
 
 #[tokio::test]
 async fn a_look_can_draw_the_row_that_names_another_session() {
-    let own = "return { text = '<< ' .. ctx.title .. (ctx.active and ' at work ' or ' ') .. ('x'):rep(200) }";
+    let own = "return { text = '<< ' .. ctx.title .. ' ' .. ctx.detail .. ' ' .. ctx.token .. (ctx.active and ' at work ' or ' ') .. ('x'):rep(200) }";
     let cases = [
-        (own, "<< general · Look around at work xx", false),
-        ("return nil", "general · Look around", true),
-        ("return false", "", false),
-        ("error('no')", "general · Look around", true),
+        (
+            own,
+            "<< Agent general m · Look around accent at work xx",
+            false,
+        ),
+        ("return nil", " Agent general · m · Look around ", true),
+        ("return false", "Message general…", false),
+        ("error('no')", " Agent general · m · Look around ", true),
     ];
     for (body, wanted, native) in cases {
         let endpoint = Endpoint::start();
@@ -1039,5 +1054,177 @@ async fn a_look_can_draw_the_row_that_names_another_session() {
                 transcript.contains("started general") && !live.contains("<<")
             })
             .await;
+    }
+}
+
+/// The model and effort of the requests that `task` made.
+fn models(endpoint: &Endpoint, task: &str) -> Vec<Value> {
+    let asked = endpoint.asked(task);
+    asked.iter().map(|body| body["model"].clone()).collect()
+}
+
+/// `opts` are all the options, so `/model` says which models there are.
+async fn open_general(
+    endpoint: &Endpoint,
+    opts: &str,
+    model: Option<&str>,
+    files: &[(&str, &str)],
+) -> Session {
+    let plugins = format!("{{ 'mote.subagents', opts = {{ {opts} }} }}");
+    Session::open_with(COMMAND, &plugins, |root, headless| {
+        for (name, text) in files {
+            let path = root.join("work/.agents/agents").join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut program = mote(root, endpoint);
+        // The scripted model of the main session is none that an agent has.
+        if let Some(model) = model {
+            program.args[1] = program.args[1].replace(
+                "\"$@\"",
+                &format!("\"$@\" --connection box --model {model}"),
+            );
+        }
+        headless.with_program(program)
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_general_agent_needs_a_model_unless_an_option_gives_one() {
+    let endpoint = Endpoint::start();
+    let task = |model: Option<&str>| {
+        let mut args = json!({ "action": "start", "task": "count", "wait": true });
+        if let Some(model) = model {
+            args["model"] = json!(model);
+        }
+        args
+    };
+
+    let session = open(&endpoint, "", &[]).await;
+    let (status, text) = session.call("agent", task(None)).await;
+    assert_eq!(status, Status::Failed);
+    assert!(
+        text.contains("agent general has no model of its own, so name a `model`: m, fast"),
+        "{text}"
+    );
+    // With `models`, a call can name no other.
+    let (status, _) = session.call("agent", task(Some("huge"))).await;
+    assert_eq!(status, Status::Rejected);
+    assert!(endpoint.asked("count").is_empty());
+
+    let session = open(&endpoint, "general = { model = 'fast' },", &[]).await;
+    let (status, text) = session.call("agent", task(None)).await;
+    assert_eq!(status, Status::Succeeded, "{text}");
+    assert_eq!(models(&endpoint, "count"), ["small"]);
+    let first = format!("{:?}", session.model.requests()[0].input);
+    assert!(first.contains("- general (fast): "), "{first}");
+    // A call still has the last word.
+    let (status, text) = session.call("agent", task(Some("m"))).await;
+    assert_eq!(status, Status::Succeeded, "{text}");
+    assert_eq!(models(&endpoint, "count"), ["small", "m"]);
+
+    // The option is for the agent that comes with the plugin.
+    let own = [("general.md", "---\ndescription: Mine\n---\nHi")];
+    let session = open(&endpoint, "general = { model = 'fast' },", &own).await;
+    let (status, text) = session.call("agent", task(None)).await;
+    assert_eq!(status, Status::Failed);
+    assert!(text.contains("agent general has no model"), "{text}");
+}
+
+#[tokio::test]
+async fn an_agent_can_inherit_the_model_and_says_which_one_it_got() {
+    let endpoint = Endpoint::start();
+    let session = open_general(
+        &endpoint,
+        "general = { model = 'inherit' }",
+        Some("small"),
+        &[],
+    )
+    .await;
+    let mut args = json!({ "action": "start", "task": "count to HOLD three", "title": "Count", "model": "huge" });
+    let (status, text) = session.call("agent", args.clone()).await;
+    assert_eq!(status, Status::Failed);
+    assert!(
+        text.contains("an agent cannot have the model huge; there is: "),
+        "{text}"
+    );
+    args.as_object_mut().unwrap().remove("model");
+    let (status, text) = session.call("agent", args).await;
+    assert_eq!(status, Status::Succeeded, "{text}");
+    assert!(
+        text.starts_with("Agent general (a1) started on small: Count"),
+        "{text}"
+    );
+    let body = endpoint.until_asked("count to HOLD three").await;
+    assert_eq!(body["model"], "small");
+    let (_, listed) = session.call("agent", json!({ "action": "list" })).await;
+    assert!(
+        listed.starts_with("a1  general  running, small, "),
+        "{listed}"
+    );
+    let first = format!("{:?}", session.model.requests()[0].input);
+    assert!(first.contains("- general (your model): "), "{first}");
+    // Without `models`, there is what the open session can use.
+    assert!(first.contains("Models an agent can have: "), "{first}");
+    assert!(first.contains(" (yours)"), "{first}");
+}
+
+#[tokio::test]
+async fn the_general_agent_can_be_left_out() {
+    let endpoint = Endpoint::start();
+    let session = open(&endpoint, "general = false,", &[("reviewer.md", REVIEWER)]).await;
+    let (status, text) = session.call("agent", start("count")).await;
+    assert_eq!(status, Status::Failed);
+    assert!(
+        text.contains("start needs an `agent`; there is: reviewer"),
+        "{text}"
+    );
+    let first = format!("{:?}", session.model.requests()[0].input);
+    assert!(!first.contains("- general"), "{first}");
+    assert!(first.contains("- reviewer (fast): "), "{first}");
+}
+
+#[tokio::test]
+async fn a_call_goes_before_the_file_and_the_file_before_the_model() {
+    let endpoint = Endpoint::start();
+    let opts = "general = { effort = 'high' }, models = {
+        { name = 'quick', connection = 'box', model = 'small', effort = 'low' }, { connection = 'box', model = 'm' },
+    }, launch = function(run)
+        return nil, table.concat({ run.connection or '-', run.model or '-', run.effort or '-' }, ' ')
+    end";
+    let files = [
+        (
+            "own.md",
+            "---\ndescription: x\nmodel: quick\neffort: max\n---\nHi",
+        ),
+        ("same.md", "---\ndescription: x\nmodel: inherit\n---\nHi"),
+        ("other.md", "---\ndescription: x\nmodel: anything\n---\nHi"),
+        ("plain.md", "---\ndescription: x\nmodel: quick\n---\nHi"),
+    ];
+    let session = open_general(&endpoint, opts, None, &files).await;
+    for (agent, model, effort, wanted) in [
+        ("general", "m", "", "box m high"),
+        ("general", "quick", "", "box small low"),
+        ("general", "quick", "off", "box small off"),
+        ("own", "", "", "box small max"),
+        ("own", "m", "", "box m max"),
+        ("plain", "", "", "box small low"),
+        ("same", "", "", "- - -"),
+        ("same", "", "medium", "- - medium"),
+        ("other", "", "", "- anything -"),
+    ] {
+        let mut args = json!({ "action": "start", "agent": agent, "task": "x" });
+        for (name, value) in [("model", model), ("effort", effort)] {
+            if !value.is_empty() {
+                args[name] = json!(value);
+            }
+        }
+        let (status, text) = session.call("agent", args).await;
+        assert_eq!(status, Status::Failed);
+        assert!(
+            text.contains(&format!("runtime error: {wanted}")),
+            "{agent} {model} {effort}: {text}"
+        );
     }
 }

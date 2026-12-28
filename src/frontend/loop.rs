@@ -834,7 +834,7 @@ where
         // one again. A new host shows the open one.
         let wanted = current_host.as_ref().and_then(|host| host.shown());
         if port.show(wanted.clone()) {
-            core.show(wanted.map(|shown| shown.title.clone()));
+            core.show(wanted.map(|shown| shown.label.clone()));
             if !pending_effects.contains(&Effect::Attach) {
                 pending_effects.push(Effect::Attach);
             }
@@ -1977,7 +1977,7 @@ where
                     None => match port.shown() {
                         // Its process has ended.
                         Some(shown) => {
-                            lost = Some(format!("{} has ended", shown.title));
+                            lost = Some(format!("{} has ended", shown.label.title));
                             pending_effects.push(Effect::ShowMain);
                         }
                         None => source_done = true,
@@ -2401,7 +2401,10 @@ mod tests {
                 live_events: Vec::new(),
                 source_never_eof: true,
             }),
-            title: "helper".into(),
+            label: crate::terminal::frontend::shown::ShownAs {
+                title: "helper".into(),
+                ..Default::default()
+            },
         };
         let fault = Fault::Invalid("it does not answer".into());
         assert_eq!(

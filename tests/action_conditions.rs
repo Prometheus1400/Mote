@@ -8,6 +8,7 @@ use mote::extensions::host::{Loaded, load};
 use mote::terminal::InputEvent;
 use mote::terminal::frontend::TerminalCore;
 use mote::terminal::frontend::composer::KeyStroke;
+use mote::terminal::frontend::shown::ShownAs;
 use mote::terminal::frontend::ui::UiBridge;
 
 const PLUGIN: &str = r#"return { setup = function()
@@ -179,4 +180,101 @@ async fn an_unknown_condition_is_explained() {
     let problems = format!("{:?}", loaded.diagnostics);
     assert!(problems.contains("no condition") && problems.contains("sunny"));
     assert!(problems.contains("draft_empty"), "it lists the known ones");
+}
+
+const VIEWS: &str = r#"return { setup = function()
+    for _, when in ipairs({ "main", "shown", "always" }) do
+        mote.ui.register_view({ id = when, area = "above-composer", when = when, render = function(ctx)
+            return { text = "when " .. when .. (ctx.shown and " " .. ctx.shown.detail or "") }
+        end })
+    end
+    mote.ui.register_view({ id = "plain", area = "above-composer", render = function()
+        return { text = "when unsaid" }
+    end })
+    mote.ui.register_status(function(ctx) return { text = "another: " .. tostring(ctx.shown) } end)
+end }"#;
+
+fn helper() -> ShownAs {
+    ShownAs {
+        title: "helper".into(),
+        detail: Some("gpt-5/high · a task with a long name".into()),
+        token: Some("warning".into()),
+        placeholder: Some("Ask the helper".into()),
+    }
+}
+
+#[tokio::test]
+async fn a_view_is_about_the_open_session_unless_it_says_otherwise() {
+    let mut screen = Screen::new(Arc::new(plugin(VIEWS).await)).await;
+    let open = screen.press("left").await;
+    assert!(
+        open.contains("when main\nwhen always\nwhen unsaid"),
+        "{open}"
+    );
+    assert!(open.contains("another: false"), "{open}");
+
+    screen.core.show(Some(helper()));
+    let other = screen.press("left").await;
+    assert!(
+        !other.contains("when main") && !other.contains("when unsaid"),
+        "{other}"
+    );
+    assert!(
+        other.contains("when shown gpt-5/high") && other.contains("when always gpt-5/high"),
+        "{other}"
+    );
+    assert!(other.contains("another: true"), "{other}");
+
+    screen.core.show(None);
+    assert_eq!(screen.press("left").await, open);
+}
+
+#[tokio::test]
+async fn an_unknown_when_is_refused() {
+    let source = VIEWS.replace("when = when,", "when = 'sometimes',");
+    let loaded = plugin(&source).await;
+    let problems = format!("{:?}", loaded.live_diagnostics());
+    assert!(
+        problems.contains("`when` is 'sometimes'; it can be main, shown, always"),
+        "{problems}"
+    );
+}
+
+#[tokio::test]
+async fn another_session_has_a_bar_over_the_whole_width_and_a_composer_of_its_colour() {
+    let mut screen = Screen::new(Arc::new(plugin("return { setup = function() end }").await)).await;
+    for (width, wanted) in [
+        (
+            80,
+            " helper · gpt-5/high · a task with a long name                   esc to go back ",
+        ),
+        (40, " helper · gpt-5/high · … esc to go back "),
+        (20, " helper · gpt-5/hig…"),
+    ] {
+        screen.core = TerminalCore::new(width, 24);
+        screen.core.show(Some(helper()));
+        screen.bridge.refresh(&mut screen.core).await;
+        let frame = screen.bridge.compose_live_frame(&screen.core);
+        let bar = frame
+            .iter()
+            .find(|line| line.plain_text().contains("helper"));
+        let bar = bar.expect("a bar");
+        assert_eq!(bar.plain_text(), wanted);
+        assert_eq!(bar.plain_text().chars().count(), usize::from(width));
+        for span in &bar.spans {
+            assert!(span.attributes.reverse, "{span:?}");
+            assert_eq!(span.token.as_str(), "warning");
+        }
+        let composer = frame
+            .iter()
+            .find(|line| line.plain_text().contains("Ask the"));
+        let composer = composer.expect("its placeholder");
+        assert!(
+            composer
+                .spans
+                .iter()
+                .any(|span| span.token.as_str() == "warning"),
+            "{composer:?}"
+        );
+    }
 }

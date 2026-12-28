@@ -6,14 +6,14 @@ The agent gives a task to another agent, carries on, and gets a message with the
 { "Prometheus1400/Mote", plugins = { "mote.subagents", "mote.dock" } }
 ```
 
-Each agent is a Mote of its own, with its own saved session. It loads your `init.lua`, so your tools, checks and memory apply to it. It runs on your current model, unless its file or a call names another. When it has answered, its process ends. A follow-up continues the session, also after `/reload` or a restart.
+Each agent is a Mote of its own, with its own saved session. It loads your `init.lua`, so your tools, checks and memory apply to it. It runs on [the model](#choose-its-model) that its file or the call names. When it has answered, its process ends. A follow-up continues the session, also after `/reload` or a restart.
 
-Agents that run are listed above the composer, with the time, the size of their context and what they do now:
+Agents that run are listed above the composer, with their model and effort, the size of their context, the time and what they do now:
 
 ```text
 Agents
-│ ⠹ reviewer · Check the session diff · 41k · 1m 12s · read src/store.rs
-╰ ⠹ Find every caller of send · 12k · 48s · $ rg "send\("
+│ ⠹ reviewer · gpt-6-luna/high · Check the session diff · 41k · 1m 12s · read src/store.rs
+╰ ⠹ gpt-6-luna/low · Find every caller of send · 12k · 48s · $ rg "send\("
 ```
 
 [`mote.dock`](../dock/README.md) is optional. With it, they are also in the dock, where you can open or stop them. A finished agent leaves both. The main agent can still read its answer and give it more to do.
@@ -21,6 +21,8 @@ Agents
 ## Open an agent
 
 Enter on its row in the dock puts its conversation in place of the main one. The main agent goes on meanwhile.
+
+You can tell the two apart: a bar above the composer names the agent and its model, the composer has the same colour and says `Message reviewer…`, and the transcript starts with the agent's name. The colour is the one in its file. What plugins show about the main conversation is gone until you go back, the list of agents included. Down in an empty composer still opens the dock, to go to another agent.
 
 - What you type goes to the agent: a correction while it works, a new message when it has finished. The main agent hears of what came of it, but does not start a turn for it.
 - Esc goes back and stops nothing. Ctrl+C stops the agent's turn.
@@ -48,11 +50,38 @@ Review only the diff you are given. For each bug, give the file, the line and an
 | `name` | What the agent calls it | The file's name |
 | `description` | When to use it. The agent reads this | Required |
 | `tools` | The only tools it gets. `mcp__github__*` means all that start so | All except `hide` |
-| `model`, `effort` | What it runs on: a model of the current connection, or a name from `models` | Same as the open session |
+| `model` | What it runs on: a model of `/model`, a name from `models`, or `inherit` for the model of the agent that starts it | None: each call has to name one |
+| `effort` | How hard it thinks, such as `high` | That of the model |
 | `color` | The colour of its name above the composer and in the dock: `accent`, `success`, `warning`, `error`, `text.primary`, `text.secondary` or `text.muted` | None |
 | `hidden` | `true`: only plugins can start it | `false` |
 
 Files are read from `~/.agents/agents`, then from `.agents/agents` in each folder from the repository's root down to yours. The nearest one with a name wins. The plugin brings one, [`general`](general.md), and your own `general.md` replaces it. A file with a mistake is named in a notice, and the others still load. Use `/reload` after a change.
+
+## Choose its model
+
+The first of these that names a model wins:
+
+1. The call. The agent can give `model` and `effort` with every `start`.
+2. The agent's file: `model` and `effort`.
+3. For the agent that comes with the plugin: `general.model` and `general.effort` in the options.
+
+If none does, nothing starts, and the agent is told which models there are. So `general` needs a model with every call, until you give it one:
+
+```lua
+{ "mote.subagents", opts = {
+    general = { model = "gpt-6-luna", effort = "low" },
+} }
+```
+
+`model = "inherit"` uses the model of the agent that starts it. `general = false` leaves this agent out, so only your own can be started. The option says nothing about a `general.md` of your own: that one has a file.
+
+The agent can choose from what `/model` offers. A model that two connections have is called `connection/model`. To allow only some, or to give them other names, list them:
+
+```lua
+models = { "gpt-6-luna", { name = "deep", connection = "anthropic", model = "claude-opus-5-6", effort = "high" } },
+```
+
+A name without a `connection` is a model of the current one. The `effort` here is for when the agent chooses this model and gives none. A model that does not have the effort asked for refuses to start; `default` leaves it to the provider.
 
 Every agent is first told to stay within its task, to end with an answer that stands on its own, to end with a question if it needs a decision, and to do the work itself instead of starting more agents.
 
@@ -63,7 +92,11 @@ These are the defaults. Give only what you want to change.
 ```lua
 { "mote.subagents", opts = {
     dirs = { "~/.agents/agents", ".agents/agents" },
-    models = {},                 -- models the agent may choose from; empty means it cannot choose
+    general = {                  -- the agent that comes with the plugin; false leaves it out
+        model = nil,             -- nil: every call names one; or a model, or "inherit"
+        effort = nil,
+    },
+    models = {},                 -- models the agent may choose from; empty means all of /model
     hide = { "process", "ask" }, -- tools no agent gets
     background = true,           -- false: `start` waits for the answer unless the call says otherwise
     max_running = 4,
@@ -81,12 +114,12 @@ These are the defaults. Give only what you want to change.
         frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" },
         interval_ms = 100,
         separator = " · ",
-        parts = { "name", "title", "tokens", "time", "activity" },   -- also "id", "model" and "calls"
+        parts = { "name", "model", "title", "tokens", "time", "activity" },   -- also "id" and "calls"
         rail = { row = "│ ", last = "╰ " },
         words = { starting = "starting", thinking = "thinking", open = "open", stopping = "stopping", more = "+%d more" },
         tokens = {
-            heading = "accent", rail = "text.muted", mark = "accent", name = "text.secondary", title = "text.primary",
-            facts = "text.muted", activity = "text.secondary", open = "accent", stopping = "warning",
+            heading = "accent", rail = "text.muted", mark = "accent", name = "text.secondary", model = "text.secondary",
+            title = "text.primary", facts = "text.muted", activity = "text.secondary", open = "accent", stopping = "warning",
         },
         render = nil,            -- function(runs, ctx, default) draws it yourself
     },
@@ -99,12 +132,6 @@ These are the defaults. Give only what you want to change.
 ```
 
 Agents save their conversations in a separate `agent-sessions` folder under the store shown by `/session`. They stay out of your session picker even when they work in the same directory. To choose another folder, set `store` to an absolute path, a path starting with `~/`, or a path relative to the open session's working directory.
-
-Let the agent choose between two models:
-
-```lua
-models = { "gpt-6-luna", { name = "deep", connection = "anthropic", model = "claude-opus-5-6", effort = "high" } },
-```
 
 Give each run its own git worktree:
 
@@ -124,7 +151,7 @@ end
 
 | Name | What it does |
 | --- | --- |
-| `mote.extensions.get("mote.subagents", "start")({ task = "...", agent = "reviewer" })` | Starts one, also a hidden one. The agent hears of its answer |
+| `mote.extensions.get("mote.subagents", "start")({ task = "...", agent = "reviewer" })` | Starts one, also a hidden one. It takes `model` and `effort` like a call. The agent hears of its answer |
 | `… "message")(id, text)` | Corrects one that runs, or continues one that has ended |
 | `… "list")()`, `… "get")(id)`, `… "output")(id)` | All runs, one run, its answer |
 | `… "stop")(id)` | Stops it |

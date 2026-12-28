@@ -136,7 +136,8 @@ end
 
 return {
 	setup = function(given)
-		-- What other plugins offer now, in the order of their names.
+		-- What other plugins offer now, in the order of their names. That is about
+		-- the open session, and not another one on screen, unless `when` says so.
 		local function offered(ctx, failed)
 			local found = {}
 			for _, provider in ipairs(mote.extensions.providers("line_items")) do
@@ -144,7 +145,10 @@ return {
 				local ok, items = pcall(provider.call, ctx)
 				if not ok then failed(owner, items) end
 				for _, item in ipairs(ok and items or {}) do
-					found[#found + 1] = { owner = owner, name = owner .. "/" .. item.id, content = item }
+					local when = item.when or "main"
+					if when == "always" or when == (ctx.shown and "shown" or "main") then
+						found[#found + 1] = { owner = owner, name = owner .. "/" .. item.id, content = item }
+					end
 				end
 			end
 			return found

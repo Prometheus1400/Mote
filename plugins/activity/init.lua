@@ -312,6 +312,7 @@ return {
 			mote.ui.register_view({
 				id = VIEW,
 				area = "above-composer",
+				when = "always",
 				data = { "turn" },
 				render = function(outer)
 					opts = restyle.options(mote, "mote.activity", DEFAULTS, given)

@@ -30,6 +30,12 @@ function M.count(value)
 	return string.format(value < 10000 and "%.1fk" or "%.0fk", value / 1000)
 end
 
+-- A model and its effort, as in `gpt-6-luna/high`.
+function M.model(model, effort)
+	if not model then return nil end
+	return effort and effort ~= "default" and model .. "/" .. effort or model
+end
+
 -- What a tool call does in one line, such as `read src/store.rs`.
 function M.call(name, args)
 	if type(args) ~= "table" then return name end

@@ -71,10 +71,13 @@ Mote shows no prices.
 
 ## Another session on screen
 
-A plugin can put [a session it runs](extension-host.md#sessions-of-a-plugin) in place of the open one, with `session:show()`. [`mote.subagents`](../../plugins/subagents/README.md) opens an agent this way. Its transcript replaces the one on screen, as after `/resume`, and a row above the composer names it. `mote.ui.register_shown` draws that row in another way.
+A plugin can put [a session it runs](extension-host.md#sessions-of-a-plugin) in place of the open one, with `session:show()`. [`mote.subagents`](../../plugins/subagents/README.md) opens an agent this way. Its transcript replaces the one on screen, as after `/resume`.
+
+- **Looks different:** a bar over the whole width above the composer has its `title` and `detail`, and so has the first row of its transcript. The prompt, border and cursor of the composer have the colour of the bar, `token`, and `placeholder` stands in the empty composer. `mote.ui.register_shown` draws the bar in another way.
+- **Views:** those of plugins are hidden, since plugins hear of the open session. A view that is about either says so with [`when`](#order-and-visibility), as do the footer items of [`mote.line`](../../plugins/line/README.md).
 
 - **To the shown session:** messages, corrections, follow-ups, their queue, and Ctrl+C.
-- **Still the open session's:** plugins, look, keys, views and the events that plugins hear. It goes on working. A notice that is saved with the session goes to its transcript, not to the one on screen.
+- **Still the open session's:** plugins, look, keys and the events that plugins hear. It goes on working. A notice that is saved with the session goes to its transcript, not to the one on screen.
 - **Refused:** builtin commands that act on the open session, such as `/compact`, `/model` or `/reload`. Those that only change the screen work, and so do commands of plugins.
 - **Back:** Escape. It stops nothing. `mote.session.show_main()` and the end of the shown session go back too.
 - **Drafts:** each session keeps its unsent text until Mote quits.
@@ -254,7 +257,7 @@ They hold times and not durations, on the clock of `ctx.now_ms`, so a running tu
 
 ### Order and visibility
 
-A view is above the composer, or with `area = "below-composer"` between the composer and the footer. Mote's own rows are views as well: `mote/retry`, the wait before a retry, and `mote/queue`, the messages that wait. Rust draws them. They come first, then the views of plugins in the order they were registered.
+A view is above the composer, or with `area = "below-composer"` between the composer and the footer. It is drawn while the open session is on screen. With `when = "shown"` it is drawn while [another one](#another-session-on-screen) is, and with `when = "always"` in both cases; `ctx.shown` then says about which. Mote's own rows are views as well: `mote/retry`, the wait before a retry, and `mote/queue`, the messages that wait. Rust draws them. They come first, then the views of plugins in the order they were registered.
 
 `mote.ui.register_layout` chooses another layout. It gets the list and returns the views to draw, each with an optional `gap` to the one above it, a `top` for when it is the first one, and a `max_rows`, which the view gets as `ctx.height`. One that is left out is hidden, Mote's own included: it is not asked to draw and cannot have the keys. Only its place changes, so a view keeps its keys, focus and clicks. [`mote.widgets`](../../plugins/widgets/README.md) makes options of this.
 
