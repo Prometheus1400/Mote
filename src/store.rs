@@ -361,12 +361,7 @@ impl SessionBackend for LuaSessionBackend {
 
     fn open(&self, id: &str) -> Pending<'_, ResultOf<OpenedSession>> {
         if let Some(descriptor) = self.unsaved_session(id) {
-            return Box::pin(async move {
-                Ok(OpenedSession {
-                    descriptor,
-                    legacy_jsonl: false,
-                })
-            });
+            return Box::pin(async move { Ok(OpenedSession { descriptor }) });
         }
         let host = self.host.clone();
         let req = self.request("store.open", CallbackKind::StoreOpen, vec![json!(id)]);

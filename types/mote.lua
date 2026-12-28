@@ -218,7 +218,6 @@
 ---@field updated_at? integer Unix milliseconds of the last saved record.
 
 ---@class MoteOpenedSession
----@field legacy_jsonl? boolean
 ---@field descriptor MoteSessionDescriptor
 
 ---@class MoteForkRequest

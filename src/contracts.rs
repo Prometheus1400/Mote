@@ -2145,9 +2145,6 @@ pub struct SessionDescriptor {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OpenedSession {
     pub descriptor: SessionDescriptor,
-    /// Only the original JSONL store can claim preferences saved before store selection.
-    #[serde(default)]
-    pub legacy_jsonl: bool,
 }
 
 pub const MODEL_OWNER: &str = "mote.model";

@@ -314,7 +314,6 @@ struct LogoutMark {
 struct RuntimeState {
     settings: Arc<ProviderSettings>,
     endpoints: Arc<Endpoints>,
-    session_root: PathBuf,
     headless: bool,
     coordinator: Arc<AuthCoordinator>,
     accounts: Arc<dyn AccountSource>,
@@ -771,7 +770,6 @@ impl Runtime {
     #[allow(dead_code)]
     pub fn open(
         settings_root: PathBuf,
-        session_root: PathBuf,
         conversation: String,
         headless: bool,
         deps: RuntimeDeps,
@@ -780,7 +778,6 @@ impl Runtime {
             settings_root.clone(),
             settings_root.clone(),
             settings_root,
-            session_root,
             conversation,
             headless,
             deps,
@@ -794,7 +791,6 @@ impl Runtime {
         config_root: PathBuf,
         data_root: PathBuf,
         cache_root: PathBuf,
-        session_root: PathBuf,
         conversation: String,
         headless: bool,
         deps: RuntimeDeps,
@@ -803,7 +799,6 @@ impl Runtime {
             config_root,
             data_root,
             cache_root,
-            session_root,
             conversation,
             headless,
             deps,
@@ -814,7 +809,6 @@ impl Runtime {
         config_root: PathBuf,
         data_root: PathBuf,
         cache_root: PathBuf,
-        session_root: PathBuf,
         conversation: String,
         headless: bool,
         deps: RuntimeDeps,
@@ -843,7 +837,6 @@ impl Runtime {
         let state = Arc::new(RuntimeState {
             settings: settings.clone(),
             endpoints: deps.endpoints,
-            session_root,
             headless,
             coordinator,
             accounts,
@@ -1680,18 +1673,6 @@ impl ProviderActions for Runtime {
         self.state.remember(key);
         self.settings
             .save_model_effort(key, choice)
-            .map_err(RuntimeState::setting_fault)
-    }
-
-    fn session_model(&self, session_id: &str) -> ResultOf<Option<ModelKey>> {
-        Ok(self
-            .settings
-            .session_model(&self.state.session_root, session_id))
-    }
-
-    fn clear_legacy_session_choice(&self, session_id: &str) -> ResultOf<()> {
-        self.settings
-            .clear_legacy_session_model(&self.state.session_root, session_id)
             .map_err(RuntimeState::setting_fault)
     }
 

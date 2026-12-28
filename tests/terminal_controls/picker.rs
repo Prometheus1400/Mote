@@ -46,7 +46,6 @@ struct ActionState {
     entries: Vec<ModelEntry>,
     default: Option<ModelKey>,
     preferred: Vec<ModelKey>,
-    sessions: HashMap<String, ModelKey>,
     saved_defaults: Vec<Option<ModelKey>>,
     persisted: Vec<(String, ModelKey)>,
     prepare_calls: Vec<ModelKey>,
@@ -78,7 +77,6 @@ impl ScriptedActions {
                 entries,
                 default,
                 preferred: Vec::new(),
-                sessions: HashMap::new(),
                 saved_defaults: Vec::new(),
                 persisted: Vec::new(),
                 prepare_calls: Vec::new(),
@@ -110,7 +108,6 @@ impl ScriptedActions {
                 entries,
                 default: None,
                 preferred: Vec::new(),
-                sessions: HashMap::new(),
                 saved_defaults: Vec::new(),
                 persisted: Vec::new(),
                 prepare_calls: Vec::new(),
@@ -134,14 +131,6 @@ impl ScriptedActions {
 
     fn persisted(&self) -> Vec<(String, ModelKey)> {
         self.state.lock().unwrap().persisted.clone()
-    }
-
-    fn set_legacy_session(&self, id: &str, key: ModelKey) {
-        self.state
-            .lock()
-            .unwrap()
-            .sessions
-            .insert(id.to_string(), key);
     }
 
     fn default_model(&self) -> Option<ModelKey> {
@@ -235,17 +224,7 @@ impl ProviderActions for ScriptedActions {
 
     fn selection_committed(&self, session_id: &str, key: &ModelKey) {
         let mut state = self.state.lock().unwrap();
-        state.sessions.insert(session_id.to_string(), key.clone());
         state.persisted.push((session_id.to_string(), key.clone()));
-    }
-
-    fn session_model(&self, session_id: &str) -> ResultOf<Option<ModelKey>> {
-        Ok(self.state.lock().unwrap().sessions.get(session_id).cloned())
-    }
-
-    fn clear_legacy_session_choice(&self, session_id: &str) -> ResultOf<()> {
-        self.state.lock().unwrap().sessions.remove(session_id);
-        Ok(())
     }
 
     fn login(&self, _arguments: Vec<String>) -> Pending<'_, ResultOf<ProviderActionReply>> {
@@ -470,65 +449,77 @@ async fn history_selection_restores_on_reload_and_fork_but_cli_override_wins() {
     within(explicit.shutdown()).await;
 }
 
+/// With either store, a session opens with the model given at launch, else the
+/// one chosen in it, else the default, else none. Opening writes nothing, and a
+/// choice that cannot be used changes nothing.
 #[tokio::test]
-async fn legacy_jsonl_session_choice_migrates_once_after_confirmed_append() {
-    let fx = Fixture::new();
-    let init = fx.write(
-        "legacy-jsonl-init.lua",
-        "return {{name='bundled.store',opts={backend='jsonl'}}}\n",
-    );
-    let selected = key("api-key", None, "gpt-legacy");
-    let actions = ScriptedActions::new(
-        vec![entry("api-key", None, None, "gpt-legacy", true)],
-        vec![(selected.clone(), QueueModel::new())],
-        None,
-    );
-    actions.set_legacy_session("legacy-session", selected.clone());
-    let first = headless_with_actions_init(
-        &fx,
-        QueueModel::new(),
-        actions.clone() as Arc<dyn ProviderActions>,
-        Some(init.clone()),
-    );
-    within(first.create("legacy-session")).await.unwrap();
-    assert_eq!(
-        first.active_model_key(),
-        None,
-        "fresh JSONL create ignores legacy settings for a reused id"
-    );
-    assert_eq!(
-        actions.session_model("legacy-session").unwrap(),
-        Some(selected.clone())
-    );
-    within(first.shutdown()).await;
+async fn a_session_opens_with_the_first_model_choice_there_is_and_writes_none() {
+    for store in ["sqlite", "jsonl"] {
+        let fx = Fixture::new();
+        let init = fx.write(
+            "store-init.lua",
+            &format!("return {{{{name='bundled.store',opts={{backend='{store}'}}}}}}\n"),
+        );
+        let [launch, chosen, default] =
+            ["gpt-launch", "gpt-chosen", "gpt-default"].map(|id| key("api-key", None, id));
+        let first = QueueModel::new();
+        let actions = |default: Option<&ModelKey>| {
+            let routes = [&launch, &chosen].map(|key| (key.clone(), QueueModel::new()));
+            let mut routes = Vec::from(routes);
+            routes.extend(default.map(|key| (key.clone(), Arc::clone(&first))));
+            let entries = ["gpt-launch", "gpt-chosen", "gpt-default"]
+                .map(|id| entry("api-key", None, None, id, true));
+            ScriptedActions::new(entries.into(), routes, default.cloned())
+        };
+        let open = |actions: Arc<ScriptedActions>| {
+            headless_with_actions_init(&fx, QueueModel::new(), actions, Some(init.clone()))
+        };
 
-    let resumed = headless_with_actions_init(
-        &fx,
-        QueueModel::new(),
-        actions.clone() as Arc<dyn ProviderActions>,
-        Some(init.clone()),
-    );
-    within(resumed.resume("legacy-session")).await.unwrap();
-    assert_eq!(resumed.active_model_key(), Some(selected.clone()));
-    assert_eq!(actions.session_model("legacy-session").unwrap(), None);
-    let confirmed = resumed.confirmed_through();
-    assert_eq!(confirmed, 1, "legacy preference was appended and confirmed");
-    within(resumed.shutdown()).await;
+        // Two sessions with history: one has a choice of its own.
+        for (id, choose) in [("plain", false), ("choice", true)] {
+            let hl = open(actions(Some(&default)));
+            first.reply("hello", vec![]);
+            within(hl.create(id)).await.unwrap();
+            turn_ok(&hl, "seed").await;
+            if choose {
+                within(hl.provider_select(chosen.clone(), false))
+                    .await
+                    .unwrap();
+                let saved = hl.confirmed_through();
+                let missing = key("api-key", None, "gpt-missing");
+                let refused = within(hl.provider_select(missing, false)).await;
+                assert!(refused.is_err(), "{store}");
+                assert_eq!(hl.active_model_key(), Some(chosen.clone()), "{store}");
+                assert_eq!(hl.confirmed_through(), saved, "{store}");
+            }
+            within(hl.shutdown()).await;
+        }
 
-    let reopened = headless_with_actions_init(
-        &fx,
-        QueueModel::new(),
-        actions.clone() as Arc<dyn ProviderActions>,
-        Some(init),
-    );
-    within(reopened.resume("legacy-session")).await.unwrap();
-    assert_eq!(reopened.active_model_key(), Some(selected));
-    assert_eq!(
-        reopened.confirmed_through(),
-        confirmed,
-        "history restored without duplicate migration"
-    );
-    within(reopened.shutdown()).await;
+        for (id, at_launch, preset, expected) in [
+            ("choice", Some(&launch), Some(&default), Some(&launch)),
+            ("choice", None, Some(&default), Some(&chosen)),
+            ("plain", None, Some(&default), Some(&default)),
+            ("plain", None, None, None),
+        ] {
+            let mut positions = Vec::new();
+            for _ in 0..2 {
+                let hl = open(actions(preset));
+                let hl = match at_launch {
+                    Some(key) => Arc::new(
+                        Arc::into_inner(hl)
+                            .expect("not shared yet")
+                            .with_explicit_launch_model(key.clone()),
+                    ),
+                    None => hl,
+                };
+                within(hl.resume(id)).await.unwrap();
+                assert_eq!(hl.active_model_key().as_ref(), expected, "{store} {id}");
+                positions.push(hl.confirmed_through());
+                within(hl.shutdown()).await;
+            }
+            assert_eq!(positions[0], positions[1], "{store} {id} wrote on opening");
+        }
+    }
 }
 
 #[tokio::test]

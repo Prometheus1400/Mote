@@ -18,7 +18,6 @@
 
 - **A shell command cancelled while running is recorded as cancelled** (found by reading, not reproduced). [Decision 0032](decisions/0032-cancellation-grace-period.md) says work that may have had effects should be recorded as unknown.
 - **Attaching while a tool runs can split its row.** The call and its result are drawn as two native rows, the result labelled `tool`, and stay that way. Seen once in 4,084 runs that started a terminal and a turn together under load (2026-12-26, `06e07c6`). Likely cause, not confirmed: the first history replay draws the call, and its buffered result is then committed on its own. Start at the `ReplayKind::Initial` handover in `src/frontend/loop.rs` and `adopt_replayed_transcript` in `src/frontend/core.rs`. The look switch test in `tests/looks.rs` attaches first to avoid it, so no test covers this yet.
-- **Old-data readers remain, against the project rule.** Mote still migrates a model choice saved outside an old JSONL session (`legacy_jsonl` in `src/contracts.rs` and `src/headless.rs`, `clear_legacy_session_model` in `src/providers/catalog/management.rs`).
 - `StepBuilder` in `src/prepare.rs` has no callers.
 
 ## Gaps

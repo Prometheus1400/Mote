@@ -4,6 +4,8 @@ Status: Accepted
 Date: 2026-12-24
 Decision maker: Kaleb
 
+Partly superseded by [0112](0112-no-model-choice-migration.md): a model choice saved outside an old JSONL session is no longer looked up.
+
 ## Context
 
 The active conversation model affects every step, retries, and context budgeting. Allowing arbitrary extensions to alter it would make those coordinated settings depend on mutable plugin state. Model choice also needs to survive session resume without storing credentials in session history.

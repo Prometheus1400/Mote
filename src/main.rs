@@ -900,7 +900,6 @@ impl launcher::runtime::BrowserLogin for SiwcBrowser {
 
 fn open_production_runtime(
     paths: &AppPaths,
-    session_root: PathBuf,
     conversation: String,
     headless: bool,
 ) -> Result<Arc<launcher::runtime::Runtime>, String> {
@@ -922,7 +921,6 @@ fn open_production_runtime(
         paths.config.clone(),
         paths.data.clone(),
         paths.cache.clone(),
-        session_root,
         conversation,
         headless,
         deps,
@@ -1075,8 +1073,7 @@ async fn run() -> Result<(), String> {
         None
     };
     if cli.list_models {
-        let runtime =
-            open_production_runtime(&paths, PathBuf::new(), "mote-list-models".to_string(), true)?;
+        let runtime = open_production_runtime(&paths, "mote-list-models".to_string(), true)?;
         let entries = match runtime.list_models(true).await {
             Ok(entries) => entries,
             Err(fault) => {
@@ -1125,7 +1122,7 @@ async fn run() -> Result<(), String> {
     // The runtime learns the session's own identity when one opens.
     let conversation = launcher::runtime::Runtime::conversation_id(&directory, "");
     let terminal_settings_root = paths.config.clone();
-    let runtime = open_production_runtime(&paths, cli.store.clone(), conversation, cli.headless)?;
+    let runtime = open_production_runtime(&paths, conversation, cli.headless)?;
     if let Some(connection) = &cli.connection
         && !runtime.knows_connection(connection.connection_id())
     {

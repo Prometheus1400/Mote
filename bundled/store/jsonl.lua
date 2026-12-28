@@ -592,7 +592,7 @@ end
 local function open_session(id)
 	local sess = ensure_session(id)
 	current = sess
-	return { descriptor = descriptor(sess), legacy_jsonl = true }
+	return { descriptor = descriptor(sess) }
 end
 
 ---@param record BundledJsonlRecord
