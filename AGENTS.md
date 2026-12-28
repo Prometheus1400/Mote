@@ -23,7 +23,8 @@ Mote is a terminal coding agent: a Rust core with Lua 5.4 extensions. Read the [
 | `examples/` | A session store in Lua, tested by the `agent` suite |
 | `tests/` | Integration tests, grouped by `tests/suites/` |
 | `experiments/` | Prototypes and benchmarks, with their results |
-| `.github/` | CI: the offline test and benchmark workflows, the check of pull request titles, and their scripts |
+| `.github/` | CI: the offline test and benchmark workflows, the check of pull request titles, the release workflow, and their scripts |
+| `install.sh`, `CHANGELOG.md` | The installer that users run, and the release notes |
 
 ## Commands
 
@@ -76,6 +77,10 @@ Every change reaches `main` through a pull request that is squashed into one com
 - Commits on the branch can have any message.
 
 Never change the repository's settings, rules or secrets, or publish a release, unless Kaleb asks for that. You use Kaleb's GitHub login, so GitHub will not stop you.
+
+## Releases
+
+**Merging a new version in `Cargo.toml` publishes it.** Change that version only in a release pull request, when Kaleb asks for a release, and leave merging it to Kaleb unless told to. [Releasing](docs/design/releasing.md) has the steps.
 
 ## Documentation
 

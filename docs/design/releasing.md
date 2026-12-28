@@ -1,0 +1,49 @@
+# Releasing
+
+**Current · 2026-12-28** · [Workflow](../../.github/workflows/release.yml) · [Scripts](../../.github/release) · [Installer](../../install.sh)
+
+Mote and the plugins in `plugins/` are released together: one version, one tag, one set of notes. [Plugins follow releases](../decisions/0116-plugins-follow-releases.md) says what the plugin manager makes of the tag.
+
+**Merging a version into `main` releases it.** The workflow looks at the version in `Cargo.toml` after each merge, and releases it if it has no tag. `0.0.0` is never released.
+
+## Make a release
+
+Only when Kaleb asks for one.
+
+1. In a new worktree from `origin/main`, run `.github/release/prepare.sh 0.2.0`. It raises the version and adds the notes to `CHANGELOG.md`, made with [git-cliff](https://git-cliff.org) from the [titles of the pull requests](../../AGENTS.md#pull-requests) since the last release.
+2. Edit the notes for someone who uses Mote. Under **What breaks**, say what to do about each change. Its pull request has that.
+3. Open a pull request called `chore: Release v0.2.0`. It builds the archives and installs from them, but publishes nothing.
+4. **Kaleb decides when to merge it.**
+5. Watch the run on `main`, then run the installer.
+
+Use versions such as `0.2.0`. A plugin pin such as `v0.*` skips pre-releases such as `0.2.0-beta.1`. While the first number is 0, raise the second for a release that breaks something or adds a lot, and the third for the rest.
+
+## What the workflow does
+
+| Job | What | When it fails |
+| --- | --- | --- |
+| `plan` | Finds the version and its notes | No release. A version without notes fails here |
+| `test` | The offline tests on Linux | No release |
+| `licences` | The licence texts of the crates and the C code in them. Fails for a licence that is not in [`about.toml`](../../.github/release/about.toml) | No release |
+| `linux` | Builds for x86-64 and ARM on Ubuntu 22.04, then installs from the archive | No release |
+| `publish` | Makes the tag and the release, with archives and checksums | Run it again |
+| `macos` | Tests, builds for Apple silicon and adds that archive to the release | The release stays as it is. Run it again |
+
+A release never waits for macOS, because GitHub often has no Mac to run it on. Without that archive the installer tells people on a Mac to build from source. If the job finds no Mac, build the archive on one, from the tag and with a clean checkout:
+
+```sh
+.github/offline_macos.sh 'cargo test --locked'
+cargo build --release --locked
+.github/release/licences.sh > target/licences.txt     # needs cargo-about
+.github/release/package.sh 0.2.0 aarch64-apple-darwin target/licences.txt
+.github/release/test_install.sh 0.2.0
+gh release upload v0.2.0 dist/mote-v0.2.0-aarch64-apple-darwin.*
+```
+
+If a run fails before `publish`, fix the cause in a pull request. Merging that tries the same version again.
+
+## The installer
+
+`install.sh` takes the archive for the system from the newest release, compares its checksum, runs it once and renames it into `~/.local/bin`. It never uses `sudo` or edits a shell's files. The checksum comes from the same release, so it finds a damaged download, not a forged one. `MOTE_VERSION` installs another version, and `MOTE_INSTALL_DIR` another folder.
+
+The Linux archives need glibc 2.35 or newer, as in Ubuntu 22.04 and Debian 12. There are none for Alpine, Intel Macs or Windows.

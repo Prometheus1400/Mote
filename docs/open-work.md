@@ -6,8 +6,8 @@
 
 Agreed with Kaleb on 2026-12-28. Mote and its plugins get one version, one tag and one set of notes.
 
-- **Release workflow.** A pull request raises the version and adds notes made with `git-cliff`. Merging it tests and builds on Linux, tags and publishes with checksums. A release never waits for macOS, because GitHub often has no Mac to run it on: a separate job tests and builds there and adds its archives to the release when it can. Each archive has `LICENSE`, `NOTICE`, `third_party/` and the licence texts of the Rust crates. Use `v0.1.0`, not `v0.1.0-beta.1`: a pin such as `v0.*` skips pre-releases.
-- **Homebrew.** `brew install prometheus1400/tap/mote`, from [`homebrew-tap`](https://github.com/Prometheus1400/homebrew-tap), which the release workflow updates. The formula builds from source, so it needs no macOS archive. That needs a token that can write to that repository. Add the command to the README, above building from source, in the change that makes it work.
+- **First release.** [The workflow](design/releasing.md) has not published anything yet.
+- **Homebrew**, later: the [tap](https://github.com/Prometheus1400/homebrew-tap) has no formula. `install.sh` covers macOS and Linux for now.
 - **Before `v0.1.0`:** try every provider by hand, as [below](#unverified-against-real-services), and write the first notes by hand, because earlier commits have no types.
 
 **Before the beta ends:** give the plugin API number a meaning ([decision 0116](decisions/0116-plugins-follow-releases.md)). It is 1 now, whatever changes. Mote should name the newest number it has and the oldest it still works with. An addition raises the first, a breaking change both, and CI compares `types/mote.lua` with the last release.
