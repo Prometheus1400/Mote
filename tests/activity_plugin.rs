@@ -260,28 +260,6 @@ async fn a_turn_is_shown_while_it_runs_and_summed_up_after() {
 }
 
 #[tokio::test]
-async fn failures_and_the_users_own_drawing() {
-    let session = Session::open(
-        r#"{ separator = " | ", working = false, summary = {
-            parts = { "status", "elapsed" },
-            render = function(turn, ctx, default)
-                return { spans = { { text = "[" .. turn.status .. "] " }, default.spans[1] } }
-            end,
-        } }"#,
-        vec![(None, Err(ModelError::from(Stop::AuthDenied)))],
-    )
-    .await;
-    assert!(session.headless.turn("go".into()).await.is_err());
-    let probe = session
-        .until(|probe| probe["turn"]["status"] == "failed")
-        .await;
-    assert!(probe["turn"]["error"].is_string());
-    assert!(probe["turn"]["usage"]["input_tokens"].is_null());
-    let row = session.row(0, 80).await;
-    assert!(row.starts_with("[failed] failed | "), "{row}");
-}
-
-#[tokio::test]
 async fn a_wait_before_another_request_says_why_and_counts_down() {
     let busy = ModelError::new(Stop::Transient)
         .with_http_status(429)

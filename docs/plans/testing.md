@@ -26,7 +26,7 @@ cargo test --offline --locked --no-fail-fast --timings --quiet
 cargo test --offline --locked --test ui -- -Z unstable-options --format json --report-time --show-output
 ```
 
-In the second run, [transcript spacing](../../tests/transcript_spacing.rs) accounted for **80.99 of 125.58 s** of summed UI test durations (64%). These tests run in parallel. This is not 81 seconds of wall time. One [editor test](../../tests/editor_plugins.rs) ran all 290 [Vim cases](../../plugins/vim/cases.lua) through the host and composer in 1.26 s. No model was needed.
+In the second run, [transcript spacing](../../tests/transcript_spacing.rs) accounted for **80.99 of 125.58 s** of summed UI test durations (64%). These tests run in parallel. This is not 81 seconds of wall time. One [editor test](../../tests/editor_plugins.rs) ran all 290 [Vim cases](../../plugins/vim/tests/keys.lua) through the host and composer in 1.26 s. No model was needed.
 
 ### GitHub Actions
 
@@ -86,7 +86,7 @@ Items 2, 3 and 8 can start independently. Capture CI timings before changing the
 
 - [x] [Reflow scheduler](../../tests/reflow_scheduler.rs): `entries_have_tick` accepts a draft already visible before the 70 ms tick. Wait for an acknowledgement after that tick before advancing the clock. Assert no read at 70 ms and one new read at 75 ms for the latest size.
 - [x] [Replay source](../../tests/reflow_source.rs): `interrupted_preview_source_is_not_double_rendered` counts the same block twice. Count the partial tail exactly once instead. In `repeated_retries_bound_notices_and_stream_bytes`, replace the `000` or any-attempt check with exact markers for the newest retained attempt and an evicted early attempt. Keep the byte and row bounds.
-- [x] Replace readiness sleeps around `/reload` and Escape in [startup_dashboard.rs](../../tests/startup_dashboard.rs) with a new frame showing the expected menu or draft state. Use controlled time for the guard in [ask_plugin.rs](../../tests/ask_plugin.rs) and pending callbacks in [widgets_plugin.rs](../../tests/widgets_plugin.rs). A timeout diagnoses a stall, not success.
+- [x] Replace readiness sleeps around `/reload` and Escape in [startup_dashboard.rs](../../tests/startup_dashboard.rs) with a new frame showing the expected menu or draft state. Use controlled time for the guard in [ask.lua](../../plugins/ask/tests/ask.lua) and pending callbacks in [widgets_plugin.rs](../../tests/widgets_plugin.rs). A timeout diagnoses a stall, not success.
 - [ ] [Subagent silence](../../tests/subagents_plugin.rs) sleeps 1.1 s and manually runs `take_after_requests()`. That proves the callback body, not headless scheduling. [The API](../../types/mote.lua) specifies that `ui.after` needs the frontend. Keep a terminal case. Coordinate a headless case with the runtime timer work for [watch_silence](../../plugins/subagents/init.lua). Drive a held turn without draining UI requests, observe one warning, then none after completion, reload or shutdown. Mark the headless case blocked until the runtime contract is agreed.
 
 **Done, except the silence case.** Six more "drained, then yield once" waits in the reflow scheduler had the same weakness and use the same acknowledgement. Setting the scheduler to 75 ms, the ask guard to 600 ms, the widget wait to 50 ms, a second `partial` and a retained attempt in place of the evicted one each make their test fail. The dashboard's 100 ms sleep had also covered a turn that was still ending, which the test now waits for. It passed 40 repeats. The headless silence case is in `feat/extension-boundary` (`326c640`, runtime timers) and lands with that branch.
@@ -105,27 +105,54 @@ The defect was seen once in 4,084 runs. The proposed cause is unconfirmed. [The 
 
 ### 4. Separate core behaviour from plugin compatibility
 
-- [ ] Use the native look for engine tests and minimal, anonymous Lua fixtures for extension contracts. Start with `interactive_chatgpt` in [main.rs](../../src/main.rs), [stream positioning](../../tests/stream_position.rs) and [Markdown](../../tests/markdown_terminal.rs). [The preset helper](../../tests/support/presets.rs) loads line and tools even when no preset is selected. Make dependencies explicit. Keep tests of actual preset output in the plugin group.
-- [ ] Exercise the public [Lua contract](../../types/mote.lua) through [host loading](../../src/extensions/host.rs) and [runner.rs](../../tests/support/runner.rs). Cover registration, conflicting owners, setup rollback, callback arguments and errors, cancellation, reload and cleanup. Use a third-party fixture that calls another's export. Keep required bundled components available.
+- [x] Use the native look for engine tests and small Lua fixtures for extension contracts.
+- [x] Exercise the public [Lua contract](../../types/mote.lua) through [host loading](../../src/extensions/host.rs) with fixture plugins.
 
-**Verify:** in a disposable checkout, run the core selection without `plugins/`. Then break one optional registration locally. Core still passes, the named compatibility case fails, and the full check fails. A broken public binding must also fail its independent contract test. Restore the fixture before committing.
+**Done.** `agent` and `ui` need nothing from `plugins/`. Everything that does is in the `plugins` suite. [`suite_layout`](../../tests/suite_layout.rs) follows the includes of both core suites and fails on the name or path of a first-party plugin. [`look.lua`](../../tests/fixtures/look.lua) and [`dashboard.lua`](../../tests/fixtures/dashboard.lua) stand in for a look. The preset helper now asserts that its plugins loaded, because the loader only warns about one it can't find and tests of a look had passed without it.
+
+The contract was already covered by unit tests of the host with fixture plugins, so nothing was added: registration and conflicts, `failed_setup_leaks_no_events` (rollback), `cancellation_discards_stale_callbacks`, `exports_discovery_and_cross_plugin_call`, and reload and cleanup in `background_work` and `plugin_sessions`.
+
+**Verified:** without `plugins/`, all unit tests, `agent` and `ui` pass (before: `agent` didn't compile and 140 of 539 `ui` tests failed). With the todo tool's registration broken, core passes and 15 tests in `plugins` fail. With the `register_export` binding broken, 44 unit tests, one `agent` and one `ui` test fail.
 
 ### 5. Run plugin-owned Lua tests with the real host
 
-- [ ] Pilot `plugins/todo/tests/list.lua` and `plugins/todo/tests/integration.lua`. Discover files deterministically at runtime, report plugin, file and case name, and allow a single case to run. Reuse the [editor case runner](../../tests/editor_plugins.rs) pattern without interpreting every plugin as an editor. Fail on a missing expected file, empty selection, load error or uncaught callback diagnostic.
+- [x] Discover `plugins/*/tests/*.lua` at run time, report plugin, file and case, and allow a single case to run.
 
-For **units**, run pure modules in a fresh vendored Lua 5.4 VM. For **integration**, load the manifest entry through Mote, with isolated home, settings, store and work directory. Extend [session](../../tests/support/plugin_session.rs) and [terminal](../../tests/support/plugin_terminal.rs) helpers only as needed. The test driver owns fixtures and assertions. The plugin receives the production `mote` table, never a second implementation or a test-only binding. Drive async operations from outside the plugin VM so a callback cannot wait on its own host.
+**Done.** [`plugin_tests.rs`](../../tests/plugin_tests.rs) runs them, and [Testing](../design/testing.md#lua-tests) describes how to write one. The runner fails on a plugin without tests, an empty file, a load error, two cases with one name, an empty selection and a diagnostic nobody expected.
 
-**Verify:** changing only a runtime-loaded Lua case reruns it without recompiling Rust. Two cases can't share globals or session state. A failing Lua assertion includes its source line and fails Cargo. All 290 Vim cases remain accounted for, including when filtered by plugin.
+**Verified:** after changing a plugin and one of its tests, Cargo has nothing to compile. Each case has its own Lua state and session. A failure names the case and its line. All 290 Vim cases run, also when selected with `MOTE_LUA_TESTS=vim/`.
 
 ### 6. Move plugin rules to Lua tests and retain integration coverage
 
-- [ ] Move list edits, atomic validation and formatting from [todo_plugin.rs](../../tests/todo_plugin.rs) to tests of [list.lua](../../plugins/todo/list.lua). Keep real calls for registration, invalid tool input, reminders, widget actions, fork and reload.
-- [ ] Move pure memory policy, ledger and echo vectors out of Rust strings. Eight `memory_*` test files embed plugin source, making 11 Lua files build inputs to `agent`. Read them at runtime. Replace the hand-built `mote` tables in [memory_wire](../../tests/memory_wire.rs), [memory_status](../../tests/memory_status.rs) and [memory_invariants](../../tests/memory_invariants.rs) where the API itself matters. Keep typed provider-wire assertions in Rust.
-- [ ] [Plugin sessions](../../tests/support/plugin_session.rs) force JSONL. Use default SQLite for the normal path and exercise both stores for representative persistence cases, following [reversible_memory.rs](../../tests/reversible_memory.rs). Cover todo and stash across busy edits, restart, failed write and session switch. For memory, inject a fold save failure and reload. Assert the last confirmed state, no false success and no write into another session.
-- [ ] Keep [all 16 manifest entries loading individually](../../tests/release_contracts.rs) and explicit combinations such as [ask with queue, history and Vim](../../tests/ask_plugin.rs). Map each plugin to at least one behaviour check, including dock through processes or subagents. Loading alone doesn't prove behaviour.
+- [x] Todo, stash, web search, line, queue, ask, history, processes and dock: all their tests are Lua now.
+- [x] Memory: policy, ledger, echo, blocks, projection, presentation and manager are tested in Lua. Modules that need `mote` run as `mote.memory` in a session. No Rust test embeds a plugin's source.
+- [x] Sessions use SQLite unless a test asks for JSONL. Todo, stash and memory run on both.
+- [ ] A write that fails is tested for memory only, where the fold is refused and nothing is saved. Todo and stash need a store that can be made to fail.
+- [x] Every plugin has behaviour tests. [`plugin_manifest`](../../tests/plugin_manifest.rs) loads each entry alone.
+- [ ] After `feat/extension-boundary` lands, move the rules of widgets, subagents and tools that are still tested in Rust. That branch changes those files.
 
-**Verify:** keep a before/after inventory of behaviours, not just Rust test counts. Run migrated cases and their Rust integration counterparts before deleting overlapping assertions. Check Cargo dependency files for accidental plugin source embeddings.
+**Found:** `/memory` showed nothing. The command returned its text, which Mote ignores for session commands, and the old test called the function through a table that stood in for `mote`. It posts a notice now.
+
+What each plugin's Lua tests cover, and what stays in Rust:
+
+| Plugin | Cases | Lua | Rust |
+| --- | --- | --- | --- |
+| activity | 3 | Working row, summary, narrow widths, own drawing | Turn events and the countdown of a retry |
+| ask | 13 | Choosing, own words, several questions, previews, guard, use by another plugin | |
+| dock | 1 | Lists, opens and stops processes | Agents in the dock (`subagents_plugin`) |
+| history | 4 | Search, scopes, both stores, beside the queue | |
+| line | 8 | Facts, items, widths, failures, looks | |
+| memory | 50 | All rules above, tools on both stores, guidance | Provider wires, compaction, overflow, forks |
+| presets | 8 | The command, saved choices, added looks | What each look draws |
+| processes | 6 | Messages, limits, shell check, `notify` | |
+| queue | 15 | Queue, steer, stop, edit, looks | |
+| stash | 6 | Key, command, large paste, both stores | |
+| subagents | 4 | Agent files and what is wrong with them | Real agent processes and their screen |
+| todo | 21 | List, tool, reminder, widget, both stores | |
+| tools | 8 | Text and layout arithmetic | Rows in every look |
+| vim | 290 | Keys | The composer contract (`composer_editor_contract`) |
+| web-search | 3 | Sources, no search, another service | |
+| widgets | 7 | Order, gaps, sizes, looks | The hook, keys, clicks, low terminals |
 
 ### 7. Reduce repeated builds and duplicate coverage
 

@@ -136,7 +136,16 @@ pub struct QueueModel {
 }
 
 /// The test's handle to its model. Checks it when the test ends.
-pub struct Scripted(Arc<QueueModel>);
+pub struct Scripted(Arc<QueueModel>, AtomicBool);
+
+impl Scripted {
+    /// The caller runs [`QueueModel::check`] itself, because it drops this where
+    /// a panic would abort.
+    #[allow(dead_code)]
+    pub fn check_by_hand(&self) {
+        self.1.store(true, Ordering::SeqCst);
+    }
+}
 
 impl Deref for Scripted {
     type Target = Arc<QueueModel>;
@@ -149,7 +158,7 @@ impl Deref for Scripted {
 impl Drop for Scripted {
     fn drop(&mut self) {
         // A second panic would abort and hide the first.
-        if !std::thread::panicking() {
+        if !std::thread::panicking() && !self.1.load(Ordering::SeqCst) {
             self.0.check_exhausted();
         }
     }
@@ -172,10 +181,13 @@ impl QueueModel {
     }
 
     fn with_hold(hold: Hold) -> Scripted {
-        Scripted(Arc::new(QueueModel {
-            state: Arc::default(),
-            hold,
-        }))
+        Scripted(
+            Arc::new(QueueModel {
+                state: Arc::default(),
+                hold,
+            }),
+            AtomicBool::new(false),
+        )
     }
 
     /// Queues a plain text reply with the given tool calls.

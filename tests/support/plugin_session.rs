@@ -28,8 +28,17 @@ impl ModelResolver for Resolver {
     }
 }
 
+/// Where a session is kept. Mote's own choice is SQLite.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Store {
+    Sqlite,
+    #[allow(dead_code)]
+    Jsonl,
+}
+
 pub struct Session {
     _root: tempfile::TempDir,
+    store: Store,
     /// Every request needs a reply queued here first. What is missing or left
     /// over fails the test when the session is dropped.
     pub model: Scripted,
@@ -50,9 +59,23 @@ impl Session {
     }
 
     /// The same, with Lua that the user's `init.lua` runs first.
+    #[allow(dead_code)]
     pub async fn open_with(
         before: &str,
         plugins: &str,
+        finish: impl FnOnce(&Path, PersistentHeadless) -> PersistentHeadless,
+    ) -> Session {
+        Self::open_on(Store::Sqlite, before, "", plugins, "", finish).await
+    }
+
+    /// The same on a chosen store. `entries` go before those of this repository,
+    /// and `after` behind them.
+    pub async fn open_on(
+        store: Store,
+        before: &str,
+        entries: &str,
+        plugins: &str,
+        after: &str,
         finish: impl FnOnce(&Path, PersistentHeadless) -> PersistentHeadless,
     ) -> Session {
         let root = tempfile::tempdir().unwrap();
@@ -61,18 +84,38 @@ impl Session {
             std::fs::create_dir_all(path(dir)).unwrap();
         }
         let source = format!(
-            "{before}\nreturn {{ {{ dir = {:?}, plugins = {{ {plugins} }} }} }}",
+            "{before}\nreturn {{ {entries} {{ dir = {:?}, plugins = {{ {plugins} }} }}, {after} }}",
             env!("CARGO_MANIFEST_DIR")
         );
         std::fs::write(path("user.lua"), source).unwrap();
         let model = QueueModel::new();
-        let headless = PersistentHeadless::new(PersistentConfig {
-            init: Some(jsonl::init(&path("store"), Some(path("user.lua")))),
-            home: Some(path("home")),
-            store_root: path("store"),
-            directory: path("work"),
+        let headless = Self::process(root.path(), store, &model);
+        let headless = Arc::new(finish(root.path(), headless));
+        headless.create("s1").await.unwrap();
+        let problems = headless.ui_host().unwrap().live_diagnostics();
+        assert!(problems.is_empty(), "{problems:?}");
+        Session {
+            _root: root,
+            store,
+            model,
+            headless,
+            calls: Default::default(),
+        }
+    }
+
+    /// Mote as one process runs it, over the files in `root`.
+    fn process(root: &Path, store: Store, model: &Arc<QueueModel>) -> PersistentHeadless {
+        let user = root.join("user.lua");
+        PersistentHeadless::new(PersistentConfig {
+            init: Some(match store {
+                Store::Sqlite => user,
+                Store::Jsonl => jsonl::init(&root.join("store"), Some(user)),
+            }),
+            home: Some(root.join("home")),
+            store_root: root.join("store"),
+            directory: root.join("work"),
             route: Some(PreparedRoute {
-                model: Arc::clone(&model) as Arc<dyn Model>,
+                model: Arc::clone(model) as Arc<dyn Model>,
                 resolver: Arc::new(Resolver),
                 limits: Limits {
                     window: 100_000,
@@ -82,17 +125,18 @@ impl Session {
             }),
             model_alias: None,
             observe: Arc::new(|_, _| {}),
-        });
-        let headless = Arc::new(finish(root.path(), headless));
-        headless.create("s1").await.unwrap();
-        let problems = headless.ui_host().unwrap().live_diagnostics();
-        assert!(problems.is_empty(), "{problems:?}");
-        Session {
-            _root: root,
-            model,
-            headless,
-            calls: Default::default(),
-        }
+        })
+        .with_settings_root(root.join("settings"))
+    }
+
+    /// End this process and resume `id` in a new one, as after a restart.
+    /// What `finish` added is gone.
+    #[allow(dead_code)]
+    pub async fn restart(&mut self, id: &str) {
+        self.headless.shutdown().await;
+        let headless = Self::process(self._root.path(), self.store, &self.model);
+        headless.resume(id).await.unwrap();
+        self.headless = Arc::new(headless);
     }
 
     /// The folder the session works in.
@@ -104,15 +148,21 @@ impl Session {
     /// Queue a reply that calls `name`, and return the id of the call.
     #[allow(dead_code)]
     pub fn expect_call(&self, name: &str, args: Value) -> String {
-        let number = self.calls.fetch_add(1, Ordering::SeqCst);
-        let id = format!("c{number}");
-        let call = Call {
-            id: id.clone(),
-            name: name.into(),
-            args: args.to_string(),
-        };
+        let call = self.new_call(name, args);
+        let id = call.id.clone();
         self.model.reply("ok", vec![call]);
         id
+    }
+
+    /// A call with an id of its own, for a reply the test builds.
+    #[allow(dead_code)]
+    pub fn new_call(&self, name: &str, args: Value) -> Call {
+        let number = self.calls.fetch_add(1, Ordering::SeqCst);
+        Call {
+            id: format!("c{number}"),
+            name: name.into(),
+            args: args.to_string(),
+        }
     }
 
     /// Queue `count` plain answers, each of which ends a turn or a step.

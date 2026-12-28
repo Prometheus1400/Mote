@@ -31,6 +31,8 @@ mod nested_tools;
 mod plugin_sessions;
 #[path = "../provider_management.rs"]
 mod provider_management;
+#[path = "../provider_roles.rs"]
+mod provider_roles;
 #[path = "../provider_tools.rs"]
 mod provider_tools;
 #[path = "../readme_turn.rs"]

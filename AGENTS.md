@@ -16,7 +16,7 @@ Mote is a terminal coding agent: a Rust core with Lua 5.4 extensions. Read the [
 | `src/frontend/` | Terminal: event loop, state, composer, rendering and the native look |
 | `src/main.rs`, `src/launcher.rs`, `src/headless.rs`, `src/remote.rs`, `src/remote/`, `src/commands.rs` | Command line, startup, headless client, its JSON mode with a client for it, and slash commands |
 | `bundled/` | Lua that Mote needs or ships as a component: context, store, themes and the effort key |
-| `plugins/` | First-party plugins, built only on the public API and installed from git. List each in `mote-plugins.json` |
+| `plugins/` | First-party plugins with their Lua tests, built only on the public API and installed from git. List each in `mote-plugins.json` |
 | `types/mote.lua` | The public Lua API. Update it with every API change |
 | `tests/` | Integration tests, grouped by `tests/suites/` |
 | `experiments/` | Prototypes and benchmarks, with their results |
@@ -27,11 +27,12 @@ Mote is a terminal coding agent: a Rust core with Lua 5.4 extensions. Read the [
 cargo fmt
 cargo test --locked --lib                   # unit tests, fastest while iterating
 cargo test --locked --test ui themes::      # one file of one suite
+MOTE_LUA_TESTS=todo/ cargo test --locked --test plugins plugin_tests   # one plugin's Lua tests
 cargo test --locked                         # everything; run before merging
 cargo run --locked --                       # opens Mote; connect a model with /login
 ```
 
-Test files compile into three suites, so few binaries are linked: `agent`, `ui` and `bench`. List each new `tests/*.rs` file in one `tests/suites/*.rs` file. Tests need a C compiler and the SQLite 3 development library.
+Test files compile into four suites, so few binaries are linked: `agent` and `ui` for the core, `plugins` for everything that needs a first-party plugin, and `bench`. List each new `tests/*.rs` file in one `tests/suites/*.rs` file. A plugin's own tests are Lua files in `plugins/NAME/tests/`, which need no listing and no compiling. [Testing](docs/design/testing.md) says what goes where. Tests need a C compiler and the SQLite 3 development library.
 
 ## Rules
 
