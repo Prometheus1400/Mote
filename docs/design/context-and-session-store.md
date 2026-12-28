@@ -16,7 +16,7 @@ A reader is fixed to one session and one last position. It combines saved and pe
 
 The session calls the prompt builder, then the context manager.
 
-1. **Guidance.** The [prompt builder](../decisions/0059-independent-prompt-builder.md) combines instructions from extensions. Two bundled ones supply `AGENTS.md` files and the list of skills in `.agents/skills`. Both look in the home directory, then from the project root down. Both are read [once per session](../decisions/0062-guidance-defaults.md) and again on `/reload`. The model opens a skill with `read`.
+1. **Guidance.** The [prompt builder](../decisions/0059-independent-prompt-builder.md) combines instructions from extensions. Two bundled ones supply `AGENTS.md` files and the list of skills in `.agents/skills`. Each chooses [its own files and their order](../decisions/0061-project-guidance.md) in Lua: the home directory first, then from the project root down. Instructions add up, at most 32 files of 64 KiB. Of two skills with one name, the nearer counts. Rust only walks to the project root, reads a bounded file and parses a skill's metadata, so another plugin can keep skills elsewhere without touching the instructions. Both are read [once per session](../decisions/0062-guidance-defaults.md) and again on `/reload`. The model opens a skill with `read`.
 2. **Budget.** Rust [calculates it](../decisions/0078-request-budget.md) and supplies a token estimator.
 3. **Selection.** The manager returns an ordered [mix of history references and new messages](../decisions/0077-context-input.md):
 

@@ -1,5 +1,5 @@
 //! Context preparation support: bundled Lua sources, Rust
-//! filesystem/metadata discovery for guidance contributors, validation
+//! file and skill primitives for guidance contributors, validation
 //! of manager-selected items, and the [`LuaContextManager`] adapter.
 //!
 //! Lua contract: `mote.register_context({select, compact})` (role
@@ -17,7 +17,6 @@
 //! manager's owner overwritten, and coverage beyond the bound is
 //! rejected. Request-only select items are never appended.
 
-use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -103,9 +102,8 @@ impl ModelInfo {
     }
 }
 
-const MAX_GUIDANCE_FILE_BYTES: u64 = 64 * 1024;
-const MAX_SKILL_FILE_BYTES: u64 = 128 * 1024;
-const MAX_GUIDANCE_FILES: usize = 32;
+/// The most `mote.fs.read_text` returns, and is read of a `SKILL.md`.
+const MAX_TEXT_BYTES: u64 = 128 * 1024;
 
 /// Install the `mote.discovery`, `mote.env`, and `mote.fs` helpers on the host `mote` table,
 /// resolving the user home from `$HOME`. Called once per owner
@@ -128,33 +126,10 @@ pub fn install_api_with_home(
     let env = lua.create_table()?;
     let fs = lua.create_table()?;
 
-    let discover_home = home.clone();
-    discovery.set(
-        "discover",
-        lua.create_function(
-            move |lua, (root, section): (Option<String>, Option<String>)| {
-                if let Some(section) = section.as_deref() {
-                    if section != "agents" && section != "skills" {
-                        return Err(mlua::Error::RuntimeError(format!(
-                            "unknown context discovery section: {section}"
-                        )));
-                    }
-                }
-                let root = guidance_root(root.as_deref());
-                let value = discover_guidance_with_home_section(
-                    &root,
-                    discover_home.as_deref(),
-                    section.as_deref(),
-                );
-                lua.to_value(&value)
-            },
-        )?,
-    )?;
-
     discovery.set(
         "project_dirs",
         lua.create_function(move |lua, root: Option<String>| {
-            let root = guidance_root(root.as_deref());
+            let root = directory_or_current(root.as_deref());
             let value = JsonValue::Array(
                 project_dirs_list(&root)
                     .iter()
@@ -168,8 +143,7 @@ pub fn install_api_with_home(
     discovery.set(
         "list_skills",
         lua.create_function(move |lua, dir: String| {
-            let base = PathBuf::from(&dir).join(".agents/skills");
-            let value = JsonValue::Array(list_skills_in(&base));
+            let value = JsonValue::Array(list_skills_in(Path::new(&dir)));
             lua.to_value(&value)
         })?,
     )?;
@@ -184,8 +158,9 @@ pub fn install_api_with_home(
 
     fs.set(
         "read_text",
-        lua.create_function(move |_lua, path: String| {
-            Ok(read_bounded(&PathBuf::from(path), MAX_SKILL_FILE_BYTES))
+        lua.create_function(move |_lua, (path, limit): (String, Option<u64>)| {
+            let limit = limit.unwrap_or(MAX_TEXT_BYTES).min(MAX_TEXT_BYTES);
+            Ok(read_bounded(Path::new(&path), limit))
         })?,
     )?;
 
@@ -213,7 +188,7 @@ pub fn install_api_with_home(
     Ok(())
 }
 
-fn guidance_root(explicit: Option<&str>) -> PathBuf {
+fn directory_or_current(explicit: Option<&str>) -> PathBuf {
     if let Some(root) = explicit {
         if !root.is_empty() {
             return PathBuf::from(root);
@@ -247,8 +222,7 @@ fn project_dirs_list(root: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// Skills directly under a `.agents/skills` directory: each sorted
-/// subdirectory with a bounded `SKILL.md`, parsed for name/description.
+/// Skills directly under `skills_dir`: each sorted subdirectory with a bounded `SKILL.md`, parsed for name/description.
 fn list_skills_in(skills_dir: &Path) -> Vec<JsonValue> {
     let Ok(entries) = std::fs::read_dir(skills_dir) else {
         return Vec::new();
@@ -261,7 +235,7 @@ fn list_skills_in(skills_dir: &Path) -> Vec<JsonValue> {
     let mut skills = Vec::new();
     for subdir in subdirs {
         let skill_file = subdir.join("SKILL.md");
-        let Some(text) = read_bounded(&skill_file, MAX_SKILL_FILE_BYTES) else {
+        let Some(text) = read_bounded(&skill_file, MAX_TEXT_BYTES) else {
             continue;
         };
         let dir_name = subdir
@@ -305,81 +279,6 @@ fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-}
-
-/// Discover guidance under `root` with the process `$HOME`.
-/// See [`discover_guidance_with_home`].
-pub fn discover_guidance(root: &Path) -> JsonValue {
-    discover_guidance_with_home(root, home_dir().as_deref())
-}
-
-/// Discover guidance under `root`: the injected home's instructions
-/// first, then `AGENTS.md` from the project root (nearest `.git`,
-/// falling back to `root` itself) down to `root`; skills from the home
-/// and project `.agents/skills` (nearest wins per name). Bounded reads;
-/// the walk stops at the project root. Returns
-/// `{root, agents:[{path,text}], skills:[{name,description,path}]}`.
-fn discover_guidance_with_home(root: &Path, home: Option<&Path>) -> JsonValue {
-    discover_guidance_with_home_section(root, home, None)
-}
-
-/// [`discover_guidance_with_home`] optionally restricted to one section
-/// (`"agents"` or `"skills"`) so a contributor reads only its own
-/// category. The unspecified category is empty in the result.
-fn discover_guidance_with_home_section(
-    root: &Path,
-    home: Option<&Path>,
-    section: Option<&str>,
-) -> JsonValue {
-    let include_agents = section.is_none() || section == Some("agents");
-    let include_skills = section.is_none() || section == Some("skills");
-    let mut agents: Vec<JsonValue> = Vec::new();
-    let mut seen: Vec<PathBuf> = Vec::new();
-    fn push_agents_file(path: PathBuf, agents: &mut Vec<JsonValue>, seen: &mut Vec<PathBuf>) {
-        if agents.len() >= MAX_GUIDANCE_FILES || seen.contains(&path) {
-            return;
-        }
-        if let Some(text) = read_bounded(&path, MAX_GUIDANCE_FILE_BYTES) {
-            seen.push(path.clone());
-            agents.push(json!({ "path": path.display().to_string(), "text": text }));
-        }
-    }
-
-    let ancestors = project_dirs_list(root);
-    if include_agents {
-        if let Some(home) = home {
-            push_agents_file(home.join("AGENTS.md"), &mut agents, &mut seen);
-        }
-        for dir in &ancestors {
-            push_agents_file(dir.join("AGENTS.md"), &mut agents, &mut seen);
-        }
-    }
-
-    let mut by_name: HashMap<String, JsonValue> = HashMap::new();
-    if include_skills {
-        let mut skill_dirs: Vec<PathBuf> = Vec::new();
-        if let Some(home) = home {
-            skill_dirs.push(home.join(".agents/skills"));
-        }
-        for dir in &ancestors {
-            skill_dirs.push(dir.join(".agents/skills"));
-        }
-        for dir in &skill_dirs {
-            for skill in list_skills_in(dir) {
-                let name = skill["name"].as_str().unwrap_or("").to_string();
-                by_name.insert(name, skill);
-            }
-        }
-    }
-    let mut skills: Vec<JsonValue> = by_name.into_values().collect();
-    skills.sort_by_key(|v| {
-        v.get("name")
-            .and_then(|n| n.as_str())
-            .unwrap_or("")
-            .to_string()
-    });
-
-    json!({ "root": root.display().to_string(), "agents": agents, "skills": skills })
 }
 
 fn parse_skill_metadata(text: &str, fallback_name: &str) -> (String, String) {
@@ -801,72 +700,59 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn discover_recomputes_fresh_and_parses_skills() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("AGENTS.md"), "one").unwrap();
-        let skill_dir = dir.path().join(".agents/skills/fmt");
-        std::fs::create_dir_all(&skill_dir).unwrap();
-        std::fs::write(
-            skill_dir.join("SKILL.md"),
-            "---\nname: fmt\ndescription: Format Rust code\n---\nbody\n",
-        )
-        .unwrap();
+    fn write_file(root: &Path, path: &str, text: &str) {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
 
+    fn skill(name: &str, description: &str) -> String {
+        format!("---\nname: {name}\ndescription: {description}\n---\nbody\n")
+    }
+
+    #[test]
+    fn the_primitives_scan_and_read_exactly_what_they_are_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_file(root, "shared/fmt/SKILL.md", &skill("fmt", "Format"));
+        write_file(root, "shared/.agents/skills/no/SKILL.md", &skill("no", ""));
+        write_file(root, "text", "0123456789");
+        write_file(root, "big", &"x".repeat(200 * 1024));
         let lua = mlua::Lua::new();
         let mote = lua.create_table().unwrap();
-        install_api_with_home(&lua, &mote, Some(home.path().to_path_buf())).unwrap();
+        install_api_with_home(&lua, &mote, None).unwrap();
         lua.globals().set("mote", mote).unwrap();
-        let context: mlua::Table = lua
-            .globals()
-            .get::<mlua::Table>("mote")
-            .unwrap()
-            .get("discovery")
+        lua.globals()
+            .set("root", root.display().to_string())
             .unwrap();
-        let root = dir.path().to_string_lossy().into_owned();
-        let discover = |lua: &mlua::Lua, context: &mlua::Table| -> JsonValue {
-            let f: mlua::Function = context.get("discover").unwrap();
-            let value: mlua::Value = f.call(root.clone()).unwrap();
-            lua.from_value(value).unwrap()
-        };
-        let agents_text = |value: &JsonValue| -> String {
-            value["agents"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|a| {
-                    a["path"].as_str().unwrap().contains("AGENTS.md")
-                        && a["path"].as_str().unwrap().starts_with(&root)
-                })
-                .and_then(|a| a["text"].as_str())
-                .unwrap_or("")
-                .to_string()
-        };
-
-        let first = discover(&lua, &context);
-        assert_eq!(agents_text(&first), "one");
-        let skills = first["skills"].as_array().unwrap();
-        assert_eq!(skills.len(), 1);
-        assert_eq!(skills[0]["name"], "fmt");
-        assert_eq!(skills[0]["description"], "Format Rust code");
-        assert!(skills[0]["path"].as_str().unwrap().ends_with("SKILL.md"));
-
-        let f: mlua::Function = context.get("discover").unwrap();
-        let agents_only: mlua::Value = f.call((root.clone(), "agents")).unwrap();
-        let agents_only: JsonValue = lua.from_value(agents_only).unwrap();
-        assert_eq!(agents_only["agents"].as_array().unwrap().len(), 1);
-        assert!(agents_only["skills"].as_array().unwrap().is_empty());
-        let skills_only: mlua::Value = f.call((root.clone(), "skills")).unwrap();
-        let skills_only: JsonValue = lua.from_value(skills_only).unwrap();
-        assert!(skills_only["agents"].as_array().unwrap().is_empty());
-        assert_eq!(skills_only["skills"].as_array().unwrap().len(), 1);
-
-        // No Rust-side cache: the primitives recompute on every call
-        // (caching is the Lua contributors' job, per VM).
-        std::fs::write(dir.path().join("AGENTS.md"), "two").unwrap();
-        let second = discover(&lua, &context);
-        assert_eq!(agents_text(&second), "two");
+        let seen: mlua::Value = lua
+            .load(
+                r#"return {
+                    skills = mote.discovery.list_skills(root .. "/shared"),
+                    nothing = #mote.discovery.list_skills(root .. "/missing"),
+                    whole = mote.fs.read_text(root .. "/text"),
+                    part = mote.fs.read_text(root .. "/text", 4),
+                    none = mote.fs.read_text(root .. "/text", 0),
+                    capped = #mote.fs.read_text(root .. "/big", 1000000),
+                    negative = pcall(mote.fs.read_text, root .. "/text", -1),
+                    discover = mote.discovery.discover == nil,
+                }"#,
+            )
+            .eval()
+            .unwrap();
+        let seen: JsonValue = lua.from_value(seen).unwrap();
+        let path = root.join("shared/fmt/SKILL.md").display().to_string();
+        assert_eq!(
+            seen["skills"],
+            json!([{ "name": "fmt", "description": "Format", "path": path }])
+        );
+        assert_eq!(seen["nothing"], 0);
+        assert_eq!(seen["whole"], "0123456789");
+        assert_eq!(seen["part"], "0123");
+        assert_eq!(seen["none"], "");
+        assert_eq!(seen["capped"], MAX_TEXT_BYTES);
+        assert_eq!(seen["negative"], false);
+        assert_eq!(seen["discover"], true);
     }
 
     // ---- Real-Lua harness: host stubs around the bundled sources. ----
@@ -1828,6 +1714,148 @@ mod tests {
         let result = call_registered_result(&h, "bundled_select", select_ctx(3, 35));
         assert!(result.is_err(), "record_extension failure must propagate");
         assert!(h.recorded.lock().unwrap().is_empty());
+    }
+
+    /// What the contributor `owner` says for `directory`.
+    fn guidance(h: &Harness, owner: &str, directory: &Path) -> Option<String> {
+        load_bundled(h, owner);
+        let registered: mlua::Table = h.lua.named_registry_value("bundled_contribs").unwrap();
+        let contribute: mlua::Function = registered.get(registered.len().unwrap()).unwrap();
+        let ctx = json!({ "directory": directory.display().to_string() });
+        contribute.call(h.lua.to_value(&ctx).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn project_guidance_goes_from_home_through_the_root_to_the_directory() {
+        let h = harness(vec![], vec![]);
+        let home = h._home.path();
+        write_file(home, "AGENTS.md", "home rules");
+        let outer = tempfile::tempdir().unwrap();
+        write_file(outer.path(), "AGENTS.md", "outside the project");
+        let root = outer.path().join("repo");
+        // A worktree has a file here, not a folder.
+        write_file(&root, ".git", "gitdir: elsewhere");
+        write_file(&root, "AGENTS.md", "root rules");
+        write_file(&root, "a/AGENTS.md", "");
+        write_file(&root, "a/b/AGENTS.md", "near rules");
+        assert_eq!(
+            guidance(&h, BUNDLED_PROJECT_GUIDANCE_OWNER, &root.join("a/b")).unwrap(),
+            "Project instructions:\n\nhome rules\n\nroot rules\n\nnear rules"
+        );
+        // Without a repository, only the directory itself counts.
+        let plain = outer.path().join("plain/sub");
+        write_file(&plain, "AGENTS.md", "plain rules");
+        write_file(outer.path(), "plain/AGENTS.md", "not this");
+        assert_eq!(
+            guidance(&h, BUNDLED_PROJECT_GUIDANCE_OWNER, &plain).unwrap(),
+            "Project instructions:\n\nhome rules\n\nplain rules"
+        );
+        // The home directory's file is read once when it is also the project.
+        assert_eq!(
+            guidance(&h, BUNDLED_PROJECT_GUIDANCE_OWNER, home).unwrap(),
+            "Project instructions:\n\nhome rules"
+        );
+    }
+
+    #[test]
+    fn project_guidance_is_bounded_per_file_and_in_files() {
+        let h = harness(vec![], vec![]);
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "AGENTS.md", &"x".repeat(64 * 1024 + 100));
+        let text = guidance(&h, BUNDLED_PROJECT_GUIDANCE_OWNER, dir.path()).unwrap();
+        assert_eq!(text.matches('x').count(), 64 * 1024);
+
+        let root = tempfile::tempdir().unwrap();
+        write_file(root.path(), ".git", "");
+        let mut deep = root.path().to_path_buf();
+        for level in 1..=40 {
+            write_file(&deep, "AGENTS.md", &format!("<{level}>"));
+            deep.push("d");
+        }
+        let text = guidance(&h, BUNDLED_PROJECT_GUIDANCE_OWNER, deep.parent().unwrap()).unwrap();
+        assert!(text.contains("<32>") && !text.contains("<33>"), "{text}");
+    }
+
+    #[test]
+    fn skill_guidance_lists_the_nearest_of_a_name_in_order() {
+        let h = harness(vec![], vec![]);
+        let folder = |at: &str| format!(".agents/skills/{at}/SKILL.md");
+        write_file(h._home.path(), &folder("fmt"), &skill("fmt", "from home"));
+        write_file(h._home.path(), &folder("own"), &skill("own", "mine"));
+        let root = tempfile::tempdir().unwrap();
+        write_file(root.path(), ".git", "");
+        write_file(root.path(), &folder("fmt"), &skill("fmt", "from root"));
+        write_file(root.path(), &folder("zip"), &skill("zip", ""));
+        let near = root.path().join("sub");
+        write_file(&near, &folder("other"), &skill("fmt", "from sub"));
+        let late = "-".repeat(130 * 1024) + &skill("late", "too far in");
+        write_file(&near, &folder("big"), &late);
+        let text = guidance(&h, BUNDLED_SKILL_GUIDANCE_OWNER, &near).unwrap();
+        let rows: Vec<&str> = text.lines().skip(1).collect();
+        let at = |base: &Path, name: &str| base.join(folder(name)).display().to_string();
+        assert_eq!(
+            rows,
+            [
+                format!("- big ({})", at(&near, "big")),
+                format!("- fmt: from sub ({})", at(&near, "other")),
+                format!("- own: mine ({})", at(h._home.path(), "own")),
+                format!("- zip ({})", at(root.path(), "zip")),
+            ]
+        );
+    }
+
+    /// A team's own skills plugin, with only what any plugin gets.
+    #[tokio::test]
+    async fn skills_can_come_from_elsewhere_while_instructions_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "work/AGENTS.md", "project rules");
+        write_file(
+            dir.path(),
+            "work/.agents/skills/a/SKILL.md",
+            &skill("a", ""),
+        );
+        write_file(dir.path(), "team/deploy/SKILL.md", &skill("deploy", "Ship"));
+        let init = format!(
+            r#"return {{
+                {{ name = "{BUNDLED_SKILL_GUIDANCE_OWNER}", enabled = false }},
+                function()
+                    mote.register_prompt_contributor(function()
+                        local names = {{}}
+                        for i, skill in ipairs(mote.discovery.list_skills("{team}")) do
+                            names[i] = skill.name .. "=" .. skill.description
+                        end
+                        return table.concat(names, ",")
+                    end)
+                end,
+            }}"#,
+            team = dir.path().join("team").display()
+        );
+        write_file(dir.path(), "init.lua", &init);
+        let init = dir.path().join("init.lua");
+        let home = Some(dir.path().join("home"));
+        let loaded = crate::extensions::host::load_with_home(Some(&init), bundled(), home)
+            .await
+            .unwrap();
+        let mut said = Vec::new();
+        for (owner, export) in loaded.contribution_exports() {
+            let request = InvokeRequest::new(
+                loaded.host.generation(),
+                loaded.host.cancel_token(),
+                owner,
+                export,
+                CallbackKind::PromptContribution,
+                vec![json!({ "directory": dir.path().join("work") })],
+            );
+            said.push(loaded.host.invoke(request).await.unwrap());
+        }
+        said.retain(|text| !text.is_null());
+        assert_eq!(
+            said,
+            [
+                json!("Project instructions:\n\nproject rules"),
+                json!("deploy=Ship")
+            ]
+        );
     }
 
     #[test]

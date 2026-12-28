@@ -6461,12 +6461,10 @@ pub async fn load(init: Option<&Path>, bundled: Vec<(String, String)>) -> Result
     load_inner(init, bundled, None, None, None).await
 }
 
-/// [`load`] with an explicit home directory for context discovery
-/// (`mote.discovery.discover`): the home is passed to
-/// `context::install_api_with_home` for every owner. Offline tests and
-/// embedding hosts inject fixture homes so nothing reads the real
-/// `$HOME`. `home: None` means no home directory (project-only
-/// discovery), unlike [`load`] which resolves the real home.
+/// [`load`] with an explicit home directory, which `mote.env.home` gives
+/// every owner. Offline tests and embedding hosts inject fixture homes so
+/// nothing reads the real `$HOME`. `home: None` means no home directory,
+/// unlike [`load`] which resolves the real home.
 pub async fn load_with_home(
     init: Option<&Path>,
     bundled: Vec<(String, String)>,
@@ -6945,7 +6943,7 @@ mote.register_export("api_probe", {
            and has(mote.ui.request_refresh) and has(mote.ui.set_theme)
            and has(mote.json.array)
            and has(mote.tokens.estimate) and has(mote.tokens.estimate_message)
-           and has(mote.discovery.discover) and has(mote.discovery.project_dirs)
+           and mote.discovery.discover == nil and has(mote.discovery.project_dirs)
            and has(mote.discovery.list_skills)
            and has(mote.env.home) and has(mote.env.cwd) and has(mote.fs.read_text)
            and has(mote.fs.list)
@@ -10615,17 +10613,13 @@ return {
     async fn load_with_home_uses_fixture_home() {
         let home = tempfile::tempdir().unwrap();
         write_file(home.path(), "AGENTS.md", "fixture-home-guidance\n");
-        let project = tempfile::tempdir().unwrap();
         let source = r#"
 return {
     setup = function()
         mote.register_export("probe", {
-            discover = function(dir)
-                local found = mote.discovery.discover(dir)
-                if #found.agents == 0 then
-                    return "none"
-                end
-                return found.agents[1].text
+            instructions = function()
+                local home = mote.env.home()
+                return home and mote.fs.read_text(home .. "/AGENTS.md") or "none"
             end,
         })
     end,
@@ -10641,9 +10635,9 @@ return {
         let text = call_ok(
             &loaded,
             "probe",
-            "probe.discover",
+            "probe.instructions",
             CallbackKind::Export,
-            vec![json!(project.path().to_str().unwrap())],
+            vec![],
         )
         .await;
         assert!(text.as_str().unwrap().contains("fixture-home-guidance"));
@@ -10654,9 +10648,9 @@ return {
         let text = call_ok(
             &loaded,
             "probe",
-            "probe.discover",
+            "probe.instructions",
             CallbackKind::Export,
-            vec![json!(project.path().to_str().unwrap())],
+            vec![],
         )
         .await;
         assert!(!text.as_str().unwrap().contains("fixture-home-guidance"));

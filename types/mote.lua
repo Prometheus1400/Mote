@@ -268,19 +268,10 @@
 -- Context, prompt, and store callbacks
 -- ---------------------------------------------------------------------------
 
----@class MoteContextAgent
----@field path string
----@field text string
-
 ---@class MoteContextSkill
 ---@field name string
 ---@field description string
 ---@field path string
-
----@class MoteContextDiscovery
----@field root string
----@field agents MoteContextAgent[]
----@field skills MoteContextSkill[]
 
 ---@class MoteContextSelectContext
 ---@field session_id string
@@ -1174,15 +1165,15 @@ function mote.json.decode(text) end
 ---@class MoteDiscoveryApi
 mote.discovery = {}
 
----@param root? string
----@param section? "agents"|"skills"
----@return MoteContextDiscovery
-function mote.discovery.discover(root, section) end
-
+---The directories from the project root down to `root`, or to the working
+---directory. The project root is the nearest one with a `.git` entry. Without
+---one, only `root` itself.
 ---@param root? string
 ---@return string[]
 function mote.discovery.project_dirs(root) end
 
+---The skills directly in `dir`, by folder name: each folder with a `SKILL.md`.
+---Which directories to look in is up to you.
 ---@param dir string
 ---@return MoteContextSkill[]
 function mote.discovery.list_skills(dir) end
@@ -1218,9 +1209,11 @@ mote.fs = {}
 ---@return MoteFileSearchResult
 function mote.fs.search(query, opts) end
 
+---The start of a file as text. Nil if it cannot be read.
 ---@param path string
+---@param limit? integer bytes to read, 128 KiB by default and at most
 ---@return string|nil
-function mote.fs.read_text(path) end
+function mote.fs.read_text(path, limit) end
 
 ---@class MoteFsEntry
 ---@field name string
