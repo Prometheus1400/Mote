@@ -3,7 +3,8 @@
 
 The pages are the files GitHub already shows: docs/book/*.md, the plugin
 guide, the README of each plugin in mote-plugins.json, the guide to writing
-extensions and the changelog. Only those are copied to the folder mdBook
+extensions and the changelog, and the Lua API reference made from
+types/mote.lua. Only those are written to the folder mdBook
 reads, each under the name its page gets, so the address of a page does not
 change when another page is added.
 
@@ -24,6 +25,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.dont_write_bytecode = True
+import lua_api  # noqa: E402
+
 GITHUB = "https://github.com/Prometheus1400/Mote"
 
 LINK = re.compile(r"\]\(([^)\s]+)\)")
@@ -39,6 +43,7 @@ def pages(root):
     return [
         ("Install and connect", "docs/book/start.md", "start.md", 0),
         ("Using Mote", "docs/book/usage.md", "usage.md", 0),
+        ("Recipes", "docs/book/recipes.md", "recipes.md", 0),
         ("Providers and models", "docs/book/providers.md", "providers.md", 0),
         ("Configuration", "docs/book/configuration.md", "configuration.md", 0),
         ("Automation", "docs/book/automation.md", "automation.md", 0),
@@ -109,6 +114,8 @@ def main():
 
     book = pages(root)
     names = {source: page for _, source, page, _ in book}
+    names["types/mote.lua"] = "lua-api.md"
+    reference = lua_api.pages((root / "types/mote.lua").read_text())
     with tempfile.TemporaryDirectory() as work:
         source_dir = pathlib.Path(work) / "src"
         source_dir.mkdir()
@@ -117,6 +124,10 @@ def main():
             text = (root / source).read_text()
             (source_dir / page).write_text(rewrite(text, source, names, options.ref))
             summary.append(f"{'  ' * depth}- [{title}]({page})")
+            if source == "docs/writing-extensions.md":
+                for title, page, text, depth in reference:
+                    (source_dir / page).write_text(text)
+                    summary.append(f"{'  ' * depth}- [{title}]({page})")
         (source_dir / "SUMMARY.md").write_text("\n".join(summary) + "\n")
         (pathlib.Path(work) / "book.toml").write_bytes((root / "docs/book/book.toml").read_bytes())
 
@@ -131,7 +142,7 @@ def main():
     broken = broken_links(out)
     if broken:
         sys.exit("\n".join(broken))
-    print(f"Built {len(book)} pages in {out}")
+    print(f"Built {len(book) + len(reference)} pages in {out}")
 
 
 if __name__ == "__main__":

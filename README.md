@@ -17,6 +17,7 @@ bindings and the look.
 
 - [Install and connect](docs/book/start.md) covers installation, the beta's
   limits and connecting a model.
+- [Recipes](docs/book/recipes.md) has whole `init.lua` files to copy.
 - [Using Mote](docs/book/usage.md) covers keys, queued messages, sessions,
   context, files, shell commands and troubleshooting.
 - [Providers and models](docs/book/providers.md) covers sign-in, compatible

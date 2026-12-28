@@ -1341,10 +1341,8 @@ mote.history = {}
 ---@return number
 function mote.history.bound() end
 
----For each record in `records`, whether a fork may end after it: true at a
----finished boundary (a completed call group or an assistant answer, plus
----trailing extension entries), false inside a tool call group or after a bare
----user prompt.
+---For each record in `records`, whether every tool call up to and including it
+---has its result.
 ---@param records MoteRecordData[]
 ---@return boolean[]
 function mote.history.boundaries(records) end
@@ -1391,10 +1389,9 @@ function mote.tools.definitions() end
 ---@return boolean
 function mote.tools.offered(name) end
 
----Call a tool from inside a callback, as a child of the current tool when
----there is one. The tool's `execute` runs with `args` (a table or JSON text;
----nil is an empty object). Returns its `MoteOutcomeData`; raises if the tool is
----missing, not offered here, or cannot run.
+---Call a tool from a callback. Inside a tool, the call is its child. `args` is a
+---table or JSON text, and nil is no arguments. A call that fails or is refused
+---does not raise: look at the `status` of the outcome.
 ---@param name string
 ---@param args? MoteJsonValue
 ---@return MoteOutcomeData
@@ -1403,10 +1400,9 @@ function mote.tools.call(name, args) end
 ---@class MoteModelApi
 mote.model = {}
 
----Send a direct model request for the open session's model and account,
----without starting or continuing a turn. The messages in `input` are sent
----with the offered tools; the reply is returned as data. Raises on a model
----error, or when no model or connection is available.
+---Ask a model directly with your own `input` and `tools`, outside any turn: the
+---conversation gets no history and Mote runs no tool call of the reply. Without
+---`model`, this asks the conversation's model. Raises on a model error.
 ---@param request MoteModelRequest
 ---@return MoteReplyData
 function mote.model.request(request) end
@@ -1688,8 +1684,7 @@ function mote.session.start(spec) end
 ---does nothing. Without `ids`, a change is about all of them.
 ---@class MoteQueueApi
 mote.queue = {}
----The messages waiting in the queue of the session on screen: steering
----first, then follow-ups. Empty when none wait.
+---The messages waiting in the queue of the session on screen.
 ---@return MoteQueued[]
 function mote.queue.list() end
 ---Remove messages.
@@ -1745,9 +1740,8 @@ function mote.agent.send(text, opts) end
 ---@class MoteSqliteApi
 mote.sqlite = {}
 mote.sqlite.NULL = {}
----An open database for `mote.sqlite`. A relative filename starts at the
----active store directory, so no database escapes it; an absolute path is used
----as given. Closing the returned handle releases it.
+---Open an SQLite database. A relative path starts at the store directory and may
+---not leave it. An absolute path is used as it is.
 ---@param relative_filename string|`absolute path`
 ---@return MoteSqliteDb
 function mote.sqlite.open(relative_filename) end
@@ -1781,8 +1775,7 @@ function mote.store.decode_record(encoded) end
 ---@return MoteForkMetadata
 function mote.store.record_metadata(record) end
 
----Check that a fork through `through` does not split a call group or end in
----an incomplete turn. Raises with the reason when it would.
+---Check that a fork may end after `through`. Raises with the reason when not.
 ---@param entries MoteForkMetadata[]
 ---@param through number
 ---@return true
@@ -1798,7 +1791,7 @@ mote.store.io = {}
 ---@return MoteStoreFile[]
 function mote.store.io.list(path) end
 
----Open an existing file for reading and return its handle.
+---Open an existing file for reading and appending, and return its handle.
 ---@param path string
 ---@return number
 function mote.store.io.open(path) end
@@ -2090,7 +2083,7 @@ function mote.extensions.exports() end
 ---@return MoteProvider[]
 function mote.extensions.providers(name) end
 
----The names of the plugins that have committed an export, sorted.
+---The names of the plugins that have loaded, sorted.
 ---@return string[]
 function mote.extensions.owners() end
 
@@ -2203,7 +2196,8 @@ function mote.ui.register_hidden_view(name) end
 ---@return nil
 function mote.ui.register_theme(name, definition) end
 
----Switch to a registered theme by name. An empty name raises an error.
+---Only during setup; raises later.
+---Switch to a registered theme by name.
 ---@param name string
 ---@return nil
 function mote.ui.set_theme(name) end
@@ -2224,8 +2218,7 @@ function mote.ui.register_action(name, handler) end
 
 ---Replace the composer editor with a Lua implementation. The editor gets
 ---`MoteEditorContext` for each key and returns an edit response, or is a
----`MoteEditorSpec` describing its operations. Replaces any previous composer
----editor. Only during setup; raises later.
+---`MoteEditorSpec` describing its operations. Only during setup; raises later.
 ---@param editor MoteEditorHandler|MoteEditorSpec
 ---@return nil
 function mote.ui.register_editor(editor) end
@@ -2363,9 +2356,6 @@ function mote.ui.register_notice(callback) end
 
 --- Draw the row above the composer that names another session on screen.
 --- Return rows, `nil` for the native look, or `false` for none.
----Draw a banner while another session is shown in place of the open one.
----The callback gets `MoteShownContext` and returns UI lines, `nil` for the
----native look, or `false` to show none. Replaces the previous hook.
 ---@param callback fun(ctx: MoteShownContext): MoteUiReturn|nil|false
 ---@return nil
 function mote.ui.register_shown(callback) end
@@ -2395,10 +2385,6 @@ function mote.ui.register_shown(callback) end
 --- that is not in the list is hidden and not asked to draw, Mote's own
 --- included. `nil` draws all that no plugin suggests to hide, in the order of
 --- `ctx.views`.
----Choose which views draw above the composer, and in what order. The callback
----gets the available views and returns placements; a view left out is hidden
----and not asked to draw, Mote's own included. `nil` draws all except those
----suggested hidden, in the order of `ctx.views`.
 ---@param callback fun(ctx: MoteViewsContext): MoteViewPlacement[]|nil
 ---@return nil
 function mote.ui.register_layout(callback) end
@@ -2409,8 +2395,8 @@ function mote.ui.register_layout(callback) end
 ---@return nil
 function mote.extensions.use(role, owner) end
 
----Estimate the tokens of plain `text` with the request budget's estimator
----(about one token per four characters by default).
+---Estimate the tokens of `text` as the request budget does. Mote's own estimate
+---is one token for four bytes.
 ---@param text string
 ---@return number
 function mote.tokens.estimate(text) end
