@@ -12,6 +12,7 @@ Code: `tests/`, `plugins/*/tests/` · Model rule: [0080](../decisions/0080-offli
 | The core across modules, or the API that plugins get | `tests/*.rs`, suite `agent` (sessions, tools, providers, storage) or `ui` (terminal) | `cargo test --locked --test ui themes::` |
 | What a plugin does | `plugins/NAME/tests/*.lua` | `MOTE_LUA_TESTS=todo/ cargo test --locked --test plugins plugin_tests` |
 | How plugins, looks and Mote work together | `tests/*.rs`, suite `plugins` | `cargo test --locked --test plugins looks::` |
+| The program from the outside: keys, the real screen, what is left after exit | `tests/program_terminal.rs`, or a Lua test with `launch` | `cargo test --locked --test agent program_terminal::` |
 | Speed | `tests/*.rs`, suite `bench`, ignored | [Performance](../performance.md) |
 
 `agent` and `ui` never load anything from `plugins/`, and `suite_layout` checks that. A plugin can change how it looks without breaking them. When a change to Mote breaks a plugin, `plugins` fails.
@@ -54,6 +55,29 @@ Each case gets a Lua state of its own. `open` starts a real session, in which th
 | `inside` | The name of a plugin to run code as, with `s:inside(code, ...)`. For modules that need `mote` |
 
 [`lua_driver.rs`](../../tests/support/lua_driver.rs) lists the methods of a session and its terminal.
+
+## The built program
+
+A few scenarios run the built `mote` in a pseudo terminal, with a home, store and work folder of its own and a model on loopback. They cover what no other test sees: key decoding, the terminal's modes, the exit status and the saved session of a real process. Test everything else in a session, which is faster and says more when it fails.
+
+[`pty.rs`](../../tests/support/pty.rs) starts the program and keeps its screen. The screen breaks and joins lines when its size changes, as most terminals do, because Mote counts on that. A sequence it doesn't know fails the test. [`fixture_provider.rs`](../../tests/support/fixture_provider.rs) has a queue of replies, which can call a tool or stop halfway until the test releases them.
+
+In Lua, `launch` uses the same driver:
+
+```lua
+test("in the built program", function()
+	local p = launch({ plugins = "'mote.queue'", width = 80, height = 24 })
+	local reply = p:reply_held("The start.\n\n", "The rest.")
+	p:send("begin")
+	p:shows("The start.")
+	reply:release()
+	p:shows("The rest.")
+	eq(p:asked(), { "begin" })
+	p:quit()
+end)
+```
+
+An answer is on screen a little before its turn ends, and until then Ctrl+C and Enter mean something else. The driver adds a small plugin that shows a row `[idle]` once no turn runs, and `idle` waits for it. `quit` does that first, then checks the exit status and that every terminal mode is off again. A case that doesn't quit fails. [`lua_program.rs`](../../tests/support/lua_program.rs) lists the methods.
 
 ## Waiting
 

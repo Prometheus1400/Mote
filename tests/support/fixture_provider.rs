@@ -4,19 +4,71 @@
 //! none queued is refused (ADR 0080). An echoing one answers every request.
 
 use std::collections::VecDeque;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 /// The arguments that select the fixture's model.
 pub const SELECT: [&str; 4] = ["--connection", "fixture", "--model", "m"];
 
+/// One reply: its events, and what to send once the test lets go of it.
+struct Planned {
+    events: String,
+    held: Option<(Hold, String)>,
+}
+
+/// A reply that stops halfway until the test releases it.
+#[derive(Clone, Default)]
+pub struct Hold(Arc<Mutex<HoldState>>);
+
+#[derive(Default)]
+struct HoldState {
+    released: bool,
+    hung_up: bool,
+}
+
+impl Hold {
+    pub fn release(&self) {
+        self.0.lock().unwrap().released = true;
+    }
+
+    /// The program closed the connection before the reply was released.
+    pub fn hung_up(&self) -> bool {
+        self.0.lock().unwrap().hung_up
+    }
+
+    /// Wait on the server's side. False once the program is gone.
+    fn wait(&self, stream: &mut TcpStream) -> bool {
+        stream
+            .set_read_timeout(Some(Duration::from_millis(5)))
+            .unwrap();
+        loop {
+            if self.0.lock().unwrap().released {
+                return true;
+            }
+            // The program sends nothing more, so this times out or ends.
+            match stream.read(&mut [0; 1]) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                    ) => {}
+                _ => {
+                    self.0.lock().unwrap().hung_up = true;
+                    return false;
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
-    replies: VecDeque<String>,
+    replies: VecDeque<Planned>,
     requests: Vec<Value>,
     unexpected: usize,
     echo: bool,
@@ -80,7 +132,36 @@ impl FixtureProvider {
 
     /// Queue one plain text reply.
     pub fn reply(&self, text: &str) {
-        self.state.lock().unwrap().replies.push_back(events(text));
+        self.plan(events(text), None);
+    }
+
+    /// Queue a reply that sends `start` and then waits before `rest`.
+    pub fn reply_held(&self, start: &str, rest: &str) -> Hold {
+        let hold = Hold::default();
+        let delta = json!({"role": "assistant", "content": start});
+        self.plan(event(delta, None), Some((hold.clone(), events(rest))));
+        hold
+    }
+
+    /// Queue a reply that calls a tool.
+    pub fn call(&self, name: &str, args: Value) {
+        let call = json!({"index": 0, "id": "c1", "type": "function",
+            "function": {"name": name, "arguments": args.to_string()}});
+        let delta = json!({"role": "assistant", "tool_calls": [call]});
+        self.plan(event(delta, Some("tool_calls")), None);
+    }
+
+    fn plan(&self, events: String, held: Option<(Hold, String)>) {
+        let planned = Planned { events, held };
+        self.state.lock().unwrap().replies.push_back(planned);
+    }
+
+    /// The text of the newest message of each request.
+    pub fn asked(&self) -> Vec<String> {
+        self.requests()
+            .iter()
+            .map(|body| newest(body).into())
+            .collect()
     }
 
     /// The request bodies received so far.
@@ -90,22 +171,32 @@ impl FixtureProvider {
 
     /// Every queued reply was asked for, and nothing more was.
     pub fn check_exhausted(&self) {
-        let state = self.state.lock().unwrap();
-        assert_eq!(state.replies.len(), 0, "replies never asked for");
-        assert_eq!(state.unexpected, 0, "requests with no reply queued");
+        self.exhausted().unwrap();
     }
+
+    pub fn exhausted(&self) -> Result<(), String> {
+        let state = self.state.lock().unwrap();
+        match (state.replies.len(), state.unexpected) {
+            (0, 0) => Ok(()),
+            (unused, unexpected) => Err(format!(
+                "{unused} replies never asked for, {unexpected} requests with no reply queued"
+            )),
+        }
+    }
+}
+
+/// One event of a reply, and the end of the reply if there is a reason.
+fn event(delta: Value, reason: Option<&str>) -> String {
+    let event = json!({"id": "a", "choices": [{"delta": delta}]});
+    let end = reason.map(|reason| json!({"id": "a", "choices": [{"finish_reason": reason}]}));
+    let events = [Some(event), end];
+    let events = events.iter().flatten();
+    events.map(|event| format!("data: {event}\n\n")).collect()
 }
 
 /// The body of one plain text reply.
 fn events(text: &str) -> String {
-    let events = [
-        json!({"id": "a", "choices": [{"delta": {"role": "assistant", "content": text}}]}),
-        json!({"id": "a", "choices": [{"finish_reason": "stop"}]}),
-    ];
-    events
-        .iter()
-        .map(|event| format!("data: {event}\n\n"))
-        .collect()
+    event(json!({"role": "assistant", "content": text}), Some("stop"))
 }
 
 /// The text of a request's last message.
@@ -123,19 +214,25 @@ fn answer(stream: &mut TcpStream, state: &Mutex<State>) {
         let mut state = state.lock().unwrap();
         let echo = state
             .echo
-            .then(|| events(&format!("echo: {}", newest(&body))));
+            .then(|| events(&format!("echo: {}", newest(&body))))
+            .map(|events| Planned { events, held: None });
         state.requests.push(body);
         let reply = state.replies.pop_front().or(echo);
         state.unexpected += usize::from(reply.is_none());
         reply
     };
-    let response = match reply {
-        Some(events) => format!(
-            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{events}"
-        ),
-        None => "HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".into(),
+    let Some(reply) = reply else {
+        let refused = "HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+        let _ = stream.write_all(refused.as_bytes());
+        return;
     };
-    let _ = stream.write_all(response.as_bytes());
+    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+    let _ = stream.write_all(format!("{head}{}", reply.events).as_bytes());
+    if let Some((hold, rest)) = reply.held
+        && hold.wait(stream)
+    {
+        let _ = stream.write_all(rest.as_bytes());
+    }
 }
 
 /// The JSON body of one request, or `None` if the client went away.

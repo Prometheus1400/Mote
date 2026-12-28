@@ -24,6 +24,9 @@ mod plugin_session;
 #[path = "../support/prepare.rs"]
 #[allow(dead_code)]
 mod prepare;
+#[path = "../support/pty.rs"]
+#[allow(dead_code)]
+mod pty;
 #[path = "../support/runner.rs"]
 #[allow(dead_code)]
 mod runner;
@@ -61,6 +64,8 @@ mod mcp_startup;
 mod nested_tools;
 #[path = "../plugin_sessions.rs"]
 mod plugin_sessions;
+#[path = "../program_terminal.rs"]
+mod program_terminal;
 #[path = "../provider_management.rs"]
 mod provider_management;
 #[path = "../provider_roles.rs"]

@@ -10,12 +10,18 @@ mod editor_cases;
 #[path = "../support/escapes.rs"]
 #[allow(dead_code)]
 mod escapes;
+#[path = "../support/fixture_provider.rs"]
+#[allow(dead_code)]
+mod fixture_provider;
 #[path = "../support/jsonl.rs"]
 #[allow(dead_code)]
 mod jsonl;
 #[path = "../support/lua_driver.rs"]
 #[allow(dead_code)]
 mod lua_driver;
+#[path = "../support/lua_program.rs"]
+#[allow(dead_code)]
+mod lua_program;
 #[path = "../support/plugin_session.rs"]
 #[allow(dead_code)]
 mod plugin_session;
@@ -25,6 +31,9 @@ mod plugin_terminal;
 #[path = "../support/presets.rs"]
 #[allow(dead_code)]
 mod presets;
+#[path = "../support/pty.rs"]
+#[allow(dead_code)]
+mod pty;
 #[path = "../support/scripted.rs"]
 #[allow(dead_code)]
 mod scripted;

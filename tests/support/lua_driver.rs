@@ -1,5 +1,6 @@
 //! What a Lua test can use: assertions, `require` beside the test, and `open`,
-//! which starts a real session with plugins. This Lua state is the test's own.
+//! which starts a real session with plugins. `launch` starts the built program
+//! (see `lua_program.rs`). This Lua state is the test's own.
 //! The plugins run in Mote's, with the `mote` that every plugin gets.
 
 use std::any::Any;
@@ -19,6 +20,7 @@ use mote::terminal::frontend::views::parse_ui_lines;
 use mote::terminal::{InputEvent, ManualClock, StyledLine};
 use serde::Deserialize;
 
+use super::lua_program::{self, LuaProgram};
 use super::plugin_session::{Session, Store};
 use super::plugin_terminal::Terminal;
 use crate::scripted::{Attempt, reply};
@@ -88,7 +90,7 @@ end },"#;
 
 /// The helpers for Rust tests panic. In Lua that is an error, which has the
 /// line of the test in its traceback.
-async fn caught<T>(work: impl Future<Output = T>) -> mlua::Result<T> {
+pub async fn caught<T>(work: impl Future<Output = T>) -> mlua::Result<T> {
     AssertUnwindSafe(work)
         .catch_unwind()
         .await
@@ -547,7 +549,7 @@ fn rows(lua: &Lua, value: &serde_json::Value) -> mlua::Result<(Rows, Option<Tabl
 }
 
 /// One text or several.
-struct Texts(Vec<String>);
+pub struct Texts(pub Vec<String>);
 
 impl FromLua for Texts {
     fn from_lua(value: Value, lua: &Lua) -> mlua::Result<Texts> {
@@ -693,6 +695,7 @@ pub fn run_file(lua: &Lua, path: &Path) -> mlua::Result<Value> {
 pub struct Driver {
     pub lua: Lua,
     sessions: Table,
+    programs: Table,
 }
 
 impl Driver {
@@ -712,7 +715,13 @@ impl Driver {
             }
         })?;
         lua.globals().set("open", open)?;
-        Ok(Driver { lua, sessions })
+        let programs = lua.create_table()?;
+        lua_program::add_launch(&lua, &programs)?;
+        Ok(Driver {
+            lua,
+            sessions,
+            programs,
+        })
     }
 
     /// Shut down what the case opened, and say what it did not notice.
@@ -722,6 +731,11 @@ impl Driver {
             let session = session.unwrap();
             let session = session.borrow::<LuaSession>().unwrap();
             problems.extend(session.finish().await);
+        }
+        for program in self.programs.sequence_values::<mlua::AnyUserData>() {
+            let program = program.unwrap();
+            let program = program.borrow::<LuaProgram>().unwrap();
+            problems.extend(program.finish());
         }
         problems
     }

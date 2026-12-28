@@ -189,10 +189,15 @@ Consolidate only checks that call the same code and prove the same thing:
 
 ### 9. Exercise the built program from Rust and Lua
 
-- [ ] Keep the existing binary tests for [sessions](../../tests/session_launch.rs) and [JSON](../../tests/json_session.rs). Add a small PTY driver for the built `CARGO_BIN_EXE_mote`, using the [resume probe](../../tests/interactive_resume_bench.rs) for terminal setup ideas. Run with a temporary home, XDG directories, store and working directory, no inherited credentials or user plugins. Extend the strict [loopback provider](../../tests/support/fixture_provider.rs) with held streams and tool replies. Check every expected request, process exit and cleanup.
-- [ ] Let Rust scenarios drive the binary directly and Lua scenarios call the same driver through the test runner. Start with native prompt → stream → interrupt → resume in Rust, and queue → steer → resize → release in Lua. Assert visible rows and the exact messages received by the fixture. Keep key decoding and terminal restoration checks here, not in `CaptureSink`, which receives decoded input.
+Done. [`pty.rs`](../../tests/support/pty.rs) runs the built program in a pseudo terminal and is shared by Rust and Lua (`launch`). [Testing](../design/testing.md#the-built-program) describes it.
 
-**Verify:** run without a graphical terminal in the network-disabled Linux job. Abort mid-scenario and check that child processes exit. On failure retain the scenario, input sequence, dimensions, bounded terminal output and synthetic requests only.
+- [x] Rust: prompt → stream → interrupt → resume. Checks the rows, that the provider's connection is closed, the messages of the next request, the exit status and the terminal's modes.
+- [x] Lua: queue → steer → resize → release, in [`plugins/queue/tests/program.lua`](../../plugins/queue/tests/program.lua). Checks that Mote redraws a streaming answer at the new width, and what was sent in which order.
+- [x] A scenario that stops halfway leaves no process behind, including a command that Mote runs. A failure prints the input, the sizes and the terminal's whole content. The CI log keeps that, so there are no separate files.
+
+Checked: 480 runs, 24 at a time, without a failure. The scenarios take 0.2 s each. Leaving bracketed paste on, skipping the redraw after a resize and losing the streamed text in that redraw each fail a scenario. Not yet run on Linux.
+
+Found, for Kaleb: in the terminal, SIGHUP and SIGTERM end Mote at once and a command it was running carries on. Headless mode stops it. No test expects either.
 
 ### 10. Use Rex for actual terminal behaviour
 
