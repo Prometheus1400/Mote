@@ -543,7 +543,7 @@ end }"#;
 async fn another_plugin_starts_an_agent_and_silence_is_reported() {
     let endpoint = Endpoint::start();
     let secret = "---\ndescription: Not for the model\nhidden: true\n---\nWhisper.";
-    let plugins = "{ 'mote.subagents', opts = { quiet_after = 1 } }";
+    let plugins = "{ 'mote.subagents', opts = { quiet_after = 60 } }";
     let session = Session::open(plugins, |root, headless| {
         let agents = root.join("home/.agents/agents");
         std::fs::create_dir_all(&agents).unwrap();
@@ -571,8 +571,6 @@ async fn another_plugin_starts_an_agent_and_silence_is_reported() {
             .await;
         assert_eq!(outcome, Ok(InvokeOutcome::Handled));
     };
-    // The report of its silence wakes the main agent.
-    session.expect_answers(1);
     command("ask", "HOLD the line").await;
     let row = shown().await;
     assert!(
@@ -585,18 +583,47 @@ async fn another_plugin_starts_an_agent_and_silence_is_reported() {
     );
 
     // No terminal is attached: the runtime's clock alone gets here.
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_millis(1100)).await;
-    tokio::time::resume();
+    let pass = async |time: u64| {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(time)).await;
+        tokio::time::resume();
+    };
+    let warnings = || {
+        let messages = session.messages();
+        let quiet = messages.iter().filter(|m| m.contains("no progress"));
+        quiet.count()
+    };
+    endpoint.until_asked("HOLD the line").await;
+    pass(50).await;
+    session.turn("not yet").await;
+    assert_eq!(warnings(), 0);
+    // The report wakes the main agent. The last sign of life can have come a
+    // little late, and the wait starts there.
+    session.expect_answers(1);
+    for _ in 0..70 {
+        if warnings() == 1 {
+            break;
+        }
+        pass(1).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     let told = session.message("has shown no progress").await;
     assert!(
         told.ends_with("s: HOLD the line\nLast: nothing yet"),
         "{told}"
     );
+    // Once is enough while nothing changes.
+    pass(300).await;
+    session.turn("still nothing").await;
+    assert_eq!(warnings(), 1);
 
     session.expect_answers(1);
     endpoint.release();
     let told = session.message("Agent secret (a1) finished").await;
+    // It answered, so its last sign of life starts no wait that ends.
+    pass(300).await;
+    session.turn("after the end").await;
+    assert_eq!(warnings(), 1);
     assert!(told.ends_with("answer to HOLD the line"), "{told}");
     let row = shown().await;
     assert_eq!(
