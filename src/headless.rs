@@ -289,9 +289,31 @@ struct ActiveRoute {
     effort: EffortRoute,
 }
 
+/// The key of a `connection:model` name that is not the route in use. That
+/// route holds one connection's endpoint and credentials, so such a request
+/// needs a route of its own.
+fn other_key(name: &str, active: &ActiveRoute) -> Option<ModelKey> {
+    if name == active.address.model || Some(name) == active.alias.as_deref() {
+        return None;
+    }
+    let (connection, model) = name.split_once(':')?;
+    let same_connection = connection == active.address.connection;
+    if connection.is_empty() || model.is_empty() || same_connection && model == active.address.model
+    {
+        return None;
+    }
+    let account = active
+        .key
+        .as_ref()
+        .filter(|_| same_connection)
+        .and_then(|key| key.account.clone());
+    Some(ModelKey::new(connection, account, model))
+}
+
 /// Direct-model handle whose backing route is read atomically at each
 /// request. A selected model therefore reaches tools, store callbacks
-/// and plugin services without rebuilding the VM.
+/// and plugin services without rebuilding the VM. A request that names
+/// another model gets its own route, and the selected one stays.
 struct RoutedDirectModel {
     core: Weak<HeadlessCore>,
 }
@@ -310,29 +332,42 @@ impl DirectModel for RoutedDirectModel {
             });
         };
         Box::pin(async move {
-            let (model, resolver, alias, key, address, route_effort) = {
-                let state = core.state.lock().unwrap();
-                let route = state
-                    .route
-                    .clone()
-                    .ok_or_else(|| Fault::NoModel(connect::NO_MODEL.to_string()))?;
-                (
-                    route.model,
-                    route.resolver,
-                    route.alias,
-                    route.key,
-                    route.address,
-                    route.effort,
-                )
+            let active = core.current_route()?;
+            let other = req
+                .model
+                .as_deref()
+                .and_then(|name| other_key(name, &active))
+                .zip(core.provider_actions());
+            // Whether the request goes to the exact address of its route's key,
+            // without asking the resolver.
+            let pinned = req.model.is_none() || other.is_some();
+            let is_active = other.is_none()
+                && req.model.as_deref().is_none_or(|name| {
+                    name == active.address.model || Some(name) == active.alias.as_deref()
+                });
+            let route = match other {
+                Some((key, actions)) => {
+                    let prepared = tokio::select! {
+                        _ = cancel.cancelled() => return Err(Fault::Cancelled),
+                        prepared = actions.prepare_route(&key) => prepared?,
+                    };
+                    core.with_images(ActiveRoute::keyed(prepared, key))
+                }
+                None => active,
             };
+            let ActiveRoute {
+                model,
+                resolver,
+                alias,
+                key,
+                address,
+                effort: route_effort,
+                ..
+            } = route;
             // Effort is settled at admission: an override is strict, an
             // active-target call inherits the confirmed session choice, and
             // another target uses its own default for its capability.
-            let is_active = match req.model.as_deref() {
-                None => true,
-                Some(name) => name == address.model || Some(name) == alias.as_deref(),
-            };
-            let (identity, target_model) = if is_active {
+            let (identity, target_model) = if is_active || pinned {
                 (route_effort, address.model.clone())
             } else {
                 let target = resolver.resolve(req.model.as_deref())?;
@@ -365,12 +400,10 @@ impl DirectModel for RoutedDirectModel {
                 crate::effort::ResolveMode::Restored,
             )
             .map_err(|_| Fault::Invalid("effort resolution failed".into()))?;
-            // A selected catalog key pins direct requests to that exact
-            // address (including the account behind the prepared
-            // model) instead of asking the resolver to re-pick it.
-            if req.model.is_none()
-                && let Some(key) = key
-            {
+            // A catalog key pins direct requests to that exact address
+            // (including the account behind the prepared model) instead
+            // of asking the resolver to re-pick it.
+            if pinned && let Some(key) = key {
                 cancel.check()?;
                 let request = Arc::new(Request {
                     web_search: req.web_search,

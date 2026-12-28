@@ -266,7 +266,7 @@
 ---@field limits MoteModelLimits
 
 ---@class MoteModelRequest
----@field model? string
+---@field model? string `connection:model-id` asks that connection, with its own sign-in. A name without a connection is looked up on the conversation's. Omitted asks the conversation's model
 ---@field effort? string Explicit level (`default` or a level); an unsupported level raises an error. Omitted inherits the session choice for the active model and never changes it.
 ---@field input? MoteMessageData[]
 ---@field tools? MoteDefinition[]

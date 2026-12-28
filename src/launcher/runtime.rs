@@ -1184,7 +1184,11 @@ impl Runtime {
             key: key.clone(),
             snapshot,
         });
-        self.tasks.lock().unwrap().push((key.clone(), task));
+        let mut tasks = self.tasks.lock().unwrap();
+        // A direct request prepares a route each time, so drop what has ended.
+        tasks.retain(|(_, task)| !task.is_finished());
+        tasks.push((key.clone(), task));
+        drop(tasks);
         self.state.remember(key);
         Ok(PreparedRoute {
             model,
