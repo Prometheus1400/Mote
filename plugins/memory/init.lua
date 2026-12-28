@@ -4,6 +4,6 @@ return function(opts)
 	require("./manager.lua").setup(mote, opts, blocks, runtime)
 	require("./tools.lua").setup(mote, opts, blocks, runtime)
 	require("./guidance.lua").setup(mote, opts)
-	mote.register_reply_filter(require("./echo.lua"))
+	mote.agent.register_reply_filter(require("./echo.lua"))
 	return true
 end

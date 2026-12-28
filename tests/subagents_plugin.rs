@@ -159,7 +159,7 @@ async fn open(endpoint: &Endpoint, opts: &str, files: &[(&str, &str)]) -> Sessio
 }
 
 /// A command of the user's own, built on what the plugin exports.
-const COMMAND: &str = "mote.register_command('agents', function(ctx)
+const COMMAND: &str = "mote.commands.register('agents', function(ctx)
     mote.extensions.get('mote.subagents', ctx.arguments[1])(ctx.arguments[2])
 end, { description = 'Show or stop an agent' })";
 
@@ -525,12 +525,12 @@ const FRIEND: &str = r#"{ name = "friend", setup = function()
     local seen = {}
     mote.on("subagents.changed", function(event) seen[#seen + 1] = event.what end)
     local function agents(name) return mote.extensions.get("mote.subagents", name) end
-    mote.register_command("ask", function(ctx)
+    mote.commands.register("ask", function(ctx)
         local run = agents("start")({ task = ctx.arguments[1], agent = "secret", connection = "box", model = "m" })
         assert(run.running and run.pid and run.title == "HOLD the line")
     end)
-    mote.register_command("tell", function(ctx) agents("message")("a1", ctx.arguments[1]) end)
-    mote.register_view({ id = "seen", area = "above-composer", render = function()
+    mote.commands.register("tell", function(ctx) agents("message")("a1", ctx.arguments[1]) end)
+    mote.ui.register_view({ id = "seen", area = "above-composer", render = function()
         local rows = agents("dock_rows")()
         local row = rows[1]
         local run = agents("list")()[1]
@@ -584,10 +584,10 @@ async fn another_plugin_starts_an_agent_and_silence_is_reported() {
         (&json!("HOLD the line"), &json!(true))
     );
 
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    for request in host.take_after_requests() {
-        host.run_after(&request).await.unwrap();
-    }
+    // No terminal is attached: the runtime's clock alone gets here.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(1100)).await;
+    tokio::time::resume();
     let told = session.message("has shown no progress").await;
     assert!(
         told.ends_with("s: HOLD the line\nLast: nothing yet"),
@@ -955,7 +955,7 @@ async fn a_look_can_draw_the_row_that_names_another_session() {
     ];
     for (body, wanted, native) in cases {
         let endpoint = Endpoint::start();
-        let hook = format!("mote.register_ui_shown(function(ctx) {body} end)");
+        let hook = format!("mote.ui.register_shown(function(ctx) {body} end)");
         let session = open_with(&hook, &endpoint, "widget = false,", &[]).await;
         session.call("agent", start("count to HOLD three")).await;
         endpoint.until_asked("count to HOLD three").await;

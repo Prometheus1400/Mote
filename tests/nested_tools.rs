@@ -260,12 +260,12 @@ fn settled_children(events: &[LiveEvent]) -> Vec<(String, String, String)> {
 
 const GUARD_PLUGIN: &str = r#"local secret = "secret.txt"
 return { setup = function()
-    mote.register_tool_check("read", function(call)
+    mote.tools.register_check("read", function(call)
         local args = (call.tool and call.tool.args) or {}
         if args.path == secret then return "blocked: secret.txt" end
         return nil
     end)
-    mote.register_tool("review", function(_call)
+    mote.tools.register("review", function(_call)
         local denied = mote.tools.call("read", { path = secret })
         local ok = mote.tools.call("read", { path = "README.md" })
         local rec = mote.tools.call("codemode", { code = "return 1" })
@@ -765,7 +765,7 @@ async fn mcp_filtered_direct_and_js_make_zero_server_calls() {
     fx.write(
         "plugins/filter.lua",
         r#"return { setup = function()
-    mote.register_tool_filter(function(info)
+    mote.tools.register_filter(function(info)
         return info.source ~= "mcp"
     end)
 end }"#,
@@ -864,7 +864,7 @@ async fn cancelled_direct_mcp_call_keeps_its_own_unknown_outcome() {
 }
 
 const WORKFLOW_PLUGIN: &str = r#"return { setup = function()
-    mote.register_tool("workflow", function(_call)
+    mote.tools.register("workflow", function(_call)
         local child = mote.tools.call("srv__get_issue", { id = 7 })
         return "child=" .. tostring(child.status) .. ":" .. (child.content or "")
     end, { type = "object", title = "WorkflowTool" })

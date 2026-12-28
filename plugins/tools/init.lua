@@ -1,6 +1,7 @@
 -- mote.tools: how tool calls and notices look in the transcript. See README.md
 -- for the options and types.lua for the types.
 
+local restyle = require("bundled.look")
 local make_kit = require("./kit.lua")
 local make_blocks = require("./blocks.lua")
 local make_summary = require("./summary.lua")
@@ -63,35 +64,13 @@ local DEFAULTS = {
 	render = nil,
 }
 
-local KINDS = { shell = true, read = true, edit = true, write = true, codemode = true }
-
--- The user's options over the defaults, one table level at a time.
-local function with_defaults(defaults, given)
-	if type(defaults) ~= "table" or type(given) ~= "table" then
-		if given == nil then return defaults end
-		return given
-	end
-	local out = {}
-	for key, value in pairs(given) do out[key] = value end
-	for key, value in pairs(defaults) do out[key] = with_defaults(value, given[key]) end
-	return out
-end
-
 return {
 	setup = function(given)
 		local kit = make_kit(mote)
 
 		-- The options now: a look can offer some, and the user's win.
 		local function style()
-			local out, owners = DEFAULTS, {}
-			for owner, exports in pairs(mote.extensions.exports()) do
-				if type(exports.tools_options) == "function" then owners[#owners + 1] = owner end
-			end
-			table.sort(owners)
-			for _, owner in ipairs(owners) do
-				out = with_defaults(out, mote.extensions.get(owner, "tools_options")())
-			end
-			return with_defaults(out, given)
+			return restyle.options(mote, "mote.tools", DEFAULTS, given)
 		end
 
 		-- What draws them, or nil for Mote itself.
@@ -100,7 +79,7 @@ return {
 			if look.layout == "summary" then return make_summary(mote, kit, look.summary) end
 		end
 
-		mote.register_ui_tool_group(function(ctx)
+		mote.ui.register_tool_group(function(ctx)
 			local look = style()
 			local drawing = layout(look)
 			local lines = drawing and drawing.group(ctx)
@@ -109,18 +88,15 @@ return {
 		end)
 
 		-- One call by itself, where a tool draws its own details.
-		mote.register_ui_tools(function(ctx)
+		mote.ui.register_tools(function(ctx)
 			local drawing = layout(style())
 			if not drawing then return nil end
-			local call = { status = ctx.status, argument = ctx.argument, summary = ctx.summary, nested = ctx.nested, exit = ctx.exit }
-			call.name, call.kind = ctx.name or "", KINDS[ctx.name] and ctx.name or "generic"
-			call.label = ctx.label or call.name
 			-- A tool that describes its calls gives the rest as `summary`.
-			if type(ctx.verb) == "string" and ctx.verb ~= "" then call.verb, call.arguments = ctx.verb, ctx.summary end
-			return drawing.single(call)
+			if (ctx.verb or "") ~= "" then ctx.arguments = ctx.summary end
+			return drawing.single(ctx)
 		end)
 
-		mote.register_ui_notice(function(notice, ctx)
+		mote.ui.register_notice(function(notice, ctx)
 			local look = style().notices
 			if not look then return nil end
 			local kind = look[notice.level] or look.info

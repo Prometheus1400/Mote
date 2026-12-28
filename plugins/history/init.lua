@@ -2,6 +2,8 @@
 -- Mote's own (`mote.ui.pick`) and the prompts come from the saved sessions
 -- (`mote.history.prompts`). See README.md for the options.
 
+local restyle = require("bundled.look")
+
 local DEFAULTS = {
 	key = "up",
 	command = false,
@@ -22,17 +24,6 @@ local DEFAULTS = {
 
 -- Longer prompts are shown and searched up to here, and used whole.
 local PREVIEW_MAX = 8000
-
-local function with_defaults(defaults, given)
-	if type(defaults) ~= "table" or #defaults > 0 or type(given) ~= "table" then
-		if given == nil then return defaults end
-		return given
-	end
-	local out = {}
-	for key, value in pairs(given) do out[key] = value end
-	for key, value in pairs(defaults) do out[key] = with_defaults(value, given[key]) end
-	return out
-end
 
 local function age(words, used_at)
 	local minutes = math.max(0, os.time() - used_at // 1000) // 60
@@ -62,17 +53,9 @@ return {
 	setup = function(given)
 		-- The options now: a look can offer some, and the user's win.
 		local function options()
-			local opts, owners = DEFAULTS, {}
-			for owner, exports in pairs(mote.extensions.exports()) do
-				if type(exports.history_options) == "function" then owners[#owners + 1] = owner end
-			end
-			table.sort(owners)
-			for _, owner in ipairs(owners) do
-				opts = with_defaults(opts, mote.extensions.get(owner, "history_options")())
-			end
-			return with_defaults(opts, given)
+			return restyle.options(mote, "mote.history", DEFAULTS, given)
 		end
-		local own = with_defaults(DEFAULTS, given)
+		local own = restyle.merge(DEFAULTS, given)
 		local known = { session = true, repo = true, all = true }
 		for _, name in ipairs(own.tabs) do
 			if not known[name] then error('tabs: "' .. tostring(name) .. '" is not session, repo or all') end
@@ -138,17 +121,17 @@ return {
 		end
 
 		if own.key then
-			mote.register_action("open", function() open() end,
+			mote.ui.register_action("open", function() open() end,
 				{ scope = "global", shortcut = own.key, when = { "draft_empty", "queue_empty" } })
 		end
 		if own.command then
-			mote.register_command({
+			mote.commands.register({
 				name = own.command,
 				target = "frontend",
 				description = "Search what you wrote before.",
 				handler = function(ctx) open(ctx.args) end,
 			})
 		end
-		mote.register_export("open", open)
+		mote.extensions.export("open", open)
 	end,
 }

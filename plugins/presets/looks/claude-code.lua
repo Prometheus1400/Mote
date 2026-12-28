@@ -22,7 +22,7 @@ local function context(_, ctx)
 end
 
 return function(mote)
-	mote.register_ui_composer({
+	mote.ui.register_composer({
 		prompt = ">",
 		cursor = "▏",
 		cursor_blink = true,
@@ -30,7 +30,7 @@ return function(mote)
 		border_glyph = "─",
 		padding = { top = 0, right = 1, bottom = 0, left = 0 },
 	})
-	mote.register_ui_messages(function(ctx)
+	mote.ui.register_messages(function(ctx)
 		if ctx.role == "assistant" then return { { spans = { { text = "⏺ ", token = "text.primary" } } } } end
 		return {
 			spans = { { text = "> ", token = "message.user", attributes = { bold = true } } },

@@ -2,6 +2,7 @@
 -- with the answer. Each agent is a session of its own in another Mote process
 -- (mote.session). See README.md for the options and types.lua for the types.
 
+local restyle = require("bundled.look")
 local agents_in = require("./agents.lua")
 local child = require("./child.lua")
 local text = require("./text.lua")
@@ -9,6 +10,7 @@ local widget = require("./widget.lua")
 local duration, short = text.duration, text.short
 
 local OWNER = "mote.subagents"
+local RETRY_MS = 1000
 
 local DEFAULTS = {
 	dirs = { "~/.agents/agents", ".agents/agents" },
@@ -58,30 +60,6 @@ local MAX_ANSWER = 30 * 1024
 local KEPT_LOG = 200
 local ALL_RECORDS = 1000000000
 
--- The user's options over the defaults, one table level at a time. Lists replace.
-local function with_defaults(defaults, given)
-	if type(defaults) ~= "table" or #defaults > 0 or type(given) ~= "table" then
-		if given == nil then return defaults end
-		return given
-	end
-	local out = {}
-	for key, value in pairs(given) do out[key] = value end
-	for key, value in pairs(defaults) do out[key] = with_defaults(value, given[key]) end
-	return out
-end
-
--- The defaults with what looks export as `subagents_options` over them, and the
--- user's options over that.
-local function styled(mote, defaults, given)
-	local out, owners = defaults, {}
-	for owner, exports in pairs(mote.extensions.exports()) do
-		if type(exports.subagents_options) == "function" then owners[#owners + 1] = owner end
-	end
-	table.sort(owners)
-	for _, owner in ipairs(owners) do out = with_defaults(out, mote.extensions.get(owner, "subagents_options")()) end
-	return with_defaults(out, given)
-end
-
 -- An error without the file and line it came from, or the traceback.
 local function reason(err)
 	return (tostring(err):match("^[^\n]*"):gsub("^runtime error: ", ""):gsub("^mote%.session: ", ""))
@@ -125,7 +103,7 @@ local ABOUT_NESTED = "Give a task to another agent, which works with its own con
 
 return {
 	setup = function(given)
-		local opts = with_defaults(DEFAULTS, given)
+		local opts = restyle.merge(DEFAULTS, given)
 		local self = child.run(mote)
 		local depth = self and self.depth or 0
 		if self then child.setup(mote, self, opts.hide) end
@@ -177,7 +155,7 @@ return {
 			return out
 		end
 
-		mote.register_prompt_contributor(function()
+		mote.prompt.register_contributor(function()
 			local lines = { "Agents you can start with the `agent` tool:" }
 			for _, name in ipairs(visible_names()) do
 				lines[#lines + 1] = ("- %s: %s"):format(name, text.one_line(agents().by_name[name].description))
@@ -205,7 +183,7 @@ return {
 
 		local function label(run) return ("%s (%s)"):format(run.agent, run.id) end
 
-		local redraw = opts.widget and widget(mote, function() return styled(mote, DEFAULTS, given).widget end, function()
+		local redraw = opts.widget and widget(mote, function() return restyle.options(mote, "mote.subagents", DEFAULTS, given).widget end, function()
 			local out = {}
 			for _, run in ipairs(runs) do
 				if live(run) then
@@ -253,12 +231,14 @@ return {
 		end
 
 		-- The history keeps what is needed to continue a run after a restart. It
-		-- takes nothing from a callback while a turn runs, so this may be retried.
+		-- takes nothing from a callback while a turn runs, so this tries again
+		-- until it does. Any other failure stays, and is reported once.
+		local reported = false
 		local function save()
 			for _, run in ipairs(runs) do
 				if run.unsaved and run.session then
 					run.unsaved = false
-					local ok = pcall(mote.history.record_extension, "run", {
+					local ok, err = pcall(mote.history.record_extension, "run", {
 						count = newest,
 						[run.id] = {
 							agent = run.agent, title = run.title, task = run.task, session = run.session, cwd = run.cwd,
@@ -266,7 +246,20 @@ return {
 							prompt = run.prompt, tools = run.tools,
 						},
 					})
-					if not ok then run.unsaved = true end
+					local failure = not ok and mote.errors.of(err)
+					local category = failure and failure.category
+					if category == "busy" or category == "stale_turn" then
+						run.unsaved = true
+						mote.timers.after("save", RETRY_MS, save)
+						return
+					elseif category == "cancelled" then
+						run.unsaved = true
+						return
+					elseif not ok and not reported then
+						mote.ui.notify(("Agent %s cannot be continued after a restart. It is not saved: %s"):format(
+							label(run), failure and failure.message or tostring(err)), { level = "error" })
+					end
+					reported = not ok
 				end
 			end
 		end
@@ -343,14 +336,13 @@ return {
 			return rest ~= nil
 		end
 
-		local function watch_silence(run, delay)
-			pcall(mote.ui.after, "quiet-" .. run.id, delay * 1000, function()
+		-- Every sign of life starts the wait again.
+		local function watch_silence(run)
+			if opts.quiet_after <= 0 or not live(run) then return end
+			pcall(mote.timers.after, "quiet-" .. run.id, opts.quiet_after * 1000, function()
 				if not live(run) or run.held > 0 then return end
-				local left = opts.quiet_after - (os.time() - run.heard)
-				if left > 0 then return watch_silence(run, left) end
-				run.quiet = true
 				tell(run, "quiet", ("Agent %s has shown no progress for %s: %s\nLast: %s"):format(
-					label(run), duration(os.time() - run.heard), run.title, run.log[#run.log] or "nothing yet"))
+					label(run), duration(opts.quiet_after), run.title, run.log[#run.log] or "nothing yet"))
 			end)
 		end
 
@@ -360,11 +352,7 @@ return {
 		end
 
 		local function on_event(run, event)
-			run.heard = os.time()
-			if run.quiet then
-				run.quiet = false
-				watch_silence(run, opts.quiet_after)
-			end
+			watch_silence(run)
 			local kind = event.type
 			-- Events come a little late, so one of a turn that is over says nothing.
 			if kind == "accepted" and event.turn > run.turn and not live(run) then
@@ -471,7 +459,7 @@ return {
 			if not open then run.handle = nil end
 			run.by_user = false
 			run.status, run.stopped_by, run.answer, run.error, run.ended = "starting", nil, nil, nil, nil
-			run.began, run.heard, run.quiet = os.time(), os.time(), false
+			run.began = os.time()
 			changed(run, "started")
 			local ok, err = pcall(function()
 				-- The process of an open conversation still takes messages.
@@ -493,7 +481,7 @@ return {
 			if run.session ~= run.handle.id then run.session, run.unsaved = run.handle.id, true end
 			save()
 			changed(run, "running")
-			if opts.quiet_after > 0 then watch_silence(run, opts.quiet_after) end
+			watch_silence(run)
 		end
 
 		-- Work a call waits for. When the turn is stopped, so is the run.
@@ -707,7 +695,7 @@ return {
 			end,
 		}
 
-		mote.register_tool({
+		mote.tools.register({
 			name = "agent",
 			description = always_wait and ABOUT_NESTED or ABOUT,
 			display = { label = "agent", describe = require("./describe.lua") },
@@ -725,28 +713,28 @@ return {
 		-- For the user and other plugins
 		-- ---------------------------------------------------------------
 
-		mote.register_export("list", function()
+		mote.extensions.export("list", function()
 			local out = mote.json.array()
 			for index, run in ipairs(all()) do out[index] = describe(run) end
 			return out
 		end)
-		mote.register_export("get", function(id) return describe(find(id)) end)
-		mote.register_export("start", function(spec)
+		mote.extensions.export("get", function(id) return describe(find(id)) end)
+		mote.extensions.export("start", function(spec)
 			local run = start(spec, false)
 			begin(run, run.task)
 			return describe(run)
 		end)
-		mote.register_export("message", function(id, message)
+		mote.extensions.export("message", function(id, message)
 			local run = find(id)
 			if send(run, message, false) == "continued" then begin(run, message) end
 			return describe(run)
 		end)
-		mote.register_export("output", function(id) return report(find(id)) end)
-		mote.register_export("stop", function(id) stop(find(id), "user") end)
-		mote.register_export("show", function(id) show(find(id)) end)
+		mote.extensions.export("output", function(id) return report(find(id)) end)
+		mote.extensions.export("stop", function(id) stop(find(id), "user") end)
+		mote.extensions.export("show", function(id) show(find(id)) end)
 
 		-- Rows for whichever plugin collects them, such as mote.dock.
-		mote.register_export("dock_rows", function()
+		mote.extensions.export("dock_rows", function()
 			local rows = {}
 			for _, run in ipairs(runs) do
 				if live(run) then

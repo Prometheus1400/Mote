@@ -50,4 +50,4 @@ These are the defaults. Give only what you want to change.
 | `… "set")(text)` | Replaces it. Nil discards it |
 | `mote.on("stash.changed", fn)` | `{ present }` when it changes |
 
-Its place, colour and width in the footer are options of `mote.line`, under the name `mote.stash/draft`. A footer that is not `mote.line` can call `get` in `mote.register_ui_status`.
+Its place, colour and width in the footer are options of `mote.line`, under the name `mote.stash/draft`. A footer that is not `mote.line` can call `get` in `mote.ui.register_status`.

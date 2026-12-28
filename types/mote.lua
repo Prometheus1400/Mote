@@ -218,7 +218,6 @@
 ---@field updated_at? integer Unix milliseconds of the last saved record.
 
 ---@class MoteOpenedSession
----@field legacy_jsonl? boolean
 ---@field descriptor MoteSessionDescriptor
 
 ---@class MoteForkRequest
@@ -268,19 +267,10 @@
 -- Context, prompt, and store callbacks
 -- ---------------------------------------------------------------------------
 
----@class MoteContextAgent
----@field path string
----@field text string
-
 ---@class MoteContextSkill
 ---@field name string
 ---@field description string
 ---@field path string
-
----@class MoteContextDiscovery
----@field root string
----@field agents MoteContextAgent[]
----@field skills MoteContextSkill[]
 
 ---@class MoteContextSelectContext
 ---@field session_id string
@@ -592,19 +582,37 @@
 ---@field key? string
 ---@field id? string
 ---@field action? MoteViewAction
----@field activate? MoteViewAction
----@field on_activate? MoteViewAction
----@field onActivate? MoteViewAction
 
 ---@alias MoteUiValue MoteViewNode|string|number|MoteUiValue[]
 ---@alias MoteUiReturn MoteUiValue|nil
 
----A failed model request waiting to be sent again. It is `data.retry` of the
----`spinner` view, whose `data.label` meanwhile says why and for how long.
+---What a view can ask for with `data`, about the session on screen. The events
+---you hear are those of the open one.
+---@alias MoteViewDataName "turn"|"queue"|"composer"
+
+---Times are on the clock of `ctx.now_ms`. Ask for your own redraws with
+---`mote.ui.request_refresh` to count or animate.
+---@class MoteTurnData
+---@field active boolean
+---@field phase string  what it does, such as `"working"`
+---@field step integer
+---@field attempt integer  requests sent for this step
+---@field started_ms? integer  while a turn runs
+---@field retry? MoteRetryWait  while a failed request waits to be sent again
+
 ---@class MoteRetryWait
----@field seconds number  whole seconds left
----@field attempt number  the request about to be sent, counting the first as 1
----@field max_attempts number
+---@field reason string  why the request failed
+---@field attempt integer  the request about to be sent, counting the first as 1
+---@field max_attempts integer
+---@field due_ms integer  when it is sent
+
+---@class MoteComposerData
+---@field draft_empty boolean  nothing is typed; for a view of the area `"composer"`, since it took that place
+
+---@class MoteViewData
+---@field turn MoteTurnData
+---@field queue MoteQueueRow[]
+---@field composer MoteComposerData
 
 ---@class MoteViewContext
 ---@field width number
@@ -614,7 +622,7 @@
 ---@field focused boolean
 ---@field owner string
 ---@field view string
----@field data MoteJsonValue  for a view of the area `"composer"`: `draft_empty`, whether nothing is typed
+---@field data MoteViewData  only what the view asked for with `data`; the other fields are missing
 ---@field shown? { title: string, active: boolean, phase: string, step: integer }  the session on screen, when that is not the open one; the events you hear are still those of the open one
 
 ---@alias MoteViewRenderer fun(ctx: MoteViewContext): MoteUiReturn
@@ -634,6 +642,7 @@
 ---@class MoteViewOpts
 ---@field area? MoteViewArea
 ---@field focusable? boolean
+---@field data? MoteViewDataName[]  what it gets as `ctx.data`; it is drawn again when that changes
 
 ---@class MoteViewTable
 ---@field id? string
@@ -641,11 +650,13 @@
 ---@field name? string
 ---@field area? MoteViewArea
 ---@field focusable? boolean
+---@field data? MoteViewDataName[]
 
 ---@class MoteViewSpec
 ---@field id string
 ---@field area? MoteViewArea
 ---@field focusable? boolean
+---@field data? MoteViewDataName[]  what it gets as `ctx.data`; it is drawn again when that changes
 ---@field render MoteViewRenderer
 
 ---@class MoteActionContext
@@ -851,6 +862,7 @@
 ---@field token MoteEditorToken
 ---@field menu_open boolean
 ---@field source string
+---@field refresh integer names this request, for `mote.autocomplete.refresh` and `mote.fs.search`
 
 ---@class MoteAutocompleteFilterContext
 ---@field draft string
@@ -899,7 +911,7 @@
 ---@field border_glyph? string
 ---@field max_rows? number
 ---@field menu_rows? number
----@field gap_above? number Blank rows above the composer. Unset: the transcript gap from `mote.register_ui_transcript`.
+---@field gap_above? number Blank rows above the composer. Unset: the transcript gap from `mote.ui.register_transcript`.
 ---@field menu_selected? string
 ---@field menu_unselected? string
 ---@field markers? MoteComposerMarkers
@@ -917,15 +929,20 @@
 ---@alias MoteMessagesHandler fun(ctx: MoteMessagesContext): MoteUiReturn
 ---@alias MoteMessagesRegistration MoteMessagesHandler|MoteUiValue
 
----@class MoteToolsContext
----@field name string
----@field label string Name to show: the declared label, else as for `MoteToolGroupCall`.
+---What every drawing of a call gets, whether the call stands alone or in a group.
+---@class MoteToolHeader
+---@field name string Registered tool name (the raw name, e.g. an MCP `server__tool`).
+---@field label string Name to show: the declared display label, else the MCP tool without its server, else `name`.
+---@field kind MoteToolKind The declared kind when the arguments fit it, else what the name says.
+---@field server string MCP server name; empty for every other tool.
 ---@field status MoteToolStatus
----@field verb? string What the call does, when its tool describes it. `argument` and `summary` are then the tool's subject and detail.
----@field argument string
+---@field verb? string What the call does, such as "Started", when its tool describes it. `argument` and `summary` are then the tool's subject and detail.
+---@field argument string Identifying argument: the declared `display.argument`, else a known name (`path`, `command`, `query`, ...), else the only or first string value. Single line, bounded.
 ---@field summary string
 ---@field nested boolean
 ---@field exit? string
+
+---@class MoteToolsContext: MoteToolHeader
 
 --- `nil` leaves the call to the native look.
 ---@alias MoteToolsHandler fun(ctx: MoteToolsContext): MoteUiReturn|nil
@@ -940,17 +957,8 @@
 ---@field name string Child tool name, bounded to 512 bytes.
 ---@field status MoteToolStatus
 
----@class MoteToolGroupCall
----@field name string Registered tool name (the raw name, e.g. an MCP `mcp__server__tool`).
----@field label string Name to show: the declared display label, else the MCP tool without its server, else `name`.
----@field server string MCP server name; empty for every other tool.
----@field status MoteToolStatus
----@field verb? string What the call does, such as "Started", when its tool describes it. `argument` and `arguments` are then the tool's own words. Empty otherwise.
----@field argument string Identifying argument: the declared `display.argument`, else a known name (`path`, `command`, `query`, ...), else the only or first string value. Single line, bounded.
----@field arguments string Remaining `key=value` arguments, single line. Filled only for `generic` and `mcp` calls; empty otherwise.
----@field summary string
----@field nested boolean
----@field kind MoteToolKind
+---@class MoteToolGroupCall: MoteToolHeader
+---@field arguments string Remaining `key=value` arguments, single line. Filled only for `generic` and `mcp` calls; empty otherwise. The tool's detail when it describes the call.
 ---@field body "diff"|"code"|"text"|"none" Which body the call has: `diff` rows, `code` (shell/codemode), `text` output, or `none`.
 ---@field path string
 ---@field command string
@@ -975,7 +983,6 @@
 ---@field code_lines integer Exact line count of the whole written or executed code; `code` may be cut.
 ---@field command_spans MoteGroupSpan[]
 ---@field code_spans MoteGroupSpan[]
----@field exit? string
 ---@field elapsed_ms? number
 ---@field detail? MoteUiValue Expanded-only rows from a registered `tool_detail` renderer; absent when collapsed.
 
@@ -1032,7 +1039,6 @@
 ---@field phase string
 ---@field step number
 ---@field attempt number
----@field status_widgets boolean
 ---@field cwd? string
 ---@field branch? string
 ---@field provider? string
@@ -1174,18 +1180,68 @@ function mote.json.decode(text) end
 ---@class MoteDiscoveryApi
 mote.discovery = {}
 
----@param root? string
----@param section? "agents"|"skills"
----@return MoteContextDiscovery
-function mote.discovery.discover(root, section) end
-
+---The directories from the project root down to `root`, or to the working
+---directory. The project root is the nearest one with a `.git` entry. Without
+---one, only `root` itself.
 ---@param root? string
 ---@return string[]
 function mote.discovery.project_dirs(root) end
 
+---The skills directly in `dir`, by folder name: each folder with a `SKILL.md`.
+---Which directories to look in is up to you.
 ---@param dir string
 ---@return MoteContextSkill[]
 function mote.discovery.list_skills(dir) end
+
+---What went wrong in a host call. More categories may follow, so treat an
+---unknown one as a plain failure.
+---@class MoteFailure
+---@field category "busy"|"stale_turn"|"cancelled"|"invalid"|"extension"|"read"|"save"|"model"|"budget"|"no_model" `busy`: a turn is running, so try again when it ends. `stale_turn`: the turn this belonged to has ended. `cancelled`: the callback or its session is over, so do not try again
+---@field code? string  the provider's error code, for `model`
+---@field message string  without a traceback
+
+---@class MoteErrorsApi
+mote.errors = {}
+
+---The failure of a host call that `pcall` caught, also when it was raised
+---again with `error(err, 0)`. `nil` for any other error, such as one with your
+---own text. Host calls that reach the session, a model or another process
+---raise these. `tostring(err)` reads well, but do not match its text.
+---
+---    local ok, err = pcall(mote.model.request, request)
+---    local failure = not ok and mote.errors.of(err)
+---    if failure and failure.category == "no_model" then ... end
+---@param err any
+---@return MoteFailure?
+function mote.errors.of(err) end
+
+---@class MoteTimersApi
+mote.timers = {}
+
+---Run `callback` once after `delay_ms`, in the terminal and headless. A later
+---call with the same `key` replaces the pending one, which makes it a
+---debounce. The callback may use its own key again. Keys belong to your
+---extension, and it may have 32 callbacks pending; one more raises an error. A
+---delay set during setup starts once the plugins are loaded. A reload, another
+---session or shutdown cancels it, and it does not keep a headless run open. A
+---failing callback records a diagnostic for your extension. It has the services
+---an action has, such as `mote.history` and `mote.effort`.
+---@param key string
+---@param delay_ms integer  from 0 to 86400000 (one day)
+---@param callback fun()
+---@return nil
+function mote.timers.after(key, delay_ms, callback) end
+
+---@class MoteAutocompleteApi
+mote.autocomplete = {}
+
+---Ask for suggestions again because what your contributor answered has changed
+---since. `token` is the `ctx.refresh` of that call. Nothing happens once the user
+---has typed on or closed the menu, so keep only the newest token. Call it when
+---something has changed and not while you answer, which would never end.
+---@param token integer
+---@return nil
+function mote.autocomplete.refresh(token) end
 
 ---@class MoteEnvApi
 mote.env = {}
@@ -1214,13 +1270,15 @@ mote.fs = {}
 ---first call starts the walk and does not wait for a large tree. In the home
 ---directory or a filesystem root only the directory the query names is listed.
 ---@param query string
----@param opts? { limit?: integer } 20 results by default, at most 1000
+---@param opts? { limit?: integer, refresh?: integer } 20 results by default, at most 1000. With a contributor's `ctx.refresh`, the suggestions are asked for again when the walk finds more
 ---@return MoteFileSearchResult
 function mote.fs.search(query, opts) end
 
+---The start of a file as text. Nil if it cannot be read.
 ---@param path string
+---@param limit? integer bytes to read, 128 KiB by default and at most
 ---@return string|nil
-function mote.fs.read_text(path) end
+function mote.fs.read_text(path, limit) end
 
 ---@class MoteFsEntry
 ---@field name string
@@ -1524,13 +1582,6 @@ function mote.session.start(spec) end
 ---@field text string
 ---@field held boolean  the queue is paused, because the turn before it was stopped or failed
 
----A view with the id `queue` gets this as `ctx.data`, and Mote then stops
----drawing the queue itself.
----@class MoteQueueViewData
----@field pending_input MoteQueueRow[]
----@field active boolean  a turn runs in the session on screen
----@field draft_empty boolean
-
 ---@class MoteQueueRow : MoteQueued
 ---@field number? integer  its place among the follow-ups
 
@@ -1563,6 +1614,15 @@ function mote.queue.move(id, place) end
 
 ---@class MoteAgentSendOptions
 ---@field wake? boolean  default true: start a turn if none runs, or keep the running one going. With false it waits for the next step there is
+
+---@class MoteCommandsApi
+mote.commands = {}
+
+---@class MoteContextApi
+mote.context = {}
+
+---@class MotePromptApi
+mote.prompt = {}
 
 ---@class MoteAgentApi
 mote.agent = {}
@@ -1696,40 +1756,6 @@ function mote.store.io.close(handle) end
 ---@field gap? number
 ---@field content_gap? number
 
----@class MoteUiPreviewText
----@field type "text"
----@field text string
----@field token? string
----@field max_rows? number
----@field overflow? "head"|"tail"
----@field truncated? boolean
----@field total_lines? number
----@field omitted_bytes? number
----@field recorded_omitted_bytes? number
-
----@class MoteUiPreviewCode
----@field type "code"
----@field spans MoteStyledSpan[]
----@field max_rows? number
----@field first_line? "inline"
-
----@class MoteUiPreviewDiff
----@field type "diff"
----@field rows MoteDiffRow[]
----@field max_rows? number
----@field omitted_rows? number
-
----@alias MoteUiPreviewBody MoteUiPreviewText|MoteUiPreviewCode|MoteUiPreviewDiff
-
----@class MoteUiPreviewSpec
----@field header? MoteUiRowSpec
----@field body? MoteUiPreviewBody[]
----@field gutter? string
----@field final_gutter? string
----@field gutter_token? string
----@field tab_width? number
----@field show_omitted? boolean
-
 ---@class MoteUiApi
 mote.ui = {}
 
@@ -1783,11 +1809,6 @@ function mote.ui.detail_diff_rows(rows, width) end
 ---@return MoteUiLine
 function mote.ui.row(spec, width) end
 
----@param spec MoteUiPreviewSpec
----@param width number
----@return MoteUiLine[]
-function mote.ui.preview(spec, width) end
-
 ---@param text string
 ---@return string
 function mote.ui.strip_ansi(text) end
@@ -1826,6 +1847,14 @@ function mote.ui.split_span_lines(spans) end
 ---@field max_attempts? integer
 ---@field delay_ms? integer  how long Mote waits before sending it
 
+---The turn waits for the listeners of this one. They may read the history up to
+---`pos`, record in it and call tools.
+---@class MoteToolResultAccepted
+---@field name string  the tool that was called
+---@field outcome MoteOutcomeData
+---@field status MoteOutcomeStatus  the same as `outcome.status`
+---@field pos integer
+
 ---@class MoteTurnEnded
 ---@field turn integer
 ---@field status "completed"|"failed"|"interrupted"
@@ -1846,6 +1875,7 @@ function mote.ui.split_span_lines(spans) end
 ---@overload fun(event: "turn_started", listener: fun(payload: MoteTurnStarted): nil)
 ---@overload fun(event: "reply_accepted", listener: fun(payload: MoteReplyAccepted): nil)
 ---@overload fun(event: "step_retrying", listener: fun(payload: MoteStepRetrying): nil)
+---@overload fun(event: "tool_result_accepted", listener: fun(payload: MoteToolResultAccepted): nil)
 ---@overload fun(event: "turn_ended", listener: fun(payload: MoteTurnEnded): nil)
 ---@overload fun(event: "queue_changed", listener: fun(payload: MoteQueueChanged): nil)
 function mote.on(event, listener) end
@@ -1855,10 +1885,13 @@ function mote.on(event, listener) end
 ---@return nil
 function mote.emit(event, payload) end
 
+---Publish a value for other plugins. The fields of a table are exports too, as
+---`name.field`. Only these are public: a tool, view or listener of the same name
+---is separate and cannot be reached through `mote.extensions`.
 ---@param name string
 ---@param value table|function
 ---@return nil
-function mote.register_export(name, value) end
+function mote.extensions.export(name, value) end
 
 ---@param owner string
 ---@param name string
@@ -1868,22 +1901,37 @@ function mote.extensions.get(owner, name) end
 ---@return table<string, table<string, any>> # Values are arbitrary Lua values, not JSON-converted.
 function mote.extensions.exports() end
 
+---@class MoteProvider
+---@field owner string
+---@field call function
+
+---The functions that plugins export as `name`, in the order of their owners'
+---names. This is how plugins work together without knowing each other: agree on
+---a name and on what the function takes and returns. Ask each time you need
+---them, since plugins that load later and looks add and drop exports.
+---@param name string
+---@return MoteProvider[]
+function mote.extensions.providers(name) end
+
 ---@return string[]
 function mote.extensions.owners() end
 
+---Only during setup; raises later.
 ---@param source string
 ---@param callback MoteCheckCallback
 ---@return nil
-function mote.register_check(source, callback) end
+function mote.agent.register_check(source, callback) end
 
+---Only during setup; raises later.
 ---@param tool string
 ---@param callback MoteToolCheckCallback
 ---@return nil
-function mote.register_tool_check(tool, callback) end
+function mote.tools.register_check(tool, callback) end
 
+---Only during setup; raises later.
 ---@param callback MoteToolFilterCallback
 ---@return nil
-function mote.register_tool_filter(callback) end
+function mote.tools.register_filter(callback) end
 
 ---@class MoteReplyFilter
 ---@field push fun(delta: string): string Return the text that is safe to show now.
@@ -1891,54 +1939,61 @@ function mote.register_tool_filter(callback) end
 
 ---Rewrite reply text while it streams, before the UI shows it or history keeps it.
 ---The factory runs once per model attempt. After an error the original text is kept.
+---Only during setup; raises later.
 ---@param factory fun(): MoteReplyFilter
 ---@return nil
-function mote.register_reply_filter(factory) end
+function mote.agent.register_reply_filter(factory) end
 
+---Only during setup; raises later.
 ---@param name string
 ---@param execute MoteToolHandler
 ---@return nil
 ---@overload fun(name: string, execute: MoteToolHandler, schema?: string|MoteJsonObject): nil
 ---@overload fun(spec: MoteToolSpec): nil
-function mote.register_tool(name, execute) end
+function mote.tools.register(name, execute) end
 
 ---Declare presentation hints for a tool by name. An explicit call here wins
----over the `display` given to `mote.register_tool`. Throws on an unknown
+---over the `display` given to `mote.tools.register`. Throws on an unknown
 ---field or an invalid value, naming the field.
 ---@param name string
 ---@param display MoteToolDisplay
 ---@return nil
-function mote.register_tool_display(name, display) end
+function mote.ui.register_tool_display(name, display) end
 
 ---Register a default detailed renderer for this tool. The frontend invokes
 ---it with recorded call/result data; returning nil defers to the next renderer.
 ---@param name string
 ---@param callback MoteToolDetailRenderer
 ---@return nil
-function mote.register_tool_detail(name, callback) end
+function mote.tools.register_detail(name, callback) end
 
+---Only during setup; raises later.
 ---@param name string
 ---@param handler MoteCommandHandler
 ---@return nil
 ---@overload fun(name: string, handler: MoteCommandHandler, options: MoteCommandOptions): nil
 ---@overload fun(spec: MoteCommandSpec): nil
-function mote.register_command(name, handler) end
+function mote.commands.register(name, handler) end
 
+---Only during setup; raises later.
 ---@param spec MoteContextSpec
 ---@return nil
-function mote.register_context(spec) end
+function mote.context.register(spec) end
 
+---Only during setup; raises later.
 ---@param spec MoteStoreSpec
 ---@return nil
-function mote.register_store(spec) end
+function mote.store.register(spec) end
 
+---Only during setup; raises later.
 ---@param callback MotePromptBuildCallback
 ---@return nil
-function mote.register_prompt_builder(callback) end
+function mote.prompt.register_builder(callback) end
 
+---Only during setup; raises later.
 ---@param callback MotePromptCallback
 ---@return nil
-function mote.register_prompt_contributor(callback) end
+function mote.prompt.register_contributor(callback) end
 
 ---@param id string
 ---@param render MoteViewRenderer
@@ -1946,13 +2001,23 @@ function mote.register_prompt_contributor(callback) end
 ---@overload fun(id: string, options: MoteViewOpts, render: MoteViewRenderer): nil
 ---@overload fun(spec: MoteViewSpec): nil
 ---@overload fun(spec: MoteViewSpec|MoteViewTable, render: MoteViewRenderer): nil
-function mote.register_view(id, render) end
+function mote.ui.register_view(id, render) end
 
+--- Suggest to hide a view, named `owner/id`, such as `mote/queue` when yours
+--- shows the same. It is only where the layout starts from: one that names the
+--- view shows it. Any number of plugins may suggest the same. It ends with your
+--- plugin, or with the look that made it.
+---@param name string
+---@return nil
+function mote.ui.register_hidden_view(name) end
+
+---Only during setup; raises later.
 ---@param name string
 ---@param definition MoteThemeDefinition
 ---@return nil
-function mote.register_theme(name, definition) end
+function mote.ui.register_theme(name, definition) end
 
+---Only during setup; raises later.
 ---@param name string
 ---@return nil
 function mote.ui.set_theme(name) end
@@ -1969,11 +2034,12 @@ function mote.ui.set_theme(name) end
 ---@return nil
 ---@overload fun(name: string, handler: MoteActionHandler, options: MoteActionOptions): nil
 ---@overload fun(spec: MoteActionSpec): nil
-function mote.register_action(name, handler) end
+function mote.ui.register_action(name, handler) end
 
+---Only during setup; raises later.
 ---@param editor MoteEditorHandler|MoteEditorSpec
 ---@return nil
-function mote.register_editor(editor) end
+function mote.ui.register_editor(editor) end
 
 ---@class MoteAutocompleteContributorOptions
 ---@field trigger? string call only while the cursor's line holds this text before the cursor
@@ -1982,15 +2048,16 @@ function mote.register_editor(editor) end
 ---@param callback MoteAutocompleteContributor
 ---@param options? MoteAutocompleteContributorOptions
 ---@return nil
-function mote.register_autocomplete_contributor(source, callback, options) end
+function mote.autocomplete.register_contributor(source, callback, options) end
 
 ---@param callback MoteAutocompleteFilter
 ---@return nil
-function mote.register_autocomplete_filter(callback) end
+function mote.autocomplete.register_filter(callback) end
 
+---Only during setup; raises later.
 ---@param callback MoteAutocompleteFilter
 ---@return nil
-function mote.register_autocomplete_ranker(callback) end
+function mote.autocomplete.register_ranker(callback) end
 
 --- Ask the frontend to redraw a view. `"<status>"` redraws the footer.
 --- With `delay_ms`, the redraw happens after that many milliseconds on the
@@ -2000,13 +2067,10 @@ function mote.register_autocomplete_ranker(callback) end
 ---@return nil
 function mote.ui.request_refresh(view_id, delay_ms) end
 
---- Run `callback` once after `delay_ms` on the frontend clock. A later call
---- with the same `key` replaces the pending one, which makes it a debounce.
---- Keys belong to your extension, and it may have 32 callbacks pending; one
---- more raises an error. A reload or shutdown cancels pending callbacks. A
---- failing callback records a diagnostic for your extension and posts an
---- error notice. It needs the terminal frontend: nothing runs headless.
---- The callback has the services an action has, such as `mote.effort`.
+--- Like `mote.timers.after`, on the clock the terminal draws by. Use it for
+--- key timeouts and redraws. It needs the terminal: nothing runs headless. A
+--- failing callback also posts an error notice. Its keys and its limit are
+--- apart from those of `mote.timers.after`.
 ---@param key string
 ---@param delay_ms integer  from 0 to 86400000 (one day)
 ---@param callback fun()
@@ -2018,7 +2082,7 @@ function mote.ui.after(key, delay_ms, callback) end
 ---@field persist? boolean  saved with the session and redrawn on resume and fork; never sent to the model. Without an open session it is shown for this run only and the owner gets a diagnostic.
 
 --- Post a notice to the transcript, or to the footer when a notifier is
---- registered with `mote.register_ui_notice`. It is rate limited per
+--- registered with `mote.ui.register_notice`. It is rate limited per
 --- extension to 8 notices in 5 seconds; further notices in that window are
 --- dropped.
 ---@param text string
@@ -2081,7 +2145,7 @@ function mote.ui.pick(spec) end
 
 ---@param callback MoteNoticeHook
 ---@return nil
-function mote.register_ui_notice(callback) end
+function mote.ui.register_notice(callback) end
 
 ---@class MoteShownContext
 ---@field title string  as given to `MoteSession:show`
@@ -2094,16 +2158,17 @@ function mote.register_ui_notice(callback) end
 --- Return rows, `nil` for the native look, or `false` for none.
 ---@param callback fun(ctx: MoteShownContext): MoteUiReturn|nil|false
 ---@return nil
-function mote.register_ui_shown(callback) end
+function mote.ui.register_shown(callback) end
 
 ---@class MotePlacedView
 ---@field owner string
 ---@field id string
 ---@field focused boolean  whether it has the keys
+---@field hidden boolean  a plugin suggests to hide it, with `mote.ui.register_hidden_view`
 
 ---@class MoteViewsContext
----@field surface "views"
----@field views MotePlacedView[]  every view, in the order they were registered
+---@field surface "layout"
+---@field views MotePlacedView[]  every view: Mote's own `retry` and `queue`, whose owner is `mote`, then those of plugins in the order they were registered
 ---@field active boolean  whether a turn runs
 ---@field width integer
 ---@field height integer  of the terminal
@@ -2117,12 +2182,14 @@ function mote.register_ui_shown(callback) end
 ---@field max_rows? integer  it gets this as `ctx.height`, and what it draws beyond is cut off
 
 --- Choose which views are drawn above the composer, and in what order. A view
---- that is not in the list is hidden and not asked to draw. `nil` draws all of
---- them in the order they were registered.
+--- that is not in the list is hidden and not asked to draw, Mote's own
+--- included. `nil` draws all that no plugin suggests to hide, in the order of
+--- `ctx.views`.
 ---@param callback fun(ctx: MoteViewsContext): MoteViewPlacement[]|nil
 ---@return nil
-function mote.register_ui_views(callback) end
+function mote.ui.register_layout(callback) end
 
+---Only during setup; raises later.
 ---@param role string
 ---@param owner string
 ---@return nil
@@ -2149,9 +2216,9 @@ function mote.json.array() end
 function mote.ui.display_width(text) end
 
 --- Replace this extension's "look": the UI registrations made by its previous
---- `set_look` call, as one unit. `build` calls `mote.register_ui_*`,
---- `mote.register_view`, `mote.register_tool_detail` or
---- `mote.register_tool_display`; anything else raises, as does nesting. It runs
+--- `set_look` call, as one unit. `build` calls `mote.ui.register_*`,
+--- `mote.ui.register_view`, `mote.tools.register_detail` or
+--- `mote.ui.register_tool_display`; anything else raises, as does nesting. It runs
 --- to completion before `set_look` returns, so it cannot await. If it raises,
 --- the previous look stays and the error reaches the caller. `nil` removes the
 --- look.
@@ -2190,42 +2257,42 @@ function mote.settings.set(key, value) end
 
 ---@param registration MoteComposerRegistration
 ---@return nil
-function mote.register_ui_composer(registration) end
+function mote.ui.register_composer(registration) end
 
 ---@param registration MoteMessagesRegistration
 ---@return nil
-function mote.register_ui_messages(registration) end
+function mote.ui.register_messages(registration) end
 
 ---@param registration MoteToolsRegistration
 ---@return nil
-function mote.register_ui_tools(registration) end
+function mote.ui.register_tools(registration) end
 
 ---Register an explicit detailed-rendering override for one tool name.
 ---Returning nil defers to the tool-owned renderer or generic fallback.
 ---@param name string
 ---@param callback MoteToolDetailRenderer
 ---@return nil
-function mote.register_ui_tool_detail(name, callback) end
+function mote.ui.register_tool_detail(name, callback) end
 
 ---@param registration MoteToolGroupRegistration
 ---@return nil
-function mote.register_ui_tool_group(registration) end
+function mote.ui.register_tool_group(registration) end
 
 ---@param registration MoteStartupRegistration
 ---@return nil
-function mote.register_ui_startup(registration) end
+function mote.ui.register_startup(registration) end
 
 ---@param registration MoteStatusRegistration
 ---@return nil
-function mote.register_ui_status(registration) end
+function mote.ui.register_status(registration) end
 
 ---@param registration MotePickerRegistration
 ---@return nil
-function mote.register_ui_picker(registration) end
+function mote.ui.register_picker(registration) end
 
 ---@param registration MoteMarkdownRegistration
 ---@return nil
-function mote.register_ui_markdown(registration) end
+function mote.ui.register_markdown(registration) end
 
 --- Spacing between transcript blocks. Rust owns it: `gap` unpainted blank
 --- rows separate two blocks (user message, a run of assistant prose, a tool
@@ -2241,7 +2308,7 @@ function mote.register_ui_markdown(registration) end
 
 ---@param registration MoteTranscriptRegistration|fun(ctx: table): MoteTranscriptRegistration
 ---@return nil
-function mote.register_ui_transcript(registration) end
+function mote.ui.register_transcript(registration) end
 
 -- ---------------------------------------------------------------------------
 -- Plugin environment globals

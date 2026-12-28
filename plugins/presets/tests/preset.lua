@@ -84,7 +84,7 @@ test("a switch that cannot be saved still switches", function()
 end)
 
 test("another plugin adds a look, which Tab offers and a restart finds", function()
-	local s = start("{}", adds("loud", "mote.register_ui_tool_group(function() return { lines = { 'LOUD' } } end)"))
+	local s = start("{}", adds("loud", "mote.ui.register_tool_group(function() return { lines = { 'LOUD' } } end)"))
 	has(preset(s, "info", "presets"), "loud")
 	eq(s:complete("preset", ""), { "mote", "quiet", "codex", "claude-code", "loud" })
 	eq(s:complete("preset", "co"), { "codex" })
@@ -103,7 +103,7 @@ end)
 
 test("a look that fails keeps the one before", function()
 	local s = start("{ preset = 'quiet' }", adds("broken",
-		"mote.register_ui_tool_group(function() return { lines = { 'BROKEN' } } end) error('this look is broken')"))
+		"mote.ui.register_tool_group(function() return { lines = { 'BROKEN' } } end) error('this look is broken')"))
 	preset(s, "error", "this look is broken", "broken")
 	eq(drawn(s), look("quiet"))
 	preset(s, "info", "preset: codex", "codex")

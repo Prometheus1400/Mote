@@ -1,7 +1,7 @@
 local M = {}
 
 function M.setup(mote, _opts)
-	mote.register_prompt_contributor(function()
+	mote.prompt.register_contributor(function()
 		return table.concat({
 			"Reversible memory:",
 			"Messages start with a tag such as <mem tokens=\"2.1K\" type=\"tool:bash\">175</mem>. It gives the message's position (175), approximate size and kind. Folded history starts with a type=\"block\" tag that holds the block ID and its range. The host adds these tags. NEVER write, repeat or mention them in a reply; use only the bare position or block ID, and only in memory tool calls.",

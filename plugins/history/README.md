@@ -49,6 +49,6 @@ These are the defaults. Give only what you want to change.
 } }
 ```
 
-[`types.lua`](types.lua) lists every word. Colours and markers are those the look gives Mote's lists. A look can also export `history_options`, a function that returns options as above. Your own win.
+[`types.lua`](types.lua) lists every word. Colours and markers are those the look gives Mote's lists. A look can also bring its own options with [`ui.options`](../README.md#restyle-a-plugin-from-a-look). Yours win.
 
 `mote.extensions.get("mote.history", "open")(query)` opens the list from another plugin. It is built on `mote.history.prompts` and [`mote.ui.pick`](../../docs/design/frontend.md#who-gets-a-key-press), which you can use for lists of your own.

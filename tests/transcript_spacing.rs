@@ -1425,7 +1425,7 @@ async fn gap_hook_sets_blank_rows_between_blocks_on_every_path() {
     for gap in [0usize, 2] {
         let init_source = format!(
             "return {{ {{ name = 'test.transcript-gap', setup = function() \
-             mote.register_ui_transcript({{ gap = {gap}, gutter = 1 }}) end }} }}"
+             mote.ui.register_transcript({{ gap = {gap}, gutter = 1 }}) end }} }}"
         );
         for (first, second) in [(Kind::User, Kind::Prose), (Kind::Prose, Kind::ToolOk)] {
             let fx = Fixture::new();
@@ -1460,7 +1460,7 @@ async fn transcript_hook_gutter_indents_rust_drawn_prose() {
             "gutter-init.lua",
             &format!(
                 "return {{ {{ name = 'test.transcript-gutter', setup = function() \
-                 mote.register_ui_transcript({{ gap = 1, gutter = {gutter} }}) end }} }}"
+                 mote.ui.register_transcript({{ gap = 1, gutter = {gutter} }}) end }} }}"
             ),
         );
         let paths = three_paths(&fx, Some(init), 40, Kind::Prose, Kind::Prose).await;
@@ -1482,7 +1482,7 @@ async fn transcript_hook_trims_extra_blank_rows_and_keeps_tinted_rows() {
     let init = fx.custom_init(
         "trim-init.lua",
         r#"return { { name = 'test.transcript-trim', setup = function()
-            mote.register_ui_tools(function(ctx)
+            mote.ui.register_tools(function(ctx)
                 return {
                     { type = "blank" },
                     { type = "blank" },

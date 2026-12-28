@@ -43,7 +43,7 @@
 ---@field error? MoteToolNotice
 ---@field rest string before every row but the first
 
----What a look can offer as `tools_options`.
+---What a look can offer for `mote.tools`.
 ---@class MoteToolsLook
 ---@field layout? "native"|"blocks"|"summary"
 ---@field blocks? MoteToolBlocks

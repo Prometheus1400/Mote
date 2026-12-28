@@ -35,7 +35,7 @@ use mote::terminal::{
 const PLUGIN_OWNER: &str = "keyboard-fixture";
 const PLUGIN_SOURCE: &str = r#"
 return { setup = function()
-    mote.register_command({
+    mote.commands.register({
         name = "deploy",
         description = "Deploy the workspace",
         target = "frontend",
@@ -43,34 +43,34 @@ return { setup = function()
         completions = { "staging", "prod" },
         handler = function(call) return nil end,
     })
-    mote.register_view({
+    mote.ui.register_view({
         id = "dock",
         area = "above-composer",
         focusable = true,
         render = function() return { type = "column", rows = {} } end,
     })
-    mote.register_action("inspect", function() return "inspected" end, {
+    mote.ui.register_action("inspect", function() return "inspected" end, {
         view = "dock", scope = "local", shortcut = "ctrl+f", priority = 1,
     })
-    mote.register_action("other", function() return "other" end, {
+    mote.ui.register_action("other", function() return "other" end, {
         view = "other_view", scope = "local", shortcut = "ctrl+f", priority = 1,
     })
-    mote.register_action("search", function() return "searched" end, {
+    mote.ui.register_action("search", function() return "searched" end, {
         scope = "global", shortcut = "ctrl+f", priority = 9,
     })
-    mote.register_action("interrupt", function() return "interrupted" end, {
+    mote.ui.register_action("interrupt", function() return "interrupted" end, {
         scope = "global", shortcut = "Ctrl+C",
     })
-    mote.register_action("global_escape", function() return "global escape" end, {
+    mote.ui.register_action("global_escape", function() return "global escape" end, {
         scope = "global", shortcut = "esc",
     })
-    mote.register_action("dup_a", function() return "a" end, {
+    mote.ui.register_action("dup_a", function() return "a" end, {
         scope = "global", shortcut = "ctrl+g",
     })
-    mote.register_action("dup_b", function() return "b" end, {
+    mote.ui.register_action("dup_b", function() return "b" end, {
         scope = "global", shortcut = "ctrl+g",
     })
-    mote.register_action("unbound", function() return "unbound" end, {
+    mote.ui.register_action("unbound", function() return "unbound" end, {
         scope = "global",
     })
 end }
@@ -418,7 +418,7 @@ fn help_report_without_actions_states_no_shortcuts() {
 
 const REPLACEMENT_SOURCE: &str = r#"
 return { setup = function()
-    mote.register_command({
+    mote.commands.register({
         name = "help",
         description = "Plugin help replacement",
         target = "frontend",
@@ -750,7 +750,7 @@ async fn rebound_toggle_key_moves_expansion_and_the_default_keys_stop() {
     // Registering `toggle-expanded` moves the binding: the new key expands
     // the transcript and the default Ctrl+O, Ctrl+T and F2 keys do nothing.
     let rebind = r#"return { setup = function()
-        mote.register_action("toggle-expanded", function() end, { scope = "global", shortcut = "ctrl+y" })
+        mote.ui.register_action("toggle-expanded", function() end, { scope = "global", shortcut = "ctrl+y" })
     end }"#;
     for (pressed, replays) in [
         ("ctrl+y", true),

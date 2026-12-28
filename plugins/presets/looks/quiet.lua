@@ -2,7 +2,7 @@
 -- your own; see ../../README.md.
 
 return function(mote)
-	mote.register_ui_composer({
+	mote.ui.register_composer({
 		prompt = "",
 		cursor = "▏",
 		cursor_blink = true,
@@ -11,7 +11,7 @@ return function(mote)
 		background = "message.userBackground",
 		padding = { top = 1, right = 1, bottom = 1, left = 1 },
 	})
-	mote.register_ui_messages(function(ctx)
+	mote.ui.register_messages(function(ctx)
 		if ctx.role == "assistant" then return { { spans = { { text = " ", token = "message.assistant" } } } } end
 		return {
 			spans = { { text = "", token = "message.user" } },
@@ -19,10 +19,10 @@ return function(mote)
 			padding = { top = 1, right = 1, bottom = 1, left = 1 },
 		}
 	end)
-	mote.register_ui_picker(function(ctx) return { title = ctx and ctx.title or "Select model" } end)
+	mote.ui.register_picker(function(ctx) return { title = ctx and ctx.title or "Select model" } end)
 
 	-- What a new session starts with.
-	mote.register_ui_startup(function(ctx)
+	mote.ui.register_startup(function(ctx)
 		ctx = ctx or {}
 		local lines = {}
 		local function add(...)

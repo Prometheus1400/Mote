@@ -10,7 +10,7 @@ use plugin_terminal::Terminal;
 
 #[tokio::test]
 async fn a_picker_takes_the_look_and_changes_of_its_own() {
-    let own = "mote.register_action('open', function()
+    let own = "mote.ui.register_action('open', function()
         mote.ui.pick({
             title = 'Fruit', preview_rows = 0, hint = 'pick one',
             style = { max_rows = 1, markers = { selected = '=>' } },

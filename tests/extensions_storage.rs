@@ -473,7 +473,7 @@ async fn plugin_read_tool_swap_via_real_init() {
         "plugins/reader.lua",
         &format!(
             r#"return {{ setup = function()
-    mote.register_tool("read", function(_call)
+    mote.tools.register("read", function(_call)
         local text = mote.fs.read_text("{}")
         return text or "plugin-read-missing"
     end, {{ type = "object", title = "PLUGINREAD" }})
@@ -511,7 +511,7 @@ async fn competing_editors_warn_keep_native_both_orders_and_explicit_winner() {
     fn editor_source(tag: &str) -> String {
         format!(
             r#"return {{ setup = function()
-    mote.register_tool("edit", function(_call) return "{tag}-result" end, {{ type = "object", title = "{tag}" }})
+    mote.tools.register("edit", function(_call) return "{tag}-result" end, {{ type = "object", title = "{tag}" }})
 end }}"#
         )
     }
@@ -640,7 +640,7 @@ async fn custom_context_manager_swap_via_real_init() {
     fx.write(
         "plugins/manager.lua",
         r#"return { setup = function()
-    mote.register_context({
+    mote.context.register({
         select = function(ctx)
             local items = {}
             items[#items + 1] = { kind = "new", message = { kind = "instruction", text = "custom-manager-guidance" } }
@@ -826,7 +826,7 @@ local function fork_session(req)
     return { id = child_id, directory = directory, lineage = { parent = req.parent, forked_through = through }, confirmed = through }
 end
 return { setup = function(_opts)
-    mote.register_store({
+    mote.store.register({
         list = list_sessions, create = create_session, open = open_session,
         read = read_range, fork = fork_session, append = append_record,
     })
@@ -1230,7 +1230,7 @@ async fn failed_save_stops_dispatch_and_shuts_down_cleanly() {
     fx.write(
         "plugins/slow.lua",
         r#"return { setup = function()
-    mote.register_tool("slowread", function(_call)
+    mote.tools.register("slowread", function(_call)
         while true do
             local out = mote.tools.call("read", { path = "release-tool.txt" })
             if out.status == "succeeded" then return "slow-done" end
@@ -1376,12 +1376,12 @@ async fn checks_listeners_nested_tools_and_completion_feedback() {
         r#"local review_done = false
 local edited = false
 return { setup = function()
-    mote.register_tool_check("read", function(call)
+    mote.tools.register_check("read", function(call)
         local args = (call.tool and call.tool.args) or {}
         if args.path == "secret.txt" then return "blocked: secret.txt" end
         return nil
     end)
-    mote.register_check("review", function(_proposal)
+    mote.agent.register_check("review", function(_proposal)
         if review_done then return nil end
         review_done = true
         local out = mote.tools.call("read", { path = "README.md" })
@@ -1390,7 +1390,7 @@ return { setup = function()
         end
         return "needs-more-work"
     end)
-    mote.register_check("lint", function() error("linter down") end)
+    mote.agent.register_check("lint", function() error("linter down") end)
     mote.on("tool_result_accepted", function(payload)
         if edited then return nil end
         local outcome = payload.outcome or {}
@@ -1401,7 +1401,7 @@ return { setup = function()
         end
         return nil
     end)
-    mote.register_tool("wrap", function(call)
+    mote.tools.register("wrap", function(call)
         local out = mote.tools.call("read", { path = call.args.path })
         return "wrapped:" .. (out.content or "")
     end, { type = "object", title = "WrapTool" })
@@ -1514,7 +1514,7 @@ async fn transient_retry_reuses_prepared_request() {
         r#"local calls = 0
 local edited = false
 return { setup = function()
-    mote.register_prompt_contributor(function(ctx)
+    mote.prompt.register_contributor(function(ctx)
         calls = calls + 1
         local text = mote.fs.read_text((ctx.directory or "") .. "/guidance.txt")
         return (text or "guidance-missing") .. "contrib-call-" .. calls
@@ -1683,7 +1683,7 @@ async fn reload_cancels_pending_idle_callback() {
         "plugins/blocker.lua",
         r#"local calls = 0
 return { setup = function()
-    mote.register_export("blocker", {
+    mote.extensions.export("blocker", {
         bump = function()
             calls = calls + 1
             return calls
@@ -1890,10 +1890,10 @@ async fn warm_turn_reads_less_from_store_than_cold_turn() {
 
 /// A plugin whose Ctrl+N action posts a notice that is saved with the session.
 const NOTE_PLUGIN: &str = r#"return { setup = function()
-    mote.register_action("note", function()
+    mote.ui.register_action("note", function()
         mote.ui.notify("saved note", { persist = true })
     end)
-    mote.register_action("flash", function()
+    mote.ui.register_action("flash", function()
         mote.ui.notify("footer note")
     end)
 end }"#;
@@ -2217,14 +2217,14 @@ async fn persisted_notice_survives_resume_and_fork_and_stays_out_of_the_model() 
 const FOOTER_NOTIFIER: &str = r#"
 local shown
 return { setup = function()
-    mote.register_ui_notice(function(notice, ctx)
+    mote.ui.register_notice(function(notice, ctx)
         if ctx.replay then return false end
         shown = { text = notice.text, since = ctx.now_ms }
         mote.ui.request_refresh("<status>")
         mote.ui.request_refresh("<status>", 4000)
         return false
     end)
-    mote.register_ui_status(function(ctx)
+    mote.ui.register_status(function(ctx)
         local fresh = shown and ctx.now_ms - shown.since < 4000
         return { lines = { fresh and shown.text or "" } }
     end)
@@ -2378,7 +2378,7 @@ async fn motes_own_notice_reaches_the_notifier_with_no_owner() {
     fx.write(
         "plugins/notifier.lua",
         r#"return { setup = function()
-    mote.register_ui_notice(function(notice)
+    mote.ui.register_notice(function(notice)
         return { lines = { "owner=" .. type(notice.owner) .. " " .. notice.level .. " " .. notice.text } }
     end)
 end }"#,
@@ -2420,20 +2420,20 @@ fn notifier_plugin(body: &str) -> String {
 }
 
 const NOTIFIER_TEMPLATE: &str = r#"return { setup = function()
-    mote.register_ui_notice(function(notice, ctx)
+    mote.ui.register_notice(function(notice, ctx)
         if notice.text == "done" then return { lines = { "DONE" } } end
         BODY
     end)
-    mote.register_action("note", function() mote.ui.notify("hello") end)
-    mote.register_action("fail", function() mote.ui.notify("hello", { level = "error" }) end)
-    mote.register_action("finish", function() mote.ui.notify("done") end)
+    mote.ui.register_action("note", function() mote.ui.notify("hello") end)
+    mote.ui.register_action("fail", function() mote.ui.notify("hello", { level = "error" }) end)
+    mote.ui.register_action("finish", function() mote.ui.notify("done") end)
 end }"#;
 
 /// Actions only, with no notifier of its own.
 const NOTE_ACTIONS: &str = r#"return { setup = function()
-    mote.register_action("note", function() mote.ui.notify("hello") end)
-    mote.register_action("fail", function() mote.ui.notify("hello", { level = "error" }) end)
-    mote.register_action("finish", function() mote.ui.notify("done") end)
+    mote.ui.register_action("note", function() mote.ui.notify("hello") end)
+    mote.ui.register_action("fail", function() mote.ui.notify("hello", { level = "error" }) end)
+    mote.ui.register_action("finish", function() mote.ui.notify("done") end)
 end }"#;
 
 /// Run the actions through the real loop and return the committed rows once
@@ -2581,7 +2581,7 @@ async fn many_saved_notices_are_all_drawn_again_on_resume() {
             &format!("plugins/n{owner:02}.lua"),
             &format!(
                 r#"return {{ setup = function()
-    mote.register_action("note{owner:02}", function()
+    mote.ui.register_action("note{owner:02}", function()
         for i = 1, 8 do mote.ui.notify("saved {owner:02}." .. i .. ";", {{ persist = true }}) end
     end)
 end }}"#
@@ -2640,8 +2640,8 @@ async fn a_failing_view_warns_once_in_the_transcript() {
     fx.write(
         "plugins/broken.lua",
         r#"return { setup = function()
-    mote.register_view("broken", function() error("boom") end)
-    mote.register_action("poke", function() mote.ui.notify("poked") end)
+    mote.ui.register_view("broken", function() error("boom") end)
+    mote.ui.register_action("poke", function() mote.ui.notify("poked") end)
 end }"#,
     );
     let init = fx.write("plugins/init.lua", r#"return { "./broken.lua" }"#);
@@ -2671,6 +2671,117 @@ end }"#,
     assert_eq!(warnings, 1, "{rows:?}");
 }
 
+/// What `tool_result_accepted` tells: one name for each fact, a position that
+/// can be read at once, to every listener, before the turn goes on.
+#[tokio::test]
+async fn an_accepted_result_reaches_every_listener_before_the_turn_goes_on() {
+    let fx = Fixture::new();
+    fx.write(
+        "plugins/results.lua",
+        r#"return { setup = function()
+    local seen = {}
+    mote.on("tool_result_accepted", function(result)
+        local keys = {}
+        for key in pairs(result) do keys[#keys + 1] = key end
+        table.sort(keys)
+        local record = mote.history.read(result.pos, result.pos)[1]
+        seen.first = table.concat(keys, " ") .. " | " .. result.name .. " " .. result.status
+            .. " " .. tostring(record.entry.outcome.id == result.outcome.id)
+        error("listener failed")
+    end)
+    mote.on("tool_result_accepted", function(result)
+        mote.promise():wait(20)
+        seen.second = result.outcome.status
+    end)
+    mote.prompt.register_contributor(function()
+        return "SEEN " .. (seen.first or "-") .. " / " .. (seen.second or "-")
+    end)
+end }"#,
+    );
+    let init = fx.write("plugins/init.lua", r#"return { "./results.lua" }"#);
+    let model = QueueModel::new();
+    model.reply("", vec![call("c1", "read", json!({ "path": "README.md" }))]);
+    model.reply("done", vec![]);
+    let (headless, _r) = fx.headless(model.clone(), Some(init), big_limits(), events_log());
+    within(headless.create("s1")).await.unwrap();
+    turn_ok(&headless, "go").await;
+    let requests = format!("{:?}", model.requests()[1].input);
+    let wanted = "SEEN name outcome pos status | read failed true / failed";
+    assert!(requests.contains(wanted), "{requests}");
+    within(headless.shutdown()).await;
+}
+
+/// `mote.timers.after` runs while a headless turn does, with the session's
+/// services. A reload or shutdown drops what is pending without waiting for it.
+#[tokio::test]
+async fn runtime_timers_run_headless_during_a_turn_and_end_with_the_session() {
+    let fx = Fixture::new();
+    fx.write(
+        "plugins/timers.lua",
+        r#"return { setup = function()
+    mote.on("turn_started", function()
+        mote.timers.after("check", 30000, function()
+            mote.ui.notify("history reaches " .. mote.history.bound())
+        end)
+        mote.ui.notify("armed")
+    end)
+end }"#,
+    );
+    let init = fx.write("plugins/init.lua", r#"return { "./timers.lua" }"#);
+    let model = QueueModel::new();
+    let gate = Gate::new();
+    model.reply_held("done", &gate);
+    model.reply("again", vec![]);
+    let (headless, _r) = fx.headless(model.clone(), Some(init), big_limits(), events_log());
+    let headless = Arc::new(headless);
+    within(headless.create("s1")).await.unwrap();
+    let notice = async |host: &mote::extensions::host::Loaded| {
+        within(async {
+            loop {
+                if let Some(notice) = host.take_notices().pop() {
+                    return notice.text;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+    };
+    let skip = async |time: Duration| {
+        tokio::time::pause();
+        tokio::time::advance(time).await;
+        tokio::time::resume();
+    };
+
+    let turn = tokio::spawn({
+        let headless = Arc::clone(&headless);
+        async move { headless.turn("go".into()).await }
+    });
+    within(async {
+        while model.requests().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let host = headless.ui_host().unwrap();
+    assert_eq!(notice(&host).await, "armed");
+    skip(Duration::from_secs(31)).await;
+    assert_eq!(notice(&host).await, "history reaches 1");
+    assert!(!turn.is_finished(), "the turn still waits for the model");
+    gate.release();
+    within(turn).await.unwrap().unwrap();
+
+    turn_ok(&headless, "again").await;
+    assert_eq!(notice(&host).await, "armed");
+    within(headless.reload()).await.unwrap();
+    skip(Duration::from_secs(31)).await;
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert!(host.take_notices().is_empty(), "a reload drops it");
+    assert!(headless.ui_host().unwrap().take_notices().is_empty());
+    within(headless.shutdown()).await;
+}
+
 /// `mote.ui.after` through the real loop on the injected clock: the same key
 /// debounces, a failing callback becomes its owner's diagnostic, and a reload
 /// or shutdown cancels what is pending.
@@ -2681,17 +2792,17 @@ async fn after_callbacks_debounce_report_errors_and_stop_at_reload_and_shutdown(
     fx.write(
         "plugins/timers.lua",
         r#"return { setup = function()
-    mote.register_action("arm", function()
+    mote.ui.register_action("arm", function()
         mote.ui.after("k", 1000, function() mote.ui.notify("first fired") end)
         mote.ui.after("k", 2000, function() mote.ui.notify("second fired") end)
     end)
-    mote.register_action("break", function()
+    mote.ui.register_action("break", function()
         mote.ui.after("bad", 10, function() error("boom") end)
     end)
-    mote.register_action("late", function()
+    mote.ui.register_action("late", function()
         mote.ui.after("late", 1000, function() mote.ui.notify("late fired") end)
     end)
-    mote.register_action("flush", function() mote.ui.notify("flushed") end)
+    mote.ui.register_action("flush", function() mote.ui.notify("flushed") end)
 end }"#,
     );
     let init = fx.write("plugins/init.lua", r#"return { "./timers.lua" }"#);

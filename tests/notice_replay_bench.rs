@@ -17,7 +17,7 @@ const RUNS: usize = 21;
 #[ignore = "benchmark: run with --release --ignored --nocapture"]
 async fn notice_replay_cost() {
     let trivial =
-        "mote.register_ui_notice(function(notice) return { lines = { notice.text } } end)";
+        "mote.ui.register_notice(function(notice) return { lines = { notice.text } } end)";
     let codex = "'mote.tools', { 'mote.ui.presets', opts = { preset = 'codex' } }";
     for (name, before, plugins) in [
         ("native", "", ""),

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use mote::contracts::{Call, Entry, Limits, Message, Model, Status};
+use mote::contracts::{Call, Entry, Fault, Limits, Message, Model, ResultOf, Status};
 use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute};
 use serde_json::Value;
 
@@ -149,10 +149,30 @@ impl Session {
         }
     }
 
+    /// Run a turn whose replies are queued, after the one before it.
+    pub async fn drive(&self, text: &str) -> ResultOf<()> {
+        self.idle().await;
+        self.headless.turn(text.into()).await.map(|_| ())
+    }
+
+    /// Wait until no turn runs and the task that drove the last one has let go
+    /// of the session. That is a moment after `is_busy` ends, and until then a
+    /// turn or a reload is refused as busy. `list` needs the same guard.
+    pub async fn idle(&self) {
+        for _ in 0..1000 {
+            let held = || async { matches!(self.headless.list().await, Err(Fault::Busy)) };
+            if !self.headless.is_busy() && !held().await {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the session stayed busy");
+    }
+
     /// Run a turn that the model answers at once.
     pub async fn turn(&self, text: &str) {
         self.expect_answers(1);
-        self.headless.turn(text.into()).await.unwrap();
+        self.drive(text).await.unwrap();
     }
 
     /// Run one turn in which the model calls `name` and then answers, and
@@ -165,7 +185,7 @@ impl Session {
     pub async fn call_with(&self, name: &str, args: Value, answers: usize) -> (Status, String) {
         let id = self.expect_call(name, args);
         self.expect_answers(answers);
-        self.headless.turn("go".into()).await.unwrap();
+        self.drive("go").await.unwrap();
         let requests = self.model.requests();
         requests
             .iter()
@@ -197,7 +217,7 @@ impl Session {
     pub async fn settled_after(&self, count: usize) {
         for _ in 0..1000 {
             if self.model.attempts() >= count && !self.headless.is_busy() {
-                return;
+                return self.idle().await;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -210,9 +230,7 @@ impl Session {
     pub async fn message(&self, containing: &str) -> String {
         for _ in 0..800 {
             if let Some(found) = self.messages().iter().find(|m| m.contains(containing)) {
-                while self.headless.is_busy() {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
+                self.idle().await;
                 return found.clone();
             }
             tokio::time::sleep(Duration::from_millis(10)).await;

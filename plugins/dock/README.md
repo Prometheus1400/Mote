@@ -28,7 +28,7 @@ While the conversation of a row is on screen, the row says `open`, and a first r
 
 ## Options
 
-These are the defaults. Give only what you want to change; a list replaces the default list. A look can bring its own choices for how it looks, which it exports as `dock_options`. They come between these and yours.
+These are the defaults. Give only what you want to change; a list replaces the default list. The choices of a look, from [`ui.options`](../README.md#restyle-a-plugin-from-a-look), come between these and yours.
 
 ```lua
 { "mote.dock", opts = {
@@ -57,7 +57,7 @@ These are the defaults. Give only what you want to change; a list replaces the d
 Export `dock_rows`. You do not need to know whether the dock is there.
 
 ```lua
-mote.register_export("dock_rows", function()
+mote.extensions.export("dock_rows", function()
     return { {
         id = "sync", label = "sync", status = "running", singular = "job",
         inspect = function(lines) return { title = "sync", lines = log } end,

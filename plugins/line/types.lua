@@ -44,6 +44,5 @@
 ---What other plugins can export for it.
 ---@class MoteLineExports
 ---@field line_items? fun(ctx: MoteStatusContext): MoteLineItem[] called when the footer is drawn
----@field line_options? fun(): MoteLineOptions|nil what a look wants; the user's options win
 
 ---Send the event `line.changed` after your items change, to redraw at once.

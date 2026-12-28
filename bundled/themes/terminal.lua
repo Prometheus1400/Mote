@@ -51,6 +51,6 @@ return {
                 ["syntax.type"] = "yellow",
             },
         }
-        mote.register_theme("terminal", theme)
+        mote.ui.register_theme("terminal", theme)
     end,
 }

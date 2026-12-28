@@ -133,9 +133,9 @@ test("any plugin hears of the queue and can send the draft", function()
 			for i, item in ipairs(event.items) do texts[i] = item.kind .. ' ' .. item.text end
 			mote.ui.notify('waiting: ' .. table.concat(texts, ', ') .. '.')
 		end)
-		mote.register_action('good', function() return { draft = 'from a key', submit = 'follow_up' } end,
+		mote.ui.register_action('good', function() return { draft = 'from a key', submit = 'follow_up' } end,
 			{ scope = 'global', shortcut = 'ctrl+x' })
-		mote.register_action('bad', function() return { submit = 'later' } end, { scope = 'global', shortcut = 'ctrl+l' })
+		mote.ui.register_action('bad', function() return { submit = 'later' } end, { scope = 'global', shortcut = 'ctrl+l' })
 	]])
 	t:press("ctrl+x")
 	t:shows("queue from a key")

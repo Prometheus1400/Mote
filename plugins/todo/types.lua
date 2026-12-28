@@ -48,6 +48,6 @@
 ---Sent as `todo.changed` after every change.
 ---@alias MoteTodoChanged MoteTodoList
 
----What a look exports as `todo_options`.
+---What a look can offer for `mote.todo`.
 ---@class MoteTodoLook
 ---@field widget? MoteTodoWidget

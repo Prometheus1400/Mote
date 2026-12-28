@@ -176,12 +176,12 @@ async fn lua_command_invokes_without_turn_and_selection_is_exposed() {
     fx.write(
         "plugins/goaler.lua",
         r#"return { setup = function()
-    mote.register_command("goal", function(call)
+    mote.commands.register("goal", function(call)
         mote.history.record_extension("goal-started", { args = call.arguments })
         return "back"
     end, { description = "set a goal", required_args = 1,
            completions = { "fix", "test" } })
-    mote.register_command({ name = "stash", target = "frontend",
+    mote.commands.register({ name = "stash", target = "frontend",
         handler = function(call)
             return { replacement_draft = (call.draft or "") .. "+popped" }
         end,
@@ -382,7 +382,7 @@ async fn sole_plugin_replaces_builtin_fork() {
     fx.write(
         "plugins/forker.lua",
         r#"return { setup = function()
-    mote.register_command({ name = "fork", handler = function(call)
+    mote.commands.register({ name = "fork", handler = function(call)
         mote.history.record_extension("forked", { at = call.arguments[1] })
     end })
 end }"#,
@@ -425,7 +425,7 @@ async fn conflicting_fork_registrations_keep_builtin_and_route_diagnostics() {
         fx.write(
             &format!("plugins/{file}.lua"),
             r#"return { setup = function()
-    mote.register_command({ name = "fork", handler = function(_call) end })
+    mote.commands.register({ name = "fork", handler = function(_call) end })
 end }"#,
         );
     }
@@ -481,7 +481,7 @@ async fn shutdown_clears_registry_and_switch_installs_fresh_one() {
     fx.write(
         "plugins/goaler.lua",
         r#"return { setup = function()
-    mote.register_command("goal", function(_call)
+    mote.commands.register("goal", function(_call)
         mote.history.record_extension("goal-started", {})
     end)
 end }"#,
@@ -853,10 +853,10 @@ async fn port_ui_command_replaces_draft_and_errors_preserve_it() {
     fx.write(
         "plugins/front.lua",
         r#"return { setup = function()
-    mote.register_command("goal", function(call)
+    mote.commands.register("goal", function(call)
         return "back"
     end, { required_args = 1 })
-    mote.register_command({ name = "stash", target = "frontend",
+    mote.commands.register({ name = "stash", target = "frontend",
         handler = function(call)
             return { replacement_draft = (call.draft or "") .. "+popped" }
         end,
@@ -1055,7 +1055,7 @@ local function fork_session(req)
     error("fork unsupported in failing test store")
 end
 return { setup = function(_opts)
-    mote.register_store({
+    mote.store.register({
         list = list_sessions, create = create_session, open = open_session,
         read = read_range, fork = fork_session, append = append_record,
     })
@@ -1069,7 +1069,7 @@ async fn command_with_failing_idle_save_reports_save_fault() {
     fx.write(
         "plugins/goaler.lua",
         r#"return { setup = function()
-    mote.register_command("goal", function(call)
+    mote.commands.register("goal", function(call)
         mote.history.record_extension("goal-started", { args = call.arguments })
         return "back"
     end)
@@ -1110,11 +1110,11 @@ async fn concurrent_command_invocations_each_settle_their_own_append() {
     fx.write(
         "plugins/pair.lua",
         r#"return { setup = function()
-    mote.register_command("ga", function(call)
+    mote.commands.register("ga", function(call)
         mote.history.record_extension("ga-done", {})
         return "a"
     end)
-    mote.register_command("gb", function(call)
+    mote.commands.register("gb", function(call)
         mote.history.record_extension("gb-done", {})
         return "b"
     end)

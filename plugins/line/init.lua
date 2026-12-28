@@ -2,6 +2,8 @@
 -- plugins export as `line_items`, and names none of them. See README.md for the
 -- options and types.lua for the types.
 
+local restyle = require("bundled.look")
+
 local STATUS = "<status>"
 -- Items are not shortened below this, so that a word or two stays readable.
 local SHORTEST = 12
@@ -23,40 +25,6 @@ local DEFAULTS = {
 	},
 	render = nil,
 }
-
--- What was given over the defaults, one table level at a time. A list replaces
--- the default list.
-local function with_defaults(defaults, given)
-	if type(defaults) ~= "table" or #defaults > 0 or type(given) ~= "table" then
-		if given == nil then return defaults end
-		return given
-	end
-	local out = {}
-	for key, value in pairs(given) do out[key] = value end
-	for key, value in pairs(defaults) do out[key] = with_defaults(value, given[key]) end
-	return out
-end
-
--- Blank columns left and right: the plugin's own option, or else that of
--- `mote.widgets`, of the look, or one column, in line with the text. Each is a
--- number for both sides or `{ left = 1, right = 0 }`.
-local function margins(mote, own)
-	local exported, given = mote.extensions.exports(), { own }
-	local function ask(owner) given[#given + 1] = mote.extensions.get(owner, "margin")() end
-	if (exported["mote.widgets"] or {}).margin then ask("mote.widgets") end
-	for owner, exports in pairs(exported) do
-		if owner ~= "mote.widgets" and type(exports.margin) == "function" then ask(owner) end
-	end
-	given[#given + 1] = { left = 1, right = 0 }
-	local function side(name)
-		for _, margin in ipairs(given) do
-			local columns = margin
-			if type(margin) == "table" then columns = margin[name] end
-			if columns then return columns end
-		end
-	end
-	return side("left"), side("right")
-end
 
 -- A missing value can arrive as a JSON null, which is a table here.
 local function text(value) return type(value) == "string" and value ~= "" and value or nil end
@@ -162,13 +130,10 @@ return {
 	setup = function(given)
 		-- What other plugins offer now, in the order of their names.
 		local function offered(ctx, failed)
-			local owners, found = {}, {}
-			for owner, exports in pairs(mote.extensions.exports()) do
-				if type(exports.line_items) == "function" then owners[#owners + 1] = owner end
-			end
-			table.sort(owners)
-			for _, owner in ipairs(owners) do
-				local ok, items = pcall(mote.extensions.get(owner, "line_items"), ctx)
+			local found = {}
+			for _, provider in ipairs(mote.extensions.providers("line_items")) do
+				local owner = provider.owner
+				local ok, items = pcall(provider.call, ctx)
 				if not ok then failed(owner, items) end
 				for _, item in ipairs(ok and items or {}) do
 					found[#found + 1] = { owner = owner, name = owner .. "/" .. item.id, content = item }
@@ -179,16 +144,7 @@ return {
 
 		-- The options now: a look can offer some, and the user's win.
 		local function options(failed)
-			local opts, owners = DEFAULTS, {}
-			for owner, exports in pairs(mote.extensions.exports()) do
-				if type(exports.line_options) == "function" then owners[#owners + 1] = owner end
-			end
-			table.sort(owners)
-			for _, owner in ipairs(owners) do
-				local ok, offer = pcall(mote.extensions.get(owner, "line_options"))
-				if ok then opts = with_defaults(opts, offer) else failed(owner, offer) end
-			end
-			return with_defaults(opts, given)
+			return restyle.options(mote, "mote.line", DEFAULTS, given, failed)
 		end
 
 		local function draw(ctx)
@@ -236,7 +192,7 @@ return {
 				local name, out = entry[1], {}
 				local function add(item_name, content, settings)
 					if settings == false then return end
-					settings = with_defaults(settings or {}, entry)
+					settings = restyle.merge(settings or {}, entry)
 					local spans = spans_for(item_name, content, settings)
 					if spans[1] then out[#out + 1] = { spans = spans, cut = settings.cut } end
 				end
@@ -251,7 +207,7 @@ return {
 						if rest or name == item.owner or name == item.name then
 							local all, one = opts.items[item.owner], opts.items[item.name]
 							if all == false then one = false end
-							add(item.name, item.content, one ~= false and with_defaults(all or {}, one))
+							add(item.name, item.content, one ~= false and restyle.merge(all or {}, one))
 						end
 					end
 				end
@@ -267,7 +223,7 @@ return {
 				return out
 			end
 
-			local before, after = margins(mote, opts.margin)
+			local before, after = restyle.margins(mote, opts.margin)
 			local width = math.max(ctx.width - after, 1)
 			local lines, blank = mote.json.array(), { text = (" "):rep(before), token = tokens.separator }
 			for _, line in ipairs(opts.lines) do
@@ -298,7 +254,7 @@ return {
 			return out
 		end
 
-		mote.register_ui_status(draw)
+		mote.ui.register_status(draw)
 		-- A misspelled fact shows nothing, so say so. The name of a plugin that
 		-- is not there is fine.
 		mote.ui.after("check", 0, function()

@@ -88,7 +88,7 @@ fn limits() -> Limits {
 // ---------------------------------------------------------------------------
 
 const LOOKUP_PLUGIN: &str = r#"return { setup = function()
-    mote.register_tool("lookup", function(call)
+    mote.tools.register("lookup", function(call)
         local args = call.args or {}
         local city = args.city or "?"
         local units = args.units or "metric"
@@ -96,14 +96,14 @@ const LOOKUP_PLUGIN: &str = r#"return { setup = function()
     end, { type = "object",
            properties = { city = { type = "string" }, units = { type = "string" } },
            required = { "city" } })
-    mote.register_view({ id = "release-status", area = "above-composer", focusable = false,
+    mote.ui.register_view({ id = "release-status", area = "above-composer", focusable = false,
         render = function(_arg) return { lines = { "release-widget" } } end })
 end }"#;
 
 const BROKEN_PLUGIN: &str = r#"return { setup = function()
-    mote.register_view({ id = "broken-view", area = "main", focusable = false,
+    mote.ui.register_view({ id = "broken-view", area = "main", focusable = false,
         render = function() return { lines = { "broken" } } end })
-    mote.register_tool("broken_tool", function() return "broken" end)
+    mote.tools.register("broken_tool", function() return "broken" end)
     error("release-contract boom")
 end }"#;
 

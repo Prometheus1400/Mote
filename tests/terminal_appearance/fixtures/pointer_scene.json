@@ -6,7 +6,7 @@
   "focusable": true,
   "tree": {
     "type": "column",
-    "activate": "inspect",
+    "action": "inspect",
     "rows": [
       {
         "key": "first",

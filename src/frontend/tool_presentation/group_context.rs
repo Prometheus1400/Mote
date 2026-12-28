@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::{
     DiffLineKind, DiffRow, PresentationLimits, TAB_REPLACEMENT, ToolHeaderContext, ToolInput,
-    ToolKind, ToolPresentation, ToolState, ToolSummaryDetail,
+    ToolPresentation, ToolState, ToolSummaryDetail,
 };
 use crate::terminal::frontend::render::markdown::MarkdownStyle;
 use crate::terminal::frontend::render::markdown::highlight::CodeHighlighter;
@@ -61,7 +61,7 @@ pub(super) fn tool_detail_context(tool: &ToolPresentation, width: usize) -> Valu
     serde_json::json!({
         "name": tool.name,
         "call_id": tool.call_id,
-        "kind": kind_name(tool.kind),
+        "kind": tool.kind.name(),
         "status": tool.state.style_status(),
         "width": width.max(1),
         "raw_args": tool.raw_args,
@@ -70,7 +70,7 @@ pub(super) fn tool_detail_context(tool: &ToolPresentation, width: usize) -> Valu
         "result": tool.result.as_ref().map(|result| serde_json::json!({"content": result.content})),
         "children": tool.children.iter().map(|child| serde_json::json!({
             "call_id": child.call_id, "name": child.name, "parent": child.parent,
-            "kind": kind_name(child.kind), "status": child.state.style_status()
+            "kind": child.kind.name(), "status": child.state.style_status()
         })).collect::<Vec<_>>(),
     })
 }
@@ -254,6 +254,8 @@ fn group_call_context_raw(tool: &ToolPresentation, limits: &PresentationLimits) 
     let ToolHeaderContext {
         name,
         label,
+        kind,
+        server,
         status,
         verb,
         argument,
@@ -274,10 +276,6 @@ fn group_call_context_raw(tool: &ToolPresentation, limits: &PresentationLimits) 
         "none"
     };
     let arguments = tool.header_rest(limits);
-    let server = match &tool.input {
-        ToolInput::Mcp { server, .. } => server.as_str(),
-        _ => "",
-    };
 
     let mut context = serde_json::json!({
         "name": name,
@@ -290,7 +288,7 @@ fn group_call_context_raw(tool: &ToolPresentation, limits: &PresentationLimits) 
         "argument": argument,
         "summary": summary,
         "nested": nested,
-        "kind": kind_name(tool.kind),
+        "kind": kind,
         "path": path,
         "command": command,
         "code": code,
@@ -321,18 +319,6 @@ fn group_call_context_raw(tool: &ToolPresentation, limits: &PresentationLimits) 
         object.insert("exit".to_string(), Value::String(exit));
     }
     context
-}
-
-fn kind_name(kind: ToolKind) -> &'static str {
-    match kind {
-        ToolKind::Read => "read",
-        ToolKind::Edit => "edit",
-        ToolKind::Write => "write",
-        ToolKind::Shell => "shell",
-        ToolKind::CodeMode => "codemode",
-        ToolKind::Mcp => "mcp",
-        ToolKind::Generic => "generic",
-    }
 }
 
 fn line_count(text: &str) -> usize {
@@ -620,7 +606,9 @@ mod tests {
         let context = group_call_context(&tool, &PresentationLimits::default());
         let header = serde_json::to_value(tool.header_context()).expect("header serializes");
         let object = context.as_object().expect("context object");
-        for key in ["name", "status", "argument", "summary", "nested"] {
+        for key in [
+            "name", "label", "kind", "server", "status", "argument", "summary", "nested",
+        ] {
             assert_eq!(object.get(key), header.get(key), "field {key}");
         }
         assert!(!object.contains_key("exit"));

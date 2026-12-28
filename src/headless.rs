@@ -240,14 +240,6 @@ pub trait ProviderActions: Send + Sync {
     fn window_source(&self, _key: &ModelKey) -> WindowSource {
         WindowSource::Stated
     }
-    /// Choice persisted for a session, restored on resume. Default
-    /// implementations keep in-process tests and unwired hosts working.
-    fn session_model(&self, _session_id: &str) -> ResultOf<Option<ModelKey>> {
-        Ok(None)
-    }
-    fn clear_legacy_session_choice(&self, _session_id: &str) -> ResultOf<()> {
-        Ok(())
-    }
     /// A session is open: at launch, and after every switch, fork or reload.
     fn session_opened(&self, _directory: &std::path::Path, _session_id: &str) {}
     /// Saved global effort default. Defaults to none (application default).
@@ -1051,12 +1043,7 @@ impl HeadlessCore {
         });
         let backend = Arc::new(
             LuaSessionBackend::new(loaded.host.clone(), store_owner.clone())
-                .with_latest(
-                    loaded
-                        .exports_of(&store_owner)
-                        .iter()
-                        .any(|name| name == "store.latest"),
-                )
+                .with_latest(loaded.store_implements(&store_owner, "latest"))
                 .with_store_io(byte_store.clone() as Arc<dyn crate::contracts::ByteStore>)
                 .with_direct_model(Arc::clone(&direct_model)),
         );
@@ -1228,7 +1215,6 @@ impl HeadlessCore {
             }
         };
         let descriptor = opened.descriptor.clone();
-        let legacy_jsonl = opened.legacy_jsonl;
         let session = Arc::new(session::start_backend(
             backend as Arc<dyn SessionBackend>,
             id.to_string(),
@@ -1281,10 +1267,7 @@ impl HeadlessCore {
         if let Some(actions) = actions {
             actions.session_opened(&descriptor.directory, id);
         }
-        if let Err(fault) = self
-            .restore_session_route(&session, id, legacy_jsonl, read_history)
-            .await
-        {
+        if let Err(fault) = self.restore_session_route(&session, read_history).await {
             self.begin_retirement();
             self.finish_retirement().await;
             return Err(fault);
@@ -1739,8 +1722,9 @@ impl HeadlessCore {
     // -- turns --------------------------------------------------------
 
     /// Idle appender bound to one session epoch: after a switch it
-    /// refuses (`Fault::Busy`) rather than appending into the new
-    /// session through a stale adapter.
+    /// refuses (`Fault::Cancelled`) rather than appending into the new
+    /// session through a stale adapter. `Fault::Busy` means only that a turn
+    /// runs, so the append may be tried again.
     fn idle_appender(&self, epoch: u64, tracker: Option<AppendTracker>) -> Arc<dyn Appender> {
         let cell = Arc::clone(&self.session_cell);
         fn_appender(move |entry| {
@@ -1751,7 +1735,7 @@ impl HeadlessCore {
                     let guard = cell.lock().unwrap();
                     match guard.as_ref() {
                         Some((cell_epoch, session)) if *cell_epoch == epoch => Arc::clone(session),
-                        _ => return Err(Fault::Busy),
+                        _ => return Err(Fault::Cancelled),
                     }
                 };
                 let pos = session.append_entry(entry).await?;
@@ -2028,8 +2012,6 @@ impl HeadlessCore {
                     "outcome": serde_json::to_value(OutcomeData::from(&outcome))
                         .unwrap_or(serde_json::Value::Null),
                     "name": call.name,
-                    "tool": call.name,
-                    "tool_name": call.name,
                     "status": status,
                     "pos": pos,
                 });
@@ -2706,13 +2688,7 @@ impl HeadlessCore {
     /// catalog cache, so a missing or unavailable account yields the
     /// action's typed stub/failure instead of silently switching
     /// providers or spending credit.
-    async fn restore_session_route(
-        &self,
-        session: &Session,
-        id: &str,
-        legacy_jsonl: bool,
-        read_history: bool,
-    ) -> ResultOf<()> {
+    async fn restore_session_route(&self, session: &Session, read_history: bool) -> ResultOf<()> {
         let launch = self.launch_model.lock().unwrap().clone();
         if let Some(key) = launch {
             // An explicit route wins. Connect it if the caller did not.
@@ -2755,18 +2731,6 @@ impl HeadlessCore {
             },
             None => None,
         };
-        let (key, migrate) = if let Some(key) = key {
-            (Some(key), false)
-        } else if read_history && legacy_jsonl {
-            let legacy = match self.provider_actions() {
-                Some(actions) => actions.session_model(id)?,
-                None => None,
-            };
-            let migrate = legacy.is_some();
-            (legacy, migrate)
-        } else {
-            (None, false)
-        };
         let key = match key {
             Some(key) => Some(key),
             None => match self.provider_actions() {
@@ -2777,12 +2741,6 @@ impl HeadlessCore {
         let Some(key) = key else {
             return Ok(());
         };
-        if migrate {
-            self.append_model_selection(session, &key).await?;
-            if let Some(actions) = self.provider_actions() {
-                actions.clear_legacy_session_choice(id)?;
-            }
-        }
         let actions = self
             .provider_actions()
             .ok_or_else(|| Fault::Invalid("provider management is not configured".to_string()))?;

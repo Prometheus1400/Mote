@@ -49,6 +49,6 @@ return {
                 ["syntax.type"] = "#8250df",
             },
         }
-        mote.register_theme("default-light", theme)
+        mote.ui.register_theme("default-light", theme)
     end,
 }

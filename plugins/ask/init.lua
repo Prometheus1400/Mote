@@ -2,6 +2,8 @@
 -- of the composer, and the last row is for an answer in your own words. See
 -- README.md for the options and types.lua for the types.
 
+local restyle = require("bundled.look")
+
 local VIEW = "ask"
 -- How long to wait for a terminal before the tool is taken to have none.
 local TERMINAL_MS = 300
@@ -84,18 +86,6 @@ local SCHEMA = {
 	additionalProperties = false,
 }
 
--- The user's options over the defaults, one table level at a time.
-local function with_defaults(defaults, given)
-	if type(defaults) ~= "table" or type(given) ~= "table" then
-		if given == nil then return defaults end
-		return given
-	end
-	local out = {}
-	for key, value in pairs(given) do out[key] = value end
-	for key, value in pairs(defaults) do out[key] = with_defaults(value, given[key]) end
-	return out
-end
-
 local function one_line(text) return (text:gsub("%s+", " "):match("^ ?(.-) ?$")) end
 
 -- A preview without tabs, control characters and the fence around it.
@@ -158,60 +148,9 @@ local function wrap(mote, text, width)
 	return rows
 end
 
--- Blank columns left and right: the plugin's own option, or else that of
--- `mote.widgets`, of the look, or one column, in line with the text. Each is a
--- number for both sides or `{ left = 1, right = 0 }`.
-local function margins(mote, own)
-	local exported, given = mote.extensions.exports(), { own }
-	local function ask(owner) given[#given + 1] = mote.extensions.get(owner, "margin")() end
-	if (exported["mote.widgets"] or {}).margin then ask("mote.widgets") end
-	for owner, exports in pairs(exported) do
-		if owner ~= "mote.widgets" and type(exports.margin) == "function" then ask(owner) end
-	end
-	given[#given + 1] = { left = 1, right = 0 }
-	local function side(name)
-		for _, margin in ipairs(given) do
-			local columns = margin
-			if type(margin) == "table" then columns = margin[name] end
-			if columns then return columns end
-		end
-	end
-	return side("left"), side("right")
-end
-
--- What `draw` returns, between those margins.
-local function in_margin(mote, own, ctx, draw)
-	local left, right = margins(mote, own)
-	local margin = (" "):rep(left)
-	local inner = {}
-	for key, value in pairs(ctx) do inner[key] = value end
-	inner.width = math.max(ctx.width - left - right, 1)
-	local function moved(line)
-		if type(line) == "string" then return line ~= "" and margin .. line or line end
-		local out = {}
-		for key, value in pairs(line) do out[key] = value end
-		if line.spans then
-			out.spans = { { text = margin }, table.unpack(line.spans) }
-		else
-			out.text = margin .. (line.text or "")
-		end
-		return out
-	end
-	local drawn = draw(inner)
-	if type(drawn) == "string" then return moved(drawn) end
-	if type(drawn) ~= "table" then return drawn end
-	if drawn.spans or drawn.text then return moved(drawn) end
-	if not drawn.lines then return drawn end
-	local out = {}
-	for key, value in pairs(drawn) do out[key] = value end
-	out.lines = {}
-	for index, line in ipairs(drawn.lines) do out.lines[index] = moved(line) end
-	return out
-end
-
 return {
 	setup = function(given)
-		local opts = with_defaults(DEFAULTS, given)
+		local opts = restyle.merge(DEFAULTS, given)
 		local terminal = mote.promise()
 		mote.ui.after("terminal", 0, function() terminal:resolve() end)
 
@@ -311,14 +250,14 @@ return {
 			return table.concat(lines, "\n")
 		end
 
-		mote.register_tool({
+		mote.tools.register({
 			name = "ask",
 			description = opts.about,
 			display = { label = "ask", describe = require("./describe.lua") },
 			schema = SCHEMA,
 			execute = function(call) return text_of(ask(call.args)) end,
 		})
-		mote.register_tool_filter(function(info)
+		mote.tools.register_filter(function(info)
 			return info.name ~= "ask" or terminal:wait(TERMINAL_MS) ~= nil
 		end)
 
@@ -328,16 +267,8 @@ return {
 
 		-- The options now: a look can offer some, and the user's win.
 		local function style()
-			local out, owners = DEFAULTS.widget, {}
-			for owner, exports in pairs(mote.extensions.exports()) do
-				if type(exports.ask_options) == "function" then owners[#owners + 1] = owner end
-			end
-			table.sort(owners)
-			for _, owner in ipairs(owners) do
-				local offered = mote.extensions.get(owner, "ask_options")()
-				out = with_defaults(out, offered and offered.widget)
-			end
-			return with_defaults(out, type(given) == "table" and given.widget or nil)
+			local widget = type(given) == "table" and given.widget or nil
+			return restyle.options(mote, "mote.ask", { widget = DEFAULTS.widget }, { widget = widget }).widget
 		end
 
 		local function draw(ctx, look)
@@ -350,7 +281,7 @@ return {
 			-- The row after the options is for the user's own words. It has the
 			-- cursor as soon as there are some.
 			local own = #question.options + 1
-			local typing = (ctx.data or {}).draft_empty == false
+			local typing = not ctx.data.composer.draft_empty
 			local cursor = typing and own or open.cursor
 			local function add(spans, option)
 				local line = { spans = mote.ui.truncate_spans(spans, room, true) }
@@ -538,7 +469,7 @@ return {
 
 		-- The margin, and the frame around it from side to side.
 		local function framed(ctx, look)
-			local out = in_margin(mote, look.margin, ctx, function(inner) return draw(inner, look) end)
+			local out = restyle.in_margin(mote, look.margin, ctx, function(inner) return draw(inner, look) end)
 			if type(out) ~= "table" or not out.lines then return out end
 			local frame, lines = look.frame or {}, {}
 			local function edge(glyph)
@@ -558,20 +489,20 @@ return {
 			end
 			out.lines = lines
 			if out.input then
-				local left, right = margins(mote, look.margin)
-				out.input = with_defaults({ padding = { left = left, right = right }, background = frame.background or nil }, out.input)
+				local left, right = restyle.margins(mote, look.margin)
+				out.input = restyle.merge({ padding = { left = left, right = right }, background = frame.background or nil }, out.input)
 				out.input.after = out.input.after + above
 			end
 			return out
 		end
-		mote.register_view({ id = VIEW, area = "composer", render = function(ctx)
+		mote.ui.register_view({ id = VIEW, area = "composer", data = { "composer" }, render = function(ctx)
 			local look = style()
 			local out = framed(ctx, look)
 			-- In a low terminal the preview makes room for the options.
 			local excess = out and out.lines and ctx.height > 0 and #out.lines - ctx.height or 0
 			if excess > 0 and look.preview and look.preview.max_rows > 0 then
 				local rows = math.min(look.preview.max_rows, open.preview_rows or 0) - excess
-				look = with_defaults(look, { preview = { max_rows = math.max(rows, 0) } })
+				look = restyle.merge(look, { preview = { max_rows = math.max(rows, 0) } })
 				out = framed(ctx, look)
 			end
 			return out
@@ -585,7 +516,7 @@ return {
 		-- question is on screen, and most of them only while nothing is typed.
 		local function bind(name, key, run, ...)
 			if not key then return end
-			mote.register_action(name, function(ctx)
+			mote.ui.register_action(name, function(ctx)
 				if open then return run(ctx) end
 			end, { view = VIEW, scope = "global", shortcut = key, priority = PRIORITY, when = { "view_visible", "main", ... } })
 		end
@@ -630,15 +561,15 @@ return {
 		end, "draft_present")
 		bind("skip", opts.keys.skip, function() return finish(true) end)
 		-- A click.
-		mote.register_action("pick", function(ctx)
+		mote.ui.register_action("pick", function(ctx)
 			local number = open and math.tointeger(tonumber(ctx.target_id))
 			if not number then return end
 			if open.questions[open.index].multiple then return check(number) end
 			return answer(labels({ [number] = true }))
 		end, { view = VIEW })
 
-		mote.register_export("ask", ask)
+		mote.extensions.export("ask", ask)
 		-- For whichever plugin draws the working row, such as mote.activity.
-		mote.register_export("activity_label", function() return open and style().words.waiting or nil end)
+		mote.extensions.export("activity_label", function() return open and style().words.waiting or nil end)
 	end,
 }

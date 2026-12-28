@@ -1,21 +1,22 @@
--- Views with the two ids that receive activity data, as in a plugin that
--- draws the working and queue rows from it. An idle spinner keeps its row.
+-- A plugin that draws the working and queue rows in place of Mote's. An idle
+-- spinner keeps its row, and a running one asks for its own frames.
 local FRAMES = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
 
 return { setup = function()
-	mote.register_view({ id = "spinner", area = "above-composer", render = function(ctx)
-		local data = ctx.data
+	mote.ui.register_view({ id = "spinner", area = "above-composer", data = { "turn" }, render = function(ctx)
+		local data = ctx.data.turn
 		if not data.active then return { lines = { "" } } end
+		mote.ui.request_refresh("spinner", 100)
 		local rest = data.step > 0 and " · step " .. data.step or ""
 		return { lines = { { spans = mote.ui.truncate_spans({
-			{ text = " " .. FRAMES[data.frame % #FRAMES + 1] .. " ", token = "accent" },
-			{ text = data.label, token = "text.primary" },
+			{ text = " " .. FRAMES[ctx.now_ms // 100 % #FRAMES + 1] .. " ", token = "accent" },
+			{ text = data.phase, token = "text.primary" },
 			{ text = rest, token = "text.muted" },
 		}, ctx.width, true) } } }
 	end })
-	mote.register_view({ id = "queue", area = "above-composer", render = function(ctx)
+	mote.ui.register_view({ id = "queue", area = "above-composer", data = { "queue" }, render = function(ctx)
 		local lines = {}
-		for index, item in ipairs(ctx.data.pending_input or {}) do
+		for index, item in ipairs(ctx.data.queue) do
 			local label = item.number and item.number .. ". " or ""
 			lines[index] = { spans = mote.ui.truncate_spans({
 				{ text = " ↳ " .. label, token = "text.muted" },
@@ -24,4 +25,6 @@ return { setup = function()
 		end
 		return { lines = lines }
 	end })
+	mote.ui.register_hidden_view("mote/queue")
+	mote.ui.register_hidden_view("mote/retry")
 end }

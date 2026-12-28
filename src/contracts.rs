@@ -2145,9 +2145,6 @@ pub struct SessionDescriptor {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OpenedSession {
     pub descriptor: SessionDescriptor,
-    /// Only the original JSONL store can claim preferences saved before store selection.
-    #[serde(default)]
-    pub legacy_jsonl: bool,
 }
 
 pub const MODEL_OWNER: &str = "mote.model";
@@ -2356,7 +2353,7 @@ pub enum ActionScope {
     Global,
 }
 
-/// One committed `mote.register_view` registration. `export` is the
+/// One committed `mote.ui.register_view` registration. `export` is the
 /// internal render export (`view.<view_id>.render`) the host invokes
 /// with kind `ViewRender`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2365,8 +2362,38 @@ pub struct ViewRegistration {
     pub view_id: String,
     pub area: String,
     pub focusable: bool,
+    /// What it is told about in `ctx.data`. It is drawn again when that changes.
+    pub data: Vec<ViewData>,
     pub export: String,
 }
+
+/// Facts about the session on screen that a view can ask for by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewData {
+    /// Whether a turn runs, since when, and the wait before a retry.
+    Turn,
+    /// The messages that wait.
+    Queue,
+    /// Whether anything is typed.
+    Composer,
+}
+
+impl ViewData {
+    pub const NAMES: [(&str, ViewData); 3] = [
+        ("turn", ViewData::Turn),
+        ("queue", ViewData::Queue),
+        ("composer", ViewData::Composer),
+    ];
+
+    pub fn name(self) -> &'static str {
+        let named = ViewData::NAMES.iter().find(|(_, data)| *data == self);
+        named.expect("every kind has a name").0
+    }
+}
+
+/// The owner of the views that Mote draws itself. No plugin can have this name.
+pub const NATIVE_OWNER: &str = "mote";
 
 /// A state of the terminal that an action's shortcut can depend on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2429,7 +2456,7 @@ impl ActionState {
     }
 }
 
-/// One committed `mote.register_action` registration. `shortcut` is
+/// One committed `mote.ui.register_action` registration. `shortcut` is
 /// the declared key binding text (frontend-owned parsing in 6B);
 /// `priority` participates in shortcut-tie rules (decision 0023).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -49,7 +49,7 @@ async fn load_tools_ui(plugin: Option<(&str, &str)>) -> Arc<Loaded> {
 
 const COUNTING_TOOLS_PRESET: &str = r#"return { setup = function()
     local calls = 0
-    mote.register_ui_tools(function(ctx)
+    mote.ui.register_tools(function(ctx)
         calls = calls + 1
         return { spans = {
             { text = "MARKER:" .. tostring(calls), token = "text.muted" },
@@ -1030,7 +1030,7 @@ fn pairing_uses_call_ids_not_group_order_and_reports_orphan_outcomes() {
 }
 
 #[test]
-fn header_context_contains_exactly_six_bounded_display_fields() {
+fn header_context_contains_exactly_the_bounded_display_fields() {
     let long_path = format!("src/{}/file.rs", "segment".repeat(30));
     let call = Call {
         id: "ctx-1".into(),
@@ -1048,19 +1048,19 @@ fn header_context_contains_exactly_six_bounded_display_fields() {
         json!({
             "name": "read",
             "label": "read",
+            "kind": "read",
+            "server": "",
             "status": "running",
             "argument": "src/segme…",
             "summary": "",
             "nested": false
         })
     );
-    let object = header_json(&context);
-    let keys: Vec<_> = object.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(keys.len(), 6);
-    for key in ["name", "label", "status", "argument", "summary", "nested"] {
-        assert!(object.get(key).is_some(), "missing {key}");
-    }
-    assert!(!object.to_string().contains("not-for-context"));
+    assert!(
+        !header_json(&context)
+            .to_string()
+            .contains("not-for-context")
+    );
 }
 
 #[test]
@@ -1207,7 +1207,7 @@ async fn invalid_tools_hook_falls_back_once_until_the_call_context_changes() {
     let loaded = load_tools_ui(Some((
         "test.broken-tools",
         r#"return { setup = function()
-            mote.register_ui_tools(function(_ctx) return { spans = "not an array" } end)
+            mote.ui.register_tools(function(_ctx) return { spans = "not an array" } end)
         end }"#,
     )))
     .await;

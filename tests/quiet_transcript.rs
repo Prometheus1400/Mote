@@ -441,10 +441,10 @@ async fn custom_tool_group_receives_consecutive_pairs_without_call_headers() {
     fx.write(
         "plugins/plugin.lua",
         r#"return { setup = function()
-    mote.register_ui_tools(function(ctx)
+    mote.ui.register_tools(function(ctx)
         return { spans = { { text = "PER_CALL_HEADER " .. tostring(ctx.name or ""), token = "tool.name" } } }
     end)
-    mote.register_ui_tool_group(function(ctx)
+    mote.ui.register_tool_group(function(ctx)
         local names = {}
         for i = 1, #(ctx.calls or {}) do
             names[#names + 1] = ctx.calls[i].name or "?"
@@ -946,7 +946,7 @@ async fn assert_running_turn_spacing(width: u16, height: u16) {
     within(hl.create("s1")).await.unwrap();
 
     let manual = Arc::new(ManualClock::new());
-    let clock: Arc<dyn Clock> = manual;
+    let clock: Arc<dyn Clock> = manual.clone();
     let sink = CaptureSink::new(clock.clone());
     let trace = sink.trace_handle();
     let typed = sink.typed_trace_handle();
@@ -1032,6 +1032,7 @@ async fn assert_running_turn_spacing(width: u16, height: u16) {
         .filter(|entry| entry.kind == WriteKind::Live)
         .count();
     let spinner_before = live[1].plain_text();
+    manual.advance(Duration::from_millis(100));
     input.push(InputEvent::Tick);
     wait_for(|| {
         trace

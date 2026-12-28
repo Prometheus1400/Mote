@@ -425,7 +425,7 @@ async fn menu_and_selected_editor_take_enter_before_the_continuation() {
     assert_eq!(composer.draft(), "@src\n");
 
     let source = r#"return { setup = function()
-        mote.register_editor(function(ctx)
+        mote.ui.register_editor(function(ctx)
             if ctx.key == "enter" then return { handled = true, submit = true } end
             return { handled = false }
         end)
@@ -562,14 +562,14 @@ async fn editors_and_global_actions_take_editing_keys_before_the_defaults() {
         .iter()
         .map(|key| {
             format!(
-                "mote.register_action('{key}', function() end, \
+                "mote.ui.register_action('{key}', function() end, \
                  {{ scope = 'global', shortcut = '{key}' }})\n"
             )
         })
         .collect();
     let action = format!("return {{ setup = function()\n{shortcuts}end }}");
     let editor = r#"return { setup = function()
-        mote.register_editor(function(ctx)
+        mote.ui.register_editor(function(ctx)
             return { ops = { { op = "insert", text = "[" .. ctx.key .. "]" } } }
         end)
     end }"#;

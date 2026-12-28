@@ -79,7 +79,7 @@ end)
 test("a refused command names the process tool only where there is one", function()
 	local s = open({
 		plugins = "'mote.processes'",
-		entries = "{ name = 'hide', setup = function() mote.register_tool_filter(function(info) return info.name ~= 'process' end) end },",
+		entries = "{ name = 'hide', setup = function() mote.tools.register_filter(function(info) return info.name ~= 'process' end) end },",
 	})
 	local text, status = s:call("shell", { command = "sleep 1 &" })
 	eq(status, "rejected")

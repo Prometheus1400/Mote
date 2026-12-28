@@ -438,7 +438,7 @@ async fn a_single_prompt_needs_no_requests_and_fails_like_its_turn() {
 /// prints where it must not.
 const NOISY: &str = r#"return { setup = function()
     print("noise from setup")
-    mote.register_prompt_contributor(function()
+    mote.prompt.register_contributor(function()
         print("noise from a turn")
         mote.process.spawn({ command = "echo noise; while [ -e hold ]; do sleep 0.05; done" }):wait()
         return nil

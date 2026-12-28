@@ -24,6 +24,20 @@ test("a connection without a search says what to do", function()
 	has(text, "`search` for mote.web-search")
 end)
 
+test("another failure is passed on as it is", function()
+	local s = open({ plugins = "'mote.web-search'" })
+	-- The code decides, not a text that happens to contain it.
+	local message = "upstream said web_search_unsupported"
+	for _, code in ipairs({ "server_error", false }) do
+		s:expect_search_failure(code or nil, message)
+		local text, status = s:call("web_search", { query = "x" })
+		eq(status, "failed")
+		has(text, message)
+		lacks(text, "cannot search the web")
+		lacks(text, "ModelError")
+	end
+end)
+
 test("a user can plug in another service", function()
 	local s = open({ plugins = [[{ 'mote.web-search', opts = { max_sources = 1, search = function(request)
 		if request.query == 'plain' then return 'just text' end

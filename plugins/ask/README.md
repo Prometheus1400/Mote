@@ -95,14 +95,14 @@ These are the defaults. Give only what you want to change.
 } }
 ```
 
-A look exports `ask_options`, a function that returns `{ widget = … }` as above. Your options win.
+A look can bring its own `{ widget = … }` with [`ui.options`](../README.md#restyle-a-plugin-from-a-look). Your options win.
 
 ## Use it from another plugin
 
 Your own Lua can ask too, for example before a risky command:
 
 ```lua
-mote.register_tool_check("shell", function(ctx)
+mote.tools.register_check("shell", function(ctx)
     if not ctx.tool.args.command:find("git push", 1, true) then return end
     local result = mote.extensions.get("mote.ask", "ask")({ questions = { {
         question = "Let the model run this?\n" .. ctx.tool.args.command,

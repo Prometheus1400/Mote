@@ -66,7 +66,7 @@ Mote shows no prices.
 
 ## Another session on screen
 
-A plugin can put [a session it runs](extension-host.md#sessions-of-a-plugin) in place of the open one, with `session:show()`. [`mote.subagents`](../../plugins/subagents/README.md) opens an agent this way. Its transcript replaces the one on screen, as after `/resume`, and a row above the composer names it. `mote.register_ui_shown` draws that row in another way.
+A plugin can put [a session it runs](extension-host.md#sessions-of-a-plugin) in place of the open one, with `session:show()`. [`mote.subagents`](../../plugins/subagents/README.md) opens an agent this way. Its transcript replaces the one on screen, as after `/resume`, and a row above the composer names it. `mote.ui.register_shown` draws that row in another way.
 
 - **To the shown session:** messages, corrections, follow-ups, their queue, and Ctrl+C.
 - **Still the open session's:** plugins, look, keys, views and the events that plugins hear. It goes on working. A notice that is saved with the session goes to its transcript, not to the one on screen.
@@ -88,7 +88,7 @@ The first stage that handles a key ends the search ([0052](../decisions/0052-inp
 A shortcut can depend on the state with `when`: `turn_active`, `idle`, `draft_empty`, `draft_present`, `queue_present`, `queue_empty`, `main`, `shown` ([another session is on screen](#another-session-on-screen)) or `view_visible` (the `view` that the action names has rows on screen). All must hold, or the key goes on to the next stage.
 
 ```lua
-mote.register_action("open", function() return { focus = "jobs" } end,
+mote.ui.register_action("open", function() return { focus = "jobs" } end,
     { scope = "global", shortcut = "down", when = { "draft_empty" } })
 ```
 
@@ -145,7 +145,7 @@ Some keys depend on the terminal. On macOS the Alt keys need its "Option as Meta
 Rebind the external editor by registering an action with its name. The same works for `interrupt`, `toggle-expanded` and `search-history`.
 
 ```lua
-mote.register_action("external-editor", function() end, { scope = "global", shortcut = "ctrl+x" })
+mote.ui.register_action("external-editor", function() end, { scope = "global", shortcut = "ctrl+x" })
 ```
 
 ## Suggestions
@@ -174,7 +174,7 @@ The model receives the mention as text. No file is attached: the model reads it 
 - `.git` and what Git ignores are left out, and hidden files are kept. Outside a repository, only `.gitignore` files inside the directory apply.
 - Symbolic links are listed but never walked into, so a search cannot leave the directory or loop. Names with control characters are left out.
 - Matches in the file name come first, then shorter names and shallower paths. Letters may be spread out, as in `sfc.rs` for `src/frontend/core.rs`. An empty query lists the top level.
-- The walk runs in the background, starting with the first search, so startup costs nothing. Only the key that starts it waits, at most 30 ms. After that the menu shows what has been found, says it is still indexing, and fills in. A walk older than five seconds (or ten times as long as it took) is redone behind the old answers.
+- The walk runs in the background, starting with the first search, so startup costs nothing. Only the key that starts it waits, at most 30 ms. After that the menu shows what has been found, says it is still indexing, and fills in. A walk older than five seconds (or ten times as long as it took) is redone behind the old answers. Only suggestions whose contributor passed its `ctx.refresh` to the search are asked for again.
 - At most 200,000 entries are indexed. In your home directory or a filesystem root nothing is walked: only the directory the query names is listed.
 
 [Measurements](../../experiments/08-file-mentions/README.md) show the cost in a large tree.
@@ -225,7 +225,7 @@ A view is a function that returns [a description of what to show](../decisions/0
 ```lua
 local prices = {}
 
-mote.register_view("chart", function(ctx)
+mote.ui.register_view("chart", function(ctx)
     return sparkline(prices, ctx.width)
 end)
 
@@ -235,13 +235,29 @@ local function on_prices(new)
 end
 ```
 
-Rust calls the function again when the view asks for it, or when its width, theme or focus changes. At other times it [reuses the last result](../decisions/0048-reuse-live-views.md). Fetch data outside the render function.
+Rust calls the function again when the view asks for it, or when its width, theme, focus or data changes. At other times it [reuses the last result](../decisions/0048-reuse-live-views.md). Fetch data outside the render function.
 
-A view is above the composer, or with `area = "below-composer"` between the composer and the footer. Views are drawn in the order they were registered. `mote.register_ui_views` chooses another one: it gets the list and returns the views to draw, each with an optional `gap` to the one above it, a `top` for when it is the first one, and a `max_rows`, which the view gets as `ctx.height`. One that is left out is hidden: it is not asked to draw and cannot have the keys. When the hook fails, all are drawn as registered. Only its place changes, so a view keeps its keys, focus and clicks. [`mote.widgets`](../../plugins/widgets/README.md) makes options of this.
+A view names the facts it needs about the session on screen, whatever its own ID is. Any number of views can use the same ones:
+
+| `data = { … }` | `ctx.data` has |
+| --- | --- |
+| `"turn"` | `active`, `phase`, `step`, `attempt`, `started_ms`, and `retry` while a failed request waits to be sent again |
+| `"queue"` | The messages that wait, as [`mote.queue.list`](extension-host.md#the-queue) returns them, with their numbers |
+| `"composer"` | `draft_empty` |
+
+They hold times and not durations, on the clock of `ctx.now_ms`, so a running turn does not redraw a view many times a second. One that counts or animates asks for its next frame with `mote.ui.request_refresh`.
+
+### Order and visibility
+
+A view is above the composer, or with `area = "below-composer"` between the composer and the footer. Mote's own rows are views as well: `mote/retry`, the wait before a retry, and `mote/queue`, the messages that wait. Rust draws them. They come first, then the views of plugins in the order they were registered.
+
+`mote.ui.register_layout` chooses another layout. It gets the list and returns the views to draw, each with an optional `gap` to the one above it, a `top` for when it is the first one, and a `max_rows`, which the view gets as `ctx.height`. One that is left out is hidden, Mote's own included: it is not asked to draw and cannot have the keys. Only its place changes, so a view keeps its keys, focus and clicks. [`mote.widgets`](../../plugins/widgets/README.md) makes options of this.
+
+A plugin that shows what another view shows can suggest to hide that one, with `mote.ui.register_hidden_view("mote/queue")`. It claims nothing ([0113](../decisions/0113-one-widget-model.md)): several plugins can suggest the same, the layout sees it as `hidden` and has the last word, and it ends with the plugin or look that made it. Without a layout, or when the hook fails, all views are drawn but those.
 
 With `area = "composer"` a view is drawn in place of the composer while it has rows. [`mote.ask`](../../plugins/ask/README.md) shows its questions so.
 
-- The composer keeps the keys. What is typed shows after the row that `input.after` of the view names, in the style that `input` gives. The view gets `ctx.data.draft_empty`, and Rust draws the text without asking the view again.
+- The composer keeps the keys. What is typed shows after the row that `input.after` of the view names, in the style that `input` gives. The view can ask for `data = { "composer" }`, and Rust draws the text without asking the view again.
 - The draft from before is set aside with its session, and comes back with its cursor when the view has no rows. What was typed meanwhile is dropped, so take it with an action first.
 - `ctx.height` is the room there is. Rows beyond it are cut off.
 - One view can have the place. Others wait until it has no rows.
@@ -249,4 +265,4 @@ With `area = "composer"` a view is drawn in place of the composer while it has r
 
 Give list rows stable keys. Mote passes the selected key to the action, so a row that moves while you press Enter still gets the right action, and one that has gone gets none.
 
-If a view throws, Mote warns once and keeps the last good version. If it returns something invalid, the view disappears. Tool results are kept separately, so they are still readable without the plugin.
+If a view throws, Mote warns once, and a row in the view's place names it and the error until it draws again. A view in place of the composer gives that back instead. Nothing that was hidden comes back. Tool results are kept separately, so they are still readable without the plugin.

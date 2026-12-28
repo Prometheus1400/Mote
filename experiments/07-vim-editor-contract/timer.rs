@@ -4,7 +4,7 @@ use mote::terminal::frontend::composer::{Composer, KeyStroke, RouteContext};
 
 const EDITOR: &str = r#"return { setup = function()
     local pending = false
-    mote.register_editor(function(ctx)
+    mote.ui.register_editor(function(ctx)
         if ctx.key == "j" then
             pending = true
             mote.ui.after("chord", 250, function() pending = false end)

@@ -134,7 +134,7 @@ async fn custom_style_streams_semantic_blocks_and_accepts_only_suffix() {
     std::fs::write(
         &init,
         r###"
-mote.register_ui_markdown(function(_ctx)
+mote.ui.register_markdown(function(_ctx)
     return {
         heading_marker = "##",
         quote_marker = ">",
@@ -482,7 +482,7 @@ async fn custom_messages_prefixes_receive_only_role_and_render_once() {
     std::fs::write(
         &init,
         r###"
-mote.register_ui_messages(function(ctx)
+mote.ui.register_messages(function(ctx)
     if ctx.text ~= nil then
         error("messages must not receive message text")
     end

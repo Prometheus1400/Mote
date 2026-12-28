@@ -106,7 +106,7 @@ local function suggest(ctx)
 	if not mention or mention.query:match("^[/~]") or mention.query:match("^%.%./") then
 		return nil
 	end
-	local found = mote.fs.search(mention.query, { limit = LIMIT })
+	local found = mote.fs.search(mention.query, { limit = LIMIT, refresh = ctx.refresh })
 
 	local rest = rest_of(ctx.draft:sub(split), mention.quoted)
 	local start = utf8.len(before:sub(1, #before - #line + mention.at - 1))
@@ -126,8 +126,8 @@ end
 
 return {
 	setup = function()
-		mote.register_autocomplete_contributor("files", suggest, { trigger = "@" })
-		mote.register_prompt_contributor(function()
+		mote.autocomplete.register_contributor("files", suggest, { trigger = "@" })
+		mote.prompt.register_contributor(function()
 			return GUIDANCE
 		end)
 	end,

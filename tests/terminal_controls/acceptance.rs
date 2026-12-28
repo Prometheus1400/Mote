@@ -376,7 +376,7 @@ async fn terminal_runs_phase2_reader_swap_in_parity_with_headless() {
             "plugins/reader.lua",
             &format!(
                 r#"return {{ setup = function()
-    mote.register_tool("read", function(_call)
+    mote.tools.register("read", function(_call)
         local text = mote.fs.read_text("{}")
         return text or "plugin-read-missing"
     end, {{ type = "object", title = "PLUGINREAD" }})
@@ -423,7 +423,7 @@ async fn terminal_runs_phase2_context_manager_swap_in_parity_with_headless() {
         fx.write(
             "plugins/manager.lua",
             r#"return { setup = function()
-    mote.register_context({
+    mote.context.register({
         select = function(ctx)
             local items = {}
             items[#items + 1] = { kind = "new", message = { kind = "instruction", text = "custom-manager-guidance" } }
@@ -580,7 +580,7 @@ local function fork_session(req)
     return { id = child_id, directory = directory, lineage = { parent = req.parent, forked_through = through }, confirmed = through }
 end
 return { setup = function(_opts)
-    mote.register_store({
+    mote.store.register({
         list = list_sessions, create = create_session, open = open_session,
         read = read_range, fork = fork_session, append = append_record,
     })

@@ -17,10 +17,10 @@
 ## Known defects
 
 - **A shell command cancelled while running is recorded as cancelled** (found by reading, not reproduced). [Decision 0032](decisions/0032-cancellation-grace-period.md) says work that may have had effects should be recorded as unknown.
-- **Old-data readers remain, against the project rule.** Mote still migrates a model choice saved outside an old JSONL session (`legacy_jsonl` in `src/contracts.rs` and `src/headless.rs`, `clear_legacy_session_model` in `src/providers/catalog/management.rs`).
 - `StepBuilder` in `src/prepare.rs` has no callers.
 
 ## Gaps
+
 
 - [Model sizes](design/providers.md#context-windows) have to be refreshed by hand, and nothing says when the list is old. ChatGPT sizes are copied from Pi's list.
 - Plugins are not told when the effort level changes.

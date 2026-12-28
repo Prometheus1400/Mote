@@ -15,7 +15,7 @@ use serde_json::json;
 /// `f7` selects 1..3 with the cursor on 2, `f8` deletes one character and
 /// dismisses the menu. Everything else is deferred.
 const EDITOR: &str = r#"return { setup = function()
-    mote.register_editor(function(ctx)
+    mote.ui.register_editor(function(ctx)
         if ctx.key == "f1" then
             return { ops = { { op = "delete_range", start = 0, ["end"] = utf8.len(ctx.draft) } }, undo_group = "begin" }
         elseif ctx.key == "f2" then
@@ -326,7 +326,7 @@ async fn a_label_uses_an_existing_row_or_is_left_out() {
 async fn lua_can_split_text_into_graphemes() {
     let loaded = load(
         r#"return { setup = function()
-            mote.register_editor(function(ctx)
+            mote.ui.register_editor(function(ctx)
                 error(table.concat(mote.text.graphemes(ctx.draft), "|"))
             end)
         end }"#,

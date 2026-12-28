@@ -530,9 +530,11 @@ mod tests {
             assert!(Instant::now() < deadline);
             tokio::task::yield_now().await;
         }
-        // A walk quicker than the first answer has nothing to report.
-        if first.indexing {
-            assert!(reports.load(Ordering::SeqCst) >= 1);
+        // A walk quicker than the first answer has nothing to report. The
+        // report follows the end of the walk, so it may not be here yet.
+        while first.indexing && reports.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline);
+            tokio::task::yield_now().await;
         }
     }
 

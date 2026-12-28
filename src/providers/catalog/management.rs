@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -121,7 +121,6 @@ impl std::error::Error for SettingsError {}
 struct PersistedSettings {
     default_model: Option<ModelKey>,
     preferred: Vec<ModelKey>,
-    sessions: Vec<SessionPreference>,
     /// Global saved effort default; absent means the application default.
     #[serde(skip_serializing_if = "Option::is_none")]
     effort_default: Option<EffortChoice>,
@@ -134,13 +133,6 @@ struct PersistedSettings {
 struct ModelEffort {
     model: ModelKey,
     effort: EffortChoice,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct SessionPreference {
-    store_root: String,
-    session_id: String,
-    model: ModelKey,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -441,45 +433,6 @@ impl ProviderSettings {
         let mut state = lock_state(&self.inner);
         let mut candidate = state.settings.clone();
         candidate.preferred = preferred;
-        persist_settings(&self.inner.config_root, &candidate)?;
-        state.settings = candidate;
-        Ok(())
-    }
-
-    /// Session preference scoped by the store root and opaque session
-    /// id; the id is never interpreted as a path component.
-    pub fn session_model(&self, store_root: &Path, session_id: &str) -> Option<ModelKey> {
-        let scope = root_scope(store_root);
-        let state = lock_state(&self.inner);
-        state
-            .settings
-            .sessions
-            .iter()
-            .find(|entry| entry.store_root == scope && entry.session_id == session_id)
-            .map(|entry| entry.model.clone())
-    }
-
-    pub fn clear_legacy_session_model(
-        &self,
-        store_root: &Path,
-        session_id: &str,
-    ) -> Result<(), SettingsError> {
-        if store_root.as_os_str().is_empty() {
-            return Err(SettingsError::InvalidInput(
-                "store root must not be empty".to_string(),
-            ));
-        }
-        if session_id.is_empty() {
-            return Err(SettingsError::InvalidInput(
-                "session id must not be empty".to_string(),
-            ));
-        }
-        let scope = root_scope(store_root);
-        let mut state = lock_state(&self.inner);
-        let mut candidate = state.settings.clone();
-        candidate
-            .sessions
-            .retain(|entry| !(entry.store_root == scope && entry.session_id == session_id));
         persist_settings(&self.inner.config_root, &candidate)?;
         state.settings = candidate;
         Ok(())
@@ -904,42 +857,6 @@ fn lock_state(inner: &Inner) -> MutexGuard<'_, SettingsState> {
 fn bump_generation(state: &mut SettingsState) {
     state.refresh.generation = state.refresh.generation.wrapping_add(1);
     state.refresh.in_flight = None;
-}
-
-fn root_scope(store_root: &Path) -> String {
-    let resolved = store_root
-        .canonicalize()
-        .unwrap_or_else(|_| absolute_fallback(store_root));
-    resolved.to_string_lossy().into_owned()
-}
-
-fn absolute_fallback(path: &Path) -> PathBuf {
-    let joined = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(path))
-            .unwrap_or_else(|_| path.to_path_buf())
-    };
-    normalize_lexically(&joined)
-}
-
-fn normalize_lexically(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if normalized.file_name().is_some() {
-                    normalized.pop();
-                } else if !normalized.has_root() {
-                    normalized.push(component.as_os_str());
-                }
-            }
-            _ => normalized.push(component.as_os_str()),
-        }
-    }
-    normalized
 }
 
 fn store_failure(message: &str, failure: AuthFailure) -> SettingsError {
@@ -1470,69 +1387,6 @@ mod tests {
                 assert!(!String::from_utf8_lossy(bytes).contains("sk-secret-restart"));
             }
         }
-    }
-
-    #[test]
-    fn legacy_session_preferences_are_scoped_and_cleanup_only_removes_confirmed_match() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("store");
-        let root_a = temp.path().join("workspace-a");
-        let root_b = temp.path().join("workspace-b");
-        fs::create_dir_all(&root_a).unwrap();
-        fs::create_dir_all(&root_b).unwrap();
-        let key_a = ModelKey::new(CHATGPT_CONNECTION_ID, None, "model-a");
-        let key_b = ModelKey::new(CHATGPT_CONNECTION_ID, None, "model-b");
-        let settings_path = root.join(SETTINGS_FILE);
-        let legacy = serde_json::json!({"sessions": [
-            {"store_root": root_scope(&root_a), "session_id": "same-id", "model": key_a},
-            {"store_root": root_scope(&root_b), "session_id": "same-id", "model": key_b},
-            {"store_root": root_scope(&root_a), "session_id": "../opaque/not-a-path", "model": key_b}
-        ]});
-        let _initial = open_for_test(
-            &root,
-            Arc::new(FakeAccountSource::new(vec![])),
-            Arc::new(FakeModelDiscovery::new()),
-            FakeSignOut::new(),
-            env_map(&[]),
-        );
-        fs::write(&settings_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
-        let settings = open_for_test(
-            &root,
-            Arc::new(FakeAccountSource::new(vec![])),
-            Arc::new(FakeModelDiscovery::new()),
-            FakeSignOut::new(),
-            env_map(&[]),
-        );
-
-        assert_eq!(settings.session_model(&root_a, "same-id"), Some(key_a));
-        assert_eq!(
-            settings.session_model(&root_b, "same-id"),
-            Some(key_b.clone())
-        );
-        assert_eq!(
-            settings.session_model(&root_a, "../opaque/not-a-path"),
-            Some(key_b)
-        );
-        settings
-            .clear_legacy_session_model(&root_a, "same-id")
-            .unwrap();
-        let reopened = open_for_test(
-            &root,
-            Arc::new(FakeAccountSource::new(vec![])),
-            Arc::new(FakeModelDiscovery::new()),
-            FakeSignOut::new(),
-            env_map(&[]),
-        );
-        assert_eq!(reopened.session_model(&root_a, "same-id"), None);
-        assert_eq!(
-            reopened.session_model(&root_b, "same-id"),
-            Some(ModelKey::new(CHATGPT_CONNECTION_ID, None, "model-b"))
-        );
-        assert_eq!(
-            reopened.session_model(&root_a, "../opaque/not-a-path"),
-            Some(ModelKey::new(CHATGPT_CONNECTION_ID, None, "model-b"))
-        );
-        assert!(!root.join("../opaque").exists());
     }
 
     #[test]

@@ -93,7 +93,7 @@ SMOKE_ENTRIES = 10
 
 GOOD_WIDGET_LUAU = """return { setup = function()
     local renders = 0
-    mote.register_view({ id = "probe", area = "above-composer", focusable = false,
+    mote.ui.register_view({ id = "probe", area = "above-composer", focusable = false,
         render = function(arg)
             renders = renders + 1
             return { lines = { "probe-widget renders=" .. renders } }

@@ -199,7 +199,7 @@ function M.setup(mote, opts, blocks, runtime)
 		}, required = { "first", "last", "topic", "summary" } } },
 	}, { "ranges" })
 
-	mote.register_tool({
+	mote.tools.register({
 		name = "memory_compress",
 		display = { label = "memory", describe = describe.compress },
 		description = "Fold completed history ranges into reversible memory blocks. Batch several ranges in one call.",
@@ -212,7 +212,7 @@ function M.setup(mote, opts, blocks, runtime)
 			return presentation.receipt(mote, result)
 		end,
 	})
-	mote.register_tool({
+	mote.tools.register({
 		name = "memory_recall",
 		display = { label = "memory", describe = describe.recall },
 		description = "Recall exact evidence in bounded pages. Default includes immediate child summaries; full returns original parent evidence once.",
@@ -222,7 +222,7 @@ function M.setup(mote, opts, blocks, runtime)
 		}, { "block_id" }),
 		execute = function(call) return recall(call.args or {}) end,
 	})
-	mote.register_tool({
+	mote.tools.register({
 		name = "memory_search",
 		display = { label = "memory", describe = describe.search },
 		description = "Search nested summaries and folded originals with bounded reads and excerpts.",
@@ -234,7 +234,7 @@ function M.setup(mote, opts, blocks, runtime)
 			return search.run(mote, args.query, args.limit, s.blocks, args.first)
 		end,
 	})
-	mote.register_tool({
+	mote.tools.register({
 		name = "memory_status",
 		display = { label = "memory", describe = describe.status },
 		description = "Inspect current memory ranges, messages, and the latest bounded decision snapshot.",
@@ -248,7 +248,7 @@ function M.setup(mote, opts, blocks, runtime)
 			return inspect(call.args or {}, session_id)
 		end,
 	})
-	mote.register_tool({
+	mote.tools.register({
 		name = "memory_cache",
 		display = { label = "memory", describe = describe.cache },
 		description = "Inspect the bounded cache and fold economics report.",
@@ -269,7 +269,7 @@ function M.setup(mote, opts, blocks, runtime)
 		if scope and scope ~= "" then return inspect({ scope = scope, view = view, first = tonumber(page), limit = tonumber(limit) }, session_id) end
 		return inspect({}, session_id)
 	end
-	mote.register_command("memory", function(ctx) mote.ui.notify(answer(ctx.args or "", ctx.session_id)) end, { description = "Inspect memory; /memory cache [full], /memory recall <id> [first] [last] [offset]." })
+	mote.commands.register("memory", function(ctx) mote.ui.notify(answer(ctx.args or "", ctx.session_id)) end, { description = "Inspect memory; /memory cache [full], /memory recall <id> [first] [last] [offset]." })
 	return true
 end
 

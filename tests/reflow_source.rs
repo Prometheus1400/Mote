@@ -36,7 +36,7 @@ fn counting_plugin(marker: &str) -> String {
     format!(
         r#"return {{ setup = function()
     local calls = 0
-    mote.register_ui_tools(function(ctx)
+    mote.ui.register_tools(function(ctx)
         calls = calls + 1
         return {{ spans = {{
             {{ text = "MARKER:{marker}:" .. tostring(calls), token = "text.muted" }},

@@ -68,7 +68,7 @@ These are the defaults. Give only what you want to change.
 
 With `remind = true`, a model that changed the list and ends its turn with todos left is asked once to go on or to bring the list up to date. It is off because a turn often ends for a good reason, such as a question for you or a background process, and then the model answers twice. A function gets the list and returns the text, or nil to say nothing.
 
-A look exports `todo_options`, a function that returns `{ widget = … }` as above. Your options win. The place among other rows is an option of [`mote.widgets`](../widgets/README.md).
+A look can bring its own `{ widget = … }` with [`ui.options`](../README.md#restyle-a-plugin-from-a-look). Your options win. The place among other rows is an option of [`mote.widgets`](../widgets/README.md).
 
 ## Use it from another plugin
 

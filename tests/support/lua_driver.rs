@@ -73,7 +73,7 @@ end
 /// plugin under test, whose records it can then read, and `FOLDER` its files.
 const INSIDE: &str = r#"{ name = "NAME", setup = function()
     local result
-    mote.register_command("inside", function(ctx)
+    mote.commands.register("inside", function(ctx)
         local env = setmetatable({ mote = mote }, { __index = _G })
         env.require = function(name) return require("FOLDER/" .. name:gsub("^%.%./", "")) end
         assert(load([==[PRELUDE]==], "=prelude", "t", env))()
@@ -81,7 +81,7 @@ const INSIDE: &str = r#"{ name = "NAME", setup = function()
         local out = table.pack(pcall(run, table.unpack(mote.json.decode(ctx.arguments[2]))))
         result = out[1] and { ok = true, value = out[2] } or { ok = false, value = tostring(out[2]) }
     end)
-    mote.register_view({ id = "inside", area = "above-composer", render = function()
+    mote.ui.register_view({ id = "inside", area = "above-composer", render = function()
         return { text = mote.json.encode(result) }
     end })
 end },"#;
@@ -252,11 +252,16 @@ impl UserData for LuaSession {
                 Ok(())
             },
         );
-        methods.add_method("expect_search_failure", |_, this, code: String| {
-            let error = ModelError::with_code(Stop::Failed, code, "no");
-            this.session.model.search(Attempt::fail(error));
-            Ok(())
-        });
+        methods.add_method(
+            "expect_search_failure",
+            |_, this, (code, message): (Option<String>, Option<String>)| {
+                let mut error = ModelError::new(Stop::Failed);
+                error.code = code;
+                let error = error.with_message(message.unwrap_or("no".into()));
+                this.session.model.search(Attempt::fail(error));
+                Ok(())
+            },
+        );
         methods.add_method("expect_call", |lua, this, (name, args): (String, Value)| {
             Ok(this.session.expect_call(&name, json(lua, args)?))
         });
@@ -288,8 +293,7 @@ impl UserData for LuaSession {
         });
         // A turn whose replies the test queued itself.
         methods.add_async_method("run", |_, this, text: String| async move {
-            let work = this.session.headless.turn(text);
-            caught(work).await?.map(|_| ()).map_err(problem)
+            caught(this.session.drive(&text)).await?.map_err(problem)
         });
         methods.add_async_method("settled_after", |_, this, count: usize| async move {
             caught(this.session.settled_after(count)).await

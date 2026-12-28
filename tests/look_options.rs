@@ -201,6 +201,9 @@ async fn default_messages_separate_roles_once_during_streaming_and_keep_tools_gr
             "tools",
             json!({
                 "name": "shell",
+                "label": "shell",
+                "kind": "shell",
+                "server": "",
                 "status": "success",
                 "argument": "cargo test",
                 "summary": "ok",

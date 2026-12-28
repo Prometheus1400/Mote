@@ -159,7 +159,7 @@ end)
 
 test("another plugin can ask and a user can draw it", function()
 	local s = open({
-		init = [[mote.register_tool_check('shell', function(ctx)
+		init = [[mote.tools.register_check('shell', function(ctx)
 			local result = mote.extensions.get('mote.ask', 'ask')({ questions = { {
 				question = 'Run ' .. ctx.tool.args.command .. '?', options = { 'Yes', 'No' } } } })
 			local answer = result.answers[1]

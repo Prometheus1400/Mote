@@ -3651,12 +3651,7 @@ mod tests {
                 .max()
                 .unwrap_or(0);
             let descriptor = self.descriptor(id, confirmed);
-            Box::pin(async move {
-                Ok(OpenedSession {
-                    descriptor,
-                    legacy_jsonl: false,
-                })
-            })
+            Box::pin(async move { Ok(OpenedSession { descriptor }) })
         }
 
         fn read(&self, _id: &str, first: Pos, last: Pos) -> Pending<'_, ResultOf<Page>> {

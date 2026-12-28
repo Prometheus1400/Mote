@@ -224,18 +224,15 @@ pub fn command_role(name: &str) -> String {
     format!("command.{}", normalize_command_name(name))
 }
 
-/// Internal host export key for a command handler. Handler and completer
-/// keys live in separate NUL-tagged namespaces — never derived from the
-/// public `command.<name>` naming — so a command literally named
-/// `foo.complete` cannot overwrite `foo`'s completer, and neither key
-/// collides with explicit plugin exports (`mote.register_export("command.foo",
-/// ...)`). Command names cannot contain NUL (a control character), so
+/// The host's key for a command handler. Handler and completer keys live in
+/// separate NUL-tagged namespaces, so a command literally named
+/// `foo.complete` cannot overwrite `foo`'s completer. Command names cannot contain NUL (a control character), so
 /// the tags are unambiguous.
 pub fn command_handler_export(name: &str) -> String {
     format!("command\u{0}handler\u{0}{}", normalize_command_name(name))
 }
 
-/// Internal host export key for a command's dynamic completer; see
+/// The host's key for a command's dynamic completer; see
 /// [`command_handler_export`].
 pub fn command_complete_export(name: &str) -> String {
     format!("command\u{0}complete\u{0}{}", normalize_command_name(name))
@@ -327,7 +324,7 @@ pub struct CommandDefinition {
 }
 
 /// One plugin's committed command registration, as collected by the
-/// extension host from `mote.register_command`. The handler (and the
+/// extension host from `mote.commands.register`. The handler (and the
 /// optional completer) are Lua exports on the owning plugin; the
 /// registry never holds Lua values itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -955,7 +952,7 @@ impl PluginCommandRunner for HostHandle {
                 handle.cancel_token(),
                 owner,
                 export,
-                CallbackKind::Export,
+                CallbackKind::Command,
                 args,
             )
             .with_services(services);

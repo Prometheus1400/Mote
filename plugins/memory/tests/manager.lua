@@ -51,7 +51,7 @@ local SETUP = [==[
 					return m.add({ kind = "extension", owner = "mote.memory", entry_kind = kind, payload = payload })
 				end,
 			},
-			register_context = function(spec) m.context = spec end,
+			context = { register = function(spec) m.context = spec end },
 		}
 		local blocks = {
 			set_budget = function() return true end,

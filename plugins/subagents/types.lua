@@ -84,7 +84,7 @@
 ---@field max_depth? integer 1: agents cannot start agents
 ---@field max_nested? integer how many one agent may have running
 ---@field prompt? fun(default: string, run: MoteSubagentLaunch): string what every agent is told first
----@field quiet_after? number seconds; 0 is never. Needs the terminal
+---@field quiet_after? number seconds; 0 is never
 ---@field store? string folder of the agents' sessions, from the session's folder
 ---@field launch? fun(run: MoteSubagentLaunch): MoteSubagentLaunch|nil, string? change a run, or refuse it with a reason
 ---@field notify? MoteSubagentNotify

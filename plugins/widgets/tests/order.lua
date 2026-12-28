@@ -4,24 +4,28 @@ local INIT = [[
 	local function plugin(name, views)
 		return { name = name, setup = function()
 			for _, id in ipairs(views) do
-				mote.register_view({ id = id, area = "above-composer", render = function() return { lines = { name .. " " .. id } } end })
+				mote.ui.register_view({ id = id, area = "above-composer", render = function() return { lines = { name .. " " .. id } } end })
 			end
 		end }
 	end
 	A, B, C = plugin("me.a", { "one", "two" }), plugin("me.b", { "list" }), plugin("me.c", { "last" })
 	LOOK = { name = "me.look", setup = function()
-		mote.register_export("widgets_options", function() return { order = { "me.c", "me.a" }, gap = 1 } end)
+		mote.extensions.export("ui.options", function(name)
+			return name == "mote.widgets" and { order = { "me.c", "me.a" }, gap = 1 } or nil
+		end)
 	end }
 ]]
 
--- The rows above the composer, with `_` for a blank one.
-local function views(opts, look)
+-- Checks the rows above the composer, with `_` for a blank one.
+local function check(wanted, opts, look)
 	local s = open({
 		init = INIT,
 		entries = "A, B, C," .. (look and "LOOK," or ""),
 		plugins = ("{ 'mote.widgets', opts = %s }"):format(opts),
 	})
 	local t = s:terminal()
+	-- Views are drawn one by one, so wait for each before looking for more.
+	for row in wanted:gmatch("%a %a+") do t:shows("me." .. row) end
 	t:handled()
 	local rows = {}
 	for row in t:shows("Write a message"):gmatch("([^\n]*)\n?") do
@@ -29,7 +33,7 @@ local function views(opts, look)
 		rows[#rows + 1] = row == "" and "_" or (row:gsub("^me%.", ""))
 	end
 	-- The space above the composer is not theirs.
-	return (table.concat(rows, "|"):gsub("[|_]+$", ""))
+	eq((table.concat(rows, "|"):gsub("[|_]+$", "")), wanted)
 end
 
 for name, case in pairs({
@@ -43,13 +47,14 @@ for name, case in pairs({
 	},
 	["a view can be off"] = { "{ views = { ['me.a'] = false, ['me.c/last'] = false } }", "_|b list" },
 	["a function has the last word"] = {
-		"{ layout = function(default) return { default[#default], default[1] } end }", "_|c last|a one",
+		-- Mote's own rows come first in the list, and are empty here.
+		"{ layout = function(default) return { default[#default], default[3], default[1] } end }", "_|c last|a one",
 	},
 }) do
-	test(name, function() eq(views(case[1]), case[2]) end)
+	test(name, function() check(case[2], case[1]) end)
 end
 
 test("a look offers an order and the user has the last word", function()
-	eq(views("nil", true), "_|c last|_|a one|_|a two")
-	eq(views("{ order = { 'me.a' }, top = 0 }", true), "a one|_|a two")
+	check("_|c last|_|a one|_|a two", "nil", true)
+	check("a one|_|a two", "{ order = { 'me.a' }, top = 0 }", true)
 end)

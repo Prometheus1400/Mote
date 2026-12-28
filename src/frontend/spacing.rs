@@ -12,7 +12,7 @@ pub const DEFAULT_GUTTER: usize = 1;
 pub const MAX_GAP: usize = 3;
 pub const MAX_GUTTER: usize = 8;
 
-/// Spacing configured by `mote.register_ui_transcript`.
+/// Spacing configured by `mote.ui.register_transcript`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TranscriptStyle {
     /// Unpainted blank rows between two blocks.
@@ -42,7 +42,7 @@ pub enum BlockKind {
     Shell,
 }
 
-/// Parse a `register_ui_transcript` value. Both fields are optional
+/// Parse a `mote.ui.register_transcript` value. Both fields are optional
 /// integers; gap 0-3 and gutter 0-8.
 pub fn parse_transcript_style(value: &JsonValue) -> Result<TranscriptStyle, String> {
     let object = value

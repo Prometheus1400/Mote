@@ -6,7 +6,7 @@ use mote::terminal::frontend::composer::{
 };
 
 const EDITOR: &str = r#"return { setup = function()
-    mote.register_editor(function(ctx)
+    mote.ui.register_editor(function(ctx)
         if ctx.key == "x" then
             return { ops = { { op = "delete_range", start = ctx.cursor, ["end"] = ctx.cursor + 1 } }, menu = "dismiss" }
         end

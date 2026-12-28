@@ -421,7 +421,7 @@ async fn provider_startup_probe() {
         browser: Arc::new(StrictBrowserLogin),
     };
     let conversation = Runtime::conversation_id(&work_dir, "s1");
-    let runtime = Runtime::open(settings_root, store_root.clone(), conversation, false, deps)
+    let runtime = Runtime::open(settings_root, conversation, false, deps)
         .expect("open offline probe runtime");
     let actions: Arc<dyn ProviderActions> = runtime.clone();
 

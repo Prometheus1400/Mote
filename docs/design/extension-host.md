@@ -21,14 +21,29 @@ return {
             end
         end)
 
-        mote.register_export("current", function() return count end)
+        mote.extensions.export("current", function() return count end)
     end,
 }
 ```
 
 Setup should only register things. The session and other plugins may not be ready, so anything that needs them belongs in a callback.
 
-`init.lua` may also call `mote.register_*` [directly](../decisions/0041-inline-extensions.md). It is the right place for a one-line key binding.
+Tools, commands, themes, checks, filters, prompt contributions and [roles](#conflicts) are settled once the plugins are loaded. Registering one later raises an error that names it. Listeners, exports, views, actions, autocomplete contributors and filters, and UI hooks can also be registered from a callback.
+
+The API is grouped by what a function is about, not by who may call it:
+
+| Table | What registers there |
+| --- | --- |
+| `mote.tools` | Tools, checks and filters around their calls, and a tool's own detail |
+| `mote.commands`, `mote.autocomplete` | Slash commands, and what is suggested while typing |
+| `mote.agent`, `mote.prompt` | Checks on a finished turn, reply filters, and the system prompt |
+| `mote.context`, `mote.store` | The [roles](#conflicts) that choose what the model sees and keep the session |
+| `mote.ui` | Views, keys, the editor, themes, and what a look puts in place of Mote's own parts |
+| `mote.extensions` | Exports |
+
+`mote.on`, `mote.emit` and `mote.promise` belong to no single one and stay at the root. The table does not say when a function may be called. A tool's default detail is `mote.tools.register_detail`. A look replaces it with `mote.ui.register_tool_detail`.
+
+`init.lua` may also register things [directly](../decisions/0041-inline-extensions.md). It is the right place for a one-line key binding.
 
 ## Which plugins load
 
@@ -38,7 +53,7 @@ Setup should only register things. The session and other plugins may not be read
 return {
     { "./edit-stats.lua", opts = { tool = "write" } },              -- a file, relative to init.lua
     "~/code/my-plugin",                                             -- a folder with an init.lua
-    function() mote.register_command("hi", function() end) end,     -- written right here
+    function() mote.commands.register("hi", function() end) end,     -- written right here
     { "Prometheus1400/Mote", plugins = {                            -- plugins from a git repository
         "mote.line", "mote.tools", "mote.activity",
         { "mote.ui.presets", opts = { preset = "quiet" } },
@@ -91,7 +106,7 @@ A release build [embeds this Lua](../decisions/0057-embedded-luau-defaults.md). 
 | --- | --- | --- |
 | `turn_started` | A prompt, a queued message or a [plugin's message](#processes-and-messages-to-the-agent) starts a turn. Steering does not | Its text and position, and the plugin if it came from one |
 | `reply_accepted` | The model's reply is in history | Step, tool calls, token use of the reply and of the turn so far |
-| `tool_result_accepted` | A tool's result is in history | The call and its outcome |
+| `tool_result_accepted` | A tool's result is in history | The tool's name, the outcome and its position |
 | `step_retrying` | A failed request will be sent again | The attempt number, why, and how long Mote waits first |
 | `turn_ended` | The turn completed, failed or was interrupted | Status, time, steps, tools, token use |
 | `queue_changed` | A message joins or leaves the queue, or it pauses | The messages that wait |
@@ -121,7 +136,7 @@ server:stop()
 
 `mote.agent.send(text)` gives the agent a message. A running turn reads it at its next step. An idle agent starts a turn, unless you pass `{ wake = false }`: then it waits for the next one. When the user stops a turn, or it fails, waiting messages stay for the next turn instead of starting the agent again.
 
-A message is not the user's. It is saved as a `user` entry with `from`, the model is told which plugin sent it, the transcript marks it with `◇`, and it never goes to the composer or the user's queue. A look can change the mark through `mote.register_ui_messages`, role `message`. [Process code](../../src/extensions/process.rs), [session queue](../../src/session.rs).
+A message is not the user's. It is saved as a `user` entry with `from`, the model is told which plugin sent it, the transcript marks it with `◇`, and it never goes to the composer or the user's queue. A look can change the mark through `mote.ui.register_messages`, role `message`. [Process code](../../src/extensions/process.rs), [session queue](../../src/session.rs).
 
 ## The queue
 
@@ -137,7 +152,7 @@ A message is not the user's. It is saved as a `user` entry with `from`, the mode
 
 Leave out `ids` for all of them. Messages are named by `id`, because the queue can move between a look at it and a key press. A change that names one that is gone does nothing and raises an error.
 
-A view with the id `queue` gets the rows as `ctx.data.pending_input`, and replaces Mote's own queue rows.
+To draw them, [a view](frontend.md#views-from-plugins) asks for `data = { "queue" }`. Mote's own rows are a view too, `mote/queue`, and stay unless the layout or a plugin hides them.
 
 ## Sessions of a plugin
 
@@ -170,13 +185,22 @@ session:stop()
 | --- | --- |
 | Share code | `require` |
 | Read another plugin's live state | `mote.extensions.get(owner, name)`, which returns [its export](../decisions/0027-extension-communication.md) |
+| Ask every plugin that offers something | `mote.extensions.providers(name)`, which returns [the owner and function of each export](../decisions/0030-host-managed-provider-discovery.md) of that name, in the order of the owners' names |
 | Announce a change | `mote.emit`. Listeners run [after the sender yields or returns](../decisions/0029-queued-custom-events.md) |
 | Remember something in this session | `mote.history.record_extension`. Forks inherit it |
 | Remember a setting between runs | [`mote.settings`](../decisions/0090-runtime-looks-and-plugin-settings.md) |
 
+Ask for providers each time you need them, since a plugin that loads later or a new look changes them. `line_items`, `dock_rows` and `activity_label` work this way, and so do `ui.options` and `ui.margin`, with which [a look restyles any plugin](../../plugins/README.md#restyle-a-plugin-from-a-look). Those names and how their answers are combined are agreed on in Lua. Mote knows none of them.
+
+Only what a plugin passes to `mote.extensions.export` is public. The functions it gives Mote for a tool, view, listener or role are kept in a separate table, so another plugin cannot call them, and an export may have the same name as one of them.
+
 ## Running and reloading
 
 Callbacks take turns. One that waits for Rust, such as a tool call or a model request, [yields](../decisions/0017-cooperative-luau-callbacks.md) and lets others run. One that computes without yielding holds up every other plugin.
+
+To run something later, use `mote.timers.after(key, delay_ms, callback)`. The same key again replaces what is pending, and a reload, a session change or exit cancels it. It works headless, but does not keep a headless run open. `mote.ui.after` is the same on the terminal's clock, for key timeouts and redraws.
+
+Host calls that reach the session, a model or another process raise a failure with a readable text. `mote.errors.of(err)` gives its category, such as `busy`, `save` or `model`, and the provider's code. Match on those and not on the text. Only `busy` and `stale_turn` are worth another try. A callback whose session has closed gets `cancelled`.
 
 A callback can also wait for another one. `mote.promise()` has `wait(timeout_ms)` and `resolve(value)`, so a tool can wait for a key press. When the user stops the turn, a waiting tool ends there: its `<close>` variables close, and nothing after the wait runs.
 

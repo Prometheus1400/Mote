@@ -125,7 +125,7 @@ return {
                     ["syntax.type"] = c.yellow,
                 },
             }
-            mote.register_theme(palette.name, theme)
+            mote.ui.register_theme(palette.name, theme)
         end
     end,
 }

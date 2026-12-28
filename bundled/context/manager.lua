@@ -606,6 +606,6 @@ return {
 			select = select_items,
 			compact = compact,
 		}
-		mote.register_context(spec)
+		mote.context.register(spec)
 	end,
 }

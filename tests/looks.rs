@@ -43,8 +43,8 @@ local function apply(name)
         mote.ui.set_look(nil)
     elseif name == "broken" then
         mote.ui.set_look(function()
-            mote.register_ui_status(function() return { lines = { "BROKEN-FOOTER" } } end)
-            mote.register_ui_composer({ prompt = "X>", border = false })
+            mote.ui.register_status(function() return { lines = { "BROKEN-FOOTER" } } end)
+            mote.ui.register_composer({ prompt = "X>", border = false })
             error("this look is broken")
         end)
     else
@@ -62,13 +62,13 @@ end
 return {
     setup = function()
         apply(mote.settings.get("look", "alpha"))
-        mote.register_command("look", function(call)
+        mote.commands.register("look", function(call)
             choose(call.arguments[1])
         end, { completions = { "alpha", "beta", "none", "broken" } })
-        mote.register_action("cycle", function()
+        mote.ui.register_action("cycle", function()
             choose(mote.settings.get("look", "alpha") == "alpha" and "beta" or "alpha")
         end, { scope = "global", shortcut = "f5" })
-        mote.register_tool("restyle", function()
+        mote.tools.register("restyle", function()
             apply("beta")
             return "restyled"
         end)
@@ -87,15 +87,15 @@ end
 const LOOK_DRAW: &str = r#"
 local TAG = "@TAG@"
 return function(mote)
-    mote.register_ui_composer({ prompt = TAG:sub(1, 1) .. ">", border = false })
-    mote.register_ui_status(function() return { lines = { TAG .. "-FOOTER" } } end)
-    mote.register_ui_messages(function(ctx)
+    mote.ui.register_composer({ prompt = TAG:sub(1, 1) .. ">", border = false })
+    mote.ui.register_status(function() return { lines = { TAG .. "-FOOTER" } } end)
+    mote.ui.register_messages(function(ctx)
         if ctx.role == "assistant" then
             return { { spans = { { text = TAG .. "-SAYS " } } } }
         end
         return { spans = { { text = TAG .. "-ASKS " } } }
     end)
-    mote.register_ui_tool_group(function(ctx)
+    mote.ui.register_tool_group(function(ctx)
         local lines = {}
         for _, call in ipairs(ctx.calls) do
             lines[#lines + 1] = TAG .. "-TOOL " .. call.name .. " " .. call.status
@@ -103,28 +103,31 @@ return function(mote)
         end
         return { lines = #lines > 0 and lines or mote.json.array() }
     end)
-    mote.register_ui_notice(function(notice)
+    mote.ui.register_notice(function(notice)
         return { lines = { TAG .. "-NOTE " .. notice.text } }
     end)
-    mote.register_view({
+    mote.ui.register_view({
         id = "spinner",
         area = "above-composer",
+        data = { "turn" },
         render = function(arg)
-            if arg.data.active then return { lines = { TAG .. "-SPIN" } } end
+            if arg.data.turn.active then return { lines = { TAG .. "-SPIN" } } end
             return { lines = { "" } }
         end,
     })
-    mote.register_view({
+    mote.ui.register_view({
         id = "queue",
         area = "above-composer",
+        data = { "queue" },
         render = function(arg)
             local out = {}
-            for _, item in ipairs(arg.data.pending_input or {}) do
+            for _, item in ipairs(arg.data.queue) do
                 out[#out + 1] = TAG .. "-QUEUE " .. item.text
             end
             return { lines = out }
         end,
     })
+    mote.ui.register_hidden_view("mote/queue")
 end
 "#;
 
@@ -648,7 +651,7 @@ async fn another_plugins_registration_keeps_its_place_across_switches() {
     write(
         &mine,
         r#"return { setup = function()
-            mote.register_ui_status(function() return { lines = { "MINE-FOOTER" } } end)
+            mote.ui.register_status(function() return { lines = { "MINE-FOOTER" } } end)
         end }"#,
     );
     let hl = fixture.open(&[plugin, mine]).await;
@@ -722,7 +725,7 @@ local function apply()
 end
 return { setup = function()
     apply()
-    mote.register_action("cycle", function()
+    mote.ui.register_action("cycle", function()
         current = 3 - current
         apply()
     end, { scope = "global", shortcut = "f5" })

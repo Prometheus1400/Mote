@@ -69,7 +69,7 @@ A row with nothing to show takes no space, so the composer moves when it comes a
 Export `line_items`. You do not need to know whether `mote.line` is there.
 
 ```lua
-mote.register_export("line_items", function(ctx)
+mote.extensions.export("line_items", function(ctx)
     return { { id = "behind", text = "2 files behind", token = "warning" } }
 end)
 mote.emit("line.changed", {})   -- after your items change
@@ -77,6 +77,6 @@ mote.emit("line.changed", {})   -- after your items change
 
 Give `spans` instead of `text` for several colours. `ctx` is what a [`status` hook](../../docs/design/terminal-appearance.md#replacing-one-part-of-the-ui) gets. An item that fails is named in the footer, and the rest stays.
 
-A look exports `line_options`, a function that returns options as above.
+A look can bring its own options for it with [`ui.options`](../README.md#restyle-a-plugin-from-a-look).
 
 [`types.lua`](types.lua) lists every field.

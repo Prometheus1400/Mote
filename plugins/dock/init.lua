@@ -2,6 +2,8 @@
 -- the rows of every plugin that exports `dock_rows`, and names none of them.
 -- See README.md for the options and types.lua for the types.
 
+local restyle = require("bundled.look")
+
 local VIEW = "dock"
 
 local DEFAULTS = {
@@ -22,88 +24,14 @@ local DEFAULTS = {
 	render = nil,
 }
 
-local function with_defaults(defaults, given)
-	if type(defaults) ~= "table" or #defaults > 0 or type(given) ~= "table" then
-		if given == nil then return defaults end
-		return given
-	end
-	local out = {}
-	for key, value in pairs(given) do out[key] = value end
-	for key, value in pairs(defaults) do out[key] = with_defaults(value, given[key]) end
-	return out
-end
-
--- Blank columns left and right: the plugin's own option, or else that of
--- `mote.widgets`, of the look, or one column, in line with the text. Each is a
--- number for both sides or `{ left = 1, right = 0 }`.
-local function margins(mote, own)
-	local exported, given = mote.extensions.exports(), { own }
-	local function ask(owner) given[#given + 1] = mote.extensions.get(owner, "margin")() end
-	if (exported["mote.widgets"] or {}).margin then ask("mote.widgets") end
-	for owner, exports in pairs(exported) do
-		if owner ~= "mote.widgets" and type(exports.margin) == "function" then ask(owner) end
-	end
-	given[#given + 1] = { left = 1, right = 0 }
-	local function side(name)
-		for _, margin in ipairs(given) do
-			local columns = margin
-			if type(margin) == "table" then columns = margin[name] end
-			if columns then return columns end
-		end
-	end
-	return side("left"), side("right")
-end
-
--- What `draw` returns, between those margins.
-local function in_margin(mote, own, ctx, draw)
-	local left, right = margins(mote, own)
-	local margin = (" "):rep(left)
-	local inner = {}
-	for key, value in pairs(ctx) do inner[key] = value end
-	inner.width = math.max(ctx.width - left - right, 1)
-	local function moved(line)
-		if type(line) == "string" then return line ~= "" and margin .. line or line end
-		local out = {}
-		for key, value in pairs(line) do out[key] = value end
-		if line.spans then
-			out.spans = { { text = margin }, table.unpack(line.spans) }
-		else
-			out.text = margin .. (line.text or "")
-		end
-		return out
-	end
-	local drawn = draw(inner)
-	if type(drawn) == "string" then return moved(drawn) end
-	if type(drawn) ~= "table" then return drawn end
-	if drawn.spans or drawn.text then return moved(drawn) end
-	if not drawn.lines then return drawn end
-	local out = {}
-	for key, value in pairs(drawn) do out[key] = value end
-	out.lines = {}
-	for index, line in ipairs(drawn.lines) do out.lines[index] = moved(line) end
-	return out
-end
-
--- The defaults with what looks export as `dock_options` over them, and the
--- user's options over that.
-local function styled(mote, defaults, given)
-	local out, owners = defaults, {}
-	for owner, exports in pairs(mote.extensions.exports()) do
-		if type(exports.dock_options) == "function" then owners[#owners + 1] = owner end
-	end
-	table.sort(owners)
-	for _, owner in ipairs(owners) do out = with_defaults(out, mote.extensions.get(owner, "dock_options")()) end
-	return with_defaults(out, given)
-end
-
 return {
 	setup = function(given)
 		local opts, tokens, words, separator
-		local function restyle()
-			opts = styled(mote, DEFAULTS, given)
+		local function refresh_options()
+			opts = restyle.options(mote, "mote.dock", DEFAULTS, given)
 			tokens, words, separator = opts.tokens, opts.words, opts.separator
 		end
-		restyle()
+		refresh_options()
 		-- `selected` is the key of a row, `inspecting` whether it is open.
 		local selected, inspecting, failure = nil, false, nil
 
@@ -112,16 +40,13 @@ return {
 		-- Every plugin's rows, parents before their children. While another
 		-- session is on screen, the way back comes first.
 		local function collect()
-			local rows, owners = {}, {}
+			local rows = {}
 			if mote.session.shown() then
 				rows[1] = { key = "main", depth = 0, row = { id = "main", label = opts.main, open = mote.session.show_main } }
 			end
-			for owner, exports in pairs(mote.extensions.exports()) do
-				if type(exports.dock_rows) == "function" then owners[#owners + 1] = owner end
-			end
-			table.sort(owners)
-			for _, owner in ipairs(owners) do
-				local ok, found = pcall(mote.extensions.get(owner, "dock_rows"))
+			for _, provider in ipairs(mote.extensions.providers("dock_rows")) do
+				local owner = provider.owner
+				local ok, found = pcall(provider.call)
 				local children, known = {}, {}
 				if ok then
 					for _, row in ipairs(found or {}) do known[row.id] = true end
@@ -239,13 +164,13 @@ return {
 			return lines
 		end
 
-		mote.register_view({
+		mote.ui.register_view({
 			id = VIEW,
 			area = opts.area,
 			focusable = true,
 			render = function(outer)
-				restyle()
-				return in_margin(mote, opts.margin, outer, function(ctx)
+				refresh_options()
+				return restyle.in_margin(mote, opts.margin, outer, function(ctx)
 				failure = nil
 				local rows = collect()
 				if #rows == 0 then
@@ -296,12 +221,12 @@ return {
 		end
 
 		for _, key in ipairs(opts.keys.open) do
-			mote.register_action("open-" .. key, function()
+			mote.ui.register_action("open-" .. key, function()
 				if #collect() > 0 then return { focus = VIEW } end
 			end, { scope = "global", shortcut = key, when = { "draft_empty" } })
 		end
 		local function bind(name, key, run)
-			mote.register_action(name, run, { view = VIEW, shortcut = key })
+			mote.ui.register_action(name, run, { view = VIEW, shortcut = key })
 		end
 		bind("up", opts.keys.up, move(-1))
 		bind("down", opts.keys.down, move(1))
@@ -335,6 +260,6 @@ return {
 		end)
 
 		mote.on("dock.changed", refresh)
-		mote.register_export("rows", collect)
+		mote.extensions.export("rows", collect)
 	end,
 }

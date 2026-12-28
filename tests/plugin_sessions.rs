@@ -32,7 +32,7 @@ impl Model for NoModel {
 
 /// In the child, a turn waits while a file named `hold` exists.
 const HOLDS: &str = r#"return { setup = function()
-    mote.register_prompt_contributor(function()
+    mote.prompt.register_contributor(function()
         mote.process.spawn({ command = "while [ -e hold ]; do sleep 0.02; done" }):wait()
         return nil
     end)
@@ -621,8 +621,8 @@ const NESTED: &str = r#"return { setup = function()
         note("text", session:wait().text)
         return session
     end
-    mote.register_command("nest", function() nest():stop() note("done", "yes") end)
-    mote.register_prompt_contributor(function()
+    mote.commands.register("nest", function() nest():stop() note("done", "yes") end)
+    mote.prompt.register_contributor(function()
         if depth == 1 then nest() end
         if depth == 2 then
             mote.process.spawn({ command = "while [ -e hold ]; do sleep 0.02; done" }):wait()

@@ -1,52 +1,51 @@
 -- Bundled project-instructions contributor (owner: bundled.project-guidance).
 --
--- Independently replaceable: contributes the AGENTS.md texts discovered
--- by mote.discovery.discover (home first, then project root down to the
--- working directory), bounded and deduplicated by the Rust primitive;
--- this extension owns only the choice of what to contribute and in what
--- framing. The Rust primitives themselves are stateless.
+-- Contributes the text of AGENTS.md files: the one in the home directory first,
+-- then those from the project root down to the working directory. This file
+-- chooses the files, their order and their limits. Mote only walks and reads.
 --
--- The composed text is cached in this VM's Lua state, keyed by
--- directory; a VM rebuild (reload / session switch) starts empty.
+-- The text is cached for the life of this VM, by directory. A reload or another
+-- session starts empty.
+
+local NAME = "AGENTS.md"
+local MAX_FILES = 32
+local MAX_BYTES = 64 * 1024
 
 ---@class BundledProjectGuidanceContext
 ---@field directory string?
 
+---@param directory string?
+---@return string[]
+local function texts(directory)
+	local folders = mote.discovery.project_dirs(directory)
+	local home = mote.env.home()
+	if home then table.insert(folders, 1, home) end
+	local seen, found, out = {}, 0, {}
+	for _, folder in ipairs(folders) do
+		local path = folder:gsub("/+$", "") .. "/" .. NAME
+		local text = found < MAX_FILES and not seen[path] and mote.fs.read_text(path, MAX_BYTES)
+		if text then
+			seen[path], found = true, found + 1
+			if text ~= "" then out[#out + 1] = text end
+		end
+	end
+	return out
+end
+
 return {
-	---@param _opts table?
-	setup = function(_opts)
+	setup = function()
 		---@type table<string, string|false>
 		local cache = {}
-		---@type fun(ctx: BundledProjectGuidanceContext?): string?
-		local contribute = function(ctx)
-			if mote.discovery == nil or mote.discovery.discover == nil then
-				return nil
-			end
-			local directory = nil
-			if ctx ~= nil then
-				directory = ctx.directory
-			end
+		---@param ctx BundledProjectGuidanceContext?
+		---@return string?
+		mote.prompt.register_contributor(function(ctx)
+			local directory = ctx and ctx.directory
 			local key = directory or ""
-			local hit = cache[key]
-			if hit ~= nil then
-				return hit or nil
+			if cache[key] == nil then
+				local found = texts(directory)
+				cache[key] = #found > 0 and "Project instructions:\n\n" .. table.concat(found, "\n\n")
 			end
-			---@type string[]
-			local parts = {}
-			local discovery = mote.discovery.discover(directory, "agents")
-			for _, agent in ipairs(discovery and discovery.agents or {}) do
-				if type(agent.text) == "string" and agent.text ~= "" then
-					parts[#parts + 1] = agent.text
-				end
-			end
-			if #parts == 0 then
-				cache[key] = false
-				return nil
-			end
-			local composed = "Project instructions:\n\n" .. table.concat(parts, "\n\n")
-			cache[key] = composed
-			return composed
-		end
-		mote.register_prompt_contributor(contribute)
+			return cache[key] or nil
+		end)
 	end,
 }

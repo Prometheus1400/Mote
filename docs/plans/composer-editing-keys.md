@@ -51,7 +51,7 @@ Two small additions, both through existing extension points:
 - [F1](README.md#f1-action-conditions-and-results) accepts `edit = "<name>"` in an action result, so remapping needs no reimplementation:
 
 ```lua
-mote.register_action("delete-word", function() return { edit = "kill_word_left" } end,
+mote.ui.register_action("delete-word", function() return { edit = "kill_word_left" } end,
   { scope = "global", shortcut = "ctrl+backspace" })
 ```
 

@@ -516,7 +516,7 @@ local function setup(opts)
         return visual_command(ctx, edit, command)
     end
 
-    mote.register_editor(function(ctx)
+    mote.ui.register_editor(function(ctx)
         if ctx.draft_epoch ~= epoch then
             -- A new draft: start as after a submit. The register, the last
             -- change and the last find carry over.

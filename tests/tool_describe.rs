@@ -4,10 +4,11 @@
 use std::sync::Arc;
 
 use mote::contracts::{Call, CallActivity, CallState, Entry, Outcome, Record, Reply, Status};
-use mote::extensions::host::{self, Loaded, UiComponent};
+use mote::extensions::host::{self, Loaded};
+use mote::runtime::{CallbackKind, InvokeRequest};
 use mote::terminal::frontend::views::ToolGroupTracker;
 
-const DEPLOY: &str = r#"mote.register_tool({ name = "deploy", execute = function() end, display = {
+const DEPLOY: &str = r#"mote.tools.register({ name = "deploy", execute = function() end, display = {
     label = "ship",
     describe = function(call)
         if call.args.plain then return nil end
@@ -24,7 +25,7 @@ const DEPLOY: &str = r#"mote.register_tool({ name = "deploy", execute = function
 "#;
 
 /// Prints everything a look gets for a call.
-const PRINT: &str = r#"mote.register_ui_tool_group(function(ctx)
+const PRINT: &str = r#"mote.ui.register_tool_group(function(ctx)
     local rows = {}
     for _, call in ipairs(ctx.calls) do
         rows[#rows + 1] = table.concat({ call.label, call.verb, call.argument, call.arguments, call.output }, "|")
@@ -182,7 +183,7 @@ async fn a_broken_describe_is_reported_once_and_the_call_still_shows() {
 #[tokio::test]
 async fn describe_must_be_a_function() {
     let source = r#"return { setup = function()
-        mote.register_tool_display("deploy", { describe = "Deployed" })
+        mote.ui.register_tool_display("deploy", { describe = "Deployed" })
     end }"#;
     let loaded = host::load(None, vec![("demo".to_string(), source.to_string())])
         .await
@@ -196,7 +197,7 @@ async fn describe_must_be_a_function() {
 
 #[tokio::test]
 async fn a_hint_or_a_look_can_say_it_differently() {
-    let own = r#"mote.register_tool_display("deploy", { describe = function(call)
+    let own = r#"mote.ui.register_tool_display("deploy", { describe = function(call)
         return { verb = "Sent", subject = call.args.app:upper() }
     end })
 "#;
@@ -206,20 +207,21 @@ async fn a_hint_or_a_look_can_say_it_differently() {
 
     // Taking the look away brings the tool's own words back.
     let switch = format!(
-        "{DEPLOY} mote.register_export('look', function(on) mote.ui.set_look(on and function() {own} end or nil) end)"
+        "{DEPLOY} mote.extensions.export('look', function(on) mote.ui.set_look(on and function() {own} end or nil) end)"
     );
     let loaded = plugin(&switch).await;
     let deploying = " · deploying shop · soon";
     assert_eq!(draw(&loaded, app, None, false).await, [deploying]);
     for (on, expected) in [(true, " · sent SHOP"), (false, deploying)] {
-        let export = UiComponent::Callback {
-            owner: "demo".into(),
-            export: "look".into(),
-        };
-        loaded
-            .invoke_ui_component(&export, vec![on.into()], None)
-            .await
-            .unwrap();
+        let switch = InvokeRequest::new(
+            loaded.host.generation(),
+            loaded.host.cancel_token(),
+            "demo",
+            "look",
+            CallbackKind::Export,
+            vec![on.into()],
+        );
+        loaded.host.invoke(switch).await.unwrap();
         assert_eq!(draw(&loaded, app, None, false).await, [expected]);
     }
 }
@@ -227,7 +229,7 @@ async fn a_hint_or_a_look_can_say_it_differently() {
 #[tokio::test]
 async fn a_look_that_does_not_know_verbs_still_shows_the_call() {
     let loaded = plugin(&format!(
-        r#"{DEPLOY} mote.register_ui_tools(function(ctx)
+        r#"{DEPLOY} mote.ui.register_tools(function(ctx)
             return {{ {{ text = ctx.name .. ": " .. ctx.argument .. ", " .. ctx.summary }} }}
         end)"#
     ))

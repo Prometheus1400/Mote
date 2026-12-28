@@ -299,6 +299,20 @@ return function(mote, kit, options)
         return out
     end
 
+    -- A row behind the rail that joins a call's rows. The rail keeps its place
+    -- when the text has to be cut.
+    local RAILS = { open = "│ ", close = "╰ " }
+    ---@param spans MoteStyledSpan[]
+    ---@param close boolean
+    ---@param width integer
+    ---@return MoteUiLine
+    local function rail(spans, close, width)
+        local lead = sp(close and RAILS.close or RAILS.open, "text.muted")
+        local room = width - spans_width({ lead })
+        if room < 0 then return line_obj(mote.ui.truncate_spans({ lead }, width, false)) end
+        return line_obj(append_spans({ lead }, clip_spans(spans, room, true)))
+    end
+
     ---@param ms any?
     ---@return string?
     local function format_duration(ms)
@@ -321,7 +335,7 @@ return function(mote, kit, options)
 
     local helpers = {
         kind_key = kind_key, tool_style = tool_style, sp = sp, dim = DIM, bold = BOLD,
-        append_spans = append_spans, line_obj = line_obj, clip_spans = clip_spans,
+        append_spans = append_spans, line_obj = line_obj, rail = rail, rails = RAILS, clip_spans = clip_spans,
         clip_string = clip_string, spans_width = spans_width, status_breakdown = status_breakdown,
         is_error = is_error, is_success = is_success, status_of = status_of,
         status_token = status_token, status_label = status_label, tool_label = tool_label, verb = verb,
@@ -341,9 +355,9 @@ return function(mote, kit, options)
     }
     local function single(call)
         local state = STATES[call.status] or STATES.success
-        local spans = { sp(state[1] .. " ", state[2]), sp((call.verb or "") ~= "" and call.verb or call.name, "tool.name") }
+        local spans = { sp(state[1] .. " ", state[2]), sp((call.verb or "") ~= "" and call.verb or call.label, "tool.name") }
         if (call.argument or "") ~= "" then append_spans(spans, { sp(" ", "text.muted"), sp(call.argument, "tool.argument") }) end
-        local summary = call.name == "shell" and call.exit or call.name ~= "shell" and call.summary or ""
+        local summary = call.kind == "shell" and call.exit or call.kind ~= "shell" and call.summary or ""
         if summary ~= "" then append_spans(spans, { sp(" · ", "text.muted"), sp(summary, "text.muted") }) end
         if call.nested then spans[#spans + 1] = sp(" ⋯", "text.muted") end
         return { line_obj(spans) }

@@ -104,6 +104,19 @@ impl ToolKind {
 }
 
 impl ToolKind {
+    /// The name Lua sees.
+    fn name(self) -> &'static str {
+        match self {
+            ToolKind::Read => "read",
+            ToolKind::Edit => "edit",
+            ToolKind::Write => "write",
+            ToolKind::Shell => "shell",
+            ToolKind::CodeMode => "codemode",
+            ToolKind::Mcp => "mcp",
+            ToolKind::Generic => "generic",
+        }
+    }
+
     fn from_display(kind: &str) -> Option<ToolKind> {
         match kind {
             "read" | "edit" | "write" | "shell" | "codemode" => Some(ToolKind::from_name(kind)),
@@ -646,7 +659,8 @@ impl ToolPresentation {
     }
 
     /// Narrow display-only context for the `tools` UI callback. It
-    /// contains `{name, status, argument, summary, nested}` plus an optional
+    /// contains `{name, label, kind, server, status, verb, argument, summary,
+    /// nested}` plus an optional
     /// formatted `exit` for shell outcomes when an exit line was recorded:
     /// bounded, single-line display strings and booleans, never raw
     /// arguments, raw results or structured tool data.
@@ -670,6 +684,11 @@ impl ToolPresentation {
         ToolHeaderContext {
             name: truncate_inline(&self.name, limits.max_argument_bytes),
             label: truncate_inline(self.label(), limits.max_argument_bytes),
+            kind: self.kind.name().to_string(),
+            server: match &self.input {
+                ToolInput::Mcp { server, .. } => truncate_inline(server, limits.max_argument_bytes),
+                _ => String::new(),
+            },
             status: self.state.style_status().to_string(),
             verb: self
                 .described
@@ -929,6 +948,10 @@ pub struct ToolHeaderContext {
     /// Name to show: a declared label or the tool without its MCP server.
     #[serde(default)]
     pub label: String,
+    /// The declared kind when it fits the arguments, else what the name says.
+    pub kind: String,
+    /// MCP server; empty for every other tool.
+    pub server: String,
     pub status: String,
     /// What the call does, when its tool describes it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -2937,8 +2960,8 @@ mod tests {
     #[tokio::test]
     async fn tool_hooks_that_return_nil_leave_calls_to_the_native_look() {
         let hooks = "return { setup = function()
-            mote.register_ui_tool_group(function() return nil end)
-            mote.register_ui_tools(function() return nil end)
+            mote.ui.register_tool_group(function() return nil end)
+            mote.ui.register_tools(function() return nil end)
         end }";
         let records = vec![
             assistant_calls(

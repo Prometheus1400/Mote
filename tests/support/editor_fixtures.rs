@@ -198,7 +198,7 @@ end
 
 return {
     setup = function()
-        mote.register_editor(input)
+        mote.ui.register_editor(input)
     end,
 }
 "##;
@@ -210,7 +210,7 @@ pub const WORDS_CONTRIBUTOR_OWNER: &str = "words-fixture";
 pub const WORDS_CONTRIBUTOR_SOURCE: &str = r##"
 return {
     setup = function()
-        mote.register_autocomplete_contributor("words", function(t)
+        mote.autocomplete.register_contributor("words", function(t)
             local prefix = t.prefix or ""
             local out = {}
             for _, word in ipairs({ "beta", "alpha", "alpine" }) do
@@ -230,7 +230,7 @@ pub const DROP_BETA_FILTER_OWNER: &str = "drop-beta-fixture";
 pub const DROP_BETA_FILTER_SOURCE: &str = r##"
 return {
     setup = function()
-        mote.register_autocomplete_filter(function(t)
+        mote.autocomplete.register_filter(function(t)
             local out = {}
             for _, item in ipairs(t.suggestions or {}) do
                 local label = item.label or item.text or item
@@ -251,7 +251,7 @@ pub const REVERSE_RANKER_OWNER: &str = "reverse-ranker-fixture";
 pub const REVERSE_RANKER_SOURCE: &str = r##"
 return {
     setup = function()
-        mote.register_autocomplete_ranker(function(t)
+        mote.autocomplete.register_ranker(function(t)
             local items = t.suggestions or {}
             local out = {}
             for i = #items, 1, -1 do

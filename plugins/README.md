@@ -74,7 +74,7 @@ Copy one of the files next to your `init.lua`, change it, and add it. It then ap
 ```lua
 -- looks/calm.lua
 return function(mote)
-    mote.register_ui_composer({ prompt = "» ", border = false })
+    mote.ui.register_composer({ prompt = "» ", border = false })
     return {
         margin = 0,                             -- blank columns at the sides of every plugin's rows
         tools = { layout = "blocks", blocks = { mark = "* " } },
@@ -84,7 +84,7 @@ return function(mote)
 end
 ```
 
-It returns options for each plugin, under the plugin's name without `mote.`. They are the ones in that plugin's README, and what you set in `init.lua` wins over them: `tools`, `line`, `widgets`, `queue`, `history`, `todo`, `ask`, `activity`, `dock` and `subagents`.
+It returns options for each plugin, under the plugin's full name, or without `mote.` for Mote's own. They are the ones in that plugin's README, and what you set in `init.lua` wins over them: `tools`, `line`, `widgets`, `queue`, `history`, `todo`, `ask`, `activity`, `dock` and `subagents`.
 
 Names are lowercase letters, digits and hyphens, starting with a letter. `mote` is reserved for the native look, and a name that is already taken is an error. Another plugin can add a look with `mote.extensions.get("mote.ui.presets", "add")(name, look)`. If that is the one saved by `/preset`, it applies as soon as it is added.
 
@@ -102,7 +102,7 @@ end
 return {
     setup = function()
         show(mote.settings.get("look"))
-        mote.register_command("look", function(call)
+        mote.commands.register("look", function(call)
             local name = call.arguments[1]
             if not looks[name] then name = nil end
             show(name)
@@ -114,6 +114,37 @@ return {
 ```
 
 A module loaded with `require` does not see your `mote`, so pass it in, as above. A plugin loaded by path is named by its `init.lua`, not its folder.
+
+### Restyle a plugin from a look
+
+A look reaches a plugin through two exports, whoever wrote either of them:
+
+| Export | Returns |
+| --- | --- |
+| `ui.options(owner)` | Options for the plugin with that full name, such as `mote.line` or `you.clock`, or `nil` |
+| `ui.margin()` | `{ margin = 1, priority = 0 }`: blank columns at the sides of every plugin's rows, or `{ left = 1, right = 0 }` |
+
+The presets plugin exports both for the look that is on, so a look returns `["you.clock"] = { … }` beside `line` and `todo`.
+
+To make your own plugin follow looks, use [`bundled.look`](../bundled/look.lua), which comes with Mote:
+
+```lua
+local restyle = require("bundled.look")
+local DEFAULTS = { mark = "*", margin = nil }
+
+return {
+    setup = function(given)
+        mote.ui.register_view({ id = "clock", area = "above-composer", render = function(ctx)
+            local opts = restyle.options(mote, "you.clock", DEFAULTS, given)
+            return restyle.in_margin(mote, opts.margin, ctx, function(inner)
+                return { lines = { opts.mark .. " " .. os.date("%H:%M") } }
+            end)
+        end })
+    end,
+}
+```
+
+The user's options go over the look's, and those over the defaults. For each side, the margin is the plugin's own option, then `mote.widgets`, then the look, then one column on the left. Ask while drawing, as here, so that a new look shows at once.
 
 ## Pick a theme
 
@@ -130,7 +161,7 @@ The names are `default-dark`, `default-light`, `terminal`, `catppuccin-latte`, `
 A tool's recorded arguments decide how its call looks. Give the presentation what it needs:
 
 ```lua
-mote.register_tool({
+mote.tools.register({
     name = "ticket_lookup",
     schema = {
         type = "object",
@@ -150,8 +181,8 @@ mote.register_tool({
 - `describe` says what each call does, such as "Started web", so that every look can draw it well. Tools in this repository must have one, and a case in [`tests/tools_in_looks.rs`](../tests/tools_in_looks.rs). [How it works](../docs/design/terminal-appearance.md#tools-that-describe-their-calls).
 - Sensitive keys such as tokens and passwords are masked in the display, unless `describe` returns them.
 
-Change the display of a tool you do not own with `mote.register_tool_display("name", { label = "..." })`. An explicit call wins over the hint given to `register_tool`.
+Change the display of a tool you do not own with `mote.ui.register_tool_display("name", { label = "..." })`. An explicit call wins over the hint given to `mote.tools.register`.
 
 ## Build a look from its surfaces
 
-Each surface is independent. Registering `mote.register_ui_messages`, `mote.register_ui_tool_group` or `mote.register_ui_composer` changes only that surface, and the rest of the look stays. When two plugins set the same surface, the one listed later in `init.lua` wins, so list yours after the presets. Switching looks does not change that. To replace the presets' look completely, pick `mote` (the native look) or another look, and register your own hooks. Look at `presets/codex.lua` for a full example, and `types/mote.lua` for every hook and field.
+Each surface is independent. Registering `mote.ui.register_messages`, `mote.ui.register_tool_group` or `mote.ui.register_composer` changes only that surface, and the rest of the look stays. When two plugins set the same surface, the one listed later in `init.lua` wins, so list yours after the presets. Switching looks does not change that. To replace the presets' look completely, pick `mote` (the native look) or another look, and register your own hooks. Look at `presets/codex.lua` for a full example, and `types/mote.lua` for every hook and field.

@@ -2,7 +2,7 @@
 
 This is what Mote draws with no UI plugin loaded. It is Rust
 (`src/frontend/native.rs`) and needs no Lua. Plugins replace it surface by
-surface through the public `mote.register_ui_*` hooks.
+surface through the public `mote.ui.register_*` hooks.
 
 ## Principles
 
@@ -80,7 +80,7 @@ start or end of its output are trimmed, and the gap is inserted in one place
 used by live output, replay and resume. Rows that are still live (a streaming
 reply, running calls) take the same gap and gutter, so nothing shifts when they
 are committed. A preset changes it with
-`mote.register_ui_transcript({ gap = 1, gutter = 1 })`; it cannot create a
+`mote.ui.register_transcript({ gap = 1, gutter = 1 })`; it cannot create a
 different gap in one path only.
 
 ## Calls
@@ -167,7 +167,8 @@ selection and search keep working.
   draws the working row and a summary of the turn, in every look. [`mote.line`](../../plugins/line/README.md) draws the footer,
   the way the look asks for. Its items share one row by default, so that the
   composer does not move when one appears.
-- Queued messages are muted rows under the activity area: ` ↳ 1. text`. With
+- Queued messages are muted rows, ` ↳ 1. text`, in [a view of their
+  own](frontend.md#order-and-visibility). With
   [`mote.queue`](../../plugins/queue/README.md) that plugin draws them, in the
   words and colours the look offers.
 - While a failed request waits to be sent again, the native look draws one muted
@@ -178,7 +179,7 @@ selection and search keep working.
   being cut. The list is in [0089](../decisions/0089-minimal-native-look-and-notices.md#command-feedback).
 - Notices are the one way Mote tells you about an outcome. They sit in the
   transcript and carry a level: ` ! ` for warnings and errors, ` · ` for
-  information, which is muted. A notifier (`mote.register_ui_notice`) can draw them; without
+  information, which is muted. A notifier (`mote.ui.register_notice`) can draw them; without
   one they use this native look. Progress text is not shown.
 - **Escape** closes the topmost menu, picker or prompt first. Otherwise it
   stops an active turn and keeps your draft. When idle it clears the draft and

@@ -52,7 +52,3 @@
 
 ---Event `activity.changed`, with the turn as `get` returns it: sent when a turn
 ---starts or ends, a reply arrives, a tool finishes or a request is retried.
-
----What a look can export for it.
----@class MoteActivityLook
----@field activity_options? fun(): MoteActivityOptions|nil the user's options win

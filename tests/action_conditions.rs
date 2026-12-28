@@ -16,15 +16,15 @@ const PLUGIN: &str = r#"return { setup = function()
         return function() log[#log + 1] = name return result end
     end
     -- Both have ctrl+t, and never at the same time.
-    mote.register_action("empty", note("empty", { focus = "panel" }),
+    mote.ui.register_action("empty", note("empty", { focus = "panel" }),
         { scope = "global", shortcut = "ctrl+t", when = { "draft_empty", "idle" } })
-    mote.register_action("queued", note("queued"),
+    mote.ui.register_action("queued", note("queued"),
         { scope = "global", shortcut = "ctrl+t", when = { "draft_present", "queue_present" } })
-    mote.register_action("lost", note("lost", { focus = "nowhere" }), { scope = "global", shortcut = "ctrl+r" })
-    mote.register_action("back", note("back", { focus = "composer" }), { view = "panel", shortcut = "q" })
-    mote.register_action("vanish", function() rows = 0 mote.ui.request_refresh("panel") end,
+    mote.ui.register_action("lost", note("lost", { focus = "nowhere" }), { scope = "global", shortcut = "ctrl+r" })
+    mote.ui.register_action("back", note("back", { focus = "composer" }), { view = "panel", shortcut = "q" })
+    mote.ui.register_action("vanish", function() rows = 0 mote.ui.request_refresh("panel") end,
         { view = "panel", shortcut = "v" })
-    mote.register_view({ id = "panel", area = "above-composer", focusable = true, render = function(ctx)
+    mote.ui.register_view({ id = "panel", area = "above-composer", focusable = true, render = function(ctx)
         if rows == 0 then return nil end
         return { lines = { ctx.focused and "panel has keys" or "panel idle", table.concat(log, ",") } }
     end })
@@ -112,14 +112,14 @@ async fn an_action_moves_the_keys_to_a_view_and_back() {
 #[tokio::test]
 async fn an_action_reads_the_draft_and_can_replace_it() {
     let source = r#"return { setup = function()
-        mote.register_action("shout", function(ctx) return { draft = ctx.draft:upper() } end,
+        mote.ui.register_action("shout", function(ctx) return { draft = ctx.draft:upper() } end,
             { scope = "global", shortcut = "ctrl+t" })
-        mote.register_action("keep", function(ctx) end, { scope = "global", shortcut = "ctrl+r" })
-        mote.register_action("bad", function() return { draft = 7 } end, { scope = "global", shortcut = "ctrl+x" })
-        mote.register_action("local", function(ctx) return { draft = ctx.draft .. "?", focus = "composer" } end,
+        mote.ui.register_action("keep", function(ctx) end, { scope = "global", shortcut = "ctrl+r" })
+        mote.ui.register_action("bad", function() return { draft = 7 } end, { scope = "global", shortcut = "ctrl+x" })
+        mote.ui.register_action("local", function(ctx) return { draft = ctx.draft .. "?", focus = "composer" } end,
             { view = "panel", shortcut = "q" })
-        mote.register_action("enter", function() return { focus = "panel" } end, { scope = "global", shortcut = "ctrl+p" })
-        mote.register_view({ id = "panel", area = "above-composer", focusable = true,
+        mote.ui.register_action("enter", function() return { focus = "panel" } end, { scope = "global", shortcut = "ctrl+p" })
+        mote.ui.register_view({ id = "panel", area = "above-composer", focusable = true,
             render = function() return "panel" end })
     end }"#;
     let mut screen = Screen::new(Arc::new(plugin(source).await)).await;
@@ -148,10 +148,10 @@ async fn a_shortcut_can_depend_on_a_view_that_has_rows() {
     let source = r#"return { setup = function()
         local rows, hits = 0, 0
         local function hit() hits = hits + 1 mote.ui.request_refresh("count") end
-        mote.register_view({ id = "panel", area = "above-composer", render = function() return rows > 0 and "panel" or nil end })
-        mote.register_view({ id = "count", area = "above-composer", render = function() return "hits " .. hits end })
-        mote.register_action("hit", hit, { view = "panel", scope = "global", shortcut = "ctrl+t", when = { "view_visible" } })
-        mote.register_action("turn", function() rows = 1 - rows mote.ui.request_refresh("panel") end,
+        mote.ui.register_view({ id = "panel", area = "above-composer", render = function() return rows > 0 and "panel" or nil end })
+        mote.ui.register_view({ id = "count", area = "above-composer", render = function() return "hits " .. hits end })
+        mote.ui.register_action("hit", hit, { view = "panel", scope = "global", shortcut = "ctrl+t", when = { "view_visible" } })
+        mote.ui.register_action("turn", function() rows = 1 - rows mote.ui.request_refresh("panel") end,
             { scope = "global", shortcut = "ctrl+r" })
     end }"#;
     let mut screen = Screen::new(Arc::new(plugin(source).await)).await;
@@ -162,7 +162,7 @@ async fn a_shortcut_can_depend_on_a_view_that_has_rows() {
     assert!(screen.press("ctrl+t").await.contains("hits 1"));
 
     let source = r#"return { setup = function()
-        mote.register_action("x", function() end, { shortcut = "x", when = { "view_visible" } })
+        mote.ui.register_action("x", function() end, { shortcut = "x", when = { "view_visible" } })
     end }"#;
     let problems = format!("{:?}", plugin(source).await.diagnostics);
     assert!(problems.contains("needs a `view`"), "{problems}");
@@ -172,7 +172,7 @@ async fn a_shortcut_can_depend_on_a_view_that_has_rows() {
 async fn an_unknown_condition_is_explained() {
     let loaded = plugin(
         r#"return { setup = function()
-            mote.register_action("x", function() end, { shortcut = "x", when = { "sunny" } })
+            mote.ui.register_action("x", function() end, { shortcut = "x", when = { "sunny" } })
         end }"#,
     )
     .await;

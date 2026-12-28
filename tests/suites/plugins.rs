@@ -57,6 +57,8 @@ mod looks;
 mod memory_wire;
 #[path = "../plugin_manifest.rs"]
 mod plugin_manifest;
+#[path = "../plugin_saves.rs"]
+mod plugin_saves;
 #[path = "../plugin_tests.rs"]
 mod plugin_tests;
 #[path = "../plugins_together.rs"]

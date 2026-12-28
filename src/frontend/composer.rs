@@ -1329,6 +1329,7 @@ impl Composer {
             "menu_open": self.menu.open,
         });
         let line = menu::line_before_cursor(&self.draft, self.cursor);
+        loaded.supersede_suggestions();
         for contributor in loaded.autocomplete_contributors() {
             if let Some(trigger) = &contributor.trigger
                 && !line.contains(trigger.as_str())
@@ -2092,7 +2093,7 @@ pub struct ComposerPresentation {
     pub menu_rows: usize,
     pub gap_above: usize,
     /// True until a composer sets `gap_above`: the gap then follows the
-    /// transcript gap from `mote.register_ui_transcript`.
+    /// transcript gap from `mote.ui.register_transcript`.
     pub gap_above_from_transcript: bool,
     pub menu_selected: String,
     pub menu_unselected: String,
@@ -3967,7 +3968,7 @@ mod tests {
 
     const SEARCH_ACTION_SOURCE: &str = r#"
 return { setup = function()
-    mote.register_action("search", function() return "searched" end,
+    mote.ui.register_action("search", function() return "searched" end,
         { scope = "global", shortcut = "ctrl+f", priority = 5 })
 end }
 "#;
@@ -4040,13 +4041,13 @@ end }
 
     const DEFER_ESCAPE_SOURCE: &str = r#"
 return { setup = function()
-    mote.register_editor(function(t)
+    mote.ui.register_editor(function(t)
         if t.key == "escape" then
             return { handled = false }
         end
         return { handled = true, ops = {} }
     end)
-    mote.register_action("interrupt", function() return "interrupted" end,
+    mote.ui.register_action("interrupt", function() return "interrupted" end,
         { scope = "global", shortcut = "escape", priority = 10 })
 end }
 "#;
@@ -4071,9 +4072,9 @@ end }
 
     const VIEW_ACTIONS_SOURCE: &str = r#"
 return { setup = function()
-    mote.register_action("close", function() return "closed" end,
+    mote.ui.register_action("close", function() return "closed" end,
         { view = "peek", scope = "local", shortcut = "ctrl+f", priority = 1 })
-    mote.register_action("search", function() return "searched" end,
+    mote.ui.register_action("search", function() return "searched" end,
         { scope = "global", shortcut = "ctrl+f", priority = 9 })
 end }
 "#;
@@ -4123,6 +4124,57 @@ end }
         assert_eq!(accepted.label, "alpine");
         assert_eq!(c.draft(), "alpine");
         assert!(!c.menu().open);
+    }
+
+    /// A contributor whose words arrive after it has answered.
+    #[tokio::test]
+    async fn a_late_answer_fills_the_menu_unless_the_user_moved_on() {
+        const LATE: &str = r#"
+local words, token = {}, nil
+mote.autocomplete.register_contributor("late", function(ctx)
+    token = ctx.refresh
+    return words
+end)
+mote.extensions.export("arrive", function(word)
+    words = { word }
+    mote.autocomplete.refresh(token)
+end)
+"#;
+        let loaded = load_plugins(&[("late", LATE)]).await;
+        let arrive = async |word: &str| {
+            let host = &loaded.host;
+            let request = crate::runtime::InvokeRequest::new(
+                host.generation(),
+                host.cancel_token(),
+                "late",
+                "arrive",
+                crate::runtime::CallbackKind::Export,
+                vec![json!(word)],
+            );
+            host.invoke(request).await.unwrap();
+            loaded.take_suggestion_refresh()
+        };
+        let mut c = Composer::new();
+        c.load_draft("a", 1);
+        c.refresh_suggestions(&loaded).await;
+        assert!(labels(&c).is_empty(), "no matches yet");
+        assert!(arrive("alpha").await);
+        assert!(c.refresh_late_suggestions(&loaded, None).await.is_some());
+        assert_eq!(labels(&c), ["alpha"]);
+
+        // Closed: the answer does not open the menu again, nor does the next.
+        c.dismiss_menu();
+        assert!(arrive("almond").await);
+        assert!(c.refresh_late_suggestions(&loaded, None).await.is_none());
+        assert!(!c.menu().open);
+        assert!(!arrive("apple").await);
+
+        // Typed on before the answer.
+        c.load_draft("al", 2);
+        c.refresh_suggestions(&loaded).await;
+        c.load_draft("alm", 3);
+        assert!(arrive("almost").await);
+        assert!(c.refresh_late_suggestions(&loaded, None).await.is_none());
     }
 
     #[tokio::test]
@@ -4263,7 +4315,7 @@ end }
     fn user_shift_tab(priority: i64) -> String {
         format!(
             r#"return {{ setup = function()
-    mote.register_action("user-cycle", function(_ctx) return "user" end,
+    mote.ui.register_action("user-cycle", function(_ctx) return "user" end,
         {{ scope = "global", shortcut = "shift+tab", priority = {priority} }})
 end }}"#
         )

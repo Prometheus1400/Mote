@@ -76,7 +76,7 @@ These are the defaults. Give only what you want to change.
     notify = nil,                -- function(run, event) decides what the agent hears
     widget = {                   -- the list above the composer; false for none
         max_rows = 4,
-        heading = "Agents",     -- a look can change all of these (`subagents_options`); yours win
+        heading = "Agents",     -- a look can change all of these; yours win
         margin = nil,           -- blank columns, as in mote.widgets
         frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" },
         interval_ms = 100,

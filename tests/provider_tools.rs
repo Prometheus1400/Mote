@@ -1043,7 +1043,7 @@ async fn lua_direct_request_returns_text_and_usage_without_turn() {
     fx.write_file(
         "plugins/summary.lua",
         r#"return { setup = function()
-    mote.register_command("summary", function(_call)
+    mote.commands.register("summary", function(_call)
         local rep = mote.model.request({ input = {
             { kind = "instruction", text = "Summarize the workspace." },
         } })

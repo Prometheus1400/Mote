@@ -536,3 +536,99 @@ async fn bundled_group_renders_bounded_highlighted_shell_continuations_at_40_col
     assert!(text.contains("echo second"), "{text}");
     assert!(text.contains("final output"), "{text}");
 }
+
+fn plain(lines: &Value) -> Vec<String> {
+    let text = |line: &Value| {
+        let spans = line["spans"].as_array().unwrap().iter();
+        spans.map(|span| span["text"].as_str().unwrap()).collect()
+    };
+    lines.as_array().unwrap().iter().map(text).collect()
+}
+
+/// What a preview leaves out, and which row closes its rail.
+#[tokio::test]
+async fn previews_say_what_they_leave_out_and_close_on_the_last_row() {
+    let loaded = load_preset().await;
+    let shell = |command: &str, output: Value| {
+        let mut call = json!({
+            "name": "shell", "label": "shell", "kind": "shell", "status": "success",
+            "command_spans": [{ "text": command, "token": "text.secondary" }],
+        });
+        for (key, value) in output.as_object().unwrap() {
+            call[key] = value.clone();
+        }
+        call
+    };
+    let edit = |rows: usize, more: usize| {
+        let row = |number| json!({ "number": number, "sign": "+", "spans": [{ "text": "x" }] });
+        json!({
+            "name": "edit", "label": "edit", "kind": "edit", "status": "success", "path": "a.rs",
+            "diff": (1..=rows).map(row).collect::<Vec<_>>(), "more": more, "added": rows + more,
+        })
+    };
+    for (call, wanted) in [
+        // The rest of a command stays open for the output below it.
+        (
+            shell("one\n\ttwo\nthree", json!({ "output": "ok" })),
+            &["│   two …", "╰ ok"][..],
+        ),
+        (shell("one\ntwo", json!({ "output": "" })), &["│ two"]),
+        // The end of the output, with colours and tabs taken out.
+        (
+            shell(
+                "run",
+                json!({ "output": "a\nb\nc\nd\n\u{1b}[31me\u{1b}[0m\n\tf\n\n" }),
+            ),
+            &["│ … 1 earlier lines", "│ b", "│ c", "│ d", "│ e", "╰   f"],
+        ),
+        // The tool kept the start. Lines and bytes are counted apart.
+        (
+            shell(
+                "run",
+                json!({
+                    "output": "a\nb", "output_truncated": true, "output_line_count": 70_000,
+                    "output_omitted_bytes": 80_000, "output_recorded_omitted_bytes": 90_000,
+                }),
+            ),
+            &[
+                "│ a",
+                "│ b",
+                "╰ … +69998 more lines · +80000 more bytes · 90000 bytes omitted by tool",
+            ],
+        ),
+        (
+            shell("run", json!({ "output": "", "output_truncated": true })),
+            &["╰ … output truncated"],
+        ),
+        (edit(2, 0), &["│ 1 + x", "╰ 2 + x"]),
+        (edit(1, 7), &["│ 1 + x", "╰ … +7 more lines"]),
+        (edit(9, 0), &["╰ … +1 more lines"]),
+    ] {
+        let rows = plain(&render_group(&loaded, 100, json!([call.clone()])).await);
+        assert!(
+            rows[1..].ends_with(&wanted.iter().map(|row| row.to_string()).collect::<Vec<_>>()),
+            "{rows:#?}"
+        );
+    }
+}
+
+/// The rail is measured before the text is cut, so no row is too wide.
+#[tokio::test]
+async fn previews_fit_at_every_width() {
+    let loaded = load_preset().await;
+    let wide = "界界界 a wide row\nand 界";
+    let calls = [
+        json!({ "name": "shell", "label": "shell", "kind": "shell", "status": "success", "command": wide, "output": wide }),
+        json!({ "name": "codemode", "label": "codemode", "kind": "codemode", "status": "error", "code": wide, "output": wide }),
+        json!({ "name": "write", "label": "write", "kind": "write", "status": "success", "path": "a/界/b.txt", "code": wide }),
+        json!({ "name": "edit", "label": "edit", "kind": "edit", "status": "error", "path": "a.rs", "output": wide }),
+    ];
+    for call in calls {
+        for width in 2..40 {
+            for row in plain(&render_group(&loaded, width, json!([call.clone()])).await) {
+                let used = 1 + mote::terminal::frontend::styled::display_width(&row);
+                assert!(used <= width, "{used} of {width} columns: {row:?}");
+            }
+        }
+    }
+}

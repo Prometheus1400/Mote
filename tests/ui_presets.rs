@@ -657,7 +657,7 @@ fn footer_context(width: usize, fields: Value) -> Value {
     let mut ctx = json!({
         "surface": "status", "width": width, "height": 1,
         "theme": "bundled.theme.default-dark", "active": false, "phase": "idle",
-        "step": 0, "attempt": 1, "status_widgets": true,
+        "step": 0, "attempt": 1,
         "queued_count": 0, "cwd": "/work/mote", "model": "gpt-5",
         "effort": "medium", "effort_effective": "medium",
         "context_window": 1000, "context_used": 250,
@@ -1016,7 +1016,7 @@ async fn plugins_command_installs_and_reload_enables_the_plugin() {
     git(&["init", "-q", "-b", "main"]);
     home.file(
         "remote/init.lua",
-        "return { setup = function(opts) mote.register_command('greet', function() mote.ui.notify(opts.text()) end) end }",
+        "return { setup = function(opts) mote.commands.register('greet', function() mote.ui.notify(opts.text()) end) end }",
     );
     git(&["add", "."]);
     git(&["commit", "-qm", "one"]);
@@ -1054,7 +1054,7 @@ async fn plugin_rows(look: &str, plugin: &str, view: &str, width: usize) -> Vec<
     let init = root.path().join("init.lua");
     let source = "return { { dir = DIR, plugins = { { 'mote.ui.presets', opts = { preset = 'LOOK' } }, 'PLUGIN' } },
         { name = 'me.jobs', setup = function()
-            mote.register_export('dock_rows', function()
+            mote.extensions.export('dock_rows', function()
                 return { { id = 'a', label = 'server', detail = 'npm run dev' } }
             end)
         end } }";
@@ -1066,7 +1066,7 @@ async fn plugin_rows(look: &str, plugin: &str, view: &str, width: usize) -> Vec<
     let loaded = mote::extensions::host::load(Some(&init), Vec::new())
         .await
         .unwrap();
-    let ctx = json!({ "width": width, "height": 24, "now_ms": 0, "focused": true, "data": {},
+    let ctx = json!({ "width": width, "height": 24, "now_ms": 0, "focused": true, "data": { "turn": { "active": true } },
         "shown": { "title": "t", "active": true, "phase": "working", "step": 1 } });
     let drawn = loaded.refresh_view(plugin, view, vec![ctx], None).await;
     mote::terminal::frontend::views::parse_ui_lines(&drawn.unwrap().tree)
@@ -1151,4 +1151,46 @@ async fn looks_draw_notices_in_their_own_style() {
             "{name} {level}: {rows:?}"
         );
     }
+}
+
+/// A look styles a plugin that the presets have never heard of, by its full
+/// name, and nothing of it is left after a switch.
+#[tokio::test]
+async fn a_look_restyles_somebody_elses_plugin_until_the_next_switch() {
+    let home = Home::new();
+    home.file(
+        "clock.lua",
+        "local restyle = require('bundled.look')
+        return { name = 'you.clock', setup = function()
+            mote.ui.register_view({ id = 'clock', area = 'above-composer', render = function(ctx)
+                local opts = restyle.options(mote, 'you.clock', { mark = 'plain' })
+                return restyle.in_margin(mote, nil, ctx, function() return { lines = { opts.mark } } end)
+            end })
+        end }",
+    );
+    let hl = home
+        .open(
+            "s1",
+            "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.ui.presets', opts = { looks = {
+                fancy = function() return { margin = 3, ['you.clock'] = { mark = 'fancy' }, clock = { mark = 'no' } } end,
+            } } } } }, './clock.lua' }",
+        )
+        .await;
+    let clock = async || {
+        let ctx = json!({ "width": 80, "height": 24, "now_ms": 0, "focused": false, "data": {} });
+        let host = hl.ui_host().unwrap();
+        let owner = host
+            .owners()
+            .into_iter()
+            .find(|owner| owner.contains("clock"));
+        let drawn = host
+            .refresh_view(&owner.unwrap(), "clock", vec![ctx], None)
+            .await;
+        parse_ui_lines(&drawn.unwrap().tree).unwrap()[0].plain_text()
+    };
+    assert_eq!(clock().await, " plain");
+    preset(&hl, &["fancy"]).await;
+    assert_eq!(clock().await, "   fancy");
+    preset(&hl, &["mote"]).await;
+    assert_eq!(clock().await, " plain");
 }

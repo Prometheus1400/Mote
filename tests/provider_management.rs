@@ -308,7 +308,6 @@ impl BrowserLogin for FakeAuth {
 
 fn open_runtime(
     store: PathBuf,
-    sessions: &std::path::Path,
     conversation: &str,
     headless: bool,
     auth: Arc<FakeAuth>,
@@ -317,7 +316,6 @@ fn open_runtime(
 ) -> Arc<Runtime> {
     Runtime::open(
         store,
-        sessions.to_path_buf(),
         conversation.to_string(),
         headless,
         RuntimeDeps {
@@ -383,8 +381,6 @@ async fn routes_take_the_size_of_their_model_and_the_users_override() {
             Ok(vec!["gpt-6.2-sol".to_string(), "gpt-new".to_string()]),
         );
         let root = TempDir::new().unwrap();
-        let sessions = root.path().join("sessions");
-        std::fs::create_dir_all(&sessions).unwrap();
         let endpoints = Endpoints::parse(
             r#"{
                 "anthropic": {"models": [{"id": "claude-opus-5-6", "context_window": 1000000}]},
@@ -395,7 +391,6 @@ async fn routes_take_the_size_of_their_model_and_the_users_override() {
         let transport = TestTransport::new();
         let runtime = Runtime::open(
             root.path().join("store"),
-            sessions,
             "sizes".to_string(),
             headless,
             RuntimeDeps {
@@ -445,11 +440,8 @@ fn explicit_refresh_sees_changed_upstream_and_coalesces_concurrent_refresh() {
         let env = Arc::new(Mutex::new(HashMap::<String, String>::new()));
         let root = TempDir::new().unwrap();
         let store = root.path().join("store");
-        let sessions = root.path().join("sessions");
-        std::fs::create_dir_all(&sessions).unwrap();
         let runtime = Runtime::open(
             store,
-            sessions.clone(),
             "conv-refresh".to_string(),
             true,
             RuntimeDeps {
@@ -552,11 +544,8 @@ fn login_secret_masked_logout_env_warning_and_revoked_routes_fail_closed() {
         let env = Arc::new(Mutex::new(HashMap::<String, String>::new()));
         let root = TempDir::new().unwrap();
         let store = root.path().join("store");
-        let sessions = root.path().join("sessions");
-        std::fs::create_dir_all(&sessions).unwrap();
         let runtime = Runtime::open(
             store.clone(),
-            sessions,
             "conv-login".to_string(),
             true,
             RuntimeDeps {
@@ -668,11 +657,8 @@ fn logout_cancels_account_scope_and_keeps_other_account() {
         let transport = TestTransport::new();
         let env = Arc::new(Mutex::new(HashMap::<String, String>::new()));
         let root = TempDir::new().unwrap();
-        let sections = root.path().join("sessions");
-        std::fs::create_dir_all(&sections).unwrap();
         let runtime = Runtime::open(
             root.path().join("store"),
-            sections,
             "conv-accounts".to_string(),
             true,
             RuntimeDeps {
@@ -717,11 +703,8 @@ fn bare_logout_shows_usage_without_mutating_credentials() {
         let transport = TestTransport::new();
         let env = Arc::new(Mutex::new(HashMap::new()));
         let root = TempDir::new().unwrap();
-        let sessions = root.path().join("sessions");
-        std::fs::create_dir_all(&sessions).unwrap();
         let runtime = open_runtime(
             root.path().join("store"),
-            &sessions,
             "conv-bare-logout",
             true,
             auth.clone(),
@@ -765,11 +748,8 @@ fn targeted_logout_surfaces_sign_out_failure_without_claiming_success() {
         let transport = TestTransport::new();
         let env = Arc::new(Mutex::new(HashMap::new()));
         let root = TempDir::new().unwrap();
-        let sessions = root.path().join("sessions");
-        std::fs::create_dir_all(&sessions).unwrap();
         let runtime = open_runtime(
             root.path().join("store"),
-            &sessions,
             "conv-logout-failure",
             true,
             auth.clone(),
@@ -813,12 +793,9 @@ fn launch_key_uses_explicit_route_then_saved_default_and_fails_closed_when_logge
         )])));
         let root = TempDir::new().unwrap();
         let store = root.path().join("store");
-        let sessions = root.path().join("sessions");
-        std::fs::create_dir_all(&sessions).unwrap();
         let make = || {
             open_runtime(
                 store.clone(),
-                &sessions,
                 "conv-launch-key",
                 true,
                 auth.clone(),
@@ -851,7 +828,6 @@ fn launch_key_uses_explicit_route_then_saved_default_and_fails_closed_when_logge
             Some(go_default.clone())
         );
         assert_eq!(restarted.default_model().unwrap(), Some(go_default));
-        assert_eq!(restarted.session_model("s1").unwrap(), None);
         let error = restarted
             .prepare_route(&explicit)
             .await
@@ -873,11 +849,8 @@ fn merged_models_include_local_key_entries_and_all_go_models_only_with_key() {
         let transport = TestTransport::new();
         let env = Arc::new(Mutex::new(HashMap::<String, String>::new()));
         let root = TempDir::new().unwrap();
-        let sessions = root.path().join("sessions");
-        std::fs::create_dir_all(&sessions).unwrap();
         let runtime = Runtime::open(
             root.path().join("store"),
-            sessions,
             "conv-merged".to_string(),
             true,
             RuntimeDeps {
@@ -933,8 +906,6 @@ fn a_configured_endpoint_signs_in_answers_and_signs_out_like_a_built_in_one() {
         let auth = FakeAuth::new(Vec::new());
         let transport = TestTransport::new();
         let root = TempDir::new().unwrap();
-        let sessions = root.path().join("sessions");
-        std::fs::create_dir_all(&sessions).unwrap();
         let endpoints = Endpoints::parse(
             r#"{
                 "box": {"api": "openai-chat", "base_url": "https://box.example/v1",
@@ -945,7 +916,6 @@ fn a_configured_endpoint_signs_in_answers_and_signs_out_like_a_built_in_one() {
         .unwrap();
         let runtime = Runtime::open(
             root.path().join("store"),
-            sessions,
             "conv-endpoint".to_string(),
             true,
             RuntimeDeps {
@@ -1031,8 +1001,6 @@ fn go_session_header_is_stable_across_restarts_and_unique_across_projects() {
         let env = Arc::new(Mutex::new(HashMap::<String, String>::new()));
         let root = TempDir::new().unwrap();
         let store = root.path().join("store");
-        let sessions = root.path().join("sessions");
-        std::fs::create_dir_all(&sessions).unwrap();
         let work_a = root.path().join("project-a");
         let work_b = root.path().join("project-b");
         std::fs::create_dir_all(&work_a).unwrap();
@@ -1053,7 +1021,6 @@ fn go_session_header_is_stable_across_restarts_and_unique_across_projects() {
         let make = |conversation: String| {
             Runtime::open(
                 store.clone(),
-                sessions.clone(),
                 conversation,
                 true,
                 RuntimeDeps {
@@ -1148,11 +1115,8 @@ fn fail_closed_errors_are_typed_and_never_dispatch_another_route() {
         let transport = TestTransport::new();
         let env = Arc::new(Mutex::new(HashMap::<String, String>::new()));
         let root = TempDir::new().unwrap();
-        let sessions = root.path().join("sessions");
-        std::fs::create_dir_all(&sessions).unwrap();
         let runtime = Runtime::open(
             root.path().join("store"),
-            sessions,
             "conv-fail".to_string(),
             true,
             RuntimeDeps {
@@ -1231,11 +1195,8 @@ fn a_missing_credential_gives_no_route_and_says_how_to_connect() {
             let transport = TestTransport::new();
             let env = Arc::new(Mutex::new(HashMap::<String, String>::new()));
             let root = TempDir::new().unwrap();
-            let sessions = root.path().join("sessions");
-            std::fs::create_dir_all(&sessions).unwrap();
             let runtime = open_runtime(
                 root.path().join("store"),
-                &sessions,
                 "conv-missing",
                 interactive,
                 auth,
@@ -1274,11 +1235,8 @@ fn login_lists_a_key_from_the_environment_by_name_only() {
             "sk-from-environment".to_string(),
         )])));
         let root = TempDir::new().unwrap();
-        let sessions = root.path().join("sessions");
-        std::fs::create_dir_all(&sessions).unwrap();
         let runtime = open_runtime(
             root.path().join("store"),
-            &sessions,
             "conv-env",
             true,
             FakeAuth::new(vec![AccountRecord::signed_in("acct-1")]),
@@ -1397,13 +1355,10 @@ mod terminal_management {
         let env = Arc::new(Mutex::new(HashMap::<String, String>::new()));
         let root = TempDir::new().unwrap();
         let store_root = root.path().join("store");
-        let sessions = root.path().join("sessions");
         let work = root.path().join("work");
-        std::fs::create_dir_all(&sessions).unwrap();
         std::fs::create_dir_all(&work).unwrap();
         let runtime = open_runtime(
             store_root.clone(),
-            &sessions,
             "conv-terminal",
             false,
             auth.clone(),
@@ -1513,7 +1468,6 @@ mod terminal_management {
         // A fresh runtime reads the saved default from persistent settings.
         let restarted = open_runtime(
             store_root,
-            &sessions,
             "conv-terminal-restart",
             false,
             auth,
@@ -1543,13 +1497,10 @@ mod terminal_management {
     impl Unprovided {
         fn open(root: TempDir, transport: Arc<TestTransport>) -> Unprovided {
             let store_root = root.path().join("store");
-            let sessions = root.path().join("sessions");
             let work = root.path().join("work");
-            std::fs::create_dir_all(&sessions).unwrap();
             std::fs::create_dir_all(&work).unwrap();
             let runtime = open_runtime(
                 store_root.clone(),
-                &sessions,
                 "conv-first-run",
                 true,
                 FakeAuth::new(Vec::new()),
@@ -1792,11 +1743,8 @@ fn runtime_close_cancels_held_startup_discovery_promptly() {
         let transport = TestTransport::new();
         let env = Arc::new(Mutex::new(HashMap::<String, String>::new()));
         let root = TempDir::new().unwrap();
-        let sessions = root.path().join("sessions");
-        std::fs::create_dir_all(&sessions).unwrap();
         let runtime = open_runtime(
             root.path().join("store"),
-            &sessions,
             "conv-close",
             false,
             auth.clone(),

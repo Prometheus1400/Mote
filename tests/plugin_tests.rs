@@ -26,7 +26,10 @@ struct Case {
     /// `plugin/file: name`
     name: String,
     file: PathBuf,
-    /// Its place in the file.
+    /// Its name in the file. Not its place, which differs from one Lua state
+    /// to the next when a file goes through a table with `pairs`.
+    title: String,
+    /// Its place in a list of editor cases, which has a fixed order.
     index: usize,
 }
 
@@ -78,6 +81,7 @@ fn discover(plugins: &Path) -> Result<Vec<Case>, String> {
             let driver = Driver::new().map_err(|error| error.to_string())?;
             let (cases, value) = collect(&driver, file).map_err(|error| error.to_string())?;
             let mut names: Vec<String> = cases.into_iter().map(|(name, _)| name).collect();
+            names.sort();
             if let Value::Table(list) = value {
                 if !names.is_empty() {
                     return Err(format!("{shown} both calls test and returns cases"));
@@ -94,6 +98,7 @@ fn discover(plugins: &Path) -> Result<Vec<Case>, String> {
             found.extend(names.iter().enumerate().map(|(index, name)| Case {
                 name: format!("{shown}: {name}"),
                 file: file.clone(),
+                title: name.clone(),
                 index,
             }));
         }
@@ -108,7 +113,11 @@ async fn run(case: &Case) -> Result<(), String> {
         let plugin = case.file.parent().unwrap().parent().unwrap();
         return editor_cases::run(&driver.lua, list, case.index, plugin).await;
     }
-    let result = cases[case.index].1.call_async::<()>(()).await;
+    let (_, test) = cases
+        .into_iter()
+        .find(|(name, _)| *name == case.title)
+        .ok_or("the file has this case only sometimes")?;
+    let result = test.call_async::<()>(()).await;
     let mut problems: Vec<String> = result.err().map(|e| e.to_string()).into_iter().collect();
     problems.extend(driver.finish().await);
     match problems.is_empty() {
@@ -232,12 +241,15 @@ fn a_failure_names_the_case_and_its_line() {
             local s = open({ plugins = '' })
             s:expect_answers(1)
         end)
+        for name in pairs({ red = 1, green = 1, blue = 1, white = 1, black = 1 }) do
+            test(name, function() eq('it is ' .. name, '') end)
+        end
         test('impatient', function()
             local s = open({ plugins = '' })
             s:call('missing', { x = 1 }, 'three')
         end)
         test('noisy', function()
-            local s = open({ plugins = '', init = [[mote.register_action('go', function() end)
+            local s = open({ plugins = '', init = [[mote.ui.register_action('go', function() end)
                 mote.on('turn_ended', function() error('in a callback') end)]] })
             s:turn('hello')
         end)",
@@ -259,8 +271,12 @@ fn a_failure_names_the_case_and_its_line() {
         "{unused}"
     );
     let line = found("impatient").unwrap();
-    assert!(line.contains("a.lua:13:"), "{line}");
+    assert!(line.contains("a.lua:16:"), "{line}");
     let noisy = found("noisy").unwrap();
     assert!(noisy.contains("in a callback"), "{noisy}");
-    assert_eq!(failures.len(), 4, "{failures:#?}");
+    for name in ["red", "green", "blue", "white", "black"] {
+        let failure = found(name).unwrap();
+        assert!(failure.contains(&format!("it is {name}")), "{failure}");
+    }
+    assert_eq!(failures.len(), 9, "{failures:#?}");
 }

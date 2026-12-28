@@ -2810,7 +2810,7 @@ mod tests {
     /// `x` replaces the draft and dismisses the menu. Escape is deferred only
     /// while a turn runs.
     const MENU_AND_TURN_EDITOR: &str = r##"return { setup = function()
-        mote.register_editor(function(ctx)
+        mote.ui.register_editor(function(ctx)
             if ctx.key == "x" then
                 return { ops = { { op = "replace_range", start = 0, ["end"] = ctx.cursor, text = "al" } }, menu = "dismiss" }
             end
@@ -2918,7 +2918,7 @@ mod tests {
         assert!(frames.last().unwrap().iter().any(|line| line == "z▏"));
     }
 
-    const INTERRUPT_ACTION_SOURCE: &str = r##"return { setup = function() mote.register_action("interrupt", function(t) return "ok" end, { shortcut = "ctrl+c", scope = "global" }) end }"##;
+    const INTERRUPT_ACTION_SOURCE: &str = r##"return { setup = function() mote.ui.register_action("interrupt", function(t) return "ok" end, { shortcut = "ctrl+c", scope = "global" }) end }"##;
 
     #[tokio::test]
     async fn loop_menu_escape_dismisses_before_global_interrupt() {
@@ -3306,16 +3306,16 @@ mod tests {
             { key = "b", label = "beta" },
             { key = "c", label = "gamma" },
         }
-        mote.register_view({ id = "dock", area = "above-composer", focusable = true,
+        mote.ui.register_view({ id = "dock", area = "above-composer", focusable = true,
             render = function(arg)
                 local rows = {}
                 for _, job in ipairs(jobs) do
                     rows[#rows + 1] = { key = job.key, label = job.label }
                 end
                 rows[#rows + 1] = { label = "last=" .. last }
-                return { type = "column", activate = "inspect", rows = rows }
+                return { type = "column", action = "inspect", rows = rows }
             end })
-        mote.register_action("inspect", function(arg)
+        mote.ui.register_action("inspect", function(arg)
             last = tostring(arg and arg.target_id)
             mote.ui.request_refresh("dock")
             return last

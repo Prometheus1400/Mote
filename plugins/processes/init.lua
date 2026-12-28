@@ -3,6 +3,8 @@
 -- Built on mote.process and mote.agent. See README.md for the options and
 -- types.lua for the types.
 
+local restyle = require("bundled.look")
+
 local DEFAULTS = {
 	max_running = 8,
 	keep_finished = 10,
@@ -18,18 +20,6 @@ local DEFAULTS = {
 		row = nil,
 	},
 }
-
--- The user's options over the defaults, one table level at a time.
-local function with_defaults(defaults, given)
-	if type(defaults) ~= "table" or type(given) ~= "table" then
-		if given == nil then return defaults end
-		return given
-	end
-	local out = {}
-	for key, value in pairs(given) do out[key] = value end
-	for key, value in pairs(defaults) do out[key] = with_defaults(value, given[key]) end
-	return out
-end
 
 local function trim(text) return (text:gsub("^%s+", ""):gsub("%s+$", "")) end
 
@@ -104,7 +94,7 @@ local ABOUT = "Run commands beside the conversation, such as servers, watchers a
 
 return {
 	setup = function(opts)
-		opts = with_defaults(DEFAULTS, opts)
+		opts = restyle.merge(DEFAULTS, opts)
 		local items, next_id = {}, 1
 
 		local function find(id)
@@ -344,7 +334,7 @@ return {
 			end,
 		}
 
-		mote.register_tool({
+		mote.tools.register({
 			name = "process",
 			description = ABOUT,
 			display = { label = "process", describe = require("./describe.lua") },
@@ -360,11 +350,11 @@ return {
 		if opts.block_background then
 			-- The tool may be hidden here, as it is from the agents of mote.subagents.
 			local offered = true
-			mote.register_prompt_contributor(function(ctx)
+			mote.prompt.register_contributor(function(ctx)
 				offered = false
 				for _, tool in ipairs(ctx.tools or {}) do offered = offered or tool.name == "process" end
 			end)
-			mote.register_tool_check("shell", function(ctx)
+			mote.tools.register_check("shell", function(ctx)
 				local command = ctx.tool.args and ctx.tool.args.command
 				if type(command) == "string" and leaves_background(command) then
 					return { rejected = true, reason = "This leaves a command running in the background, where nobody sees "
@@ -374,17 +364,17 @@ return {
 			end)
 		end
 
-		mote.register_export("list", list)
-		mote.register_export("get", function(id) return describe(find(id)) end)
-		mote.register_export("output", function(id, lines)
+		mote.extensions.export("list", list)
+		mote.extensions.export("get", function(id) return describe(find(id)) end)
+		mote.extensions.export("output", function(id, lines)
 			return last_lines(find(id).handle:output(), lines or opts.output_lines)
 		end)
-		mote.register_export("start", function(spec) return describe(start(spec)) end)
-		mote.register_export("stop", function(id) stop(find(id), "user") end)
-		mote.register_export("write", function(id, text) find(id).handle:write(text) end)
+		mote.extensions.export("start", function(spec) return describe(start(spec)) end)
+		mote.extensions.export("stop", function(id) stop(find(id), "user") end)
+		mote.extensions.export("write", function(id, text) find(id).handle:write(text) end)
 
 		-- Rows for whichever plugin collects them, such as mote.dock.
-		mote.register_export("dock_rows", function()
+		mote.extensions.export("dock_rows", function()
 			local rows = {}
 			for _, item in ipairs(items) do
 				if not item.exit then

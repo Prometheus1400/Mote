@@ -1,6 +1,8 @@
 -- mote.stash: put the text in the composer aside, and take it back later. See
 -- README.md for the options and types.lua for the types.
 
+local restyle = require("bundled.look")
+
 local OWNER = "mote.stash"
 local RETRY_MS = 1000
 
@@ -16,26 +18,16 @@ local DEFAULTS = {
 	},
 }
 
--- The user's options over the defaults, one table level at a time.
-local function with_defaults(defaults, given)
-	if type(defaults) ~= "table" or type(given) ~= "table" then
-		if given == nil then return defaults end
-		return given
-	end
-	local out = {}
-	for key, value in pairs(given) do out[key] = value end
-	for key, value in pairs(defaults) do out[key] = with_defaults(value, given[key]) end
-	return out
-end
-
 local function blank(text) return text == nil or not text:find("%S") end
 
 return {
 	setup = function(opts)
-		opts = with_defaults(DEFAULTS, opts)
+		opts = restyle.merge(DEFAULTS, opts)
 		local style = opts.line
 		-- `stashed` is known once it was read or set.
-		local stashed, known, unsaved = nil, false, false
+		local stashed, known = nil, false
+		-- The newest change and the newest one that needs no more saving.
+		local revision, written, reported = 0, 0, false
 
 		local function get()
 			if not known then
@@ -48,21 +40,29 @@ return {
 			return stashed
 		end
 
-		-- The history takes nothing from here while a turn runs, so this tries
-		-- again until it does.
+		-- Save the newest stash. Outside a tool call the history takes nothing while
+		-- a turn runs, so this tries again until it does. Any other failure stays.
 		local function save()
-			if not unsaved then return end
-			unsaved = false
-			if not pcall(mote.history.record_extension, "stash", { draft = stashed or false }) then
-				unsaved = true
-				mote.ui.after("save", RETRY_MS, save)
+			if written >= revision then return end
+			local this = revision
+			local ok, err = pcall(mote.history.record_extension, "stash", { draft = stashed or false })
+			local failure = not ok and mote.errors.of(err)
+			local category = failure and failure.category
+			if category == "busy" or category == "stale_turn" then
+				mote.timers.after("save", RETRY_MS, save)
+			elseif category ~= "cancelled" then
+				written = math.max(written, this)
+				if not ok and not reported then
+					mote.ui.notify("The stash is not saved: " .. (failure and failure.message or tostring(err)), { level = "error" })
+				end
+				reported = not ok
 			end
 		end
 
 		local function set(text)
 			if blank(text) then text = nil end
 			if get() == text then return end
-			stashed, unsaved = text, true
+			stashed, revision = text, revision + 1
 			save()
 			mote.emit("line.changed", {})
 			mote.emit("stash.changed", { present = stashed ~= nil })
@@ -77,7 +77,7 @@ return {
 		end
 
 		mote.on("turn_ended", function()
-			if unsaved then mote.ui.after("save", 0, save) end
+			if written < revision then mote.timers.after("save", 0, save) end
 		end)
 
 		-- The footer is drawn without the history, so it shows what is known by then.
@@ -88,12 +88,12 @@ return {
 		end
 
 		if opts.key then
-			mote.register_action("stash", function(ctx) return { draft = swap(ctx.draft) } end, { scope = "global", shortcut = opts.key })
+			mote.ui.register_action("stash", function(ctx) return { draft = swap(ctx.draft) } end, { scope = "global", shortcut = opts.key })
 		end
 
 		if opts.command then
 			local name = opts.command
-			mote.register_command({
+			mote.commands.register({
 				name = name,
 				target = "frontend",
 				description = ("Take the stashed text back with /%s pop, or discard it with /%s clear."):format(name, name),
@@ -114,7 +114,7 @@ return {
 
 		-- For whichever plugin draws the footer, such as mote.line.
 		if style then
-			mote.register_export("line_items", function(ctx)
+			mote.extensions.export("line_items", function(ctx)
 				if not stashed then return {} end
 				local tokens = style.tokens
 				local preview = mote.ui.truncate_text(stashed:gsub("%s+", " "):gsub("^ ", ""), style.preview_columns)
@@ -133,7 +133,7 @@ return {
 			end)
 		end
 
-		mote.register_export("get", get)
-		mote.register_export("set", set)
+		mote.extensions.export("get", get)
+		mote.extensions.export("set", set)
 	end,
 }

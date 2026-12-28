@@ -1,4 +1,4 @@
-//! Extension reply filters (`mote.register_reply_filter`): text the model
+//! Extension reply filters (`mote.agent.register_reply_filter`): text the model
 //! streams passes through every registered filter, in load order, before the
 //! UI shows it or history keeps it.
 
@@ -147,7 +147,7 @@ mod tests {
     async fn filters_chain_in_load_order_and_start_fresh_for_each_reply() {
         // The first holds back the last character; the second doubles "b".
         let hold = r#"return { setup = function()
-            mote.register_reply_filter(function()
+            mote.agent.register_reply_filter(function()
                 local held = ""
                 return {
                     push = function(delta)
@@ -161,7 +161,7 @@ mod tests {
             end)
         end }"#;
         let double = r#"return { setup = function()
-            mote.register_reply_filter(function()
+            mote.agent.register_reply_filter(function()
                 return {
                     push = function(delta) return (delta:gsub("b", "bb")) end,
                     flush = function() return "." end,
@@ -188,7 +188,7 @@ mod tests {
             "function() return {} end",
         ] {
             let source = format!(
-                "return {{ setup = function() mote.register_reply_filter({factory}) end }}"
+                "return {{ setup = function() mote.agent.register_reply_filter({factory}) end }}"
             );
             let (_loaded, filter, failures) = filter(&[("faulty", &source)]).await;
             assert!(filter.open().push("text").await.is_err());

@@ -361,12 +361,7 @@ impl SessionBackend for LuaSessionBackend {
 
     fn open(&self, id: &str) -> Pending<'_, ResultOf<OpenedSession>> {
         if let Some(descriptor) = self.unsaved_session(id) {
-            return Box::pin(async move {
-                Ok(OpenedSession {
-                    descriptor,
-                    legacy_jsonl: false,
-                })
-            });
+            return Box::pin(async move { Ok(OpenedSession { descriptor }) });
         }
         let host = self.host.clone();
         let req = self.request("store.open", CallbackKind::StoreOpen, vec![json!(id)]);
@@ -1250,7 +1245,7 @@ mod tests {
     #[tokio::test]
     async fn indexed_misses_and_errors_never_fall_back_to_scan() {
         let source = r#"return { setup = function()
-            mote.register_store({
+            mote.store.register({
                 read = function() error('unexpected read') end,
                 latest = function(id, through, owner, key)
                     if key == 'missing' then return nil end
@@ -1262,12 +1257,7 @@ mod tests {
         let loaded = load_host(None, vec![("custom".into(), source.into())])
             .await
             .unwrap();
-        assert!(
-            loaded
-                .exports_of("custom")
-                .iter()
-                .any(|name| name == "store.latest")
-        );
+        assert!(loaded.store_implements("custom", "latest"));
         let backend = LuaSessionBackend::new(loaded.host.clone(), "custom").with_latest(true);
         assert_eq!(backend.latest("s", 9, "x", "missing").await.unwrap(), None);
         assert!(err_text(backend.latest("s", 9, "x", "error").await).contains("index failed"));
@@ -2242,7 +2232,7 @@ local function records_for(id)
         record(4, { kind = "assistant", reply = { text = "done", calls = mote.json.array() } }),
     }
 end
-mote.register_store({
+mote.store.register({
     read = function(id, first, last)
         local all = records_for(id)
         local records = mote.json.array()

@@ -1,68 +1,65 @@
 -- Bundled skill-catalog contributor (owner: bundled.skill-guidance).
 --
--- Independently replaceable: contributes the skill catalog (name,
--- description, path) discovered by mote.discovery.discover for the home
--- and project .agents/skills directories (nearest wins per name, sorted
--- by name, bounded file reads), built from the Rust primitive; this
--- extension owns only the framing. Skill bodies are never included here
--- -- the model reads a SKILL.md through the ordinary read tool when a
--- skill applies, so normal tool checks apply.
+-- Contributes the name, description and path of each skill in the
+-- `.agents/skills` folders of the home directory and of the directories from
+-- the project root down to the working directory. Of two with one name, the
+-- nearer one counts. This file chooses the folders, the order and the words.
+-- Mote only scans a folder and reads the metadata.
 --
--- The composed catalog is cached in this VM's Lua state, keyed by
--- directory; a VM rebuild (reload / session switch) starts empty.
--- The Rust primitives themselves are stateless.
+-- Skill bodies are not included: the model opens a SKILL.md with the read tool,
+-- so the usual tool checks apply. The catalog is cached for the life of this
+-- VM, by directory. A reload or another session starts empty.
 
----@class BundledSkillInfo
----@field name string?
----@field description string?
----@field path string?
+local FOLDER = "/.agents/skills"
+local INTRODUCTION = "Available skills: when a skill applies to the task, read its SKILL.md "
+	.. "with the read tool before following it."
 
 ---@class BundledSkillGuidanceContext
 ---@field directory string?
 
+---@param directory string?
+---@return MoteContextSkill[]
+local function skills(directory)
+	local folders = mote.discovery.project_dirs(directory)
+	local home = mote.env.home()
+	if home then table.insert(folders, 1, home) end
+	local by_name, names, out = {}, {}, {}
+	for _, folder in ipairs(folders) do
+		for _, skill in ipairs(mote.discovery.list_skills(folder:gsub("/+$", "") .. FOLDER)) do
+			if not by_name[skill.name] then names[#names + 1] = skill.name end
+			by_name[skill.name] = skill
+		end
+	end
+	table.sort(names)
+	for index, name in ipairs(names) do out[index] = by_name[name] end
+	return out
+end
+
+---@param found MoteContextSkill[]
+---@return string
+local function catalog(found)
+	local lines = { INTRODUCTION }
+	for _, skill in ipairs(found) do
+		local name = skill.description ~= "" and skill.name .. ": " .. skill.description or skill.name
+		lines[#lines + 1] = ("- %s (%s)"):format(name, skill.path)
+	end
+	return table.concat(lines, "\n")
+end
+
 return {
-	---@param _opts table?
-	setup = function(_opts)
+	setup = function()
 		---@type table<string, string|false>
 		local cache = {}
-		---@type fun(ctx: BundledSkillGuidanceContext?): string?
-		local contribute = function(ctx)
-			if mote.discovery == nil or mote.discovery.discover == nil then
-				return nil
-			end
-			local directory = nil
-			if ctx ~= nil then
-				directory = ctx.directory
-			end
+		---@param ctx BundledSkillGuidanceContext?
+		---@return string?
+		mote.prompt.register_contributor(function(ctx)
+			local directory = ctx and ctx.directory
 			local key = directory or ""
-			local hit = cache[key]
-			if hit ~= nil then
-				return hit or nil
+			if cache[key] == nil then
+				local found = skills(directory)
+				cache[key] = #found > 0 and catalog(found)
 			end
-			local discovery = mote.discovery.discover(directory, "skills")
-			---@type BundledSkillInfo[]
-			local skills = discovery and discovery.skills or {}
-			if #skills == 0 then
-				cache[key] = false
-				return nil
-			end
-			---@type string[]
-			local lines = {
-				"Available skills: when a skill applies to the task, read its SKILL.md "
-					.. "with the read tool before following it.",
-			}
-			for _, skill in ipairs(skills) do
-				local description = skill.description or ""
-				if description ~= "" then
-					lines[#lines + 1] = string.format("- %s: %s (%s)", skill.name or "", description, skill.path or "")
-				else
-					lines[#lines + 1] = string.format("- %s (%s)", skill.name or "", skill.path or "")
-				end
-			end
-			local composed = table.concat(lines, "\n")
-			cache[key] = composed
-			return composed
-		end
-		mote.register_prompt_contributor(contribute)
+			return cache[key] or nil
+		end)
 	end,
 }

@@ -99,9 +99,9 @@ pub struct PendingInput { pub id: QueueId, pub kind: PendingKind, pub text: Stri
 New plugin `plugins/keys/init.lua`, owner `mote.keys.default`, registered as `Load::Default` in `src/extensions/assets.rs`:
 
 ```lua
-mote.register_action("interrupt", function() end,
+mote.ui.register_action("interrupt", function() end,
   { scope = "global", shortcut = "escape", when = { "turn_active" } })
-mote.register_action("edit-queue", function() return { command = "/edit-queue" } end,
+mote.ui.register_action("edit-queue", function() return { command = "/edit-queue" } end,
   { scope = "global", shortcut = "alt+up", when = { "queue_present" } })
 ```
 

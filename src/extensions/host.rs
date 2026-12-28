@@ -51,7 +51,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, Instant};
@@ -59,21 +59,28 @@ use std::time::{Duration, Instant};
 use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Value};
 use serde_json::json;
 
+mod agent;
+mod commands;
+mod context;
+mod extensions;
+mod failure;
 mod files;
+mod prompt;
+mod store;
+mod tools;
+mod ui;
 
 use crate::commands::{
     BuiltinHandlers, CommandRegistry, CommandTarget, PluginCommand, PluginCommandRunner,
     PluginDispatcher, command_complete_export, command_handler_export, effort_badge,
-    effort_choice_label, effort_status_report, is_valid_command_name, normalize_command_name,
-    parse_effort_choice,
+    effort_choice_label, effort_status_report, parse_effort_choice,
 };
 use crate::contracts::{
     ActionCondition, ActionScope, AutocompleteContributorRef, AutocompleteFilterRef,
-    AutocompleteRankerRef, Availability, ByteStore, Call, CancelToken, CharEstimator, Definition,
-    DirectRequest, EditorRef, Entry, ExtensionEntry, Fault, Generation, JsonValue, MessageData,
-    OutcomeData, Pending, PendingInput, RecordData, RefreshRequest, ReplyData, ResultOf,
-    StoreHandle, TokenEstimator, ToolContext, ViewActionRegistration, ViewRegistration,
-    ViewSnapshot,
+    AutocompleteRankerRef, Availability, CancelToken, CharEstimator, Definition, DirectRequest,
+    EditorRef, Entry, ExtensionEntry, Fault, Generation, JsonValue, MessageData, NATIVE_OWNER,
+    Pending, PendingInput, RecordData, RefreshRequest, ReplyData, ResultOf, TokenEstimator,
+    ViewActionRegistration, ViewData, ViewRegistration, ViewSnapshot,
 };
 use crate::effort::{EffortChoice, EffortSupport};
 use crate::extensions::process::{self, Process};
@@ -82,6 +89,7 @@ use crate::extensions::{RoleChoice, assets, resolve_role};
 use crate::plugins::{self, Pin, PluginPaths, Repo, Source};
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest, VmOwner, spawn_owner};
 use crate::terminal::frontend::shown::Shown;
+use failure::{fault_err, fault_in};
 
 /// Exclusive-role names a registration can fill. `mote.extensions.use(role, owner)`
 /// names one of these (or `tool.<name>`) in configuration.
@@ -102,6 +110,7 @@ mod promise;
 mod prompts;
 mod queue;
 mod sessions;
+mod suggestions;
 pub use sessions::{SessionPrograms, SessionRun};
 
 /// Owner attributed to inline registrations made directly by `init.lua`.
@@ -158,14 +167,14 @@ pub struct ToolFilterRef {
     pub export: String,
 }
 
-/// One `mote.register_reply_filter` registration, in load order.
+/// One `mote.agent.register_reply_filter` registration, in load order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReplyFilterRef {
     pub owner: String,
     pub export: String,
 }
 
-/// Schema recorded for a tool registered through `mote.register_tool`.
+/// Schema recorded for a tool registered through `mote.tools.register`.
 /// `schema` is JSON text (`"{}"` when the plugin supplied none).
 /// `availability` defaults to [`Availability::Everywhere`].
 #[derive(Clone, Debug, PartialEq)]
@@ -200,7 +209,6 @@ pub struct Loaded {
     selected_roles: BTreeMap<String, String>,
     checks: Vec<CheckRef>,
     contribution_exports: Vec<(String, String)>,
-    export_names: BTreeMap<String, Vec<String>>,
     owners: Vec<String>,
     tool_checks: Vec<ToolCheckRef>,
     tool_filters: Vec<ToolFilterRef>,
@@ -208,6 +216,11 @@ pub struct Loaded {
     tool_defs: Vec<ToolDef>,
     shared: Arc<Shared>,
     _handle_guard: Arc<HostHandle>,
+}
+
+fn names_of(stored: &BTreeMap<(String, String), Value>, owner: &str) -> Vec<String> {
+    let names = stored.keys().filter(|(by, _)| by == owner);
+    names.map(|(_, name)| name.clone()).collect()
 }
 
 impl Loaded {
@@ -237,9 +250,21 @@ impl Loaded {
         &self.owners
     }
 
-    /// Committed export names for one owner, sorted.
+    /// Names one owner published with `mote.extensions.export`, sorted.
     pub fn exports_of(&self, owner: &str) -> Vec<String> {
-        self.export_names.get(owner).cloned().unwrap_or_default()
+        names_of(&self.shared.exports.lock().unwrap(), owner)
+    }
+
+    /// Keys of the functions one owner gave the host, sorted.
+    #[cfg(test)]
+    fn callbacks_of(&self, owner: &str) -> Vec<String> {
+        names_of(&self.shared.callbacks.lock().unwrap(), owner)
+    }
+
+    /// Whether the store `owner` registered has the optional `method`.
+    pub fn store_implements(&self, owner: &str, method: &str) -> bool {
+        let key = (owner.to_string(), format!("store.{method}"));
+        self.shared.callbacks.lock().unwrap().contains_key(&key)
     }
 
     /// Every independently registered pre-dispatch tool check, in load
@@ -272,7 +297,7 @@ impl Loaded {
         &self.reply_filters
     }
 
-    /// Schemas recorded by `mote.register_tool` at load.
+    /// Schemas recorded by `mote.tools.register` at load.
     pub fn tool_definitions(&self) -> &[ToolDef] {
         &self.tool_defs
     }
@@ -326,7 +351,7 @@ impl Loaded {
     }
 
     /// How one tool asked to be labelled. An explicit
-    /// `mote.register_tool_display` wins, then the hint declared by the
+    /// `mote.ui.register_tool_display` wins, then the hint declared by the
     /// selected owner of the tool. `None` leaves presentation to inference
     /// from the recorded call.
     pub fn tool_display(&self, name: &str) -> Option<ToolDisplay> {
@@ -366,7 +391,7 @@ impl Loaded {
         best.map(|(_, display)| display)
     }
 
-    /// Committed `mote.register_command` registrations (live: commands
+    /// Committed `mote.commands.register` registrations (live: commands
     /// registered from later callbacks are included). Command names are
     /// exclusive roles resolved by `crate::commands::CommandRegistry`,
     /// not by this host's bundled-aware role resolution, so
@@ -611,7 +636,7 @@ impl Loaded {
             UiComponent::Callback { owner, export } => {
                 let generation = self.host.generation();
                 let value = self
-                    .invoke_with(owner, export, CallbackKind::Export, args, services)
+                    .invoke_with(owner, export, CallbackKind::UiComponent, args, services)
                     .await?;
                 if self.host.generation() != generation {
                     return Err(Fault::Cancelled);
@@ -639,6 +664,16 @@ impl Loaded {
             views.sort_by_key(|(order, _)| *order);
         }
         views.into_iter().map(|(_, view)| view).collect()
+    }
+
+    /// The views that start hidden, as `owner/id`, by any plugin or look.
+    pub fn hidden_views(&self) -> BTreeSet<String> {
+        let mut hidden = self.shared.hidden_views.lock().unwrap().clone();
+        let looks = self.shared.looks.lock().unwrap();
+        for look in looks.active.values() {
+            hidden.extend(look.hidden_views.iter().cloned());
+        }
+        hidden
     }
 
     pub fn action_registrations(&self) -> Vec<ViewActionRegistration> {
@@ -705,7 +740,7 @@ impl Loaded {
 
     /// Take the `mote.ui.after` requests made since the last call.
     pub fn take_after_requests(&self) -> Vec<AfterRequest> {
-        std::mem::take(&mut self.shared.after_timers.lock().unwrap().requests)
+        std::mem::take(&mut self.shared.ui_timers.lock().unwrap().requests)
     }
 
     /// Run the `mote.ui.after` callback of `request` now. A callback that was
@@ -716,17 +751,7 @@ impl Loaded {
         if self.host.generation() != request.generation {
             return Err(Fault::Cancelled);
         }
-        let factory = self.shared.action_services.lock().unwrap().clone();
-        let services = factory.map(|factory| factory());
-        self.invoke_with(
-            &request.owner,
-            &request.key,
-            CallbackKind::Timer,
-            vec![json!(request.id)],
-            services,
-        )
-        .await
-        .map(|_| ())
+        run_timer(&self.host, &self.shared, CallbackKind::UiTimer, request).await
     }
 
     /// Connect `mote.agent`, `mote.process` and `mote.session` to the open
@@ -818,7 +843,7 @@ impl Loaded {
                 return false;
             }
             if self.has_refresh(generation)
-                || self.shared.suggestions_stale.load(Ordering::SeqCst)
+                || self.shared.suggestions.stale()
                 || self.shared.picks.lock().unwrap().waiting()
             {
                 return true;
@@ -955,9 +980,10 @@ impl Loaded {
     pub async fn invoke_autocomplete_contributor(
         &self,
         contributor: &AutocompleteContributorRef,
-        args: Vec<JsonValue>,
+        mut args: Vec<JsonValue>,
         services: Option<HostServices>,
     ) -> ResultOf<JsonValue> {
+        self.add_refresh_token(&contributor.owner, &mut args);
         self.invoke_with(
             &contributor.owner,
             &contributor.export,
@@ -1015,7 +1041,7 @@ impl Loaded {
 // state — so nothing can form a reference cycle back into itself.
 // ---------------------------------------------------------------------------
 
-/// One `mote.register_command` registration collected before commit.
+/// One `mote.commands.register` registration collected before commit.
 struct PendingCommand {
     name: String,
     description: String,
@@ -1029,6 +1055,8 @@ struct PendingCommand {
 #[derive(Default)]
 struct PendingRegs {
     exports: Vec<(String, Value)>,
+    /// Functions of a role or a tool, under the host's own keys.
+    callbacks: Vec<(String, Value)>,
     listeners: Vec<(String, Value)>,
     checks: Vec<(String, Value)>,
     candidates: Vec<String>,
@@ -1041,7 +1069,8 @@ struct PendingRegs {
     tool_displays: Vec<(ToolDisplayReg, UiRank)>,
     explicit: Vec<(String, String)>,
     commands: Vec<PendingCommand>,
-    views: Vec<(String, String, bool, Value)>,
+    views: Vec<PendingView>,
+    hidden_views: Vec<String>,
     actions: Vec<(
         String,
         Option<String>,
@@ -1065,11 +1094,33 @@ struct PendingRegs {
     look: Option<Option<LookRegs>>,
 }
 
+struct PendingView {
+    view_id: String,
+    area: String,
+    focusable: bool,
+    data: Vec<ViewData>,
+    render: Value,
+}
+
+impl PendingView {
+    fn registered(self, owner: &str, export: String) -> ViewRegistration {
+        ViewRegistration {
+            owner: owner.to_string(),
+            view_id: self.view_id,
+            area: self.area,
+            focusable: self.focusable,
+            data: self.data,
+            export,
+        }
+    }
+}
+
 /// Registrations collected while one `mote.ui.set_look` function runs.
 #[derive(Default)]
 struct LookRegs {
     ui: Vec<PendingUi>,
-    views: Vec<(String, String, bool, Value)>,
+    views: Vec<PendingView>,
+    hidden_views: Vec<String>,
     tool_detail_defaults: Vec<(String, Value)>,
     tool_displays: Vec<ToolDisplayReg>,
 }
@@ -1082,6 +1133,7 @@ struct Look {
     order: u64,
     ui: BTreeMap<String, UiComponent>,
     views: Vec<ViewRegistration>,
+    hidden_views: Vec<String>,
     tool_details: BTreeMap<String, UiComponent>,
     tool_displays: Vec<(String, ToolDisplay, bool)>,
     /// Keys in the function table, dropped after the look is replaced.
@@ -1096,29 +1148,40 @@ struct Looks {
     retired: BTreeMap<String, Vec<String>>,
 }
 
-/// `mote` functions that register something other than UI, which
-/// `mote.ui.set_look` refuses, as `(subtable, name)`.
-const NOT_IN_A_LOOK: [(&str, &str); 20] = [
-    ("", "on"),
-    ("", "register_export"),
-    ("", "register_check"),
-    ("", "register_tool_check"),
-    ("", "register_tool_filter"),
-    ("", "register_tool"),
-    ("", "register_command"),
-    ("", "register_context"),
-    ("", "register_store"),
-    ("", "register_prompt_builder"),
-    ("", "register_prompt_contributor"),
-    ("", "register_reply_filter"),
-    ("", "register_theme"),
-    ("", "register_action"),
-    ("", "register_editor"),
-    ("", "register_autocomplete_contributor"),
-    ("", "register_autocomplete_filter"),
-    ("", "register_autocomplete_ranker"),
-    ("ui", "set_theme"),
-    ("extensions", "use"),
+/// When a registration takes effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum When {
+    /// Read again each time it is needed, so a callback may register one.
+    Any,
+    /// Selected or copied once the plugins are loaded, so a later one would
+    /// be lost.
+    Setup,
+}
+
+/// `mote` functions that register something other than UI, as `(subtable,
+/// name)`. `mote.ui.set_look` refuses all of them. The presentation functions
+/// that are not here work at any time and inside a look.
+const REGISTRATIONS: [(&str, &str, When); 20] = [
+    ("", "on", When::Any),
+    ("extensions", "export", When::Any),
+    ("ui", "register_action", When::Any),
+    ("autocomplete", "register_contributor", When::Any),
+    ("autocomplete", "register_filter", When::Any),
+    ("agent", "register_check", When::Setup),
+    ("tools", "register_check", When::Setup),
+    ("tools", "register_filter", When::Setup),
+    ("agent", "register_reply_filter", When::Setup),
+    ("tools", "register", When::Setup),
+    ("commands", "register", When::Setup),
+    ("context", "register", When::Setup),
+    ("store", "register", When::Setup),
+    ("prompt", "register_builder", When::Setup),
+    ("prompt", "register_contributor", When::Setup),
+    ("ui", "register_editor", When::Setup),
+    ("autocomplete", "register_ranker", When::Setup),
+    ("ui", "register_theme", When::Setup),
+    ("ui", "set_theme", When::Setup),
+    ("extensions", "use", When::Setup),
 ];
 
 /// Reserved refresh target that wakes the frontend after a look swap.
@@ -1139,7 +1202,7 @@ const UI_SURFACES: [&str; 12] = [
     "transcript",
     "notice",
     "shown",
-    "views",
+    "layout",
 ];
 
 /// Reserved refresh target that re-renders the footer (`status` surface).
@@ -1169,13 +1232,24 @@ pub struct RefreshTimer {
     pub delay_ms: u64,
 }
 
-/// Pending `mote.ui.after` callbacks one owner may hold.
+/// Callbacks one owner may have pending on each clock.
 pub const AFTER_LIMIT: usize = 32;
-/// Longest delay of `mote.ui.after` and `mote.ui.request_refresh`: one day.
+/// Longest delay of `mote.timers.after`, `mote.ui.after` and
+/// `mote.ui.request_refresh`: one day.
 pub const DELAY_MAX_MS: u64 = 24 * 60 * 60 * 1_000;
 
-/// A `mote.ui.after` request. The frontend keeps the clock; the host keeps
-/// the callback until it runs or is replaced.
+/// What a delayed callback waits on.
+#[derive(Clone, Copy)]
+enum Clock {
+    /// `mote.timers.after`: the runtime's, for as long as the plugins are
+    /// loaded.
+    Runtime,
+    /// `mote.ui.after`: the terminal's, which a test can move.
+    Frontend,
+}
+
+/// A request for a delayed callback. The host keeps the callback until it runs
+/// or is replaced.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AfterRequest {
     pub owner: String,
@@ -1187,13 +1261,85 @@ pub struct AfterRequest {
     pub generation: Generation,
 }
 
-/// The pending `mote.ui.after` callbacks of one host.
+/// The pending callbacks of one clock.
 #[derive(Default)]
-struct AfterTimers {
-    /// Requests the frontend has not taken yet.
+struct Timers {
+    /// Requests whose delay has not begun: the frontend has not taken them, or
+    /// the plugins are still loading.
     requests: Vec<AfterRequest>,
     /// Callback and registration id by (owner, key).
     callbacks: BTreeMap<(String, String), (u64, Value)>,
+    /// Tasks that wait on the runtime clock, by registration id.
+    waiting: BTreeMap<u64, tokio::task::AbortHandle>,
+}
+
+impl Timers {
+    /// Drop everything `owner` has pending.
+    fn forget(&mut self, owner: &str) {
+        self.requests.retain(|request| request.owner != owner);
+        self.callbacks.retain(|(by, _), _| by != owner);
+    }
+}
+
+/// Start the runtime-clock delays that have not begun. Each waits in a task of
+/// its own that keeps nothing alive.
+fn start_timers(shared: &Arc<Shared>) {
+    let handle = shared.handle.lock().unwrap().clone();
+    let Some(host) = handle.as_ref().and_then(Weak::upgrade) else {
+        return;
+    };
+    let mut timers = shared.timers.lock().unwrap();
+    for request in std::mem::take(&mut timers.requests) {
+        let id = request.id;
+        let retired = host.cancel_token();
+        let (host, shared) = (Arc::downgrade(&host), Arc::downgrade(shared));
+        let task = tokio::spawn(async move {
+            // The shortest sleep is a whole tick of the clock.
+            if request.delay_ms > 0 {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(request.delay_ms)) => {}
+                    _ = retired.cancelled() => return,
+                }
+            }
+            let (Some(host), Some(shared)) = (host.upgrade(), shared.upgrade()) else {
+                return;
+            };
+            // From here on it cannot be stopped by the next use of the key,
+            // which its own callback may make.
+            shared.timers.lock().unwrap().waiting.remove(&request.id);
+            let ran = run_timer(&host, &shared, CallbackKind::Timer, &request).await;
+            if let Err(fault) = ran
+                && fault != Fault::Cancelled
+            {
+                let message = format!("callback for '{}' failed: {fault:?}", request.key);
+                shared.diagnostic(Some(&request.owner), message);
+            }
+        });
+        timers.waiting.insert(id, task.abort_handle());
+    }
+}
+
+/// Run a delayed callback now, with the session services of this moment. One
+/// that was replaced or has run does nothing.
+async fn run_timer(
+    host: &HostHandle,
+    shared: &Shared,
+    kind: CallbackKind,
+    timer: &AfterRequest,
+) -> ResultOf<()> {
+    let mut request = InvokeRequest::new(
+        timer.generation,
+        host.cancel_token(),
+        &timer.owner,
+        &timer.key,
+        kind,
+        vec![json!(timer.id)],
+    );
+    let factory = shared.action_services.lock().unwrap().clone();
+    if let Some(factory) = factory {
+        request = request.with_services(factory());
+    }
+    host.invoke(request).await.map(|_| ())
 }
 
 #[derive(Debug)]
@@ -1349,7 +1495,7 @@ fn ui_span_rows_to_lua(
     Ok(Value::Table(array))
 }
 
-/// One theme registered through `mote.register_theme`. `definition` is
+/// One theme registered through `mote.ui.register_theme`. `definition` is
 /// kept as structured data; 8B resolves values, inheritance and color
 /// parsing.
 #[derive(Clone, Debug, PartialEq)]
@@ -1576,7 +1722,11 @@ struct Shared {
     /// Services for view actions invoked without explicit services.
     action_services: Mutex<Option<ServicesFactory>>,
     main_key: OnceLock<usize>,
-    functions: Mutex<BTreeMap<(String, String), Value>>,
+    /// What `mote.extensions.export` published, by owner and name.
+    exports: Mutex<BTreeMap<(String, String), Value>>,
+    /// Functions the host calls for a registration, by owner and key. Apart
+    /// from the exports, so a public name never reaches one or hides one.
+    callbacks: Mutex<BTreeMap<(String, String), Value>>,
     listeners: Mutex<Vec<ListenerInfo>>,
     checks: Mutex<Vec<CheckRef>>,
     candidates: Mutex<BTreeMap<String, BTreeSet<String>>>,
@@ -1605,6 +1755,8 @@ struct Shared {
     commands: Mutex<Vec<PluginCommand>>,
     /// Views with the order they were committed in.
     views: Mutex<Vec<(u64, ViewRegistration)>>,
+    /// Views that a plugin suggests to hide, as `owner/id`.
+    hidden_views: Mutex<BTreeSet<String>>,
     actions: Mutex<Vec<ViewActionRegistration>>,
     editors: Mutex<Vec<EditorRef>>,
     autocomplete_contributors: Mutex<Vec<AutocompleteContributorRef>>,
@@ -1613,7 +1765,10 @@ struct Shared {
     refresh_queue: Mutex<Vec<RefreshRequest>>,
     /// Delayed refresh requests for the frontend to schedule.
     refresh_timers: Mutex<Vec<RefreshTimer>>,
-    after_timers: Mutex<AfterTimers>,
+    /// `mote.ui.after`, on the frontend clock.
+    ui_timers: Mutex<Timers>,
+    /// `mote.timers.after`, on the runtime clock.
+    timers: Mutex<Timers>,
     picks: Mutex<pick::Picks>,
     /// Notices from `mote.ui.notify`, drained by the frontend.
     notices: Mutex<Vec<PendingNotice>>,
@@ -1625,7 +1780,7 @@ struct Shared {
     /// missed.
     refresh_notify: tokio::sync::Notify,
     /// Set when autocomplete suggestions already given are out of date.
-    suggestions_stale: AtomicBool,
+    suggestions: suggestions::Suggestions,
     files: files::SessionFiles,
     view_revisions: Mutex<BTreeMap<(String, String), u64>>,
     ui_revision: AtomicU64,
@@ -1647,7 +1802,8 @@ impl Shared {
             plugin_folders: Mutex::new(BTreeMap::new()),
             services: Mutex::new(HashMap::new()),
             main_key: OnceLock::new(),
-            functions: Mutex::new(BTreeMap::new()),
+            exports: Mutex::new(BTreeMap::new()),
+            callbacks: Mutex::new(BTreeMap::new()),
             listeners: Mutex::new(Vec::new()),
             checks: Mutex::new(Vec::new()),
             candidates: Mutex::new(BTreeMap::new()),
@@ -1675,6 +1831,7 @@ impl Shared {
             processes: Mutex::new(BTreeMap::new()),
             commands: Mutex::new(Vec::new()),
             views: Mutex::new(Vec::new()),
+            hidden_views: Mutex::new(BTreeSet::new()),
             actions: Mutex::new(Vec::new()),
             editors: Mutex::new(Vec::new()),
             autocomplete_contributors: Mutex::new(Vec::new()),
@@ -1682,12 +1839,13 @@ impl Shared {
             autocomplete_rankers: Mutex::new(Vec::new()),
             refresh_queue: Mutex::new(Vec::new()),
             refresh_timers: Mutex::new(Vec::new()),
-            after_timers: Mutex::new(AfterTimers::default()),
+            ui_timers: Mutex::default(),
+            timers: Mutex::default(),
             picks: Mutex::default(),
             notices: Mutex::new(Vec::new()),
             notify_windows: Mutex::new(HashMap::new()),
             refresh_notify: tokio::sync::Notify::new(),
-            suggestions_stale: AtomicBool::new(false),
+            suggestions: Default::default(),
             files: files::SessionFiles::default(),
             view_revisions: Mutex::new(BTreeMap::new()),
             ui_revision: AtomicU64::new(0),
@@ -1716,20 +1874,26 @@ impl Shared {
             .push(Diagnostic::new(owner.map(str::to_string), message));
     }
 
-    fn insert_function(&self, owner: &str, export: &str, value: Value) {
-        self.functions
+    fn insert_callback(&self, owner: &str, export: &str, value: Value) {
+        self.callbacks
             .lock()
             .unwrap()
             .insert((owner.to_string(), export.to_string()), value);
     }
 
     fn apply_pending(&self, owner: &str, pending: PendingRegs) {
-        for (export, value) in pending.exports {
-            self.insert_function(owner, &export, value);
+        for (name, value) in pending.exports {
+            self.exports
+                .lock()
+                .unwrap()
+                .insert((owner.to_string(), name), value);
+        }
+        for (key, value) in pending.callbacks {
+            self.insert_callback(owner, &key, value);
         }
         for (source, value) in pending.checks {
             let export = format!("completion:{source}");
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             let mut checks = self.checks.lock().unwrap();
             checks.retain(|check| !(check.owner == owner && check.source == source));
             checks.push(CheckRef {
@@ -1740,7 +1904,7 @@ impl Shared {
         }
         for (event, value) in pending.listeners {
             let export = format!("event:{event}:{}", self.next_id());
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             self.listeners.lock().unwrap().push(ListenerInfo {
                 owner: owner.to_string(),
                 event,
@@ -1748,7 +1912,7 @@ impl Shared {
             });
         }
         for (export, value) in pending.contributions {
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             self.contribution_exports
                 .lock()
                 .unwrap()
@@ -1760,7 +1924,7 @@ impl Shared {
         }
         for (tool, value) in pending.tool_checks {
             let export = format!("tool-check:{tool}:{}", self.next_id());
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             self.tool_checks.lock().unwrap().push(ToolCheckRef {
                 owner: owner.to_string(),
                 tool,
@@ -1769,7 +1933,7 @@ impl Shared {
         }
         for value in pending.tool_filters {
             let export = format!("tool-filter:{}", self.next_id());
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             self.tool_filters.lock().unwrap().push(ToolFilterRef {
                 owner: owner.to_string(),
                 export,
@@ -1777,7 +1941,7 @@ impl Shared {
         }
         for value in pending.reply_filters {
             let export = format!("reply-filter:{}", self.next_id());
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             self.reply_filters.lock().unwrap().push(ReplyFilterRef {
                 owner: owner.to_string(),
                 export,
@@ -1795,7 +1959,7 @@ impl Shared {
         }
         for (name, value, rank) in pending.tool_detail_defaults {
             let export = format!("tool-detail:{name}");
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             let mut defaults = self.tool_detail_defaults.lock().unwrap();
             defaults.retain(|entry| !(entry.owner == owner && entry.name == name));
             let order = self.ui_revision.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1821,7 +1985,7 @@ impl Shared {
                 // The tool's own function and a hint for it are kept apart.
                 let role = if explicit { "display" } else { "tool" };
                 let export = format!("tool-describe:{role}:{name}");
-                self.insert_function(owner, &export, value);
+                self.insert_callback(owner, &export, value);
                 display.describe = Some(UiComponent::Callback {
                     owner: owner.to_string(),
                     export,
@@ -1847,14 +2011,12 @@ impl Shared {
         for pending_command in pending.commands {
             // Handler/completer keys are separate internal namespaces
             // (see `commands::command_handler_export`): a command named
-            // `foo.complete` must not overwrite `foo`'s completer, and
-            // explicit `mote.register_export("command.foo", ...)` exports must
-            // not collide with either.
+            // `foo.complete` must not overwrite `foo`'s completer.
             let export = command_handler_export(&pending_command.name);
-            self.insert_function(owner, &export, pending_command.handler);
+            self.insert_callback(owner, &export, pending_command.handler);
             let complete_export = pending_command.complete.map(|value| {
                 let complete_export = command_complete_export(&pending_command.name);
-                self.insert_function(owner, &complete_export, value);
+                self.insert_callback(owner, &complete_export, value);
                 complete_export
             });
             let mut commands = self.commands.lock().unwrap();
@@ -1872,26 +2034,22 @@ impl Shared {
                 complete_export,
             });
         }
-        for (view_id, area, focusable, value) in pending.views {
-            let export = format!("view.{view_id}.render");
-            self.insert_function(owner, &export, value);
+        self.hidden_views
+            .lock()
+            .unwrap()
+            .extend(pending.hidden_views);
+        for view in pending.views {
+            let export = format!("view.{}.render", view.view_id);
+            self.insert_callback(owner, &export, view.render.clone());
+            let view = view.registered(owner, export);
             let order = self.ui_revision.fetch_add(1, Ordering::SeqCst) + 1;
             let mut views = self.views.lock().unwrap();
-            views.retain(|(_, view)| !(view.owner == owner && view.view_id == view_id));
-            views.push((
-                order,
-                ViewRegistration {
-                    owner: owner.to_string(),
-                    view_id,
-                    area,
-                    focusable,
-                    export,
-                },
-            ));
+            views.retain(|(_, old)| !(old.owner == owner && old.view_id == view.view_id));
+            views.push((order, view));
         }
         for (action_name, view_id, scope, shortcut, priority, when, value) in pending.actions {
             let export = format!("action.{action_name}");
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             let mut actions = self.actions.lock().unwrap();
             actions.retain(|action| !(action.owner == owner && action.action_name == action_name));
             actions.push(ViewActionRegistration {
@@ -1907,7 +2065,7 @@ impl Shared {
         }
         for value in pending.editors {
             let export = "editor.input".to_string();
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             let mut editors = self.editors.lock().unwrap();
             editors.retain(|editor| editor.owner != owner);
             editors.push(EditorRef {
@@ -1917,7 +2075,7 @@ impl Shared {
         }
         for (source, value, trigger) in pending.autocomplete_contributors {
             let export = format!("autocomplete.contribute:{source}");
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             let mut contributors = self.autocomplete_contributors.lock().unwrap();
             contributors.retain(|c| !(c.owner == owner && c.source == source));
             contributors.push(AutocompleteContributorRef {
@@ -1929,7 +2087,7 @@ impl Shared {
         }
         for value in pending.autocomplete_filters {
             let export = format!("autocomplete.filter:{}", self.next_id());
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             self.autocomplete_filters
                 .lock()
                 .unwrap()
@@ -1940,7 +2098,7 @@ impl Shared {
         }
         for value in pending.autocomplete_rankers {
             let export = "autocomplete.ranker".to_string();
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             let mut rankers = self.autocomplete_rankers.lock().unwrap();
             rankers.retain(|ranker| ranker.owner != owner);
             rankers.push(AutocompleteRankerRef {
@@ -1991,7 +2149,7 @@ impl Shared {
                     export,
                 } = &registration.component
                 {
-                    self.insert_function(callback_owner, export, callback);
+                    self.insert_callback(callback_owner, export, callback);
                 }
             }
             let order = self.ui_revision.fetch_add(1, Ordering::SeqCst) + 1;
@@ -2057,9 +2215,9 @@ impl Shared {
             return false;
         }
         if let Some(stale) = looks.retired.remove(owner) {
-            let mut functions = self.functions.lock().unwrap();
+            let mut callbacks = self.callbacks.lock().unwrap();
             for export in stale {
-                functions.remove(&(owner.to_string(), export));
+                callbacks.remove(&(owner.to_string(), export));
             }
         }
         if let Some(previous) = previous {
@@ -2081,7 +2239,7 @@ impl Shared {
         let mut exports = BTreeSet::new();
         let mut callback = |name: String, value: Value| {
             let export = format!("{prefix}:{name}");
-            self.insert_function(owner, &export, value);
+            self.insert_callback(owner, &export, value);
             exports.insert(export.clone());
             export
         };
@@ -2098,16 +2256,10 @@ impl Shared {
             ui.insert(registration.surface, drawn);
         }
         let mut views: Vec<ViewRegistration> = Vec::new();
-        for (view_id, area, focusable, value) in regs.views {
-            let export = callback(format!("view.{view_id}.render"), value);
-            views.retain(|view| view.view_id != view_id);
-            views.push(ViewRegistration {
-                owner: owner.to_string(),
-                view_id,
-                area,
-                focusable,
-                export,
-            });
+        for view in regs.views {
+            let export = callback(format!("view.{}.render", view.view_id), view.render.clone());
+            views.retain(|old| old.view_id != view.view_id);
+            views.push(view.registered(owner, export));
         }
         let mut tool_details = BTreeMap::new();
         for (name, value) in regs.tool_detail_defaults {
@@ -2136,6 +2288,7 @@ impl Shared {
             order,
             ui,
             views,
+            hidden_views: regs.hidden_views,
             tool_details,
             tool_displays,
             exports: exports.into_iter().collect(),
@@ -2346,55 +2499,16 @@ impl PluginCtx {
         self.committed.store(true, Ordering::SeqCst);
     }
 
-    fn add_export(&self, export: String, value: Value) {
+    /// Collect a registration until setup succeeds, or apply it now.
+    fn register(&self, add: impl FnOnce(&mut PendingRegs)) {
         let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.exports.push((export, value)),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        exports: vec![(export, value)],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
+        if let Some(pending) = &mut *pending {
+            return add(pending);
         }
-    }
-
-    fn add_theme(&self, name: String, definition: JsonValue) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.themes.push((name, definition)),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        themes: vec![(name, definition)],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn select_theme(&self, name: String) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.selected_theme = Some(name),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        selected_theme: Some(name),
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
+        drop(pending);
+        let mut now = PendingRegs::default();
+        add(&mut now);
+        self.shared.apply_pending(&self.owner, now);
     }
 
     fn add_ui(&self, surface: String, value: Value) -> mlua::Result<()> {
@@ -2431,123 +2545,16 @@ impl PluginCtx {
             look.ui.push(registration);
             return Ok(());
         }
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.ui.push(registration),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        ui: vec![registration],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
+        self.register(|regs| regs.ui.push(registration));
         Ok(())
     }
 
-    fn add_listener(&self, event: String, value: Value) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.listeners.push((event, value)),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        listeners: vec![(event, value)],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
+    fn add_callback(&self, key: impl Into<String>, value: Value) {
+        self.register(|regs| regs.callbacks.push((key.into(), value)));
     }
 
-    fn add_check(&self, source: String, value: Value) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.checks.push((source, value)),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        checks: vec![(source, value)],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn add_candidate(&self, role: String) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.candidates.push(role),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        candidates: vec![role],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn add_tool_check(&self, tool: String, value: Value) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.tool_checks.push((tool, value)),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        tool_checks: vec![(tool, value)],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn add_tool_filter(&self, value: Value) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.tool_filters.push(value),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        tool_filters: vec![value],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn add_reply_filter(&self, value: Value) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.reply_filters.push(value),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        reply_filters: vec![value],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
+    fn add_candidate(&self, role: impl Into<String>) {
+        self.register(|regs| regs.candidates.push(role.into()));
     }
 
     fn add_tool_detail_default(&self, name: String, value: Value) {
@@ -2555,21 +2562,7 @@ impl PluginCtx {
             look.tool_detail_defaults.push((name, value));
             return;
         }
-        let registration = (name, value, self.ui_rank);
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.tool_detail_defaults.push(registration),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        tool_detail_defaults: vec![registration],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
+        self.register(|regs| regs.tool_detail_defaults.push((name, value, self.ui_rank)));
     }
 
     fn add_tool_display(
@@ -2588,185 +2581,23 @@ impl PluginCtx {
             look.tool_displays.push(registration);
             return;
         }
-        let registration = (registration, self.ui_rank);
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.tool_displays.push(registration),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        tool_displays: vec![registration],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
+        self.register(|regs| regs.tool_displays.push((registration, self.ui_rank)));
     }
 
-    fn add_tool_def(&self, name: String, schema: String, availability: Availability) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.tool_defs.push((name, schema, availability)),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        tool_defs: vec![(name, schema, availability)],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn add_command(&self, command: PendingCommand) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.commands.push(command),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        commands: vec![command],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn add_view(&self, view_id: String, area: String, focusable: bool, value: Value) {
+    fn add_hidden_view(&self, name: String) {
         if let Some(look) = &mut *self.capture.lock().unwrap() {
-            look.views.push((view_id, area, focusable, value));
+            look.hidden_views.push(name);
             return;
         }
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.views.push((view_id, area, focusable, value)),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        views: vec![(view_id, area, focusable, value)],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
+        self.register(|regs| regs.hidden_views.push(name));
     }
 
-    fn add_action(
-        &self,
-        action_name: String,
-        view_id: Option<String>,
-        scope: ActionScope,
-        shortcut: Option<String>,
-        priority: i64,
-        when: Vec<ActionCondition>,
-        value: Value,
-    ) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => {
-                pending
-                    .actions
-                    .push((action_name, view_id, scope, shortcut, priority, when, value))
-            }
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        actions: vec![(
-                            action_name,
-                            view_id,
-                            scope,
-                            shortcut,
-                            priority,
-                            when,
-                            value,
-                        )],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
+    fn add_view(&self, view: PendingView) {
+        if let Some(look) = &mut *self.capture.lock().unwrap() {
+            look.views.push(view);
+            return;
         }
-    }
-
-    fn add_editor(&self, value: Value) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.editors.push(value),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        editors: vec![value],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn add_autocomplete_contributor(&self, source: String, value: Value, trigger: Option<String>) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending
-                .autocomplete_contributors
-                .push((source, value, trigger)),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        autocomplete_contributors: vec![(source, value, trigger)],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn add_autocomplete_filter(&self, value: Value) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.autocomplete_filters.push(value),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        autocomplete_filters: vec![value],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn add_autocomplete_ranker(&self, value: Value) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.autocomplete_rankers.push(value),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        autocomplete_rankers: vec![value],
-                        candidates: vec![ROLE_AUTOCOMPLETE_RANKER.to_string()],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
+        self.register(|regs| regs.views.push(view));
     }
 
     /// The message of a settings failure. An unusable file is also recorded
@@ -2839,42 +2670,69 @@ impl PluginCtx {
         }
     }
 
-    /// Schedule `callback` to run after `delay_ms` (see `mote.ui.after`).
-    /// A later call with the same key replaces both the callback and the
-    /// pending time. An owner holds at most [`AFTER_LIMIT`] pending.
+    /// Schedule `callback` to run after `delay_ms` on `clock`. A later call
+    /// with the same key replaces both the callback and the pending time.
+    /// `api` names the Lua function in errors.
     fn after(
         &self,
-        key: String,
-        delay_ms: u64,
-        generation: Generation,
-        callback: Value,
-    ) -> Result<(), String> {
-        let id = self.shared.next_id();
-        let mut timers = self.shared.after_timers.lock().unwrap();
-        let slot = (self.owner.clone(), key.clone());
-        if !timers.callbacks.contains_key(&slot)
-            && timers
-                .callbacks
-                .keys()
-                .filter(|(owner, _)| *owner == self.owner)
-                .count()
-                >= AFTER_LIMIT
-        {
-            return Err(format!(
-                "mote.ui.after: {AFTER_LIMIT} callbacks are already pending"
-            ));
+        lua: &Lua,
+        clock: Clock,
+        api: &str,
+        (key, delay, callback): (Value, Value, Value),
+    ) -> mlua::Result<()> {
+        let fail = |message: String| Err(runtime_err(format!("{api}: {message}")));
+        let Value::String(key) = key else {
+            return fail("key must be a string".into());
+        };
+        let key = key.to_str()?.to_string();
+        if key.trim().is_empty() {
+            return fail("key must not be empty".into());
         }
-        timers.callbacks.insert(slot, (id, callback));
-        timers
-            .requests
-            .retain(|request| request.owner != self.owner || request.key != key);
-        timers.requests.push(AfterRequest {
+        let delay_ms = match delay {
+            Value::Integer(ms) if ms >= 0 => Some(ms as u64),
+            Value::Number(ms) if ms.is_finite() && ms >= 0.0 => Some(ms.round() as u64),
+            _ => None,
+        };
+        let Some(delay_ms) = delay_ms.filter(|ms| *ms <= DELAY_MAX_MS) else {
+            return fail(format!(
+                "delay must be a number of milliseconds from 0 to {DELAY_MAX_MS}"
+            ));
+        };
+        if !matches!(callback, Value::Function(_)) {
+            return fail("callback must be a function".into());
+        }
+        let timers = match clock {
+            Clock::Runtime => &self.shared.timers,
+            Clock::Frontend => &self.shared.ui_timers,
+        };
+        let request = AfterRequest {
             owner: self.owner.clone(),
-            key,
+            key: key.clone(),
             delay_ms,
-            id,
-            generation,
-        });
+            id: self.shared.next_id(),
+            generation: self.generation_for(lua),
+        };
+        {
+            let mut timers = timers.lock().unwrap();
+            let slot = (self.owner.clone(), key);
+            let owned = timers.callbacks.keys();
+            if !timers.callbacks.contains_key(&slot)
+                && owned.filter(|(owner, _)| *owner == self.owner).count() >= AFTER_LIMIT
+            {
+                return fail(format!("{AFTER_LIMIT} callbacks are already pending"));
+            }
+            let replaced = timers.callbacks.insert(slot, (request.id, callback));
+            if let Some((id, _)) = replaced {
+                timers.requests.retain(|request| request.id != id);
+                if let Some(task) = timers.waiting.remove(&id) {
+                    task.abort();
+                }
+            }
+            timers.requests.push(request);
+        }
+        if matches!(clock, Clock::Runtime) {
+            start_timers(&self.shared);
+        }
         Ok(())
     }
 
@@ -3027,20 +2885,7 @@ impl PluginCtx {
         } else {
             format!("prompt.contribute#{seq}")
         };
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.contributions.push((export, value)),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        contributions: vec![(export, value)],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
+        self.register(|regs| regs.contributions.push((export, value)));
     }
 }
 
@@ -3066,19 +2911,6 @@ impl Drop for ServicesGuard {
 
 fn runtime_err(message: impl Into<String>) -> mlua::Error {
     mlua::Error::RuntimeError(message.into())
-}
-
-fn fault_err(fault: Fault) -> mlua::Error {
-    runtime_err(format!("{fault:?}"))
-}
-
-/// Effort refusals read as their message (route explanations belong in
-/// status text); other faults keep their debug form.
-fn effort_err(fault: Fault) -> mlua::Error {
-    match fault {
-        Fault::Invalid(message) => runtime_err(message),
-        other => fault_err(other),
-    }
 }
 
 /// Lua-facing view of an effort status. `effective` is the level the next
@@ -3389,144 +3221,6 @@ async fn drain_events(handle: Arc<HostHandle>, shared: Arc<Shared>) {
     }
 }
 
-/// A parsed `mote.register_command` call, before owner attribution.
-struct CommandCall {
-    name: String,
-    handler: Value,
-    complete: Option<Value>,
-    description: String,
-    target: CommandTarget,
-    required_args: usize,
-    completions: Vec<String>,
-}
-
-/// Options shared by the `(name, fn, opts)` and table forms of
-/// `register_command`: description, target, minimum arguments and
-/// completions (a static string table, or a completer function).
-fn apply_command_options(table: &Table, call: &mut CommandCall) -> mlua::Result<()> {
-    if let Some(description) = table.get::<Option<String>>("description")? {
-        call.description = description;
-    }
-    if let Some(target) = table.get::<Option<String>>("target")? {
-        call.target = CommandTarget::from_name(&target)
-            .map_err(|fault| runtime_err(format!("register_command: {fault:?}")))?;
-    }
-    let required_args = table.get::<Option<usize>>("required_args")?;
-    let min_args = table.get::<Option<usize>>("min_args")?;
-    if let Some(required_args) = required_args.or(min_args) {
-        call.required_args = required_args;
-    }
-    match table.get::<Option<Value>>("completions")? {
-        Some(Value::Function(func)) => call.complete = Some(Value::Function(func)),
-        Some(Value::Table(items)) => {
-            let mut completions = Vec::new();
-            for item in items.sequence_values::<String>() {
-                completions.push(item.map_err(|err| err)?);
-            }
-            call.completions = completions;
-        }
-        Some(other) => {
-            return Err(runtime_err(format!(
-                "register_command completions must be a string table or function, got {}",
-                other.type_name()
-            )));
-        }
-        None => {}
-    }
-    if call.complete.is_none() {
-        for field in ["complete", "completion"] {
-            if let Some(func) = table.get::<Option<Function>>(field)? {
-                call.complete = Some(Value::Function(func));
-                break;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn command_call_from_values(values: &[Value]) -> mlua::Result<CommandCall> {
-    let base = |name: String, handler: Value| CommandCall {
-        name,
-        handler,
-        complete: None,
-        description: String::new(),
-        target: CommandTarget::Session,
-        required_args: 0,
-        completions: Vec::new(),
-    };
-    let mut call = match values {
-        [Value::String(name), Value::Function(func)] => {
-            base(name.to_str()?.to_string(), Value::Function(func.clone()))
-        }
-        [
-            Value::String(name),
-            Value::Function(func),
-            Value::Table(opts),
-        ] => {
-            let mut call = base(name.to_str()?.to_string(), Value::Function(func.clone()));
-            apply_command_options(opts, &mut call)?;
-            call
-        }
-        [Value::Table(table)] => {
-            let name = table
-                .get::<Option<String>>("name")?
-                .ok_or_else(|| runtime_err("command table needs a name"))?;
-            let mut handler = None;
-            for field in ["handler", "execute", "run", "call"] {
-                if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
-                    handler = Some(Value::Function(func));
-                    break;
-                }
-            }
-            let handler = handler
-                .ok_or_else(|| runtime_err("command table needs a handler/execute/run function"))?;
-            let mut call = base(name, handler);
-            apply_command_options(table, &mut call)?;
-            call
-        }
-        _ => {
-            return Err(runtime_err(
-                "mote.register_command expects (name, fn[, opts]) or ({name=..., handler=fn, ...})",
-            ));
-        }
-    };
-    call.name = normalize_command_name(&call.name);
-    if !is_valid_command_name(&call.name) {
-        return Err(runtime_err(format!(
-            "register_command: invalid command name '{}'",
-            call.name
-        )));
-    }
-    Ok(call)
-}
-
-fn availability_from_name(value: &str) -> mlua::Result<Availability> {
-    match value {
-        "everywhere" => Ok(Availability::Everywhere),
-        "code_mode_only" => Ok(Availability::CodeModeOnly),
-        "outside_code_mode_only" => Ok(Availability::OutsideCodeModeOnly),
-        other => Err(runtime_err(format!(
-            "register_tool availability must be \"everywhere\", \"code_mode_only\" or \"outside_code_mode_only\", got \"{other}\""
-        ))),
-    }
-}
-
-fn schema_from_value(value: &Value) -> mlua::Result<String> {
-    match value {
-        Value::String(text) => Ok(text.to_str()?.to_string()),
-        Value::Table(_) => {
-            let mut json = lua_to_json(value).map_err(runtime_err)?;
-            json.sort_all_objects();
-            serde_json::to_string(&json).map_err(|err| runtime_err(err.to_string()))
-        }
-        Value::Nil => Ok("{}".to_string()),
-        other => Err(runtime_err(format!(
-            "tool schema must be a string or table, got {}",
-            other.type_name()
-        ))),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // The public `mote` API, installed per plugin owner.
 // ---------------------------------------------------------------------------
@@ -3590,16 +3284,24 @@ fn install_settings(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Resu
     mote.raw_set("settings", table)
 }
 
+/// The table `mote.<name>`, made the first time it is asked for.
+pub(crate) fn domain(lua: &Lua, mote: &Table, name: &str) -> mlua::Result<Table> {
+    if let Some(table) = mote.raw_get::<Option<Table>>(name)? {
+        return Ok(table);
+    }
+    let table = lua.create_table()?;
+    mote.raw_set(name, table.clone())?;
+    Ok(table)
+}
+
 fn make_mote_table(
     lua: &Lua,
     ctx: &Arc<PluginCtx>,
     install_home: Option<Option<PathBuf>>,
 ) -> mlua::Result<Table> {
     let mote = lua.create_table()?;
-    let ui = lua.create_table()?;
     let history = lua.create_table()?;
     let tokens = lua.create_table()?;
-    let extensions = lua.create_table()?;
     let json_table = lua.create_table()?;
     let text = lua.create_table()?;
     text.raw_set(
@@ -3610,10 +3312,8 @@ fn make_mote_table(
         })?,
     )?;
     mote.raw_set("text", text)?;
-    mote.raw_set("ui", ui.clone())?;
     mote.raw_set("history", history.clone())?;
     mote.raw_set("tokens", tokens.clone())?;
-    mote.raw_set("extensions", extensions.clone())?;
     mote.raw_set("json", json_table.clone())?;
     {
         let shared = ctx.shared.clone();
@@ -3634,7 +3334,7 @@ fn make_mote_table(
         mote.raw_set(
             "on",
             lua.create_function(move |_lua, (event, func): (String, Function)| {
-                c.add_listener(event, Value::Function(func));
+                c.register(|regs| regs.listeners.push((event, Value::Function(func))));
                 Ok(())
             })?,
         )?;
@@ -3674,1120 +3374,6 @@ fn make_mote_table(
                     maybe_spawn_drain(&shared);
                 }
                 Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_export",
-            lua.create_function(move |_lua, (name, value): (String, Value)| {
-                match &value {
-                    Value::Table(table) => {
-                        for pair in table.pairs::<String, Value>() {
-                            let (field, field_value) = pair.map_err(|err| err)?;
-                            c.add_export(format!("{name}.{field}"), field_value);
-                        }
-                    }
-                    Value::Function(_) => c.add_export(name.clone(), value.clone()),
-                    _ => {
-                        return Err(runtime_err(
-                            "mote.register_export expects a table or function",
-                        ));
-                    }
-                }
-                c.add_export(name, value);
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        let make_check = |c: Arc<PluginCtx>| {
-            move |_lua: &Lua, (source, func): (String, Function)| {
-                c.add_check(source, Value::Function(func));
-                Ok(())
-            }
-        };
-        mote.raw_set(
-            "register_check",
-            lua.create_function(make_check(c.clone()))?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        let make_tool_check = |c: Arc<PluginCtx>| {
-            move |_lua: &Lua, (tool, func): (String, Function)| {
-                c.add_tool_check(tool, Value::Function(func));
-                Ok(())
-            }
-        };
-        mote.raw_set(
-            "register_tool_check",
-            lua.create_function(make_tool_check(c))?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_tool_filter",
-            lua.create_function(move |_lua, func: Function| {
-                c.add_tool_filter(Value::Function(func));
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_reply_filter",
-            lua.create_function(move |lua, factory: Function| {
-                // Only the newest reply is live. A new id means the last one
-                // ended or was abandoned, so its filter state is dropped.
-                let dispatch: Function = lua
-                    .load(
-                        r#"local factory = ...
-local current, stream
-return function(op, id, text)
-    if id ~= current then
-        current, stream = nil, factory()
-        if type(stream) ~= "table" or type(stream.push) ~= "function" or type(stream.flush) ~= "function" then
-            error("a reply filter factory must return push and flush functions")
-        end
-        current = id
-    end
-    if op == "push" then return stream.push(text) end
-    local rest = stream.flush()
-    current, stream = nil, nil
-    return rest
-end"#,
-                    )
-                    .set_name("reply-filter")
-                    .call(factory)?;
-                c.add_reply_filter(Value::Function(dispatch));
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_tool_detail",
-            lua.create_function(move |_lua, (name, callback): (String, Value)| {
-                if name.trim().is_empty() {
-                    return Err(runtime_err("register_tool_detail: name must not be empty"));
-                }
-                if !matches!(&callback, Value::Function(_)) {
-                    return Err(runtime_err(
-                        "register_tool_detail: callback must be a function",
-                    ));
-                }
-                c.add_tool_detail_default(name, callback);
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_tool_display",
-            lua.create_function(move |_lua, (name, value): (String, Value)| {
-                if name.trim().is_empty() {
-                    return Err(runtime_err("register_tool_display: name must not be empty"));
-                }
-                let display = tool_display_from_value(&value, "register_tool_display")?;
-                c.add_tool_display(name, display, true);
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_tool",
-            lua.create_function(move |_lua, args: MultiValue| {
-                let values: Vec<Value> = args.into_iter().collect();
-                let mut display = None;
-                let (name, func, schema, availability) = match values.as_slice() {
-                    [Value::String(name), Value::Function(func)] => (
-                        name.to_str()?.to_string(),
-                        func.clone(),
-                        "{}".to_string(),
-                        Availability::Everywhere,
-                    ),
-                    [Value::String(name), Value::Function(func), schema_value] => (
-                        name.to_str()?.to_string(),
-                        func.clone(),
-                        schema_from_value(schema_value)?,
-                        Availability::Everywhere,
-                    ),
-                    [Value::Table(table)] => {
-                        let name = table
-                            .get::<Option<String>>("name")?
-                            .ok_or_else(|| runtime_err("tool table needs a name"))?;
-                        let mut found = None;
-                        for field in ["execute", "run", "handler", "call"] {
-                            if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
-                                found = Some(func);
-                                break;
-                            }
-                        }
-                        let func = found.ok_or_else(|| {
-                            runtime_err("tool table needs an execute/run/handler function")
-                        })?;
-                        let schema = match table.get::<Option<Value>>("schema") {
-                            Ok(Some(value)) => schema_from_value(&value)?,
-                            _ => "{}".to_string(),
-                        };
-                        let availability = match table.get::<Option<Value>>("availability")? {
-                            Some(Value::String(text)) => availability_from_name(&text.to_str()?)?,
-                            Some(other) => {
-                                return Err(runtime_err(format!(
-                                    "register_tool availability must be a string, got {}",
-                                    other.type_name()
-                                )));
-                            }
-                            None => Availability::Everywhere,
-                        };
-                        if let Some(value) = table.get::<Option<Value>>("display")? {
-                            display = Some(tool_display_from_value(&value, "register_tool")?);
-                        }
-                        (name, func, schema, availability)
-                    }
-                    _ => {
-                        return Err(runtime_err(
-                            "mote.register_tool expects (name, fn) or ({name=..., execute=fn})",
-                        ));
-                    }
-                };
-                if let Some(display) = display {
-                    c.add_tool_display(name.clone(), display, false);
-                }
-                c.add_export(format!("tool.{name}"), Value::Function(func));
-                c.add_tool_def(name.clone(), schema, availability);
-                c.add_candidate(format!("tool.{name}"));
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        let make_command = |c: Arc<PluginCtx>| {
-            move |_lua: &Lua, args: MultiValue| {
-                let values: Vec<Value> = args.into_iter().collect();
-                let call = command_call_from_values(&values)?;
-                c.add_command(PendingCommand {
-                    name: call.name,
-                    description: call.description,
-                    target: call.target,
-                    required_args: call.required_args,
-                    completions: call.completions,
-                    handler: call.handler,
-                    complete: call.complete,
-                });
-                Ok(())
-            }
-        };
-        mote.raw_set(
-            "register_command",
-            lua.create_function(make_command(c.clone()))?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_context",
-            lua.create_function(move |_lua, value: Value| {
-                let table = value.as_table().ok_or_else(|| {
-                    runtime_err("mote.register_context expects {select=fn, compact=fn}")
-                })?;
-                let mut registered = false;
-                if let Ok(Some(func)) = table.get::<Option<Function>>("select") {
-                    c.add_export("context.select".to_string(), Value::Function(func));
-                    registered = true;
-                }
-                if let Ok(Some(func)) = table.get::<Option<Function>>("compact") {
-                    c.add_export("context.compact".to_string(), Value::Function(func));
-                    registered = true;
-                }
-                if !registered {
-                    return Err(runtime_err(
-                        "mote.register_context needs a select and/or compact function",
-                    ));
-                }
-                c.add_candidate(ROLE_CONTEXT_MANAGER.to_string());
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_store",
-            lua.create_function(move |lua, value: Value| {
-                let table = value.as_table().ok_or_else(|| {
-                    runtime_err("mote.register_store expects {list=fn, create=fn, ...}")
-                })?;
-                let mut registered = false;
-                for field in ["list", "create", "open", "read", "fork", "append", "latest"] {
-                    if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
-                        c.add_export(format!("store.{field}"), Value::Function(func));
-                        registered = true;
-                    }
-                }
-                if !registered {
-                    return Err(runtime_err("mote.register_store needs store functions"));
-                }
-                let fork_metadata =
-                    if let Some(func) = table.get::<Option<Function>>("fork_metadata")? {
-                        func
-                    } else {
-                        let read = table.get::<Option<Function>>("read")?;
-                        let helpers: Table = lua.named_registry_value("mote.store.helpers")?;
-                        let record_metadata: Function = helpers.raw_get("record_metadata")?;
-                        let array: Function = helpers.raw_get("array")?;
-                        lua.load(
-                            r#"local read, record_metadata, array = ...
-return function(parent, through)
-    if read == nil then error("store read is required for fork validation") end
-    local page = read(parent, 1, through)
-    local records = (page and page.records) or {}
-    local out = array()
-    for i = 1, #records do
-        local record = records[i]
-        if type(record) ~= "table" or record.pos ~= i then
-            error("store.read returned invalid fork record sequence at position " .. tostring(i))
-        end
-        out[i] = record_metadata(record)
-    end
-    if #records > through then
-        error("store.read returned records beyond fork boundary")
-    end
-    return out
-end"#,
-                        )
-                        .set_name("store-fork-metadata")
-                        .call((read, record_metadata, array))?
-                    };
-                c.add_export(
-                    "store.fork_metadata".to_string(),
-                    Value::Function(fork_metadata),
-                );
-                c.add_candidate(ROLE_SESSION_STORE.to_string());
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_prompt_builder",
-            lua.create_function(move |_lua, func: Function| {
-                c.add_export("prompt.build".to_string(), Value::Function(func));
-                c.add_candidate(ROLE_PROMPT_BUILDER.to_string());
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_prompt_contributor",
-            lua.create_function(move |_lua, func: Function| {
-                c.add_contribution(Value::Function(func));
-                Ok(())
-            })?,
-        )?;
-    }
-    // --- views, actions, editor, autocomplete (Phase 6A hooks) ---
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_view",
-            lua.create_function(move |_lua, args: MultiValue| {
-                let values: Vec<Value> = args.into_iter().collect();
-                let (view_id, area, focusable, func) = match values.as_slice() {
-                    [Value::Table(table), Value::Function(func)] => {
-                        let view_id = table
-                            .get::<Option<String>>("id")?
-                            .or_else(|| table.get::<Option<String>>("view_id").ok().flatten())
-                            .or_else(|| table.get::<Option<String>>("name").ok().flatten())
-                            .ok_or_else(|| runtime_err("register_view table needs an id"))?;
-                        let area = table
-                            .get::<Option<String>>("area")?
-                            .unwrap_or_else(|| "main".to_string());
-                        let focusable =
-                            table.get::<Option<bool>>("focusable")?.unwrap_or(false);
-                        (view_id, area, focusable, func.clone())
-                    }
-                    [Value::String(id), Value::Function(func)] => {
-                        (id.to_str()?.to_string(), "main".to_string(), false, func.clone())
-                    }
-                    [Value::String(id), Value::Table(opts), Value::Function(func)] => {
-                        let area = opts
-                            .get::<Option<String>>("area")?
-                            .unwrap_or_else(|| "main".to_string());
-                        let focusable =
-                            opts.get::<Option<bool>>("focusable")?.unwrap_or(false);
-                        (id.to_str()?.to_string(), area, focusable, func.clone())
-                    }
-                    [Value::Table(table)] => {
-                        let view_id = table
-                            .get::<Option<String>>("id")?
-                            .or_else(|| table.get::<Option<String>>("view_id").ok().flatten())
-                            .or_else(|| table.get::<Option<String>>("name").ok().flatten())
-                            .ok_or_else(|| runtime_err("register_view table needs an id"))?;
-                        let mut found = None;
-                        for field in ["render", "draw", "view", "handler"] {
-                            if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
-                                found = Some(func);
-                                break;
-                            }
-                        }
-                        let func = found.ok_or_else(|| {
-                            runtime_err("register_view table needs a render function")
-                        })?;
-                        let area = table
-                            .get::<Option<String>>("area")?
-                            .unwrap_or_else(|| "main".to_string());
-                        let focusable =
-                            table.get::<Option<bool>>("focusable")?.unwrap_or(false);
-                        (view_id, area, focusable, func)
-                    }
-                    _ => {
-                        return Err(runtime_err("mote.register_view expects (id, fn), (id, opts, fn) or ({id=..., render=fn, ...})"));
-                    }
-                };
-                if view_id.is_empty() {
-                    return Err(runtime_err("register_view: view id must not be empty"));
-                }
-                c.add_view(view_id, area, focusable, Value::Function(func));
-                Ok(())
-            })?,
-        )?;
-    }
-    // --- themes and UI surfaces (terminal appearance, Phase 8C) ---
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_theme",
-            lua.create_function(move |_lua, args: MultiValue| {
-                let values: Vec<Value> = args.into_iter().collect();
-                let (name, definition) = match values.as_slice() {
-                    [Value::String(name), Value::Table(definition)] => {
-                        (name.to_str()?.to_string(), definition)
-                    }
-                    _ => {
-                        return Err(runtime_err(
-                            "mote.register_theme expects (name, definition table)",
-                        ));
-                    }
-                };
-                if name.is_empty() {
-                    return Err(runtime_err("register_theme: theme name must not be empty"));
-                }
-                let json = lua_to_json(&Value::Table(definition.clone())).map_err(runtime_err)?;
-                let object = json
-                    .as_object()
-                    .ok_or_else(|| runtime_err("register_theme: definition must be a table"))?;
-                if let Some(extends) = object.get("extends") {
-                    if !extends.is_string() {
-                        return Err(runtime_err("register_theme: extends must be a string"));
-                    }
-                }
-                if let Some(colors) = object.get("colors") {
-                    if !colors.is_object() {
-                        return Err(runtime_err("register_theme: colors must be a table"));
-                    }
-                }
-                c.add_theme(name, json);
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        ui.raw_set(
-            "set_theme",
-            lua.create_function(move |_lua, name: String| {
-                if name.is_empty() {
-                    return Err(runtime_err("theme: theme name must not be empty"));
-                }
-                c.select_theme(name);
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        for surface in UI_SURFACES {
-            let c = ctx.clone();
-            let name = surface.to_string();
-            mote.raw_set(
-                format!("register_ui_{surface}"),
-                lua.create_function(move |_lua, value: Value| {
-                    c.add_ui(name.clone(), value)?;
-                    Ok(())
-                })?,
-            )?;
-        }
-        {
-            let c = ctx.clone();
-            mote.raw_set(
-                "register_ui_tool_detail",
-                lua.create_function(move |_lua, (name, callback): (String, Value)| {
-                    if name.trim().is_empty() {
-                        return Err(runtime_err(
-                            "mote.register_ui_tool_detail: name must not be empty",
-                        ));
-                    }
-                    let Value::Function(_) = callback else {
-                        return Err(runtime_err(
-                            "mote.register_ui_tool_detail: callback must be a function",
-                        ));
-                    };
-                    c.add_ui(tool_detail_ui_key(&name), callback)?;
-                    Ok(())
-                })?,
-            )?;
-        }
-        ui.raw_set(
-            "display_width",
-            lua.create_function(|_lua, text: String| {
-                Ok(crate::terminal::frontend::styled::display_width(&text) as i64)
-            })?,
-        )?;
-        ui.raw_set(
-            "sanitize_text",
-            lua.create_function(|_lua, text: String| {
-                Ok(crate::terminal::frontend::styled::sanitize_text(&text))
-            })?,
-        )?;
-        ui.raw_set(
-            "strip_ansi",
-            lua.create_function(|_lua, text: String| {
-                Ok(crate::terminal::frontend::ui_helpers::strip_ansi(&text))
-            })?,
-        )?;
-        ui.raw_set(
-            "split_span_lines",
-            lua.create_function(|lua, value: Value| {
-                let spans = ui_parse_spans(&value)?;
-                let rows = crate::terminal::frontend::ui_helpers::split_span_lines(&spans, 2);
-                ui_span_rows_to_lua(lua, &rows)
-            })?,
-        )?;
-        ui.raw_set(
-            "spans_width",
-            lua.create_function(|_lua, value: Value| {
-                let spans = ui_parse_spans(&value)?;
-                Ok(crate::terminal::frontend::styled::spans_width(&spans) as i64)
-            })?,
-        )?;
-        ui.raw_set(
-            "truncate_text",
-            lua.create_function(
-                |_lua, (text, width, option): (String, Option<f64>, Option<Value>)| {
-                    let width = ui_width(width, 0);
-                    let ellipsis = match option {
-                        Some(Value::Boolean(ellipsis)) => ellipsis,
-                        Some(Value::Table(options)) => {
-                            options.get::<Option<bool>>("ellipsis")?.unwrap_or(true)
-                        }
-                        Some(Value::Nil) | None => true,
-                        Some(_) => {
-                            return Err(runtime_err(
-                                "mote.ui.truncate_text ellipsis option must be a boolean or table",
-                            ));
-                        }
-                    };
-                    Ok(crate::terminal::frontend::styled::truncate_text(
-                        &text, width, ellipsis,
-                    ))
-                },
-            )?,
-        )?;
-        ui.raw_set(
-            "truncate_spans",
-            lua.create_function(
-                |lua, (spans, width, option): (Value, Option<f64>, Option<Value>)| {
-                    let spans = ui_parse_spans(&spans)?;
-                    let width = ui_width(width, 0);
-                    let ellipsis = match option {
-                        Some(Value::Boolean(ellipsis)) => ellipsis,
-                        Some(Value::Table(options)) => {
-                            options.get::<Option<bool>>("ellipsis")?.unwrap_or(true)
-                        }
-                        Some(Value::Nil) | None => true,
-                        Some(_) => {
-                            return Err(runtime_err(
-                                "mote.ui.truncate_spans ellipsis option must be a boolean or table",
-                            ));
-                        }
-                    };
-                    let clipped =
-                        crate::terminal::frontend::styled::truncate_spans(&spans, width, ellipsis);
-                    ui_spans_to_lua(lua, &clipped)
-                },
-            )?,
-        )?;
-        ui.raw_set(
-            "pad_spans",
-            lua.create_function(
-                |lua, (spans, width, options): (Value, Option<f64>, Option<Table>)| {
-                    let spans = ui_parse_spans(&spans)?;
-                    let width = ui_width(width, 0);
-                    let token = options
-                        .as_ref()
-                        .map(|table| table.get::<Option<Value>>("token"))
-                        .transpose()?
-                        .flatten();
-                    let token = match token {
-                        None | Some(Value::Nil) => {
-                            crate::terminal::frontend::styled::Token::new("text.primary")
-                        }
-                        Some(Value::String(token)) => {
-                            crate::terminal::frontend::styled::Token::new(
-                                token.to_str()?.to_string(),
-                            )
-                        }
-                        Some(_) => {
-                            return Err(runtime_err(
-                                "mote.ui.pad_spans token must be a token string",
-                            ));
-                        }
-                    };
-                    let background = options
-                        .as_ref()
-                        .map(|table| table.get::<Option<Value>>("background"))
-                        .transpose()?
-                        .flatten();
-                    let background = match background {
-                        None | Some(Value::Nil) | Some(Value::Boolean(false)) => None,
-                        Some(Value::String(token)) => {
-                            Some(crate::terminal::frontend::styled::Token::new(
-                                token.to_str()?.to_string(),
-                            ))
-                        }
-                        Some(_) => {
-                            return Err(runtime_err(
-                                "mote.ui.pad_spans background must be a token string or false",
-                            ));
-                        }
-                    };
-                    let padded = crate::terminal::frontend::styled::pad_spans(
-                        &spans,
-                        width,
-                        &token,
-                        background.as_ref(),
-                    );
-                    ui_spans_to_lua(lua, &padded)
-                },
-            )?,
-        )?;
-        ui.raw_set(
-            "fit_spans_right",
-            lua.create_function(
-                |lua,
-                 (left, right, width, options): (
-                    Value,
-                    Option<Value>,
-                    Option<f64>,
-                    Option<Table>,
-                )| {
-                    let left = ui_parse_spans(&left)?;
-                    let right = right.as_ref().map(ui_parse_spans).transpose()?;
-                    let width = ui_width(width, 0);
-                    let min_left = ui_width(
-                        options
-                            .as_ref()
-                            .map(|table| table.get::<Option<f64>>("min_left"))
-                            .transpose()?
-                            .flatten(),
-                        0,
-                    );
-                    let gap = ui_width(
-                        options
-                            .as_ref()
-                            .map(|table| table.get::<Option<f64>>("gap"))
-                            .transpose()?
-                            .flatten(),
-                        2,
-                    );
-                    let fill_token = options
-                        .as_ref()
-                        .map(|table| table.get::<Option<String>>("fill_token"))
-                        .transpose()?
-                        .flatten()
-                        .unwrap_or_else(|| "text.muted".to_string());
-                    let gap_token = options
-                        .as_ref()
-                        .map(|table| table.get::<Option<String>>("gap_token"))
-                        .transpose()?
-                        .flatten()
-                        .unwrap_or_else(|| "text.muted".to_string());
-                    let fill_token = crate::terminal::frontend::styled::Token::new(fill_token);
-                    let gap_token = crate::terminal::frontend::styled::Token::new(gap_token);
-                    let fitted = crate::terminal::frontend::styled::fit_spans_right(
-                        &left,
-                        right.as_deref(),
-                        width,
-                        min_left,
-                        gap,
-                        &fill_token,
-                        &gap_token,
-                    );
-                    ui_spans_to_lua(lua, &fitted)
-                },
-            )?,
-        )?;
-        ui.raw_set(
-            "row",
-            lua.create_function(|lua, (value, width): (Value, Option<f64>)| {
-                let json = lua_to_json(&value).map_err(runtime_err)?;
-                let spec = crate::terminal::frontend::ui_helpers::parse_row_spec(&json);
-                let row = crate::terminal::frontend::ui_helpers::row(&spec, ui_width(width, 0));
-                let output = lua.create_table()?;
-                output.raw_set("spans", ui_spans_to_lua(lua, &row)?)?;
-                Ok(output)
-            })?,
-        )?;
-        ui.raw_set(
-            "preview",
-            lua.create_function(|lua, (value, width): (Value, Option<f64>)| {
-                let json = lua_to_json(&value).map_err(runtime_err)?;
-                let lines =
-                    crate::terminal::frontend::ui_helpers::preview(&json, ui_width(width, 0));
-                let array = lua.create_table()?;
-                for (index, spans) in lines.iter().enumerate() {
-                    let line = lua.create_table()?;
-                    line.raw_set("spans", ui_spans_to_lua(lua, spans)?)?;
-                    array.raw_set(index + 1, line)?;
-                }
-                mark_array(lua, &array)?;
-                Ok(array)
-            })?,
-        )?;
-        ui.raw_set(
-            "detail_diff_rows",
-            lua.create_function(|lua, (value, width): (Value, Option<f64>)| {
-                let width = ui_width(width, 0);
-                if width == 0 {
-                    return Ok(Value::Table(lua.create_table()?));
-                }
-                let json = lua_to_json(&value).map_err(runtime_err)?;
-                let parsed = crate::terminal::frontend::views::parse_diff_row_formats(&json)
-                    .map_err(runtime_err)?;
-                let rows: Vec<crate::terminal::frontend::tool_presentation::DiffRow> = parsed
-                    .into_iter()
-                    .map(|row| {
-                        use crate::terminal::frontend::tool_presentation::{DiffLineKind, DiffRow};
-                        let kind = match row.sign {
-                            '+' => DiffLineKind::Addition,
-                            '-' => DiffLineKind::Removal,
-                            _ => DiffLineKind::Context,
-                        };
-                        let text = row
-                            .spans
-                            .into_iter()
-                            .map(|span| span.text)
-                            .collect::<String>()
-                            .replace(
-                                '\t',
-                                crate::terminal::frontend::tool_presentation::TAB_REPLACEMENT,
-                            );
-                        DiffRow {
-                            kind,
-                            sign: kind.gutter_sign(),
-                            old_line: (kind == DiffLineKind::Removal).then_some(row.number),
-                            new_line: (kind != DiffLineKind::Removal).then_some(row.number),
-                            text,
-                            text_token: kind.text_token(),
-                            background_token: kind.background_token(),
-                        }
-                    })
-                    .collect();
-                let mut lines =
-                    crate::terminal::frontend::tool_presentation::diff_styled_lines(&rows, width)
-                        .into_iter()
-                        .flat_map(|line| {
-                            crate::terminal::frontend::styled::wrap_styled_line(&line, width)
-                        })
-                        .collect::<Vec<_>>();
-                for line in &mut lines {
-                    while crate::terminal::frontend::styled::spans_width(&line.spans) > width {
-                        let Some(span) = line.spans.last_mut() else {
-                            break;
-                        };
-                        if span.text.is_empty() {
-                            line.spans.pop();
-                        } else if span
-                            .text
-                            .chars()
-                            .next_back()
-                            .is_some_and(char::is_whitespace)
-                        {
-                            span.text.pop();
-                        } else {
-                            break;
-                        }
-                    }
-                }
-                let serialized =
-                    serde_json::to_value(lines).map_err(|error| runtime_err(error.to_string()))?;
-                json_to_lua(lua, &serialized)
-            })?,
-        )?;
-        ui.raw_set(
-            "format_diff_rows",
-            lua.create_function(
-                |lua, (value, width, options): (Value, Option<f64>, Option<Table>)| {
-                    let json = lua_to_json(&value).map_err(runtime_err)?;
-                    let rows = crate::terminal::frontend::views::parse_diff_row_formats(&json)
-                        .map_err(runtime_err)?;
-                    let width = ui_width(width, 0);
-                    let (final_closes, tab_width, style) = ui_diff_style_options(&options)?;
-                    let formatted = crate::terminal::frontend::styled::format_diff_rows_styled(
-                        &rows,
-                        width,
-                        final_closes,
-                        tab_width,
-                        &style,
-                    );
-                    ui_span_rows_to_lua(lua, &formatted)
-                },
-            )?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_action",
-            lua.create_function(move |_lua, args: MultiValue| {
-                let values: Vec<Value> = args.into_iter().collect();
-                let parse_opts = |table: &Table| -> mlua::Result<(Option<String>, ActionScope, Option<String>, i64, Vec<ActionCondition>)> {
-                    let view_id = table
-                        .get::<Option<String>>("view")?
-                        .or_else(|| table.get::<Option<String>>("view_id").ok().flatten());
-                    let scope = match table.get::<Option<String>>("scope")? {
-                        Some(text) if text == "global" => ActionScope::Global,
-                        Some(text) if text == "local" => ActionScope::Local,
-                        Some(other) => {
-                            return Err(runtime_err(format!(
-                                "register_action scope must be \"local\" or \"global\", got \"{other}\""
-                            )))
-                        }
-                        None => ActionScope::Local,
-                    };
-                    let shortcut = table
-                        .get::<Option<String>>("shortcut")?
-                        .or_else(|| table.get::<Option<String>>("key").ok().flatten());
-                    let priority = table.get::<Option<i64>>("priority")?.unwrap_or(0);
-                    let when = table
-                        .get::<Option<Vec<String>>>("when")?
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|name| {
-                            let known = ActionCondition::NAMES;
-                            known.iter().find(|(known, _)| *known == name).map(|(_, c)| *c).ok_or_else(|| {
-                                runtime_err(format!(
-                                    "register_action: no condition \"{name}\"; use {}",
-                                    known.map(|(name, _)| name).join(", ")
-                                ))
-                            })
-                        })
-                        .collect::<mlua::Result<Vec<ActionCondition>>>()?;
-                    if view_id.is_none() && when.contains(&ActionCondition::ViewVisible) {
-                        return Err(runtime_err("register_action: \"view_visible\" needs a `view`"));
-                    }
-                    Ok((view_id, scope, shortcut, priority, when))
-                };
-                let (name, view_id, scope, shortcut, priority, when, func) = match values.as_slice() {
-                    [Value::String(name), Value::Function(func)] => (
-                        name.to_str()?.to_string(),
-                        None,
-                        ActionScope::Local,
-                        None,
-                        0,
-                        Vec::new(),
-                        func.clone(),
-                    ),
-                    [Value::String(name), Value::Function(func), Value::Table(opts)] => {
-                        let (view_id, scope, shortcut, priority, when) = parse_opts(opts)?;
-                        (name.to_str()?.to_string(), view_id, scope, shortcut, priority, when, func.clone())
-                    }
-                    [Value::Table(table)] => {
-                        let name = table
-                            .get::<Option<String>>("name")?
-                            .or_else(|| table.get::<Option<String>>("action").ok().flatten())
-                            .ok_or_else(|| runtime_err("register_action table needs a name"))?;
-                        let mut found = None;
-                        for field in ["handler", "execute", "run", "action", "fn"] {
-                            if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
-                                found = Some(func);
-                                break;
-                            }
-                        }
-                        let func = found.ok_or_else(|| {
-                            runtime_err("register_action table needs a handler function")
-                        })?;
-                        let (view_id, scope, shortcut, priority, when) = parse_opts(table)?;
-                        (name, view_id, scope, shortcut, priority, when, func)
-                    }
-                    _ => {
-                        return Err(runtime_err("mote.register_action expects (name, fn[, opts]) or ({name=..., handler=fn, ...})"));
-                    }
-                };
-                if name.is_empty() {
-                    return Err(runtime_err("register_action: action name must not be empty"));
-                }
-                c.add_action(name, view_id, scope, shortcut, priority, when, Value::Function(func));
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        let make_editor = |c: Arc<PluginCtx>| {
-            move |_lua: &Lua, value: Value| {
-                let func = match &value {
-                    Value::Function(func) => func.clone(),
-                    Value::Table(table) => {
-                        let mut found = None;
-                        for field in ["input", "handle", "handle_input", "on_input"] {
-                            if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
-                                found = Some(func);
-                                break;
-                            }
-                        }
-                        found.ok_or_else(|| {
-                            runtime_err("register_editor table needs an input function")
-                        })?
-                    }
-                    _ => {
-                        return Err(runtime_err(
-                            "mote.register_editor expects a function or {input=fn}",
-                        ));
-                    }
-                };
-                c.add_candidate(ROLE_COMPOSER_EDITOR.to_string());
-                c.add_editor(Value::Function(func));
-                Ok(())
-            }
-        };
-        mote.raw_set(
-            "register_editor",
-            lua.create_function(make_editor(c.clone()))?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        let make_contributor = |c: Arc<PluginCtx>| {
-            move |_lua: &Lua, (source, func, opts): (String, Function, Option<Table>)| {
-                let trigger = match opts {
-                    Some(opts) => opts.get::<Option<String>>("trigger")?,
-                    None => None,
-                };
-                c.add_autocomplete_contributor(source, Value::Function(func), trigger);
-                Ok(())
-            }
-        };
-        mote.raw_set(
-            "register_autocomplete_contributor",
-            lua.create_function(make_contributor(c.clone()))?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        let make_filter = |c: Arc<PluginCtx>| {
-            move |_lua: &Lua, func: Function| {
-                c.add_autocomplete_filter(Value::Function(func));
-                Ok(())
-            }
-        };
-        mote.raw_set(
-            "register_autocomplete_filter",
-            lua.create_function(make_filter(c.clone()))?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        let make_ranker = |c: Arc<PluginCtx>| {
-            move |_lua: &Lua, func: Function| {
-                c.add_candidate(ROLE_AUTOCOMPLETE_RANKER.to_string());
-                c.add_autocomplete_ranker(Value::Function(func));
-                Ok(())
-            }
-        };
-        mote.raw_set(
-            "register_autocomplete_ranker",
-            lua.create_function(make_ranker(c.clone()))?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        ui.raw_set(
-            "notify",
-            lua.create_function(move |_lua, (text, options): (Value, Option<mlua::Table>)| {
-                let Value::String(text) = text else {
-                    return Err(runtime_err("mote.ui.notify: text must be a string"));
-                };
-                let text = text.to_str().map_err(|error| runtime_err(format!("mote.ui.notify: {error}")))?.to_string();
-                if text.trim().is_empty() {
-                    return Err(runtime_err("mote.ui.notify: text must not be empty"));
-                }
-                let mut level = "info".to_string();
-                let mut persist = false;
-                if let Some(options) = options {
-                    match options.get::<Value>("level")? {
-                        Value::Nil => {}
-                        Value::String(value) => {
-                            level = value.to_str()?.to_string();
-                            if !matches!(level.as_str(), "info" | "warning" | "error") {
-                                return Err(runtime_err(
-                                    "mote.ui.notify: level must be \"info\", \"warning\" or \"error\"",
-                                ));
-                            }
-                        }
-                        _ => {
-                            return Err(runtime_err(
-                                "mote.ui.notify: level must be a string",
-                            ));
-                        }
-                    }
-                    match options.get::<Value>("persist")? {
-                        Value::Nil => {}
-                        Value::Boolean(value) => persist = value,
-                        _ => {
-                            return Err(runtime_err(
-                                "mote.ui.notify: persist must be true or false",
-                            ));
-                        }
-                    }
-                }
-                c.notify(text, level, persist);
-                Ok(())
-            })?,
-        )?;
-        let c = ctx.clone();
-        ui.raw_set(
-            "after",
-            lua.create_function(move |lua: &Lua, (key, delay, callback): (Value, Value, Value)| {
-                let Value::String(key) = key else {
-                    return Err(runtime_err("mote.ui.after: key must be a string"));
-                };
-                let key = key.to_str()?.to_string();
-                if key.trim().is_empty() {
-                    return Err(runtime_err("mote.ui.after: key must not be empty"));
-                }
-                let delay_ms = match delay {
-                    Value::Integer(ms) if ms >= 0 => Some(ms as u64),
-                    Value::Number(ms) if ms.is_finite() && ms >= 0.0 => Some(ms.round() as u64),
-                    _ => None,
-                }
-                .filter(|ms| *ms <= DELAY_MAX_MS)
-                .ok_or_else(|| {
-                    runtime_err(format!(
-                        "mote.ui.after: delay must be a number of milliseconds from 0 to {DELAY_MAX_MS}"
-                    ))
-                })?;
-                let Value::Function(callback) = callback else {
-                    return Err(runtime_err("mote.ui.after: callback must be a function"));
-                };
-                let generation = c.generation_for(lua);
-                c.after(key, delay_ms, generation, Value::Function(callback))
-                    .map_err(runtime_err)
-            })?,
-        )?;
-        pick::install(lua, &ui, ctx)?;
-        let c = ctx.clone();
-        ui.raw_set(
-            "request_refresh",
-            lua.create_async_function(move |lua: Lua, (view_id, delay): (String, Option<f64>)| {
-                let c = c.clone();
-                async move {
-                    let delay_ms = match delay {
-                        None => 0,
-                        Some(ms) if ms.is_finite() && ms >= 0.0 && ms <= DELAY_MAX_MS as f64 => {
-                            ms.round() as u64
-                        }
-                        Some(_) => {
-                            return Err(runtime_err(format!(
-                                "mote.ui.request_refresh: delay must be a number of milliseconds from 0 to {DELAY_MAX_MS}"
-                            )));
-                        }
-                    };
-                    let generation = c.generation_for(&lua);
-                    c.request_refresh(view_id, generation, delay_ms);
-                    Ok(())
-                }
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        extensions.raw_set(
-            "use",
-            lua.create_function(move |_lua, (role, owner): (String, String)| {
-                c.add_use(role, owner)
-            })?,
-        )?;
-    }
-
-    // --- discovery (committed exports only) ---
-    {
-        let c = ctx.clone();
-        extensions.raw_set(
-            "get",
-            lua.create_function(move |_lua, (owner, name): (String, String)| {
-                Ok(c.shared
-                    .functions
-                    .lock()
-                    .unwrap()
-                    .get(&(owner, name))
-                    .cloned()
-                    .unwrap_or(Value::Nil))
-            })?,
-        )?;
-        let c = ctx.clone();
-        extensions.raw_set(
-            "exports",
-            lua.create_function(move |lua: &Lua, ()| {
-                let snapshot: Vec<((String, String), Value)> = c
-                    .shared
-                    .functions
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect();
-                let out = lua.create_table()?;
-                let mut by_owner: BTreeMap<String, Table> = BTreeMap::new();
-                for ((owner, export), value) in snapshot {
-                    if !by_owner.contains_key(&owner) {
-                        by_owner.insert(owner.clone(), lua.create_table()?);
-                    }
-                    let table = by_owner.get(&owner).expect("just inserted");
-                    let _ = table.raw_set(export, value);
-                }
-                for (owner, table) in by_owner {
-                    out.raw_set(owner, table)?;
-                }
-                Ok(Value::Table(out))
-            })?,
-        )?;
-        let c = ctx.clone();
-        extensions.raw_set(
-            "owners",
-            lua.create_function(move |lua: &Lua, ()| {
-                let owners: Vec<String> = c
-                    .shared
-                    .committed_owners
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .cloned()
-                    .collect();
-                json_to_lua(lua, &json!(owners))
             })?,
         )?;
     }
@@ -4864,9 +3450,10 @@ end"#,
                             .history
                             .clone()
                             .ok_or_else(|| runtime_err("no history view in this callback"))?;
-                        let records = view.read(first, last).await.map_err(|fault| {
-                            runtime_err(format!("history.read failed: {fault:?}"))
-                        })?;
+                        let records = view
+                            .read(first, last)
+                            .await
+                            .map_err(fault_in("history.read"))?;
                         let data: Vec<RecordData> = records.iter().map(RecordData::from).collect();
                         json_to_lua(
                             &lua,
@@ -4889,9 +3476,10 @@ end"#,
                             .history
                             .clone()
                             .ok_or_else(|| runtime_err("no history view in this callback"))?;
-                        let latest = view.latest(&owner, &key).await.map_err(|fault| {
-                            runtime_err(format!("history.latest failed: {fault:?}"))
-                        })?;
+                        let latest = view
+                            .latest(&owner, &key)
+                            .await
+                            .map_err(fault_in("history.latest"))?;
                         match latest {
                             Some(record) => {
                                 let data = RecordData::from(&record);
@@ -4928,102 +3516,11 @@ end"#,
                             payload,
                         }))
                         .await
-                        .map_err(|fault| {
-                            runtime_err(format!("record_extension failed: {fault:?}"))
-                        })?;
+                        .map_err(fault_in("record_extension"))?;
                     Ok(Value::Integer(pos as i64))
                 }
             })?,
         )?;
-    }
-
-    // --- tools ---
-    {
-        let tools_table = lua.create_table()?;
-        {
-            let c = ctx.clone();
-            tools_table.raw_set(
-                "definitions",
-                lua.create_function(move |lua, ()| {
-                    let definitions = c
-                        .shared
-                        .services_for(lua)
-                        .and_then(|services| services.tools.clone())
-                        .map(|tools| tools.definitions())
-                        .unwrap_or_default();
-                    json_to_lua(
-                        lua,
-                        &serde_json::to_value(&definitions).unwrap_or(json!([])),
-                    )
-                })?,
-            )?;
-        }
-        {
-            let c = ctx.clone();
-            tools_table.raw_set(
-                "call",
-                lua.create_async_function(move |lua: Lua, (name, args): (String, Value)| {
-                    let c = c.clone();
-                    async move {
-                        let services = services_or_err(&c.shared, &lua)?;
-                        services.cancel.check().map_err(fault_err)?;
-                        let tools = services
-                            .tools
-                            .clone()
-                            .ok_or_else(|| runtime_err("no tools service in this callback"))?;
-                        let args_text = match &args {
-                            Value::Nil => String::new(),
-                            Value::String(text) => text.to_str()?.to_string(),
-                            other => {
-                                let json = lua_to_json(other).map_err(runtime_err)?;
-                                serde_json::to_string(&json)
-                                    .map_err(|err| err.to_string())
-                                    .map_err(runtime_err)?
-                            }
-                        };
-                        // Rust assigns the child id and inherits
-                        // generation, cancellation, parent and the
-                        // Code Mode scope from the enclosing call;
-                        // dispatch still reports provisional/settled
-                        // activity through the checked router.
-                        let outcome = match &services.tool_context {
-                            Some(parent_ctx) => {
-                                tools
-                                    .invoke_child(parent_ctx.clone(), name, args_text)
-                                    .await
-                            }
-                            None => {
-                                let seq = c.shared.next_id();
-                                let call_id = format!("{}:{seq}", c.owner);
-                                let tool_context = ToolContext {
-                                    scope: crate::contracts::ToolScope::OutsideCodeMode,
-                                    call_id: call_id.clone(),
-                                    generation: services.generation,
-                                    cancel: services.cancel.clone(),
-                                    parent: None,
-                                };
-                                tools
-                                    .run_ctx(
-                                        Call {
-                                            id: call_id,
-                                            name,
-                                            args: args_text,
-                                        },
-                                        tool_context,
-                                    )
-                                    .await
-                            }
-                        };
-                        let data = OutcomeData::from(&outcome);
-                        json_to_lua(
-                            &lua,
-                            &serde_json::to_value(&data).unwrap_or(JsonValue::Null),
-                        )
-                    }
-                })?,
-            )?;
-        }
-        mote.raw_set("tools", tools_table)?;
     }
 
     // --- direct model ---
@@ -5092,7 +3589,7 @@ end"#,
                             services.cancel.clone(),
                         )
                         .await
-                        .map_err(|fault| runtime_err(format!("model.request failed: {fault:?}")))?;
+                        .map_err(fault_in("model.request"))?;
                     let data = ReplyData::from(&reply);
                     json_to_lua(
                         &lua,
@@ -5102,33 +3599,6 @@ end"#,
             })?,
         )?;
         mote.raw_set("model", model_table)?;
-    }
-
-    // --- processes and messages to the agent ---
-    {
-        let process_table = lua.create_table()?;
-        let c = ctx.clone();
-        process_table.raw_set(
-            "spawn",
-            lua.create_function(move |lua: &Lua, spec: Table| c.spawn_process(lua, &spec))?,
-        )?;
-        mote.raw_set("process", process_table)?;
-        let agent_table = lua.create_table()?;
-        let c = ctx.clone();
-        agent_table.raw_set(
-            "send",
-            lua.create_function(move |_, (text, opts): (String, Option<Table>)| {
-                let wake = match opts {
-                    Some(opts) => opts.get::<Option<bool>>("wake")?.unwrap_or(true),
-                    None => true,
-                };
-                c.send_to_agent(text, wake)
-            })?,
-        )?;
-        mote.raw_set("agent", agent_table)?;
-        sessions::install(lua, &mote, ctx)?;
-        queue::install(lua, &mote, ctx)?;
-        promise::install(lua, &mote, ctx)?;
     }
 
     // --- effort: session-scoped, never saves a default ---
@@ -5146,7 +3616,7 @@ end"#,
                         .effort
                         .clone()
                         .ok_or_else(|| runtime_err("no effort control in this callback"))?;
-                    let status = control.status().await.map_err(effort_err)?;
+                    let status = control.status().await.map_err(fault_err)?;
                     json_to_lua(&lua, &effort_status_json(&status))
                 }
             })?,
@@ -5164,7 +3634,7 @@ end"#,
                         .clone()
                         .ok_or_else(|| runtime_err("no effort control in this callback"))?;
                     let choice = parse_effort_choice(&choice).map_err(runtime_err)?;
-                    let change = control.set(choice).await.map_err(effort_err)?;
+                    let change = control.set(choice).await.map_err(fault_err)?;
                     Ok(Value::Boolean(matches!(
                         change,
                         crate::contracts::EffortChange::Recorded(_)
@@ -5184,7 +3654,7 @@ end"#,
                         .effort
                         .clone()
                         .ok_or_else(|| runtime_err("no effort control in this callback"))?;
-                    let change = control.cycle().await.map_err(effort_err)?;
+                    let change = control.cycle().await.map_err(fault_err)?;
                     Ok(Value::Boolean(matches!(
                         change,
                         crate::contracts::EffortChange::Recorded(_)
@@ -5201,169 +3671,6 @@ end"#,
         mark_array(lua, &table)?;
         Ok(Value::Table(table))
     })?;
-    {
-        let io_table = lua.create_table()?;
-        // list(path) -> [{name, len}]
-        {
-            let c = ctx.clone();
-            io_table.raw_set(
-                "list",
-                lua.create_async_function(move |lua: Lua, path: String| {
-                    let c = c.clone();
-                    async move {
-                        let services = services_or_err(&c.shared, &lua)?;
-                        let store = store_io(&services)?;
-                        let files = store.list(Path::new(&path)).await.map_err(fault_err)?;
-                        json_to_lua(&lua, &serde_json::to_value(&files).unwrap_or(json!([])))
-                    }
-                })?,
-            )?;
-        }
-        {
-            let c = ctx.clone();
-            io_table.raw_set(
-                "open",
-                lua.create_async_function(move |lua: Lua, path: String| {
-                    let c = c.clone();
-                    async move {
-                        let services = services_or_err(&c.shared, &lua)?;
-                        let store = store_io(&services)?;
-                        let handle = store.open(PathBuf::from(path)).await.map_err(fault_err)?;
-                        Ok(Value::Integer(handle.0 as i64))
-                    }
-                })?,
-            )?;
-        }
-        {
-            let c = ctx.clone();
-            io_table.raw_set(
-                "create_exclusive",
-                lua.create_async_function(move |lua: Lua, path: String| {
-                    let c = c.clone();
-                    async move {
-                        let services = services_or_err(&c.shared, &lua)?;
-                        let store = store_io(&services)?;
-                        let handle = store
-                            .create_exclusive(Path::new(&path))
-                            .await
-                            .map_err(fault_err)?;
-                        Ok(Value::Integer(handle.0 as i64))
-                    }
-                })?,
-            )?;
-        }
-        {
-            let c = ctx.clone();
-            io_table.raw_set(
-                "read_at",
-                lua.create_async_function(
-                    move |lua: Lua, (handle, offset, len): (u64, u64, usize)| {
-                        let c = c.clone();
-                        async move {
-                            let services = services_or_err(&c.shared, &lua)?;
-                            let store = store_io(&services)?;
-                            let bytes = store
-                                .read_at(StoreHandle(handle), offset, len)
-                                .await
-                                .map_err(fault_err)?;
-                            Ok(Value::String(lua.create_string(&bytes)?))
-                        }
-                    },
-                )?,
-            )?;
-        }
-        {
-            let c = ctx.clone();
-            io_table.raw_set(
-                "append",
-                lua.create_async_function(
-                    move |lua: Lua, (handle, expected, bytes): (u64, u64, mlua::LuaString)| {
-                        let c = c.clone();
-                        async move {
-                            let services = services_or_err(&c.shared, &lua)?;
-                            let store = store_io(&services)?;
-                            let confirmed = store
-                                .append(StoreHandle(handle), expected, bytes.as_bytes().to_vec())
-                                .await
-                                .map_err(fault_err)?;
-                            Ok(confirmed
-                                .map(|len| Value::Integer(len as i64))
-                                .unwrap_or(Value::Nil))
-                        }
-                    },
-                )?,
-            )?;
-        }
-        {
-            let c = ctx.clone();
-            io_table.raw_set(
-                "len",
-                lua.create_async_function(move |lua: Lua, handle: u64| {
-                    let c = c.clone();
-                    async move {
-                        let services = services_or_err(&c.shared, &lua)?;
-                        let store = store_io(&services)?;
-                        let len = store.len(StoreHandle(handle)).await.map_err(fault_err)?;
-                        Ok(Value::Integer(len as i64))
-                    }
-                })?,
-            )?;
-        }
-        {
-            let c = ctx.clone();
-            io_table.raw_set(
-                "close",
-                lua.create_async_function(move |lua: Lua, handle: u64| {
-                    let c = c.clone();
-                    async move {
-                        let services = services_or_err(&c.shared, &lua)?;
-                        let store = store_io(&services)?;
-                        store.close(StoreHandle(handle)).await.map_err(fault_err)?;
-                        Ok(Value::Boolean(true))
-                    }
-                })?,
-            )?;
-        }
-        let record_metadata_fn = lua.create_function(move |lua, value: Value| {
-            let json = lua_to_json(&value).map_err(runtime_err)?;
-            let entry = crate::store::ForkEntry::from_record_json(&json).map_err(runtime_err)?;
-            let serialized =
-                serde_json::to_value(entry).map_err(|err| runtime_err(err.to_string()))?;
-            json_to_lua(lua, &serialized)
-        })?;
-        let encode_record_fn = lua.create_function(move |_lua, value: Value| {
-            let mut json = lua_to_json(&value).map_err(runtime_err)?;
-            crate::store::canonicalize_record_json(&mut json);
-            serde_json::to_string(&json).map_err(|err| runtime_err(err.to_string()))
-        })?;
-        let decode_record_fn = lua.create_function(move |lua, text: String| {
-            let mut json: JsonValue = serde_json::from_str(&text)
-                .map_err(|err| runtime_err(format!("store.decode_record: {err}")))?;
-            crate::store::canonicalize_record_json(&mut json);
-            json_to_lua(lua, &json)
-        })?;
-        let fork_check_fn =
-            lua.create_function(move |_lua, (entries, through): (Value, u64)| {
-                let json = lua_to_json(&entries).map_err(runtime_err)?;
-                let entries: Vec<crate::store::ForkEntry> =
-                    serde_json::from_value(json_as_array(json)).map_err(|err| {
-                        runtime_err(format!("store.fork_check invalid metadata: {err}"))
-                    })?;
-                crate::store::validate_fork_entries(&entries, through).map_err(runtime_err)?;
-                Ok(true)
-            })?;
-        let store_table = lua.create_table()?;
-        store_table.raw_set("io", io_table)?;
-        store_table.raw_set("encode_record", encode_record_fn)?;
-        store_table.raw_set("decode_record", decode_record_fn.clone())?;
-        store_table.raw_set("record_metadata", record_metadata_fn.clone())?;
-        store_table.raw_set("fork_check", fork_check_fn)?;
-        let helpers = lua.create_table()?;
-        helpers.raw_set("record_metadata", record_metadata_fn)?;
-        helpers.raw_set("array", array_fn.clone())?;
-        lua.set_named_registry_value("mote.store.helpers", helpers)?;
-        mote.raw_set("store", store_table)?;
-    }
 
     // --- JSON ---
     {
@@ -5397,44 +3704,64 @@ end"#,
         None => std::env::var_os("HOME").map(PathBuf::from),
         Some(home) => home.clone(),
     };
-    files::install(lua, &mote, &ctx.shared, home)?;
-
-    // --- looks and settings (decision 0090) ---
+    files::install(lua, &mote, ctx, home)?;
     {
+        let process_table = lua.create_table()?;
         let c = ctx.clone();
-        ui.raw_set(
-            "set_look",
-            lua.create_function(move |lua, value: Value| {
-                let build = match value {
-                    Value::Nil => None,
-                    Value::Function(func) => Some(func),
-                    other => {
-                        return Err(runtime_err(format!(
-                            "mote.ui.set_look expects a function or nil, got {}",
-                            other.type_name()
-                        )));
-                    }
-                };
-                c.set_look(lua, build)
+        process_table.raw_set(
+            "spawn",
+            lua.create_function(move |lua: &Lua, spec: Table| c.spawn_process(lua, &spec))?,
+        )?;
+        mote.raw_set("process", process_table)?;
+    }
+    failure::install(lua, &mote)?;
+    sessions::install(lua, &mote, ctx)?;
+    queue::install(lua, &mote, ctx)?;
+    promise::install(lua, &mote, ctx)?;
+    {
+        let timers = lua.create_table()?;
+        let c = ctx.clone();
+        timers.raw_set(
+            "after",
+            lua.create_function(move |lua: &Lua, args: (Value, Value, Value)| {
+                c.after(lua, Clock::Runtime, "mote.timers.after", args)
             })?,
         )?;
+        mote.raw_set("timers", timers)?;
     }
+    suggestions::install(lua, &mote, ctx)?;
+    ui::install(lua, &mote, ctx)?;
+    prompt::install(lua, &mote, ctx)?;
+    agent::install(lua, &mote, ctx)?;
+    store::install(lua, &mote, ctx)?;
+    context::install(lua, &mote, ctx)?;
+    commands::install(lua, &mote, ctx)?;
+    tools::install(lua, &mote, ctx)?;
+    extensions::install(lua, &mote, ctx)?;
+
     install_settings(lua, &mote, ctx)?;
-    for (table, name) in NOT_IN_A_LOOK {
+    for (table, name, when) in REGISTRATIONS {
         let target = match table {
             "" => mote.clone(),
             table => mote.raw_get::<Table>(table)?,
         };
         let inner: Function = target.raw_get(name)?;
         let c = ctx.clone();
+        let dot = if table.is_empty() { "" } else { "." };
+        let shown = format!("mote.{table}{dot}{name}");
         target.raw_set(
             name,
             lua.create_function(move |_lua, args: MultiValue| {
                 if c.in_look() {
-                    let dot = if table.is_empty() { "" } else { "." };
                     return Err(runtime_err(format!(
-                        "mote.{table}{dot}{name} is not allowed inside mote.ui.set_look: \
+                        "{shown} is not allowed inside mote.ui.set_look: \
                          only UI registrations are"
+                    )));
+                }
+                if when == When::Setup && c.is_committed() {
+                    return Err(runtime_err(format!(
+                        "{shown} only works during setup: what it registers is \
+                         settled once the plugins are loaded"
                     )));
                 }
                 inner.call::<MultiValue>(args)
@@ -5586,13 +3913,6 @@ impl mlua::UserData for ProcessHandle {
             Ok(())
         });
     }
-}
-
-fn store_io(services: &Arc<HostServices>) -> mlua::Result<Arc<dyn ByteStore>> {
-    services
-        .store_io
-        .clone()
-        .ok_or_else(|| runtime_err("no byte store in this callback"))
 }
 
 fn new_lua_vm() -> Lua {
@@ -6566,10 +4886,15 @@ impl VmOwner for LuaHostOwner {
         if req.generation != self.generation {
             return Box::pin(async move { Err(Fault::Cancelled) });
         }
-        let stored = if req.kind == CallbackKind::Timer {
+        let clock = match req.kind {
+            CallbackKind::Timer => Some(&self.shared.timers),
+            CallbackKind::UiTimer => Some(&self.shared.ui_timers),
+            _ => None,
+        };
+        let stored = if let Some(timers) = clock {
             // Taken as it starts, so the callback may arm the same key again.
             let id = req.args.first().and_then(JsonValue::as_u64);
-            let mut timers = self.shared.after_timers.lock().unwrap();
+            let mut timers = timers.lock().unwrap();
             let slot = (owner.clone(), export.clone());
             if timers.callbacks.get(&slot).map(|(id, _)| *id) != id {
                 return Box::pin(async { Ok(JsonValue::Null) });
@@ -6587,21 +4912,25 @@ impl VmOwner for LuaHostOwner {
             let picks = self.shared.picks.lock().unwrap();
             name.and_then(|name| picks.function(&export, name))
         } else {
-            self.shared
-                .functions
-                .lock()
-                .unwrap()
-                .get(&(owner.clone(), export.clone()))
-                .cloned()
+            let stored = match req.kind {
+                CallbackKind::Export => &self.shared.exports,
+                _ => &self.shared.callbacks,
+            };
+            let key = (owner.clone(), export.clone());
+            stored.lock().unwrap().get(&key).cloned()
         };
         let lua = self.lua.clone();
         let shared = self.shared.clone();
         let kind = req.kind.clone();
         Box::pin(async move {
             let Some(stored) = stored else {
+                let what = match kind {
+                    CallbackKind::Export => "export",
+                    _ => "callback",
+                };
                 return Err(Fault::extension(
                     owner,
-                    format!("no export '{export}' is registered for this owner"),
+                    format!("no {what} '{export}' is registered for this owner"),
                 ));
             };
             let Value::Function(func) = stored else {
@@ -6609,7 +4938,7 @@ impl VmOwner for LuaHostOwner {
             };
             let mut args = Vec::new();
             let passed = match kind {
-                CallbackKind::Timer => &[][..],
+                CallbackKind::Timer | CallbackKind::UiTimer => &[][..],
                 CallbackKind::Process | CallbackKind::Pick => &req.args[1..],
                 _ => &req.args[..],
             };
@@ -6748,12 +5077,10 @@ pub async fn load(init: Option<&Path>, bundled: Vec<(String, String)>) -> Result
     load_inner(init, bundled, None, None, None).await
 }
 
-/// [`load`] with an explicit home directory for context discovery
-/// (`mote.discovery.discover`): the home is passed to
-/// `context::install_api_with_home` for every owner. Offline tests and
-/// embedding hosts inject fixture homes so nothing reads the real
-/// `$HOME`. `home: None` means no home directory (project-only
-/// discovery), unlike [`load`] which resolves the real home.
+/// [`load`] with an explicit home directory, which `mote.env.home` gives
+/// every owner. Offline tests and embedding hosts inject fixture homes so
+/// nothing reads the real `$HOME`. `home: None` means no home directory,
+/// unlike [`load`] which resolves the real home.
 pub async fn load_with_home(
     init: Option<&Path>,
     bundled: Vec<(String, String)>,
@@ -6825,8 +5152,14 @@ impl LoadVm {
             .lock()
             .unwrap()
             .insert(main_key, services.clone());
-        let bundled_map: Arc<BTreeMap<String, String>> =
-            Arc::new(bundled.iter().cloned().collect());
+        let mut bundled_map: BTreeMap<String, String> = bundled.iter().cloned().collect();
+        // Public modules are there whichever components are loaded.
+        for module in assets::embedded_modules() {
+            bundled_map
+                .entry(module.owner.to_string())
+                .or_insert_with(|| module.embedded.to_string());
+        }
+        let bundled_map = Arc::new(bundled_map);
         install_mote_searcher(&lua, bundled_map.clone(), shared.clone()).map_err(|err| {
             Fault::extension(
                 INIT_OWNER,
@@ -6930,6 +5263,14 @@ impl LoadVm {
                 }
             }
         }
+        specs.retain(|spec| {
+            let reserved = spec.owner == NATIVE_OWNER;
+            if reserved {
+                let message = format!("init.lua: the plugin name '{NATIVE_OWNER}' is reserved");
+                shared.diagnostic(None, message);
+            }
+            !reserved
+        });
         order_by_needs(specs, shared)
     }
 }
@@ -7037,6 +5378,8 @@ async fn load_inner(
             Ok(()) => ctx.commit(),
             Err(message) => {
                 shared.diagnostic(Some(&spec.owner), message);
+                shared.timers.lock().unwrap().forget(&spec.owner);
+                shared.ui_timers.lock().unwrap().forget(&spec.owner);
                 failed.insert(spec.owner.clone());
             }
         }
@@ -7165,13 +5508,6 @@ async fn load_inner(
         .iter()
         .cloned()
         .collect();
-    let mut export_names: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (owner, export) in shared.functions.lock().unwrap().keys() {
-        export_names
-            .entry(owner.clone())
-            .or_default()
-            .push(export.clone());
-    }
 
     let tool_checks = shared.tool_checks.lock().unwrap().clone();
     let tool_filters = shared.tool_filters.lock().unwrap().clone();
@@ -7187,6 +5523,7 @@ async fn load_inner(
     let handle_guard = Arc::new(handle.clone());
     *shared.handle.lock().unwrap() = Some(Arc::downgrade(&handle_guard));
     maybe_spawn_drain(&shared);
+    start_timers(&shared);
 
     Ok(Loaded {
         host: handle,
@@ -7195,7 +5532,6 @@ async fn load_inner(
         selected_roles,
         checks,
         contribution_exports,
-        export_names,
         owners,
         tool_checks,
         tool_filters,
@@ -7209,7 +5545,10 @@ async fn load_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::{Appender, DirectModel, HistoryView, Outcome, Pos, Status, Tools};
+    use crate::contracts::{
+        Appender, ByteStore, Call, DirectModel, HistoryView, Outcome, Pos, Status, ToolContext,
+        Tools,
+    };
     use tokio::sync::{Barrier, oneshot};
 
     // ---- deterministic offline fakes (scripted services only) ----
@@ -7221,7 +5560,7 @@ mod tests {
             dir.path(),
             "init.lua",
             r#"
-mote.register_export("api_probe", {
+mote.extensions.export("api_probe", {
     check = function()
         local function has(value) return type(value) == "function" end
         assert(has(mote.on) and has(mote.emit))
@@ -7234,33 +5573,36 @@ mote.register_export("api_probe", {
             "autocomplete_ranker", "set_autocomplete_ranker",
         }
         for _, name in ipairs(removed_root) do assert(mote[name] == nil, name) end
+        for name in pairs(mote) do assert(not name:match("^register"), name) end
         local removed_ui = { "composer", "messages", "tools", "tool_detail", "tool_group", "startup", "status", "picker", "markdown" }
         for _, name in ipairs(removed_ui) do assert(mote.ui[name] == nil, "ui." .. name) end
         return has(mote.history.record_extension)
-           and has(mote.ui.request_refresh) and has(mote.ui.set_theme)
+           and has(mote.ui.request_refresh) and has(mote.ui.set_theme) and has(mote.timers.after)
+           and has(mote.errors.of) and has(mote.autocomplete.refresh)
            and has(mote.json.array)
            and has(mote.tokens.estimate) and has(mote.tokens.estimate_message)
-           and has(mote.discovery.discover) and has(mote.discovery.project_dirs)
+           and mote.discovery.discover == nil and has(mote.discovery.project_dirs)
            and has(mote.discovery.list_skills)
            and has(mote.env.home) and has(mote.env.cwd) and has(mote.fs.read_text)
            and has(mote.fs.list)
-           and has(mote.register_export)
+           and has(mote.extensions.export)
            and has(mote.extensions.get) and has(mote.extensions.exports)
+           and has(mote.extensions.providers)
            and has(mote.extensions.owners) and has(mote.extensions.use)
-           and has(mote.register_ui_composer) and has(mote.register_ui_messages)
-           and has(mote.register_ui_tools) and has(mote.register_ui_tool_detail)
-           and has(mote.register_tool_detail)
-           and has(mote.register_ui_tool_group) and has(mote.register_ui_startup)
-           and has(mote.register_ui_status) and has(mote.register_ui_picker)
-           and has(mote.register_ui_markdown) and has(mote.register_ui_transcript)
-           and has(mote.register_check) and has(mote.register_tool_check)
-           and has(mote.register_command) and has(mote.register_editor)
-           and has(mote.register_autocomplete_contributor)
-           and has(mote.register_autocomplete_filter)
-           and has(mote.register_autocomplete_ranker)
-           and has(mote.register_tool_filter) and has(mote.register_reply_filter)
-           and has(mote.register_prompt_contributor)
-           and has(mote.register_prompt_builder)
+           and has(mote.ui.register_composer) and has(mote.ui.register_messages)
+           and has(mote.ui.register_tools) and has(mote.ui.register_tool_detail)
+           and has(mote.tools.register_detail)
+           and has(mote.ui.register_tool_group) and has(mote.ui.register_startup)
+           and has(mote.ui.register_status) and has(mote.ui.register_picker)
+           and has(mote.ui.register_markdown) and has(mote.ui.register_transcript)
+           and has(mote.agent.register_check) and has(mote.tools.register_check)
+           and has(mote.commands.register) and has(mote.ui.register_editor)
+           and has(mote.autocomplete.register_contributor)
+           and has(mote.autocomplete.register_filter)
+           and has(mote.autocomplete.register_ranker)
+           and has(mote.tools.register_filter) and has(mote.agent.register_reply_filter)
+           and has(mote.prompt.register_contributor)
+           and has(mote.prompt.register_builder)
            and mote.record_extension == nil and mote.request_refresh == nil
            and mote.array == nil and mote.estimate == nil
            and mote.get == nil and mote.exports == nil and mote.owners == nil
@@ -7272,7 +5614,8 @@ mote.register_export("api_probe", {
            and mote.register_prompt == nil and mote.registerCommand == nil
            and mote.register_composer_editor == nil
            and mote.autocomplete_filter == nil and mote.autocomplete_ranker == nil
-           and mote.set_autocomplete_ranker == nil and mote.context == nil
+           and mote.set_autocomplete_ranker == nil
+           and has(mote.context.register)
     end,
 })
 "#,
@@ -7586,18 +5929,36 @@ mote.register_export("api_probe", {
             bundled(&[(
                 "probe",
                 r#"
-mote.register_export("probe", {
+mote.extensions.export("probe", {
     check = function()
-        local refused = { { mote, "on" }, { mote.ui, "set_theme" }, { mote.extensions, "use" } }
-        -- Deny by default: a new register_* function has to be added to
-        -- NOT_IN_A_LOOK or named here as presentation.
-        local presentation = { register_view = true, register_tool_detail = true, register_tool_display = true }
-        for name, value in pairs(mote) do
-            if type(value) == "function" and name:match("^register_")
-                and not name:match("^register_ui_") and not presentation[name] then
-                refused[#refused + 1] = { mote, name }
+        local refused = {
+            { mote, "on" }, { mote.ui, "set_theme" }, { mote.extensions, "use" }, { mote.extensions, "export" },
+        }
+        -- Every function that registers something, wherever it is in the API.
+        local function scan(into, passes)
+            local function add(table, prefix)
+                for name, value in pairs(table) do
+                    if type(value) == "function" and name:match("^register") and not passes(prefix .. name) then
+                        into[#into + 1] = { table, name }
+                    end
+                end
+            end
+            add(mote, "")
+            for name, value in pairs(mote) do
+                if type(value) == "table" then add(value, name .. ".") end
             end
         end
+        -- Deny by default: a new one has to be added to REGISTRATIONS or named
+        -- here as presentation.
+        local presentation = {
+            ["ui.register_composer"] = true, ["ui.register_messages"] = true, ["ui.register_tools"] = true,
+            ["ui.register_tool_group"] = true, ["ui.register_startup"] = true, ["ui.register_status"] = true,
+            ["ui.register_picker"] = true, ["ui.register_markdown"] = true, ["ui.register_transcript"] = true,
+            ["ui.register_notice"] = true, ["ui.register_shown"] = true, ["ui.register_layout"] = true,
+            ["ui.register_view"] = true, ["ui.register_hidden_view"] = true, ["ui.register_tool_detail"] = true,
+            ["ui.register_tool_display"] = true, ["tools.register_detail"] = true,
+        }
+        scan(refused, function(name) return presentation[name] end)
         local failures = {}
         mote.ui.set_look(function()
             for _, entry in ipairs(refused) do
@@ -7629,8 +5990,119 @@ mote.register_export("probe", {
         .unwrap();
         assert_eq!(
             probe(&loaded, "check", vec![]).await,
-            json!(format!(" refused={}", NOT_IN_A_LOOK.len()))
+            json!(format!(" refused={}", REGISTRATIONS.len()))
         );
+    }
+
+    /// Selection and the lists the session copies are settled at load, so a
+    /// later registration of one of them would do nothing.
+    #[tokio::test]
+    async fn registrations_that_come_too_late_are_refused_whole() {
+        let loaded = load(
+            None,
+            bundled(&[(
+                "probe",
+                r#"
+mote.extensions.export("probe", {
+    check = function()
+        local late = { { mote.ui, "set_theme" }, { mote.extensions, "use" } }
+        -- Every function that registers something, wherever it is in the API.
+        local function scan(into, passes)
+            local function add(table, prefix)
+                for name, value in pairs(table) do
+                    if type(value) == "function" and name:match("^register") and not passes(prefix .. name) then
+                        into[#into + 1] = { table, name }
+                    end
+                end
+            end
+            add(mote, "")
+            for name, value in pairs(mote) do
+                if type(value) == "table" then add(value, name .. ".") end
+            end
+        end
+        -- Deny by default: a new one has to be setup only or named here as one
+        -- that works at any time.
+        local live = {
+            ["ui.register_composer"] = true, ["ui.register_messages"] = true, ["ui.register_tools"] = true,
+            ["ui.register_tool_group"] = true, ["ui.register_startup"] = true, ["ui.register_status"] = true,
+            ["ui.register_picker"] = true, ["ui.register_markdown"] = true, ["ui.register_transcript"] = true,
+            ["ui.register_notice"] = true, ["ui.register_shown"] = true, ["ui.register_layout"] = true,
+            ["ui.register_view"] = true, ["ui.register_hidden_view"] = true, ["ui.register_tool_detail"] = true,
+            ["ui.register_tool_display"] = true, ["tools.register_detail"] = true,
+            ["ui.register_action"] = true,
+            ["autocomplete.register_contributor"] = true, ["autocomplete.register_filter"] = true,
+        }
+        scan(late, function(name) return live[name] end)
+        local failures = {}
+        for _, entry in ipairs(late) do
+            local ok, err = pcall(entry[1][entry[2]], { name = "late", execute = function() end, display = { label = "Late" } })
+            if ok or not tostring(err):find(entry[2] .. " only works during setup", 1, true) then
+                failures[#failures + 1] = entry[2] .. ": " .. tostring(err)
+            end
+        end
+        return failures[1] and table.concat(failures, "; ") or #late
+    end,
+})
+"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        let before = loaded.callbacks_of("probe");
+        let settled = REGISTRATIONS
+            .iter()
+            .filter(|(_, _, when)| *when == When::Setup);
+        assert_eq!(
+            probe(&loaded, "check", vec![]).await,
+            json!(settled.count())
+        );
+        assert_eq!(loaded.callbacks_of("probe"), before);
+        assert_eq!(loaded.tool_display("late"), None);
+        assert!(loaded.command_registrations().is_empty());
+    }
+
+    #[tokio::test]
+    async fn live_registrations_from_a_callback_take_effect() {
+        let loaded = load(
+            None,
+            bundled(&[(
+                "probe",
+                r#"
+local heard = 0
+mote.extensions.export("probe", {
+    add = function()
+        mote.on("ping", function() heard = heard + 1 end)
+        mote.ui.register_view("late", function() return "view" end)
+        mote.ui.register_action("late", function() return "action" end)
+        mote.autocomplete.register_contributor("late", function() return { "one" } end)
+        mote.autocomplete.register_filter(function(items) return items end)
+        mote.extensions.export("late", function() return "export" end)
+        mote.ui.register_tool_display("late", { label = "Late" })
+        mote.ui.register_status(function() return { "status" } end)
+    end,
+    heard = function() return heard end,
+})
+"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        let revision = loaded.ui_revision();
+        probe(&loaded, "add", vec![]).await;
+        loaded.dispatch_event("ping", json!({}), None).await;
+        assert_eq!(probe(&loaded, "heard", vec![]).await, json!(1));
+        let view = loaded.refresh_view("probe", "late", vec![], None).await;
+        assert_eq!(view.unwrap().tree, json!("view"));
+        let action = loaded.invoke_action("probe", "late", vec![], None).await;
+        assert_eq!(action.unwrap(), json!("action"));
+        assert_eq!(loaded.autocomplete_contributors().len(), 1);
+        assert_eq!(loaded.autocomplete_filters().len(), 1);
+        let export = call_ok(&loaded, "probe", "late", CallbackKind::Export, vec![]).await;
+        assert_eq!(export, json!("export"));
+        assert!(loaded.tool_display("late").is_some());
+        assert!(loaded.ui_component("status").is_some());
+        // The terminal reads its hooks again when this changes.
+        assert!(loaded.ui_revision() > revision);
     }
 
     async fn shown(loaded: &Loaded, surface: &str) -> String {
@@ -7657,33 +6129,33 @@ mote.register_export("probe", {
             bundled(&[
                 (
                     "first",
-                    r#"mote.register_ui_status(function() return "first" end)"#,
+                    r#"mote.ui.register_status(function() return "first" end)"#,
                 ),
                 (
                     "probe",
                     r#"
 local function look(name)
     return function()
-        mote.register_ui_status(function() return name end)
-        mote.register_ui_picker(function() return name end)
-        mote.register_view({ id = name, area = "footer", render = function() return { lines = {} } end })
+        mote.ui.register_status(function() return name end)
+        mote.ui.register_picker(function() return name end)
+        mote.ui.register_view({ id = name, area = "footer", render = function() return { lines = {} } end })
     end
 end
-mote.register_ui_composer(function() return "direct" end)
-mote.register_ui_startup(function() return "direct" end)
+mote.ui.register_composer(function() return "direct" end)
+mote.ui.register_startup(function() return "direct" end)
 mote.ui.set_look(look("one"))
-mote.register_export("probe", {
+mote.extensions.export("probe", {
     use = function(name)
         if name == "none" then
             mote.ui.set_look(nil)
         elseif name == "broken" then
             return (pcall(mote.ui.set_look, function()
-                mote.register_ui_status(function() return "broken" end)
+                mote.ui.register_status(function() return "broken" end)
                 error("no")
             end))
         elseif name == "composer" then
             mote.ui.set_look(function()
-                mote.register_ui_composer(function() return "composer" end)
+                mote.ui.register_composer(function() return "composer" end)
             end)
         else
             mote.ui.set_look(look(name))
@@ -7695,7 +6167,7 @@ mote.register_export("probe", {
                 ),
                 (
                     "later",
-                    r#"mote.register_ui_picker(function() return "later" end)"#,
+                    r#"mote.ui.register_picker(function() return "later" end)"#,
                 ),
             ]),
         )
@@ -7756,7 +6228,7 @@ mote.register_export("probe", {
             bundled(&[(
                 "probe",
                 r#"
-mote.ui.set_look(function() mote.register_ui_status(function() return "x" end) end)
+mote.ui.set_look(function() mote.ui.register_status(function() return "x" end) end)
 error("setup fails")
 "#,
             )]),
@@ -7767,7 +6239,7 @@ error("setup fails")
     }
 
     const SETTINGS_PROBE: &str = r#"
-mote.register_export("probe", {
+mote.extensions.export("probe", {
     get = function(key) return mote.settings.get(key, "default") end,
     delete = function(key) return (mote.settings.set(key, nil)) end,
     set = function(key, value)
@@ -7936,7 +6408,7 @@ local alpha, beta = require("./alpha/init.lua"), require("./beta/init.lua")
 local ok, err = pcall(require, "./broken/init.lua")
 getmetatable(_G).__index.mote_fs = mote.fs
 local data = require("./data/init.lua")
-mote.register_export("probe", {
+mote.extensions.export("probe", {
     data = function() return data end,
     names = function()
         return { alpha.draw.name, beta.draw.name, alpha.shared == beta.shared, ok, err.code }
@@ -7973,7 +6445,7 @@ return {
     setup = function(opts)
         count = count + 1
         local current = opts.start or 0
-        mote.register_export("counter", {
+        mote.extensions.export("counter", {
             setup_count = function() return count end,
             bump = function()
                 current = current + 1
@@ -8018,7 +6490,7 @@ return {
     const BASE: (&str, &str) = (
         "base/init.lua",
         r#"return { setup = function(opts)
-            mote.register_export("name", { get = function() return opts.name or "base" end })
+            mote.extensions.export("name", { get = function() return opts.name or "base" end })
         end }"#,
     );
     const TOP: (&str, &str) = (
@@ -8027,7 +6499,7 @@ return {
         return { setup = function()
             local base = mote.extensions.get("x.base", "name")
             local shared = require("x.base/shared.lua")
-            mote.register_export("all", { get = function()
+            mote.extensions.export("all", { get = function()
                 return base.get() .. " " .. own .. " " .. shared
             end })
         end }"#,
@@ -8098,7 +6570,7 @@ return {
         std::fs::create_dir(dir.path().join("mine")).unwrap();
         let plugin = |name: &str| {
             format!(
-                r#"return {{ setup = function(opts) mote.register_command("{name}", function() end) end }}"#
+                r#"return {{ setup = function(opts) mote.commands.register("{name}", function() end) end }}"#
             )
         };
         write_file(dir.path(), "one.lua", &plugin("one"));
@@ -8107,9 +6579,9 @@ return {
             dir.path(),
             "init.lua",
             r#"
-mote.register_command("three", function() end)
+mote.commands.register("three", function() end)
 return { "./one.lua", { "./mine", opts = {} },
-    function() mote.register_command("four", function() end) end }"#,
+    function() mote.commands.register("four", function() end) end }"#,
         );
         let loaded = load(Some(&init), Vec::new()).await.unwrap();
         assert_eq!(messages(&loaded), "");
@@ -8193,7 +6665,7 @@ return { "./one.lua", { "./mine", opts = {} },
     #[tokio::test]
     async fn options_keep_functions_and_imported_entries() {
         let plugin = r#"return { setup = function(opts)
-            mote.register_export("row", { draw = function(n) return opts.render(n) .. opts.icon end })
+            mote.extensions.export("row", { draw = function(n) return opts.render(n) .. opts.icon end })
         end }"#;
         let dir = tempfile::tempdir().unwrap();
         write_file(
@@ -8237,7 +6709,7 @@ return { "./one.lua", { "./mine", opts = {} },
     #[tokio::test]
     async fn repeated_entries_merge_their_options() {
         let plugin = r#"return { setup = function(opts)
-            mote.register_export("opts", { read = function() return opts end })
+            mote.extensions.export("opts", { read = function() return opts end })
         end }"#;
         let dir = tempfile::tempdir().unwrap();
         write_file(dir.path(), "plugin.lua", plugin);
@@ -8280,7 +6752,7 @@ return { "./one.lua", { "./mine", opts = {} },
         write_file(
             dir.path(),
             "unlisted.lua",
-            r#"return { setup = function() mote.register_export("x", { v = function() return 1 end }) end }"#,
+            r#"return { setup = function() mote.extensions.export("x", { v = function() return 1 end }) end }"#,
         );
         let init = write_file(
             dir.path(),
@@ -8296,7 +6768,7 @@ return { "./one.lua", { "./mine", opts = {} },
                 ("counter", COUNTER),
                 (
                     "off-plugin",
-                    r#"return { setup = function() mote.register_export("x", { v = function() return 2 end }) end }"#,
+                    r#"return { setup = function() mote.extensions.export("x", { v = function() return 2 end }) end }"#,
                 ),
             ]),
         )
@@ -8372,7 +6844,7 @@ return { "./one.lua", { "./mine", opts = {} },
 local fmt = require("./fmt.lua")
 return {
     setup = function(opts)
-        mote.register_export("helper", {
+        mote.extensions.export("helper", {
             get = function() return fmt.shout(opts.msg) end,
         })
     end,
@@ -8388,13 +6860,13 @@ return {
             dir.path(),
             "init.lua",
             r#"
-mote.register_export("inline-top", { v = function() return "top" end })
+mote.extensions.export("inline-top", { v = function() return "top" end })
 return {
     { import = "specs.lua" },
     {
         name = "inline-entry-owner",
         setup = function(_opts)
-            mote.register_export("inline-entry", { v = function() return "entry" end })
+            mote.extensions.export("inline-entry", { v = function() return "entry" end })
         end,
     },
 }
@@ -8475,7 +6947,7 @@ return {{
         local _, missing_native = pcall(require, "mote_missing_native_module")
         local _, missing_path = pcall(require, "./missing.lua")
         local _, missing_source = pcall(require, "./legacy.lua")
-        mote.register_export("probe", {{
+        mote.extensions.export("probe", {{
             check = function()
                 return {{
                     plain = plain.value,
@@ -8534,7 +7006,7 @@ return {{
             "mote.test.look",
             r#"return { setup = function()
                 local tools = require("mote.test.look/tools")
-                mote.register_export("preset-module-probe", {
+                mote.extensions.export("preset-module-probe", {
                     read = function() return tools.value end,
                 })
             end }"#,
@@ -8574,7 +7046,7 @@ local shared = require("../shared.lua")
 return {
     setup = function()
         local escaped_ok, escaped_err = pcall(require, "../../escape.lua")
-        mote.register_export("bundle", {
+        mote.extensions.export("bundle", {
             read = function()
                 return {
                     fmt = fmt.value,
@@ -8646,7 +7118,7 @@ return {
     {
         name = "cache-probe",
         setup = function()
-            mote.register_export("cache", {
+            mote.extensions.export("cache", {
                 check = function()
                     return {
                         same = first == second,
@@ -8710,7 +7182,7 @@ return {
     {
         name = "preload-probe",
         setup = function()
-            mote.register_export("preload", {
+            mote.extensions.export("preload", {
                 check = function()
                     return {
                         exact = exact.value,
@@ -8763,7 +7235,7 @@ return {{
     {{
         name = "shadow-probe",
         setup = function()
-            mote.register_export("shadow", {{
+            mote.extensions.export("shadow", {{
                 check = function() return shadow.value end,
             }})
         end,
@@ -8804,7 +7276,7 @@ return {{
     {{
         name = "malformed-probe",
         setup = function()
-            mote.register_export("malformed", {{
+            mote.extensions.export("malformed", {{
                 check = function()
                     return {{
                         embedded_ok = embedded_ok,
@@ -8855,7 +7327,7 @@ return {{
     const CONTEXT_PLUGIN: &str = r#"
 return {
     setup = function()
-        mote.register_context({
+        mote.context.register({
             select = function()
                 return { { kind = "new", message = { kind = "instruction", text = "SELTAG" } } }
             end,
@@ -9003,8 +7475,8 @@ return {}
                 (
                     "filter-a",
                     r#"return { setup = function()
-                        mote.register_tool_filter(function(info) return info.name ~= "read" end)
-                        mote.register_tool_filter(function(info)
+                        mote.tools.register_filter(function(info) return info.name ~= "read" end)
+                        mote.tools.register_filter(function(info)
                             return info.server == "github" and info.original_name == "edit"
                         end)
                     end }"#,
@@ -9012,7 +7484,7 @@ return {}
                 (
                     "filter-b",
                     r#"return { setup = function()
-                        mote.register_tool_filter(function(info)
+                        mote.tools.register_filter(function(info)
                             return info.source == "mcp" and info.scope == "outside_code_mode"
                         end)
                     end }"#,
@@ -9027,7 +7499,7 @@ return {}
         assert_eq!(filters[1].owner, "filter-a");
         assert_eq!(filters[2].owner, "filter-b");
         assert_ne!(filters[0].export, filters[1].export);
-        assert!(loaded.exports_of("filter-a").contains(&filters[0].export));
+        assert!(loaded.callbacks_of("filter-a").contains(&filters[0].export));
         let read = call_ok(
             &loaded,
             &filters[0].owner,
@@ -9076,11 +7548,11 @@ return {}
             bundled(&[(
                 "avail",
                 r#"return { setup = function()
-                    mote.register_tool("plain-positional", function() return "x" end)
-                    mote.register_tool({ name = "helper", availability = "code_mode_only", execute = function() return "x" end })
-                    mote.register_tool({ name = "direct", availability = "outside_code_mode_only", execute = function() return "x" end })
-                    mote.register_tool({ name = "plain", availability = "everywhere", execute = function() return "x" end })
-                    mote.register_tool({ name = "defaulted", execute = function() return "x" end })
+                    mote.tools.register("plain-positional", function() return "x" end)
+                    mote.tools.register({ name = "helper", availability = "code_mode_only", execute = function() return "x" end })
+                    mote.tools.register({ name = "direct", availability = "outside_code_mode_only", execute = function() return "x" end })
+                    mote.tools.register({ name = "plain", availability = "everywhere", execute = function() return "x" end })
+                    mote.tools.register({ name = "defaulted", execute = function() return "x" end })
                 end }"#,
             )]),
         )
@@ -9109,8 +7581,8 @@ return {}
     #[tokio::test]
     async fn tool_detail_components_apply_ui_and_tool_owner_precedence() {
         let bundled_default = r#"return { setup = function()
-            mote.register_tool("read", function() return "native" end)
-            mote.register_tool_detail("read", function() return "native detail" end)
+            mote.tools.register("read", function() return "native" end)
+            mote.tools.register_detail("read", function() return "native detail" end)
         end }"#;
         let no_override = load(None, bundled(&[("bundled.native", bundled_default)]))
             .await
@@ -9123,7 +7595,7 @@ return {}
         let init = write_file(
             dir.path(),
             "init.lua",
-            r#"mote.register_ui_tool_detail("read", function() return "explicit" end)"#,
+            r#"mote.ui.register_tool_detail("read", function() return "explicit" end)"#,
         );
         let with_override = load(Some(&init), bundled(&[("bundled.native", bundled_default)]))
             .await
@@ -9142,21 +7614,21 @@ return {}
                 (
                     "bad-detail",
                     r#"return { setup = function()
-                        mote.register_tool_detail("mcp__failed_setup", function() return "leak" end)
-                        mote.register_ui_tool_detail("ui_failed_setup", function() return "leak" end)
+                        mote.tools.register_detail("mcp__failed_setup", function() return "leak" end)
+                        mote.ui.register_tool_detail("ui_failed_setup", function() return "leak" end)
                         error("setup failed")
                     end }"#,
                 ),
                 (
                     "bundled.first",
                     r#"return { setup = function()
-                        mote.register_tool_detail("mcp__inspect", function() return "first" end)
+                        mote.tools.register_detail("mcp__inspect", function() return "first" end)
                     end }"#,
                 ),
                 (
                     "bundled.last",
                     r#"return { setup = function()
-                        mote.register_tool_detail("mcp__inspect", function() return "last" end)
+                        mote.tools.register_detail("mcp__inspect", function() return "last" end)
                     end }"#,
                 ),
             ]),
@@ -9170,6 +7642,7 @@ return {}
         );
         assert!(loaded.tool_detail_components("ui_failed_setup").is_empty());
         assert!(loaded.exports_of("bad-detail").is_empty());
+        assert!(loaded.callbacks_of("bad-detail").is_empty());
         assert_eq!(
             loaded
                 .tool_detail_components("mcp__inspect")
@@ -9193,14 +7666,14 @@ return {}
             dir.path(),
             "plugin.lua",
             r#"return { setup = function()
-                mote.register_ui_tool_detail("mcp__rank", function() return "plugin" end)
+                mote.ui.register_tool_detail("mcp__rank", function() return "plugin" end)
             end }"#,
         );
         let init = write_file(
             dir.path(),
             "init.lua",
             r#"
-                mote.register_ui_tool_detail("mcp__rank", function() return "inline" end)
+                mote.ui.register_tool_detail("mcp__rank", function() return "inline" end)
                 return { { "./plugin.lua" } }
             "#,
         );
@@ -9209,7 +7682,7 @@ return {}
             bundled(&[(
                 "bundled.rank",
                 r#"return { setup = function()
-                    mote.register_ui_tool_detail("mcp__rank", function() return "bundled" end)
+                    mote.ui.register_tool_detail("mcp__rank", function() return "bundled" end)
                 end }"#,
             )]),
         )
@@ -9227,9 +7700,9 @@ return {}
             bundled(&[(
                 "runtime-detail",
                 r#"return { setup = function()
-                    mote.register_export("detail_probe", {
+                    mote.extensions.export("detail_probe", {
                         register = function()
-                            mote.register_tool_detail("mcp__runtime", function() return "runtime" end)
+                            mote.tools.register_detail("mcp__runtime", function() return "runtime" end)
                         end,
                     })
                 end }"#,
@@ -9260,10 +7733,10 @@ return {}
             bundled(&[(
                 "invalid-detail",
                 r#"return { setup = function()
-                    pcall(mote.register_tool_detail, " ", function() end)
-                    pcall(mote.register_tool_detail, "mcp__bad", "not a function")
-                    pcall(mote.register_ui_tool_detail, "", function() end)
-                    pcall(mote.register_ui_tool_detail, "mcp__bad", false)
+                    pcall(mote.tools.register_detail, " ", function() end)
+                    pcall(mote.tools.register_detail, "mcp__bad", "not a function")
+                    pcall(mote.ui.register_tool_detail, "", function() end)
+                    pcall(mote.ui.register_tool_detail, "mcp__bad", false)
                 end }"#,
             )]),
         )
@@ -9271,6 +7744,7 @@ return {}
         .unwrap();
         assert!(loaded.tool_detail_components("mcp__bad").is_empty());
         assert!(loaded.exports_of("invalid-detail").is_empty());
+        assert!(loaded.callbacks_of("invalid-detail").is_empty());
     }
 
     #[tokio::test]
@@ -9279,15 +7753,15 @@ return {}
         let init = write_file(
             dir.path(),
             "init.lua",
-            r#"mote.register_tool("read", function() return "replacement" end)"#,
+            r#"mote.tools.register("read", function() return "replacement" end)"#,
         );
         let loaded = load(
             Some(&init),
             bundled(&[(
                 "bundled.native",
                 r#"return { setup = function()
-                    mote.register_tool("read", function() return "native" end)
-                    mote.register_tool_detail("read", function() return "native detail" end)
+                    mote.tools.register("read", function() return "native" end)
+                    mote.tools.register_detail("read", function() return "native detail" end)
                 end }"#,
             )]),
         )
@@ -9304,9 +7778,9 @@ return {}
             bundled(&[(
                 "bad-avail",
                 r#"return { setup = function()
-                    mote.register_tool_filter(function(info) return true end)
-                    mote.register_tool({ name = "helper", execute = function() return "x" end })
-                    mote.register_tool({ name = "broken", availability = "sideways", execute = function() return "x" end })
+                    mote.tools.register_filter(function(info) return true end)
+                    mote.tools.register({ name = "helper", execute = function() return "x" end })
+                    mote.tools.register({ name = "broken", availability = "sideways", execute = function() return "x" end })
                 end }"#,
             )]),
         )
@@ -9319,6 +7793,7 @@ return {}
         assert!(loaded.tool_filters().is_empty());
         assert!(loaded.tool_definitions().is_empty());
         assert!(loaded.exports_of("bad-avail").is_empty());
+        assert!(loaded.callbacks_of("bad-avail").is_empty());
         assert!(!loaded.owners().iter().any(|owner| owner == "bad-avail"));
     }
 
@@ -9331,7 +7806,7 @@ return {}
                 r#"
 return {
     setup = function()
-        mote.register_tool({
+        mote.tools.register({
             name = "nested-schema",
             schema = {
                 type = "object",
@@ -9372,9 +7847,9 @@ return {
                 r#"
 return {
     setup = function()
-        mote.register_tool("read", function(_call) return "bytes" end, { type = "object" })
-        mote.register_tool({ name = "edit", schema = "{\"type\":\"object\"}", execute = function(_call) return "edited" end })
-        mote.register_tool_check("read", function(call)
+        mote.tools.register("read", function(_call) return "bytes" end, { type = "object" })
+        mote.tools.register({ name = "edit", schema = "{\"type\":\"object\"}", execute = function(_call) return "edited" end })
+        mote.tools.register_check("read", function(call)
             if call.args.path == "secret.txt" then
                 return "blocked: secret.txt"
             end
@@ -9436,7 +7911,7 @@ return {
             end
             return result.name
         end)
-        mote.register_export("state", { accepted = function() return accepted end })
+        mote.extensions.export("state", { accepted = function() return accepted end })
     end,
 }
 "#,
@@ -9506,7 +7981,7 @@ return {
             let dir = tempfile::tempdir().unwrap();
             let role = format!("tool.{name}");
             let source = format!(
-                r#"return {{ setup = function() mote.register_tool("{name}", function() return "x" end) end }}"#
+                r#"return {{ setup = function() mote.tools.register("{name}", function() return "x" end) end }}"#
             );
             write_file(dir.path(), "a.lua", &source);
             write_file(dir.path(), "b.lua", &source);
@@ -9562,7 +8037,7 @@ return {
             seen = seen + 1
             mote.history.record_extension("pinged", payload)
         end)
-        mote.register_export("state", { seen = function() return seen end })
+        mote.extensions.export("state", { seen = function() return seen end })
     end,
 }
 "#,
@@ -9572,7 +8047,7 @@ return {
                     r#"
 return {
     setup = function()
-        mote.register_export("pub", {
+        mote.extensions.export("pub", {
             fire_and_peek = function()
                 mote.emit("ping", { n = 5 })
                 local state = mote.extensions.get("listener", "state.seen")
@@ -9642,7 +8117,7 @@ return {
         mote.on("evt", function(_payload)
             seen = seen + 1
         end)
-        mote.register_export("state", { seen = function() return seen end })
+        mote.extensions.export("state", { seen = function() return seen end })
     end,
 }
 "#,
@@ -9710,7 +8185,7 @@ return {
         let source = r#"
 return {
     setup = function()
-        mote.register_export("state", {
+        mote.extensions.export("state", {
             bump = function()
                 globals_counter = (globals_counter or 0) + 1
                 return globals_counter
@@ -9723,7 +8198,7 @@ return {
         let other = r#"
 return {
     setup = function()
-        mote.register_export("state", {
+        mote.extensions.export("state", {
             peek = function() return globals_counter end,
         })
     end,
@@ -9754,6 +8229,93 @@ return {
         );
     }
 
+    /// A public export may share the name of any callback key the host uses.
+    #[tokio::test]
+    async fn an_export_never_shadows_or_reveals_a_host_callback() {
+        for export_first in [true, false] {
+            let export = r#"mote.extensions.export("tool.foo", function() return "export" end)"#;
+            let tool = r#"mote.tools.register("foo", function() return "tool" end)"#;
+            let (first, second) = if export_first {
+                (export, tool)
+            } else {
+                (tool, export)
+            };
+            let source = format!("return {{ setup = function() {first} {second} end }}");
+            let loaded = load(None, bundled(&[("both", &source)])).await.unwrap();
+            let call = |kind| call_ok(&loaded, "both", "tool.foo", kind, vec![]);
+            assert_eq!(call(CallbackKind::Export).await, json!("export"));
+            assert_eq!(call(CallbackKind::Tool).await, json!("tool"));
+        }
+    }
+
+    #[tokio::test]
+    async fn extensions_exports_lists_public_values_only() {
+        let loaded = load(
+            None,
+            bundled(&[
+                (
+                    "busy",
+                    r#"return { setup = function()
+                        mote.on("ping", function() end)
+                        mote.tools.register("foo", function() end)
+                        mote.commands.register("foo", function() end)
+                        mote.agent.register_check("foo", function() end)
+                        mote.tools.register_check("*", function() end)
+                        mote.tools.register_filter(function() return true end)
+                        mote.context.register({ select = function() end, compact = function() end })
+                        mote.store.register({ list = function() end, latest = function() end })
+                        mote.prompt.register_builder(function() end)
+                        mote.prompt.register_contributor(function() end)
+                        mote.ui.register_view("panel", function() end)
+                        mote.ui.register_action("act", function() end)
+                        mote.ui.register_editor(function() end)
+                        mote.ui.register_status(function() end)
+                        mote.extensions.export("api", { get = function() return 1 end, limit = 3 })
+                    end }"#,
+                ),
+                (
+                    "reader",
+                    r#"return { setup = function()
+                        mote.extensions.export("names", function()
+                            local names = mote.json.array()
+                            for owner, exports in pairs(mote.extensions.exports()) do
+                                for name in pairs(exports) do names[#names + 1] = owner .. ":" .. name end
+                            end
+                            table.sort(names)
+                            return names
+                        end)
+                        mote.extensions.export("hidden", function()
+                            for _, name in ipairs({ "tool.foo", "store.list", "prompt.build", "view.panel.render", "editor.input" }) do
+                                if mote.extensions.get("busy", name) ~= nil then return name end
+                            end
+                            return mote.extensions.get("busy", "api.limit")
+                        end)
+                    end }"#,
+                ),
+            ]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            call_ok(&loaded, "reader", "names", CallbackKind::Export, vec![]).await,
+            json!([
+                "busy:api",
+                "busy:api.get",
+                "busy:api.limit",
+                "reader:hidden",
+                "reader:names"
+            ])
+        );
+        assert_eq!(
+            call_ok(&loaded, "reader", "hidden", CallbackKind::Export, vec![]).await,
+            json!(3)
+        );
+        assert_eq!(loaded.exports_of("busy"), ["api", "api.get", "api.limit"]);
+        assert!(loaded.store_implements("busy", "latest"));
+        assert!(!loaded.store_implements("busy", "append"));
+        assert!(!loaded.store_implements("reader", "latest"));
+    }
+
     #[tokio::test]
     async fn exports_discovery_and_cross_plugin_call() {
         let loaded = load(
@@ -9761,14 +8323,14 @@ return {
             bundled(&[
                 (
                     "stats",
-                    r#"return { setup = function() mote.register_export("stats", { current = function() return 7 end }) end }"#,
+                    r#"return { setup = function() mote.extensions.export("stats", { current = function() return 7 end }) end }"#,
                 ),
                 (
                     "consumer",
                     r#"
 return {
     setup = function()
-        mote.register_export("consumer", {
+        mote.extensions.export("consumer", {
             read = function()
                 local stats = mote.extensions.get("stats", "stats.current")
                 return stats()
@@ -9828,7 +8390,7 @@ return {
                     r#"
 return {
     setup = function()
-        mote.register_export("pub", {
+        mote.extensions.export("pub", {
             fire_then_wait = function()
                 mote.emit("ping", { n = 9 })
                 local records = mote.history.read(1, 1)
@@ -9887,7 +8449,7 @@ return {
                 r#"
 return {
     setup = function()
-        mote.register_export("probe", {
+        mote.extensions.export("probe", {
             read = function()
                 local records = mote.history.read(1, 1)
                 return records[1].entry.text
@@ -9944,7 +8506,7 @@ return {
                     r#"
 return {
     setup = function()
-        mote.register_tool("read", function(call)
+        mote.tools.register("read", function(call)
             return "reader-bytes:" .. (call.args.path or "?")
         end)
     end,
@@ -9956,7 +8518,7 @@ return {
                     r#"
 return {
     setup = function()
-        mote.register_check("cite", function(_proposal)
+        mote.agent.register_check("cite", function(_proposal)
             local out = mote.tools.call("read", { path = "README.md" })
             return out.content
         end)
@@ -10023,7 +8585,7 @@ return {
 local counter = 0
 return {
     setup = function()
-        mote.register_export("worker", {
+        mote.extensions.export("worker", {
             bump = function()
                 counter = counter + 1
                 return counter
@@ -10142,7 +8704,7 @@ return {
                 r#"
 return {
     setup = function()
-        mote.register_export("probe", {
+        mote.extensions.export("probe", {
             run = function()
                 local latest = mote.history.latest("x", "covered_through")
                 local records = mote.history.read(1, 2)
@@ -10237,7 +8799,7 @@ return {
                 r#"
 return {
     setup = function()
-        mote.register_export("probe", {
+        mote.extensions.export("probe", {
             run = function(dir)
                 local handle = mote.store.io.create_exclusive(dir .. "/sub/data.bin")
                 local confirmed = mote.store.io.append(handle, 0, "a\0b\n")
@@ -10292,7 +8854,7 @@ return {
     }
 
     #[tokio::test]
-    async fn role_registrations_invoke_through_exports() {
+    async fn role_registrations_invoke_through_callbacks() {
         let loaded = load(
             None,
             bundled(&[(
@@ -10300,11 +8862,11 @@ return {
                 r#"
 return {
     setup = function()
-        mote.register_context({
+        mote.context.register({
             select = function() return mote.json.array() end,
             compact = function() return nil end,
         })
-        mote.register_store({
+        mote.store.register({
             list = function() return mote.json.array() end,
             create = function() return nil end,
             open = function() return nil end,
@@ -10312,8 +8874,8 @@ return {
             fork = function() return nil end,
             append = function() return nil end,
         })
-        mote.register_prompt_builder(function(_ctx) return "built" end)
-        mote.register_prompt_contributor(function(_ctx) return "extra guidance" end)
+        mote.prompt.register_builder(function(_ctx) return "built" end)
+        mote.prompt.register_contributor(function(_ctx) return "extra guidance" end)
     end,
 }
 "#,
@@ -10357,7 +8919,7 @@ return {
                 &loaded,
                 "everything",
                 "prompt.build",
-                CallbackKind::Export,
+                CallbackKind::PromptBuild,
                 vec![json!({})]
             )
             .await,
@@ -10376,7 +8938,7 @@ return {
         );
         assert!(
             loaded
-                .exports_of("everything")
+                .callbacks_of("everything")
                 .contains(&"store.append".to_string())
         );
     }
@@ -10396,7 +8958,7 @@ return {
 return {
     setup = function()
         mote.extensions.use("context.manager", "bad-use")
-        mote.register_export("x", { v = function() return 1 end })
+        mote.extensions.export("x", { v = function() return 1 end })
     end,
 }
 "#,
@@ -10418,6 +8980,7 @@ return {
                 .any(|d| d.message.contains("explicitly selected 'bad-use'"))
         );
         assert!(loaded.exports_of("bad-use").is_empty());
+        assert!(loaded.callbacks_of("bad-use").is_empty());
         // A successful init evaluation commits its selections; a failed
         // init evaluation discards them (no missing-explicit ghost).
         let dir = tempfile::tempdir().unwrap();
@@ -10483,7 +9046,7 @@ return {
         mote.on("evt", function(_payload)
             seen = seen + 1
         end)
-        mote.register_export("state", { seen = function() return seen end })
+        mote.extensions.export("state", { seen = function() return seen end })
     end,
 }
 "#;
@@ -10494,7 +9057,7 @@ return {
 return {
     setup = function()
         mote.on("evt", function(_payload) end)
-        mote.register_export("pub", { fire = function() return "x" end })
+        mote.extensions.export("pub", { fire = function() return "x" end })
         mote.emit("evt", {})
         error("emitter boom")
     end,
@@ -10514,6 +9077,7 @@ return {
             loaded.diagnostics
         );
         assert!(loaded.exports_of("bad-emitter").is_empty());
+        assert!(loaded.callbacks_of("bad-emitter").is_empty());
         assert!(
             loaded
                 .host
@@ -10599,7 +9163,7 @@ return {
                 r#"
 return {
     setup = function()
-        mote.register_export("probe", {
+        mote.extensions.export("probe", {
             run = function()
                 local dec = mote.json.decode('{"a":null,"arr":[1,null,3],"o":{"b":null}}')
                 mote.history.record_extension("maybe", dec)
@@ -10696,7 +9260,7 @@ return {
         let dir = tempfile::tempdir().unwrap();
         let tool_plugin = |tag: &str| {
             format!(
-                r#"return {{ setup = function() mote.register_tool("fetch", function() return "{tag}" end) end }}"#
+                r#"return {{ setup = function() mote.tools.register("fetch", function() return "{tag}" end) end }}"#
             )
         };
         write_file(dir.path(), "fetcher-a.lua", &tool_plugin("a"));
@@ -10721,17 +9285,13 @@ return {
     async fn load_with_home_uses_fixture_home() {
         let home = tempfile::tempdir().unwrap();
         write_file(home.path(), "AGENTS.md", "fixture-home-guidance\n");
-        let project = tempfile::tempdir().unwrap();
         let source = r#"
 return {
     setup = function()
-        mote.register_export("probe", {
-            discover = function(dir)
-                local found = mote.discovery.discover(dir)
-                if #found.agents == 0 then
-                    return "none"
-                end
-                return found.agents[1].text
+        mote.extensions.export("probe", {
+            instructions = function()
+                local home = mote.env.home()
+                return home and mote.fs.read_text(home .. "/AGENTS.md") or "none"
             end,
         })
     end,
@@ -10747,9 +9307,9 @@ return {
         let text = call_ok(
             &loaded,
             "probe",
-            "probe.discover",
+            "probe.instructions",
             CallbackKind::Export,
-            vec![json!(project.path().to_str().unwrap())],
+            vec![],
         )
         .await;
         assert!(text.as_str().unwrap().contains("fixture-home-guidance"));
@@ -10760,9 +9320,9 @@ return {
         let text = call_ok(
             &loaded,
             "probe",
-            "probe.discover",
+            "probe.instructions",
             CallbackKind::Export,
-            vec![json!(project.path().to_str().unwrap())],
+            vec![],
         )
         .await;
         assert!(!text.as_str().unwrap().contains("fixture-home-guidance"));
@@ -10803,7 +9363,7 @@ return {
         let side_effect = write_file(
             dir.path(),
             "init-side.lua",
-            r#"mote.register_export("top", { v = function() return "top" end })"#,
+            r#"mote.extensions.export("top", { v = function() return "top" end })"#,
         );
         let loaded = load(Some(&side_effect), bundled(&[("counter", COUNTER)]))
             .await
@@ -10857,28 +9417,28 @@ return {
             dir.path(),
             "init.lua",
             r#"
-mote.register_export("top", {
+mote.extensions.export("top", {
     go = function() return mote.history.record_extension("top-kind", {}) end,
 })
 return {
     {
         name = "inline-one",
         setup = function()
-            mote.register_export("rec", {
+            mote.extensions.export("rec", {
                 go = function() return mote.history.record_extension("one-kind", {}) end,
             })
         end,
     },
     {
         setup = function()
-            mote.register_export("rec", {
+            mote.extensions.export("rec", {
                 go = function() return mote.history.record_extension("two-kind", {}) end,
             })
         end,
     },
     {
         setup = function()
-            mote.register_export("rec", {
+            mote.extensions.export("rec", {
                 go = function() return mote.history.record_extension("three-kind", {}) end,
             })
         end,
@@ -10886,7 +9446,7 @@ return {
     {
         name = "inline-bad",
         setup = function()
-            mote.register_export("rec", {
+            mote.extensions.export("rec", {
                 go = function() return mote.history.record_extension("bad-kind", {}) end,
             })
             error("inline bad boom")
@@ -11005,13 +9565,13 @@ return {
     async fn ui_tool_group_precedence_prefers_custom_registrations() {
         let dir = tempfile::tempdir().unwrap();
         let bundled_group = r#"return { setup = function()
-            mote.register_ui_tool_group(function(_ctx) return "bundled group" end)
+            mote.ui.register_tool_group(function(_ctx) return "bundled group" end)
         end }"#;
         let custom_tools = r#"return { setup = function()
-            mote.register_ui_tools(function(_ctx) return "custom tools" end)
+            mote.ui.register_tools(function(_ctx) return "custom tools" end)
         end }"#;
         let custom_group = r#"return { setup = function()
-            mote.register_ui_tool_group(function(_ctx) return "custom group" end)
+            mote.ui.register_tool_group(function(_ctx) return "custom group" end)
         end }"#;
         write_file(dir.path(), "custom-tools.lua", custom_tools);
         write_file(dir.path(), "custom-group.lua", custom_group);
@@ -11061,10 +9621,10 @@ return {
     async fn ui_tool_group_respects_registration_order_and_owner() {
         let dir = tempfile::tempdir().unwrap();
         let group = r#"return { setup = function()
-            mote.register_ui_tool_group(function(_ctx) return "group" end)
+            mote.ui.register_tool_group(function(_ctx) return "group" end)
         end }"#;
         let tools = r#"return { setup = function()
-            mote.register_ui_tools(function(_ctx) return "tools" end)
+            mote.ui.register_tools(function(_ctx) return "tools" end)
         end }"#;
 
         let loaded = load(
@@ -11096,8 +9656,8 @@ return {
             dir.path(),
             "own.lua",
             r#"return { setup = function()
-                mote.register_ui_tool_group(function(_ctx) return "own group" end)
-                mote.register_ui_tools(function(_ctx) return "own tools" end)
+                mote.ui.register_tool_group(function(_ctx) return "own group" end)
+                mote.ui.register_tools(function(_ctx) return "own tools" end)
             end }"#,
         );
         let init = write_file(dir.path(), "own-init.lua", r#"return { { "./own.lua" } }"#);
@@ -11131,14 +9691,14 @@ return {
             dir.path(),
             "plugin-group.lua",
             r#"return { setup = function()
-                mote.register_ui_tool_group(function(_ctx) return "plugin group" end)
+                mote.ui.register_tool_group(function(_ctx) return "plugin group" end)
             end }"#,
         );
         write_file(
             dir.path(),
             "plugin-tools.lua",
             r#"return { setup = function()
-                mote.register_ui_tools(function(_ctx) return "plugin tools" end)
+                mote.ui.register_tools(function(_ctx) return "plugin tools" end)
             end }"#,
         );
 
@@ -11146,7 +9706,7 @@ return {
             dir.path(),
             "inline-tools.lua",
             r#"
-            mote.register_ui_tools(function(_ctx) return "inline tools" end)
+            mote.ui.register_tools(function(_ctx) return "inline tools" end)
             return { { "./plugin-group.lua" } }
             "#,
         );
@@ -11160,7 +9720,7 @@ return {
             dir.path(),
             "inline-group.lua",
             r#"
-            mote.register_ui_tool_group(function(_ctx) return "inline group" end)
+            mote.ui.register_tool_group(function(_ctx) return "inline group" end)
             return { { "./plugin-tools.lua" } }
             "#,
         );
@@ -11178,10 +9738,10 @@ return {
     async fn ui_tool_group_selection_resets_on_reload() {
         let dir = tempfile::tempdir().unwrap();
         let bundled_group = r#"return { setup = function()
-            mote.register_ui_tool_group(function(_ctx) return "bundled group" end)
+            mote.ui.register_tool_group(function(_ctx) return "bundled group" end)
         end }"#;
         let custom_tools = r#"return { setup = function()
-            mote.register_ui_tools({ title = "custom tools" })
+            mote.ui.register_tools({ title = "custom tools" })
         end }"#;
         write_file(dir.path(), "custom-tools.lua", custom_tools);
         let init = write_file(
@@ -11247,7 +9807,7 @@ return {
             bundled(&[(
                 "ui.detail-diff",
                 r#"return { setup = function()
-                    mote.register_export("detail_diff", { probe = function()
+                    mote.extensions.export("detail_diff", { probe = function()
                         local rows = {
                             { number = 1, sign = "+", text = "abcdefghijk" },
                             { number = 2, sign = "-", text = "lmnopqrst" },
@@ -11319,7 +9879,7 @@ return {
                     assert(mote.ui.display_width("") == 0)
                     assert(mote.ui.display_width("asdf") == 4)
                     assert(mote.ui.display_width("界") == 2)
-                    mote.register_export("width", { probe = function()
+                    mote.extensions.export("width", { probe = function()
                         return mote.ui.display_width("ab界")
                     end })
                 end }"#,
@@ -11348,7 +9908,7 @@ return {
             bundled(&[(
                 "goaler",
                 r#"return { setup = function()
-                    mote.register_command("goal", function(call)
+                    mote.commands.register("goal", function(call)
                         assert(call.name == "goal")
                         assert(call.arguments[1] == "fix")
                         local back = mote.history.record_extension("goal-started", { args = call.arguments })
@@ -11404,10 +9964,10 @@ return {
             bundled(&[(
                 "forker",
                 r#"return { setup = function()
-                    mote.register_command({ name = "fork", handler = function(call)
+                    mote.commands.register({ name = "fork", handler = function(call)
                         mote.history.record_extension("forked", { at = call.arguments[1] })
                     end })
-                    mote.register_command({ name = "stash", target = "frontend",
+                    mote.commands.register({ name = "stash", target = "frontend",
                         handler = function(_call) end,
                         complete = function(request)
                             assert(request.prefix == "po")
@@ -11456,7 +10016,7 @@ return {
         let fork_source = |tag: &str| {
             format!(
                 r#"return {{ setup = function()
-                    mote.register_command("fork", function(_call)
+                    mote.commands.register("fork", function(_call)
                         mote.history.record_extension("{tag}", {{}})
                     end)
                 end }}"#
@@ -11524,7 +10084,7 @@ return {
         let fork_source = |tag: &str| {
             format!(
                 r#"return {{ setup = function()
-                    mote.register_command("fork", function(_call)
+                    mote.commands.register("fork", function(_call)
                         mote.history.record_extension("{tag}", {{}})
                     end)
                 end }}"#
@@ -11568,8 +10128,8 @@ return {
             bundled(&[(
                 "bad-cmd",
                 r#"return { setup = function()
-                    mote.register_command("goal", function(_call) end)
-                    mote.register_command("bad name", function(_call) end)
+                    mote.commands.register("goal", function(_call) end)
+                    mote.commands.register("bad name", function(_call) end)
                 end }"#,
             )]),
         )
@@ -11590,18 +10150,18 @@ return {
             bundled(&[(
                 "stasher",
                 r#"return { setup = function()
-                    mote.register_command({ name = "stash", target = "frontend",
+                    mote.commands.register({ name = "stash", target = "frontend",
                         handler = function(call)
                             mote.history.record_extension("stash-ran", { draft = call.draft })
                             return call.draft .. " + popped"
                         end,
                         complete = function(_request) return { "pop", "push" } end })
-                    mote.register_command({ name = "stash.complete", target = "frontend",
+                    mote.commands.register({ name = "stash.complete", target = "frontend",
                         handler = function(_call)
                             mote.history.record_extension("stash-complete-ran", {})
                             return "replacement"
                         end })
-                    mote.register_export("command.stash", {
+                    mote.extensions.export("command.stash", {
                         complete = function(_request) return { "explicit" } end })
                 end }"#,
             )]),
@@ -11788,6 +10348,243 @@ return {
         assert_eq!(loaded.run_after(pending).await, Err(Fault::Cancelled));
     }
 
+    /// Providers are found whenever they are asked for, in one order, and only
+    /// what plugins have published counts.
+    #[tokio::test]
+    async fn providers_are_the_published_functions_of_a_name_by_owner() {
+        let provider = |body: &str| format!("return {{ setup = function() {body} end }}");
+        let offer = |name: &str| {
+            provider(&format!(
+                "mote.extensions.export('rows', function(arg) return '{name} ' .. arg end)"
+            ))
+        };
+        let reader = r#"
+mote.extensions.export("probe", { read = function()
+    local out = {}
+    for _, provider in ipairs(mote.extensions.providers("rows")) do
+        out[#out + 1] = provider.owner .. "=" .. provider.call("x")
+    end
+    return out
+end })
+"#;
+        let table =
+            provider("mote.extensions.export('deep', { rows = function() return 'no' end })");
+        let value = provider("mote.extensions.export('rows', { 1 })");
+        let command = provider("mote.commands.register('rows', function() return 'no' end)");
+        let failing = provider("mote.extensions.export('rows', function() end) error('no')");
+        let late = provider(
+            "mote.extensions.export('add', function() mote.extensions.export('rows', function(arg) return 'late ' .. arg end) end)",
+        );
+        let (z, a) = (offer("z"), offer("a"));
+        let loaded = load(
+            None,
+            bundled(&[
+                ("probe", reader),
+                ("z", &z),
+                ("a", &a),
+                ("table", &table),
+                ("value", &value),
+                ("command", &command),
+                ("failing", &failing),
+                ("late", &late),
+            ]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            probe(&loaded, "read", vec![]).await,
+            json!(["a=a x", "z=z x"])
+        );
+        call_ok(&loaded, "late", "add", CallbackKind::Export, vec![]).await;
+        assert_eq!(
+            probe(&loaded, "read", vec![]).await,
+            json!(["a=a x", "late=late x", "z=z x"])
+        );
+    }
+
+    fn notice_texts(loaded: &Loaded) -> Vec<String> {
+        let notices = loaded.take_notices().into_iter();
+        notices.map(|notice| notice.text).collect()
+    }
+
+    /// `mote.timers.after` runs without a frontend. The clock is virtual:
+    /// waiting moves it.
+    #[tokio::test(start_paused = true)]
+    async fn runtime_timers_fire_by_owner_and_key_without_a_frontend() {
+        let source = r#"return { setup = function()
+            mote.timers.after("same", 10, function() mote.ui.notify("old") end)
+            mote.timers.after("same", 20, function() mote.ui.notify("new") end)
+            mote.ui.after("same", 5, function() mote.ui.notify("other clock") end)
+            mote.timers.after("broken", 0, function() error("boom") end)
+            local count = 0
+            local function again()
+                count = count + 1
+                mote.json.array()
+                mote.ui.notify("again " .. count)
+                if count < 3 then mote.timers.after("again", 100, again) end
+                mote.promise():wait(1)
+                mote.ui.notify("rest " .. count)
+            end
+            mote.timers.after("again", 100, again)
+            for i = 1, 29 do mote.timers.after("k" .. i, 5000, function() end) end
+            local over = pcall(mote.timers.after, "one too many", 1, function() end)
+            assert(not over and pcall(mote.timers.after, "k1", 5000, function() end), "the limit counts keys")
+            for _, wrong in ipairs({ { "", 1 }, { "x", -1 }, { "x", 1e30 }, { 7, 1 } }) do
+                assert(not pcall(mote.timers.after, wrong[1], wrong[2], function() end))
+            end
+            assert(not pcall(mote.timers.after, "x", 1, "no function"))
+        end }"#;
+        let other = r#"return { setup = function()
+            mote.timers.after("same", 15, function() mote.ui.notify("other owner") end)
+        end }"#;
+        let failing = r#"return { setup = function()
+            mote.timers.after("never", 1, function() mote.ui.notify("leaked") end)
+            mote.ui.after("never", 1, function() mote.ui.notify("leaked") end)
+            error("no")
+        end }"#;
+        let plugins = [("timed", source), ("other", other), ("failing", failing)];
+        let loaded = load(None, bundled(&plugins)).await.unwrap();
+        let frontend = loaded.take_after_requests();
+        assert_eq!(
+            frontend.len(),
+            1,
+            "a failed setup leaves none: {frontend:?}"
+        );
+
+        tokio::time::sleep(Duration::from_millis(12)).await;
+        assert!(notice_texts(&loaded).is_empty());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(notice_texts(&loaded), ["other owner"]);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(notice_texts(&loaded), ["new"]);
+        loaded.run_after(&frontend[0]).await.unwrap();
+        assert_eq!(notice_texts(&loaded), ["other clock"]);
+
+        // A callback may use its own key again, and still finish.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(
+            notice_texts(&loaded),
+            [
+                "again 1", "rest 1", "again 2", "rest 2", "again 3", "rest 3"
+            ]
+        );
+        let failures = loaded.live_diagnostics();
+        assert!(
+            failures.iter().any(|problem| {
+                problem.owner.as_deref() == Some("timed")
+                    && problem.message.contains("callback for 'broken' failed")
+            }),
+            "{failures:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn runtime_timers_end_with_their_generation() {
+        let source = r#"
+mote.extensions.export("probe", {
+    arm = function() mote.timers.after("late", 50, function() mote.ui.notify("late") end) end,
+})
+"#;
+        let loaded = load(None, bundled(&[("probe", source)])).await.unwrap();
+        probe(&loaded, "arm", vec![]).await;
+        assert_eq!(loaded.shared.timers.lock().unwrap().waiting.len(), 1);
+        loaded.host.bump_generation();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(notice_texts(&loaded).is_empty());
+
+        // Nothing a timer holds keeps closed plugins loaded.
+        let loaded = load(None, bundled(&[("probe", source)])).await.unwrap();
+        probe(&loaded, "arm", vec![]).await;
+        let shared = Arc::downgrade(&loaded.shared);
+        drop(loaded);
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert!(shared.upgrade().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_caught_failure_keeps_its_category_and_code() {
+        let source = r#"
+local function caught(...)
+    local ok, err = pcall(...)
+    assert(not ok)
+    local failure = mote.errors.of(err)
+    return failure and { failure.category, failure.code or "none", failure.message, tostring(err) } or "none"
+end
+mote.extensions.export("probe", {
+    record = function() return caught(mote.history.record_extension, "k", {}) end,
+    again = function()
+        return caught(function()
+            local ok, err = pcall(mote.history.record_extension, "k", {})
+            error(err, 0)
+        end)
+    end,
+    own = function() return caught(error, "record_extension failed: busy") end,
+    wrong = function() return { mote.errors.of(nil) == nil, mote.errors.of({}) == nil } end,
+    uncaught = function() mote.history.record_extension("k", {}) end,
+})
+"#;
+        let loaded = load(None, bundled(&[("probe", source)])).await.unwrap();
+        let ask = async |name: &str, fault: Fault| {
+            let mut services = HostServices::new(
+                loaded.host.generation(),
+                loaded.host.cancel_token(),
+                Arc::new(CharEstimator),
+            );
+            services.appender = Some(crate::context::fn_appender(move |_| {
+                let fault = fault.clone();
+                Box::pin(async move { Err(fault) })
+            }));
+            let request = InvokeRequest::new(
+                loaded.host.generation(),
+                loaded.host.cancel_token(),
+                "probe",
+                format!("probe.{name}"),
+                CallbackKind::Export,
+                vec![],
+            );
+            loaded.host.invoke(request.with_services(services)).await
+        };
+        use crate::contracts::{ModelError, Stop};
+        let refused = ModelError::with_code(Stop::Failed, "some_code", "the reason");
+        for (fault, category, code, text) in [
+            (Fault::Busy, "busy", "none", "a turn is running"),
+            (Fault::StaleTurn, "stale_turn", "none", "the turn has ended"),
+            (Fault::Cancelled, "cancelled", "none", "cancelled"),
+            (
+                Fault::Save("full".into()),
+                "save",
+                "none",
+                "save failed: full",
+            ),
+            (
+                Fault::Model(refused),
+                "model",
+                "some_code",
+                "model: failed (some_code): the reason",
+            ),
+        ] {
+            for name in ["record", "again"] {
+                let found = ask(name, fault.clone()).await.unwrap();
+                let message = format!("record_extension failed: {text}");
+                assert_eq!(found[0], category, "{name}");
+                assert_eq!(found[1], code, "{name}");
+                assert_eq!(found[2], message.as_str(), "{name}");
+                assert!(found[3].as_str().unwrap().contains(&message), "{found}");
+            }
+        }
+        assert_eq!(ask("own", Fault::Busy).await.unwrap(), "none");
+        assert_eq!(
+            ask("wrong", Fault::Busy).await.unwrap(),
+            json!([true, true])
+        );
+        let Err(Fault::Extension { message, .. }) = ask("uncaught", Fault::Busy).await else {
+            panic!("it is raised");
+        };
+        assert!(message.contains("a turn is running"), "{message}");
+    }
+
     // ---- Phase 6A: views, actions, editor, autocomplete ----
 
     #[tokio::test]
@@ -11798,9 +10595,9 @@ return {
                 (
                     "good",
                     r#"return { setup = function()
-                        mote.register_view({ id = "status", area = "sidebar", focusable = true,
+                        mote.ui.register_view({ id = "status", area = "sidebar", focusable = true,
                             render = function(who) return { lines = { "hi " .. (who or "?") } } end })
-                        mote.register_action("refresh-now", function() return "refreshed" end,
+                        mote.ui.register_action("refresh-now", function() return "refreshed" end,
                             { view = "status", scope = "global", shortcut = "ctrl-r", priority = 3 })
                         mote.ui.request_refresh("status")
                         mote.ui.request_refresh("status")
@@ -11809,7 +10606,7 @@ return {
                 (
                     "bad",
                     r#"return { setup = function()
-                        mote.register_view("doomed", function() return {} end)
+                        mote.ui.register_view("doomed", function() return {} end)
                         error("boom")
                     end }"#,
                 ),
@@ -11877,10 +10674,10 @@ return {
             bundled(&[(
                 "solo",
                 r#"return { setup = function()
-                    mote.register_editor(function(key) return { handled = true, key = key } end)
-                    mote.register_autocomplete_contributor("words", function() return { "alpha" } end)
-                    mote.register_autocomplete_filter(function(items) return items end)
-                    mote.register_autocomplete_ranker(function(items) return items end)
+                    mote.ui.register_editor(function(key) return { handled = true, key = key } end)
+                    mote.autocomplete.register_contributor("words", function() return { "alpha" } end)
+                    mote.autocomplete.register_filter(function(items) return items end)
+                    mote.autocomplete.register_ranker(function(items) return items end)
                 end }"#,
             )]),
         )
@@ -11930,10 +10727,10 @@ return {
         let conflicted = load(
             None,
             bundled(&[
-                ("ed-a", r#"return { setup = function() mote.register_editor(function() return "a" end) end }"#),
-                ("ed-b", r#"return { setup = function() mote.register_editor(function() return "b" end) end }"#),
-                ("rk-a", r#"return { setup = function() mote.register_autocomplete_ranker(function(x) return x end) end }"#),
-                ("rk-b", r#"return { setup = function() mote.register_autocomplete_ranker(function(x) return x end) end }"#),
+                ("ed-a", r#"return { setup = function() mote.ui.register_editor(function() return "a" end) end }"#),
+                ("ed-b", r#"return { setup = function() mote.ui.register_editor(function() return "b" end) end }"#),
+                ("rk-a", r#"return { setup = function() mote.autocomplete.register_ranker(function(x) return x end) end }"#),
+                ("rk-b", r#"return { setup = function() mote.autocomplete.register_ranker(function(x) return x end) end }"#),
             ]),
         )
         .await
@@ -11983,11 +10780,11 @@ return {
                 bundled(&[(
                     "panel",
                     r#"return { setup = function()
-                        mote.register_view("status", function()
+                        mote.ui.register_view("status", function()
                             local records = mote.history.read(1, 1)
                             return { lines = { records[1].entry } }
                         end)
-                        mote.register_export("panel", {
+                        mote.extensions.export("panel", {
                             kick = function() mote.ui.request_refresh("status"); return "kicked" end,
                         })
                     end }"#,
@@ -12039,7 +10836,7 @@ return {
         let source = r#"return { setup = function()
             local promise = mote.promise()
             assert(not pcall(function() promise:wait() end))
-            mote.register_export("p", {
+            mote.extensions.export("p", {
                 wait = function() return promise:wait() end,
                 short = function() return { promise:wait(1) == nil, promise:value() == nil } end,
                 resolve = function() return { promise:resolve({ n = 7 }), promise:resolve("late") } end,
@@ -12072,7 +10869,7 @@ return {
         let source = r#"return { setup = function()
             local db
             local started, closed = 0, 0
-            mote.register_export("db", {
+            mote.extensions.export("db", {
                 open = function() db = mote.sqlite.open("PATH") end,
                 query = function()
                     started = started + 1
@@ -12116,8 +10913,8 @@ return {
                     (
                         "panel",
                         r#"return { setup = function()
-                            mote.register_view("status", function() return { lines = {} } end)
-                            mote.register_export("panel", {
+                            mote.ui.register_view("status", function() return { lines = {} } end)
+                            mote.extensions.export("panel", {
                                 kick = function() mote.ui.request_refresh("status"); return "kicked" end,
                             })
                         end }"#,
@@ -12246,14 +11043,14 @@ mod effort_api_tests {
     }
 
     const EFFORT_PLUGIN: &str = r#"return { setup = function()
-        mote.register_action("probe", function(_ctx)
+        mote.ui.register_action("probe", function(_ctx)
             local status = mote.effort.get()
             return status.support .. " " .. status.requested .. " " .. status.report
         end, { scope = "global", shortcut = "f7" })
-        mote.register_action("strict", function(_ctx)
+        mote.ui.register_action("strict", function(_ctx)
             return mote.effort.set("turbo")
         end, { scope = "global", shortcut = "f8" })
-        mote.register_action("select", function(_ctx)
+        mote.ui.register_action("select", function(_ctx)
             return mote.effort.set("high")
         end, { scope = "global", shortcut = "f9" })
     end }"#;

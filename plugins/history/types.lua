@@ -30,7 +30,3 @@
 
 ---@class MoteHistoryExports
 ---@field open fun(query?: string) opens the list
-
----What a look can export for it.
----@class MoteHistoryLook
----@field history_options? fun(): MoteHistoryOptions|nil the user's options win; the keys, the command and the tabs are the user's only

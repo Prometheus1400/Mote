@@ -39,7 +39,7 @@ end
 
 return {
 	setup = function()
-		mote.register_action("cycle-effort", function(_ctx)
+		mote.ui.register_action("cycle-effort", function(_ctx)
 			---@type BundledEffortStatus
 			local status = mote.effort.get()
 			if status.support ~= "levels" then

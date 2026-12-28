@@ -3,7 +3,7 @@
 
 local OTHERS = [[
 	local function items(name, get)
-		return { name = name, setup = function() mote.register_export("line_items", get) end }
+		return { name = name, setup = function() mote.extensions.export("line_items", get) end }
 	end
 	OTHERS = {
 		items("me.files", function()

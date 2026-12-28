@@ -2,6 +2,8 @@
 -- a turn runs, and what the turn took when it ends. Built on the session events
 -- of the public API. See README.md for the options and types.lua for the types.
 
+local restyle = require("bundled.look")
+
 local VIEW = "activity"
 local AGE_MS = 60000
 
@@ -27,18 +29,6 @@ local DEFAULTS = {
 	},
 }
 
--- The user's options over the defaults. Lists replace, `false` turns a part off.
-local function with_defaults(defaults, given)
-	if type(defaults) ~= "table" or #defaults > 0 or type(given) ~= "table" then
-		if given == nil then return defaults end
-		return given
-	end
-	local out = {}
-	for key, value in pairs(given) do out[key] = value end
-	for key, value in pairs(defaults) do out[key] = with_defaults(value, given[key]) end
-	return out
-end
-
 local function count(value)
 	if value < 1000 then return string.format("%d", value) end
 	local unit, scaled = "K", value / 1000
@@ -61,69 +51,6 @@ local function age(ms)
 	return (minutes // 1440) .. "d ago"
 end
 
--- Blank columns left and right: the plugin's own option, or else that of
--- `mote.widgets`, of the look, or one column, in line with the text. Each is a
--- number for both sides or `{ left = 1, right = 0 }`.
-local function margins(mote, own)
-	local exported, given = mote.extensions.exports(), { own }
-	local function ask(owner) given[#given + 1] = mote.extensions.get(owner, "margin")() end
-	if (exported["mote.widgets"] or {}).margin then ask("mote.widgets") end
-	for owner, exports in pairs(exported) do
-		if owner ~= "mote.widgets" and type(exports.margin) == "function" then ask(owner) end
-	end
-	given[#given + 1] = { left = 1, right = 0 }
-	local function side(name)
-		for _, margin in ipairs(given) do
-			local columns = margin
-			if type(margin) == "table" then columns = margin[name] end
-			if columns then return columns end
-		end
-	end
-	return side("left"), side("right")
-end
-
--- What `draw` returns, between those margins.
-local function in_margin(mote, own, ctx, draw)
-	local left, right = margins(mote, own)
-	local margin = (" "):rep(left)
-	local inner = {}
-	for key, value in pairs(ctx) do inner[key] = value end
-	inner.width = math.max(ctx.width - left - right, 1)
-	local function moved(line)
-		if type(line) == "string" then return line ~= "" and margin .. line or line end
-		local out = {}
-		for key, value in pairs(line) do out[key] = value end
-		if line.spans then
-			out.spans = { { text = margin }, table.unpack(line.spans) }
-		else
-			out.text = margin .. (line.text or "")
-		end
-		return out
-	end
-	local drawn = draw(inner)
-	if type(drawn) == "string" then return moved(drawn) end
-	if type(drawn) ~= "table" then return drawn end
-	if drawn.spans or drawn.text then return moved(drawn) end
-	if not drawn.lines then return drawn end
-	local out = {}
-	for key, value in pairs(drawn) do out[key] = value end
-	out.lines = {}
-	for index, line in ipairs(drawn.lines) do out.lines[index] = moved(line) end
-	return out
-end
-
--- The defaults with what looks export as `activity_options` over them, and the
--- user's options over that.
-local function styled(mote, defaults, given)
-	local out, owners = defaults, {}
-	for owner, exports in pairs(mote.extensions.exports()) do
-		if type(exports.activity_options) == "function" then owners[#owners + 1] = owner end
-	end
-	table.sort(owners)
-	for _, owner in ipairs(owners) do out = with_defaults(out, mote.extensions.get(owner, "activity_options")()) end
-	return with_defaults(out, given)
-end
-
 -- What a narrow summary leaves out, in this order. The time stays.
 local SPARE = { "cache", "input", "output", "tools", "step", "attempt", "retry", "status", "age" }
 
@@ -135,24 +62,21 @@ end
 
 return {
 	setup = function(given)
-		local opts = with_defaults(DEFAULTS, given)
+		local opts = restyle.merge(DEFAULTS, given)
 
 		-- The turn as other plugins see it, and this row's own clock readings.
-		local turn, calls, began, ended, due = nil, {}, nil, nil, nil
+		local turn, calls, began, ended = nil, {}, nil, nil
 
-		local function describe(now)
+		-- `wait` is Mote's own countdown to the next request.
+		local function describe(now, wait)
 			local usage, text = turn.usage, {}
 			if turn.status == "interrupted" then text.status = "stopped" end
 			if turn.status == "failed" then text.status = "failed" end
 			if turn.step > 0 then text.step = "step " .. turn.step end
 			if turn.attempt > 1 then text.attempt = "attempt " .. turn.attempt end
-			local retry = turn.retry
-			if retry and now then
-				due = due or now + retry.delay_ms
-				if now < due then
-					text.retry = ("%s · retrying in %ds · attempt %d of %d"):format(
-						retry.reason, math.max(1, (due - now + 500) // 1000), turn.attempt, retry.max_attempts)
-				end
+			if wait then
+				text.retry = ("%s · retrying in %ds · attempt %d of %d"):format(
+					wait.reason, math.max(1, (wait.due_ms - now + 500) // 1000), wait.attempt, wait.max_attempts)
 			end
 			if #turn.running > 0 then text.tools = table.concat(turn.running, ", ") end
 			if usage.input_tokens then text.input = count(usage.input_tokens) .. " in" end
@@ -204,7 +128,7 @@ return {
 
 		mote.on("step_retrying", function(event)
 			if turn == nil or turn.turn ~= event.turn then return end
-			turn.attempt, turn.retry, due = event.attempt, nil, nil
+			turn.attempt, turn.retry = event.attempt, nil
 			if event.reason then
 				turn.retry = { reason = event.reason, delay_ms = event.delay_ms, max_attempts = event.max_attempts }
 			end
@@ -236,13 +160,8 @@ return {
 
 		-- What another plugin says the turn does now, such as waiting for the user.
 		local function label_of_others()
-			local owners = {}
-			for owner, exports in pairs(mote.extensions.exports()) do
-				if type(exports.activity_label) == "function" then owners[#owners + 1] = owner end
-			end
-			table.sort(owners)
-			for _, owner in ipairs(owners) do
-				local label = mote.extensions.get(owner, "activity_label")()
+			for _, provider in ipairs(mote.extensions.providers("activity_label")) do
+				local label = provider.call()
 				if label then return label end
 			end
 		end
@@ -294,12 +213,13 @@ return {
 		end
 
 		if opts.view then
-			mote.register_view({
+			mote.ui.register_view({
 				id = VIEW,
 				area = "above-composer",
+				data = { "turn" },
 				render = function(outer)
-					opts = styled(mote, DEFAULTS, given)
-					return in_margin(mote, opts.margin, outer, function(ctx)
+					opts = restyle.options(mote, "mote.activity", DEFAULTS, given)
+					return restyle.in_margin(mote, opts.margin, outer, function(ctx)
 					-- Both rows have the same place, with blank rows between the text
 					-- and them. A blank one keeps the composer where it is.
 					local function place(row)
@@ -330,7 +250,7 @@ return {
 						ended = ended or ctx.now_ms
 					end
 					if not style then return blank end
-					describe(ctx.now_ms)
+					describe(ctx.now_ms, running and ctx.data.turn.retry)
 					local row = draw(ctx, turn)
 					if style.render then row = style.render(copy(), ctx, row) end
 					return place(row)
@@ -340,8 +260,8 @@ return {
 		end
 
 		-- For a look that would draw its own working row otherwise.
-		mote.register_export("draws_working", function() return opts.view and opts.working and true or false end)
-		mote.register_export("get", copy)
-		mote.register_export("format", join)
+		mote.extensions.export("draws_working", function() return opts.view and opts.working and true or false end)
+		mote.extensions.export("get", copy)
+		mote.extensions.export("format", join)
 	end,
 }

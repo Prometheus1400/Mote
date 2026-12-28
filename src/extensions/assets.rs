@@ -108,11 +108,10 @@ pub const ASSET_MENTIONS: BundledAsset =
 
 /// Modules reachable through `require` from any extension. They are never
 /// extension owners and never run a `setup` of their own.
-const MODULES: &[BundledAsset] = &[asset!(
-    "bundled.store.jsonl",
-    "bundled/store/jsonl.lua",
-    Module
-)];
+const MODULES: &[BundledAsset] = &[
+    asset!("bundled.store.jsonl", "bundled/store/jsonl.lua", Module),
+    asset!("bundled.look", "bundled/look.lua", Module),
+];
 
 /// Every embedded extension. Order is setup order: context, store, themes,
 /// then presentation, all before user plugins and `init.lua`.
@@ -150,6 +149,7 @@ pub fn is_reserved_owner(owner: &str) -> bool {
             crate::contracts::MODEL_OWNER,
             crate::contracts::EFFORT_OWNER,
             crate::contracts::NOTICE_OWNER,
+            crate::contracts::NATIVE_OWNER,
         ]
         .contains(&owner)
 }
