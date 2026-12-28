@@ -184,6 +184,8 @@ Callbacks take turns. One that waits for Rust, such as a tool call or a model re
 
 To run something later, use `mote.timers.after(key, delay_ms, callback)`. The same key again replaces what is pending, and a reload, a session change or exit cancels it. It works headless, but does not keep a headless run open. `mote.ui.after` is the same on the terminal's clock, for key timeouts and redraws.
 
+Host calls that reach the session, a model or another process raise a failure with a readable text. `mote.errors.of(err)` gives its category, such as `busy`, `save` or `model`, and the provider's code. Match on those and not on the text. Only `busy` and `stale_turn` are worth another try. A callback whose session has closed gets `cancelled`.
+
 A callback can also wait for another one. `mote.promise()` has `wait(timeout_ms)` and `resolve(value)`, so a tool can wait for a key press. When the user stops the turn, a waiting tool ends there: its `<close>` variables close, and nothing after the wait runs.
 
 `/reload` works [only between turns](../decisions/0015-idle-only-reload.md). It cancels idle plugin work and rebuilds everything in a new VM. Switching sessions does the same. Lua state is lost, so keep anything important in history or settings. A late result from the old VM cannot reach the new one.

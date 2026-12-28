@@ -59,6 +59,7 @@ use std::time::{Duration, Instant};
 use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Value};
 use serde_json::json;
 
+mod failure;
 mod files;
 
 use crate::commands::{
@@ -82,6 +83,7 @@ use crate::extensions::{RoleChoice, assets, resolve_role};
 use crate::plugins::{self, Pin, PluginPaths, Repo, Source};
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest, VmOwner, spawn_owner};
 use crate::terminal::frontend::shown::Shown;
+use failure::{fault_err, fault_in};
 
 /// Exclusive-role names a registration can fill. `mote.extensions.use(role, owner)`
 /// names one of these (or `tool.<name>`) in configuration.
@@ -1250,9 +1252,12 @@ fn start_timers(shared: &Arc<Shared>) {
         let retired = host.cancel_token();
         let (host, shared) = (Arc::downgrade(&host), Arc::downgrade(shared));
         let task = tokio::spawn(async move {
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_millis(request.delay_ms)) => {}
-                _ = retired.cancelled() => return,
+            // The shortest sleep is a whole tick of the clock.
+            if request.delay_ms > 0 {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(request.delay_ms)) => {}
+                    _ = retired.cancelled() => return,
+                }
             }
             let (Some(host), Some(shared)) = (host.upgrade(), shared.upgrade()) else {
                 return;
@@ -2865,19 +2870,6 @@ fn runtime_err(message: impl Into<String>) -> mlua::Error {
     mlua::Error::RuntimeError(message.into())
 }
 
-fn fault_err(fault: Fault) -> mlua::Error {
-    runtime_err(format!("{fault:?}"))
-}
-
-/// Effort refusals read as their message (route explanations belong in
-/// status text); other faults keep their debug form.
-fn effort_err(fault: Fault) -> mlua::Error {
-    match fault {
-        Fault::Invalid(message) => runtime_err(message),
-        other => fault_err(other),
-    }
-}
-
 /// Lua-facing view of an effort status. `effective` is the level the next
 /// request resolves to; `pending` is an unconfirmed save; `support` is
 /// `levels`, `fixed`, `unsupported` or `unknown`.
@@ -3205,8 +3197,7 @@ fn apply_command_options(table: &Table, call: &mut CommandCall) -> mlua::Result<
         call.description = description;
     }
     if let Some(target) = table.get::<Option<String>>("target")? {
-        call.target = CommandTarget::from_name(&target)
-            .map_err(|fault| runtime_err(format!("register_command: {fault:?}")))?;
+        call.target = CommandTarget::from_name(&target).map_err(fault_in("register_command"))?;
     }
     let required_args = table.get::<Option<usize>>("required_args")?;
     let min_args = table.get::<Option<usize>>("min_args")?;
@@ -4653,9 +4644,10 @@ end"#,
                             .history
                             .clone()
                             .ok_or_else(|| runtime_err("no history view in this callback"))?;
-                        let records = view.read(first, last).await.map_err(|fault| {
-                            runtime_err(format!("history.read failed: {fault:?}"))
-                        })?;
+                        let records = view
+                            .read(first, last)
+                            .await
+                            .map_err(fault_in("history.read"))?;
                         let data: Vec<RecordData> = records.iter().map(RecordData::from).collect();
                         json_to_lua(
                             &lua,
@@ -4678,9 +4670,10 @@ end"#,
                             .history
                             .clone()
                             .ok_or_else(|| runtime_err("no history view in this callback"))?;
-                        let latest = view.latest(&owner, &key).await.map_err(|fault| {
-                            runtime_err(format!("history.latest failed: {fault:?}"))
-                        })?;
+                        let latest = view
+                            .latest(&owner, &key)
+                            .await
+                            .map_err(fault_in("history.latest"))?;
                         match latest {
                             Some(record) => {
                                 let data = RecordData::from(&record);
@@ -4717,9 +4710,7 @@ end"#,
                             payload,
                         }))
                         .await
-                        .map_err(|fault| {
-                            runtime_err(format!("record_extension failed: {fault:?}"))
-                        })?;
+                        .map_err(fault_in("record_extension"))?;
                     Ok(Value::Integer(pos as i64))
                 }
             })?,
@@ -4881,7 +4872,7 @@ end"#,
                             services.cancel.clone(),
                         )
                         .await
-                        .map_err(|fault| runtime_err(format!("model.request failed: {fault:?}")))?;
+                        .map_err(fault_in("model.request"))?;
                     let data = ReplyData::from(&reply);
                     json_to_lua(
                         &lua,
@@ -4915,6 +4906,7 @@ end"#,
             })?,
         )?;
         mote.raw_set("agent", agent_table)?;
+        failure::install(lua, &mote)?;
         sessions::install(lua, &mote, ctx)?;
         queue::install(lua, &mote, ctx)?;
         promise::install(lua, &mote, ctx)?;
@@ -4935,7 +4927,7 @@ end"#,
                         .effort
                         .clone()
                         .ok_or_else(|| runtime_err("no effort control in this callback"))?;
-                    let status = control.status().await.map_err(effort_err)?;
+                    let status = control.status().await.map_err(fault_err)?;
                     json_to_lua(&lua, &effort_status_json(&status))
                 }
             })?,
@@ -4953,7 +4945,7 @@ end"#,
                         .clone()
                         .ok_or_else(|| runtime_err("no effort control in this callback"))?;
                     let choice = parse_effort_choice(&choice).map_err(runtime_err)?;
-                    let change = control.set(choice).await.map_err(effort_err)?;
+                    let change = control.set(choice).await.map_err(fault_err)?;
                     Ok(Value::Boolean(matches!(
                         change,
                         crate::contracts::EffortChange::Recorded(_)
@@ -4973,7 +4965,7 @@ end"#,
                         .effort
                         .clone()
                         .ok_or_else(|| runtime_err("no effort control in this callback"))?;
-                    let change = control.cycle().await.map_err(effort_err)?;
+                    let change = control.cycle().await.map_err(fault_err)?;
                     Ok(Value::Boolean(matches!(
                         change,
                         crate::contracts::EffortChange::Recorded(_)
@@ -7036,6 +7028,7 @@ mote.register_export("api_probe", {
         for _, name in ipairs(removed_ui) do assert(mote.ui[name] == nil, "ui." .. name) end
         return has(mote.history.record_extension)
            and has(mote.ui.request_refresh) and has(mote.ui.set_theme) and has(mote.timers.after)
+           and has(mote.errors.of)
            and has(mote.json.array)
            and has(mote.tokens.estimate) and has(mote.tokens.estimate_message)
            and mote.discovery.discover == nil and has(mote.discovery.project_dirs)
@@ -11870,6 +11863,88 @@ mote.register_export("probe", {
             tokio::task::yield_now().await;
         }
         assert!(shared.upgrade().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_caught_failure_keeps_its_category_and_code() {
+        let source = r#"
+local function caught(...)
+    local ok, err = pcall(...)
+    assert(not ok)
+    local failure = mote.errors.of(err)
+    return failure and { failure.category, failure.code or "none", failure.message, tostring(err) } or "none"
+end
+mote.register_export("probe", {
+    record = function() return caught(mote.history.record_extension, "k", {}) end,
+    again = function()
+        return caught(function()
+            local ok, err = pcall(mote.history.record_extension, "k", {})
+            error(err, 0)
+        end)
+    end,
+    own = function() return caught(error, "record_extension failed: busy") end,
+    wrong = function() return { mote.errors.of(nil) == nil, mote.errors.of({}) == nil } end,
+    uncaught = function() mote.history.record_extension("k", {}) end,
+})
+"#;
+        let loaded = load(None, bundled(&[("probe", source)])).await.unwrap();
+        let ask = async |name: &str, fault: Fault| {
+            let mut services = HostServices::new(
+                loaded.host.generation(),
+                loaded.host.cancel_token(),
+                Arc::new(CharEstimator),
+            );
+            services.appender = Some(crate::context::fn_appender(move |_| {
+                let fault = fault.clone();
+                Box::pin(async move { Err(fault) })
+            }));
+            let request = InvokeRequest::new(
+                loaded.host.generation(),
+                loaded.host.cancel_token(),
+                "probe",
+                format!("probe.{name}"),
+                CallbackKind::Export,
+                vec![],
+            );
+            loaded.host.invoke(request.with_services(services)).await
+        };
+        use crate::contracts::{ModelError, Stop};
+        let refused = ModelError::with_code(Stop::Failed, "some_code", "the reason");
+        for (fault, category, code, text) in [
+            (Fault::Busy, "busy", "none", "a turn is running"),
+            (Fault::StaleTurn, "stale_turn", "none", "the turn has ended"),
+            (Fault::Cancelled, "cancelled", "none", "cancelled"),
+            (
+                Fault::Save("full".into()),
+                "save",
+                "none",
+                "save failed: full",
+            ),
+            (
+                Fault::Model(refused),
+                "model",
+                "some_code",
+                "model: failed (some_code): the reason",
+            ),
+        ] {
+            for name in ["record", "again"] {
+                let found = ask(name, fault.clone()).await.unwrap();
+                let message = format!("record_extension failed: {text}");
+                assert_eq!(found[0], category, "{name}");
+                assert_eq!(found[1], code, "{name}");
+                assert_eq!(found[2], message.as_str(), "{name}");
+                assert!(found[3].as_str().unwrap().contains(&message), "{found}");
+            }
+        }
+        assert_eq!(ask("own", Fault::Busy).await.unwrap(), "none");
+        assert_eq!(
+            ask("wrong", Fault::Busy).await.unwrap(),
+            json!([true, true])
+        );
+        let Err(Fault::Extension { message, .. }) = ask("uncaught", Fault::Busy).await else {
+            panic!("it is raised");
+        };
+        assert!(message.contains("a turn is running"), "{message}");
     }
 
     // ---- Phase 6A: views, actions, editor, autocomplete ----

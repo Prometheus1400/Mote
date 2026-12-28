@@ -1178,6 +1178,28 @@ function mote.discovery.project_dirs(root) end
 ---@return MoteContextSkill[]
 function mote.discovery.list_skills(dir) end
 
+---What went wrong in a host call. More categories may follow, so treat an
+---unknown one as a plain failure.
+---@class MoteFailure
+---@field category "busy"|"stale_turn"|"cancelled"|"invalid"|"extension"|"read"|"save"|"model"|"budget"|"no_model" `busy`: a turn is running, so try again when it ends. `stale_turn`: the turn this belonged to has ended. `cancelled`: the callback or its session is over, so do not try again
+---@field code? string  the provider's error code, for `model`
+---@field message string  without a traceback
+
+---@class MoteErrorsApi
+mote.errors = {}
+
+---The failure of a host call that `pcall` caught, also when it was raised
+---again with `error(err, 0)`. `nil` for any other error, such as one with your
+---own text. Host calls that reach the session, a model or another process
+---raise these. `tostring(err)` reads well, but do not match its text.
+---
+---    local ok, err = pcall(mote.model.request, request)
+---    local failure = not ok and mote.errors.of(err)
+---    if failure and failure.category == "no_model" then ... end
+---@param err any
+---@return MoteFailure?
+function mote.errors.of(err) end
+
 ---@class MoteTimersApi
 mote.timers = {}
 

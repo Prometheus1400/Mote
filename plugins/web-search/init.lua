@@ -28,7 +28,8 @@ local function ask_provider(mote, opts, request)
 		},
 	})
 	if ok then return { text = reply.text, sources = reply.sources } end
-	if tostring(reply):find("web_search_unsupported", 1, true) then
+	local failure = mote.errors.of(reply)
+	if failure and failure.category == "model" and failure.code == "web_search_unsupported" then
 		error("the current model's connection cannot search the web. The user can set `model` or `search` for mote.web-search", 0)
 	end
 	error(reply, 0)

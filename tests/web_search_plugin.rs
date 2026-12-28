@@ -73,6 +73,23 @@ async fn a_connection_without_a_search_says_what_to_do() {
 }
 
 #[tokio::test]
+async fn another_failure_is_passed_on_as_it_is() {
+    let session = Session::open("'mote.web-search'", |_, headless| headless).await;
+    let text = "upstream said web_search_unsupported";
+    for error in [
+        ModelError::with_code(Stop::Failed, "server_error", text),
+        ModelError::new(Stop::Failed).with_message(text),
+    ] {
+        session.model.searches.lock().unwrap().push_back(Err(error));
+        let (status, shown) = session.call("web_search", json!({ "query": "x" })).await;
+        assert_eq!(status, Status::Failed);
+        assert!(shown.contains(text), "{shown}");
+        assert!(!shown.contains("cannot search the web"), "{shown}");
+        assert!(!shown.contains("ModelError"), "no debug output: {shown}");
+    }
+}
+
+#[tokio::test]
 async fn a_user_can_plug_in_another_service() {
     let plugins = "{ 'mote.web-search', opts = { max_sources = 1, search = function(request, mote)
         local query = request.query

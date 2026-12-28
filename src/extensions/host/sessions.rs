@@ -10,8 +10,8 @@ use mlua::{Lua, Table, Value};
 use serde_json::{Value as JsonValue, json};
 
 use super::{
-    DELAY_MAX_MS, PluginCtx, ProcessEntry, call_back, exit_json, fault_err, json_to_lua,
-    runtime_err,
+    DELAY_MAX_MS, PluginCtx, ProcessEntry, call_back, exit_json, failure::fault_as,
+    failure::fault_err, json_to_lua, runtime_err,
 };
 use crate::contracts::{ControlReply, Fault, LiveEvent, Pending, Pos, ResultOf};
 use crate::remote::client::{self, Client, Ending, Outcome, Program, Told, TurnEnd};
@@ -41,12 +41,13 @@ fn failed(message: impl std::fmt::Display) -> mlua::Error {
 }
 
 fn refused(fault: Fault) -> mlua::Error {
-    match fault {
-        Fault::Busy => failed("a turn is already running"),
-        Fault::StaleTurn => failed("no turn is running"),
-        Fault::Invalid(message) => failed(message),
-        fault => failed(fault_label(&fault)),
-    }
+    let text = match &fault {
+        Fault::Busy => "a turn is already running".to_string(),
+        Fault::StaleTurn => "no turn is running".to_string(),
+        Fault::Invalid(message) => message.clone(),
+        fault => fault_label(fault),
+    };
+    fault_as(&fault, format!("mote.session: {text}"))
 }
 
 pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Result<()> {
