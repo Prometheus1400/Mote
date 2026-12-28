@@ -62,7 +62,7 @@ surface through the public `mote.ui.register_*` hooks.
 
 | Rule | Value |
 |---|---|
-| Gutter | Column 0 is empty. Content starts at column 1. This includes prose, calls, notices, activity, queue and status rows |
+| Gutter | Column 0 is empty. Content starts at column 1. This includes prose, calls, notices and queued messages. The rows of Mote's plugins above and below the composer start at column 0, unless [`margin`](../../plugins/widgets/README.md) is set |
 | Tinted bands | Full width, one tinted row above and below, text at column 2 |
 | Between blocks | Exactly one blank row |
 | Inside a call | The body starts at column 3, under the label, with no blank row between header and body |

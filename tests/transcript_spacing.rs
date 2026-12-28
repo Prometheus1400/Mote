@@ -1235,7 +1235,12 @@ async fn composer_never_moves_up_during_a_full_turn_on_any_look() {
             failures.extend(upward_moves(&label, &entries, fresh));
             // Turns that discard nothing leave no row to hold.
             if matches!(scenario, Scenario::ProseAndTool | Scenario::QueuedFollowUp) {
-                failures.extend(double_blanks(&label, &entries));
+                // This look draws a waiting message in more rows than a sent
+                // one, so a blank row holds the composer until the reply.
+                let held = scenario == Scenario::QueuedFollowUp && preset.name == "claude-code";
+                let frames = documents(&entries);
+                let settled = if held { frames.len() - 1 } else { 0 };
+                failures.extend(double_blanks(&label, &frames[settled..]));
             }
         }
     }
@@ -1276,8 +1281,8 @@ fn documents(entries: &[TypedTraceEntry]) -> Vec<Vec<StyledLine>> {
 }
 
 /// Live frames with two blank rows in a row below the scripted prompt.
-fn double_blanks(label: &str, entries: &[TypedTraceEntry]) -> Vec<String> {
-    documents(entries)
+fn double_blanks(label: &str, documents: &[Vec<StyledLine>]) -> Vec<String> {
+    documents
         .iter()
         .filter_map(|rows| {
             let prompt = rows
@@ -1361,7 +1366,7 @@ async fn live_rows_are_spaced_like_the_transcript_on_every_look() {
         let entries = running.stop().await;
 
         failures.extend(upward_moves(preset.name, &entries, true));
-        failures.extend(double_blanks(preset.name, &entries));
+        failures.extend(double_blanks(preset.name, &documents(&entries)));
         for entry in &entries {
             if texts(&entry.lines)
                 .iter()

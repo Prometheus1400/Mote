@@ -150,3 +150,21 @@ test("a name for a new look has to be new, simple and not `mote`", function()
 	has(said[2][2], "lowercase letters")
 	has(said[3][2], '"mote" is reserved')
 end)
+
+test("messages already sent change with the look", function()
+	local s = open({ plugins = "{ 'mote.ui.presets', opts = { preset = 'quiet' } }" })
+	local t = s:terminal()
+	s:expect_answers(1)
+	t:send("hello there")
+	-- The shaded box has a row above and below the text, then comes the gap.
+	t:printed("\nhello there\n\n\n ok")
+	for _, case in ipairs({
+		{ "codex", "\n› hello there\n\n\n• ok" },
+		-- One shaded row.
+		{ "claude-code", "> hello there\n\n⏺ ok" },
+		{ "quiet", "\nhello there\n\n\n ok" },
+	}) do
+		t:send("/preset " .. case[1])
+		t:printed(case[2])
+	end
+end)
