@@ -1,6 +1,7 @@
 //! Phase 8D appearance checks: bounded structured composer, grouped model
 //! picker, masked prompt, footer-only status layout and cached session data.
 
+use crate::caret;
 use std::sync::Arc;
 
 use serde_json::json;
@@ -92,7 +93,10 @@ fn composer_is_bounded_wraps_wide_paste_and_keeps_cursor_and_selection_visible()
         .collect::<Vec<_>>()
         .join("\n");
     assert!(empty_text.contains("Write a message…"), "{empty_text}");
-    assert!(empty_text.contains('▌'), "{empty_text}");
+    assert_eq!(
+        caret::with_caret(&empty.content_rows),
+        ["› ‸Write a message…"]
+    );
 
     let paste =
         "alpha beta gamma delta\nwide 你好 世界 paste with enough words to wrap\nfinal line";
@@ -128,9 +132,10 @@ fn composer_is_bounded_wraps_wide_paste_and_keeps_cursor_and_selection_visible()
     let cursor = end.cursor.expect("cursor visible");
     assert!(cursor.row < end.content_rows.len());
     assert!(cursor.absolute_row >= end.scroll);
-    let cursor_row = end.content_rows[cursor.row].plain_text();
-    assert!(cursor_row.contains('▌'), "{cursor_row:?}");
-    let before: String = cursor_row.chars().take_while(|c| *c != '▌').collect();
+    let cursor_row = caret::with_caret(&end.content_rows).swap_remove(cursor.row);
+    // The last line fills the width, so the cursor has a row of its own.
+    assert_eq!(cursor_row, "  ‸ ");
+    let before: String = cursor_row.chars().take_while(|c| *c != '‸').collect();
     assert_eq!(display_width(&before), cursor.column);
     assert!(cursor.column < 12);
 }
@@ -445,18 +450,19 @@ fn picker_scrolls_bounded_rows_and_masked_input_hides_secret_with_visible_cursor
     let frame = masked_prompt_frame(&masked, 12, 2);
     assert_eq!(frame.lines.len(), 2);
     assert_widths(&frame.lines, 12);
-    let text = frame.lines[0].plain_text();
-    assert!(text.ends_with('▏'), "{text:?}");
+    let text = caret::with_caret(&frame.lines).swap_remove(0);
+    assert!(text.ends_with("•‸ "), "{text:?}");
     assert!(!text.contains("super-secret"), "{text:?}");
     assert!(text.contains('•'), "{text:?}");
     let column = frame.cursor.expect("masked cursor").1;
     assert_eq!(column, 11);
-    assert_eq!(display_width(&text[..text.len() - '▏'.len_utf8()]), column);
+    assert_eq!(display_width(&text[..text.len() - "‸ ".len()]), column);
 
     let narrow = masked_prompt_frame(&masked, 6, 1);
     let narrow_text = narrow.lines[0].plain_text();
     assert_eq!(display_width(&narrow_text), 6);
-    assert!(narrow_text.ends_with('▏'), "{narrow_text:?}");
+    let narrow_text = caret::with_caret(&narrow.lines).swap_remove(0);
+    assert!(narrow_text.ends_with("‸ "), "{narrow_text:?}");
     assert!(!format!("{masked:?}").contains("super-secret"));
 }
 

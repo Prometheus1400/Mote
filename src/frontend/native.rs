@@ -146,8 +146,6 @@ pub fn default_composer_presentation(width: usize) -> ComposerPresentation {
     ComposerPresentation {
         prompt: String::new(),
         placeholder: COMPOSER_PLACEHOLDER.to_string(),
-        cursor: "▏".to_string(),
-        cursor_blink: true,
         border: false,
         background: Some(USER_BACKGROUND.to_string()),
         padding: Padding::new(vertical, 1, vertical, 1),

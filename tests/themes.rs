@@ -1147,6 +1147,7 @@ fn inheritance_partial_overrides_cycles_missing_parents_and_malformed_values_dia
             italic: true,
             underline: true,
             reverse: false,
+            caret: None,
         }
     );
 

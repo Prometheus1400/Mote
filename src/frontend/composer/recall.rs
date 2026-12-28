@@ -82,14 +82,7 @@ impl Composer {
             0 => usize::MAX / 4,
             width => width,
         };
-        let layout = ComposerLayout::new(
-            &self.draft,
-            width,
-            0,
-            self.layout_cursor_width.get().max(1),
-            self.editor_presentation.block_cursor,
-            self.elements.labels(&self.draft),
-        );
+        let layout = ComposerLayout::new(&self.draft, width, 0, self.elements.labels(&self.draft));
         self.cursor = layout.cursor_in_row(&self.draft, 0, usize::MAX);
     }
 

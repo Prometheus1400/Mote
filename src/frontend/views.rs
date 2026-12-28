@@ -347,7 +347,7 @@ impl ViewInput {
                 as usize,
         };
         let mut look = json!({
-            "prompt": "", "placeholder": "", "cursor": "▏", "cursor_blink": true, "border": false,
+            "prompt": "", "placeholder": "", "border": false,
         });
         for (field, value) in given {
             look[field] = value.clone();
@@ -1245,6 +1245,7 @@ fn parse_attributes(value: &JsonValue) -> Attributes {
         italic: flag(&["italic"]),
         underline: flag(&["underline"]),
         reverse: false,
+        caret: None,
     }
 }
 

@@ -4,16 +4,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mote::terminal::{
-    CaptureSink, Clock, InputEvent, LoopConfig, SharedQueueInput, SystemClock, TraceEntry,
-    WriteKind, run_terminal,
+    CaptureSink, Clock, InputEvent, LoopConfig, SharedQueueInput, StyledLine, SystemClock,
+    TypedTraceEntry, WriteKind, run_terminal,
 };
 
 use super::plugin_session::Session;
+use crate::caret;
 
 /// The terminal of a session, without a real one.
 pub struct Terminal {
     pub input: SharedQueueInput,
-    trace: Arc<Mutex<Vec<TraceEntry>>>,
+    trace: Arc<Mutex<Vec<TypedTraceEntry>>>,
     pub running: tokio::task::JoinHandle<mote::contracts::ResultOf<()>>,
 }
 
@@ -25,7 +26,7 @@ impl Terminal {
     /// The same, with the time of `clock`.
     pub fn open_at(session: &Session, clock: Arc<dyn Clock>) -> Terminal {
         let sink = CaptureSink::new(clock.clone());
-        let (input, trace) = (SharedQueueInput::new(), sink.trace_handle());
+        let (input, trace) = (SharedQueueInput::new(), sink.typed_trace_handle());
         let config = LoopConfig {
             width: 90,
             height: 40,
@@ -40,19 +41,34 @@ impl Terminal {
         }
     }
 
-    /// The transcript since it was last replaced, and the live rows below it.
+    /// The transcript since it was last replaced, and the live rows below it,
+    /// with `‸` where the cursor is and their left padding.
     pub fn screen(&self) -> (String, String) {
         let trace = self.trace.lock().unwrap();
         let (mut transcript, mut live) = (Vec::new(), Vec::new());
         for entry in trace.iter() {
+            let text = || entry.lines.iter().map(StyledLine::plain_text);
             match entry.kind {
-                WriteKind::Replaced => transcript = entry.lines.clone(),
-                WriteKind::Committed => transcript.extend(entry.lines.clone()),
-                WriteKind::Live => live = entry.lines.clone(),
+                WriteKind::Replaced => transcript = text().collect(),
+                WriteKind::Committed => transcript.extend(text()),
+                WriteKind::Live => {
+                    let rows = caret::with_caret(&entry.lines);
+                    // As wide on the left as on screen, so that columns compare.
+                    live = (rows.into_iter().zip(&entry.lines))
+                        .map(|(text, line)| " ".repeat(line.padding.left) + &text)
+                        .collect();
+                }
                 WriteKind::Resize { .. } => {}
             }
         }
         (transcript.join("\n"), live.join("\n"))
+    }
+
+    /// The shape of the cursor in the live rows, or `None` when it is hidden.
+    pub fn cursor(&self) -> Option<&'static str> {
+        let trace = self.trace.lock().unwrap();
+        let live = (trace.iter().rev()).find(|entry| entry.kind == WriteKind::Live);
+        live.and_then(|entry| caret::shape(&entry.lines))
     }
 
     pub async fn until(&self, what: &str, ready: impl Fn(&str, &str) -> bool) -> (String, String) {

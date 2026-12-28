@@ -7,9 +7,8 @@ use std::cell::Cell;
 use super::composer::clip_styled_line;
 use super::picker::{PickerPresentation, highlight_spans, picker_line, truncate_tail};
 use super::render::wrap_styled_text;
-use super::styled::{Attributes, Span, StyledLine, Token, display_width, sanitize_text};
+use super::styled::{Attributes, Caret, Span, StyledLine, Token, display_width, sanitize_text};
 
-const CURSOR: &str = "▏";
 /// Blank columns between the longest title and the details.
 const DETAIL_GAP: usize = 3;
 /// Titles keep at least this much room; details give way first.
@@ -187,14 +186,16 @@ impl ListPicker {
             clip_styled_line(&picker_line(vec![span]), width)
         };
         let prefix = truncate_tail(&sanitize_text(&self.query_prefix), width.saturating_sub(1));
-        let room = width.saturating_sub(display_width(&prefix) + display_width(CURSOR));
+        // The cursor has a cell after the query.
+        let room = width.saturating_sub(display_width(&prefix) + 1);
         let query = picker_line(vec![
             Span::new(prefix, Token::new(look.tokens.query_prefix.clone())),
             Span::new(
                 truncate_tail(&sanitize_text(&self.query), room),
                 Token::new(look.tokens.query_text.clone()),
             ),
-            Span::new(CURSOR, Token::new(look.tokens.cursor.clone())),
+            Span::new(" ", Token::new(look.tokens.query_text.clone()))
+                .with_attributes(Attributes::caret(Caret::Default)),
         ]);
         let framed = height >= 4;
         let preview = self.preview_lines(width, height, look);

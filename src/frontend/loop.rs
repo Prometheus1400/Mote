@@ -10,12 +10,11 @@
 //! - Control and invoke calls are awaited inline (they are
 //!   acknowledgements, not turn execution); an error reply restores
 //!   the draft in the core.
-//! - Spinner and caret-blink ticks come from one interval sleep
-//!   pinned for the whole run (reset only when it fires, never on
-//!   input): a turn active or an enabled cursor blink synthesizes a
-//!   `Tick` per interval. Idle without blinking, the tick branch is
-//!   disabled in `select!`. The injected clock drives blink phase
-//!   and remains available to the sink/tests for timestamps.
+//! - Spinner ticks come from one interval sleep pinned for the
+//!   whole run (reset only when it fires, never on input): an active
+//!   turn or shell command synthesizes a `Tick` per interval. Idle,
+//!   the tick branch is disabled in `select!`. The injected clock is
+//!   available to the sink/tests for timestamps.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -1158,8 +1157,7 @@ where
                                 if pointer_capture {
                                     let _ = sink.set_pointer_capture(false);
                                 }
-                                let _ = sink
-                                    .live(&[format!("attach failed: {fault:?}"), "▏".to_string()]);
+                                let _ = sink.live(&[format!("attach failed: {fault:?}")]);
                                 return Err(fault);
                             }
                         }
@@ -2213,7 +2211,8 @@ mod tests {
     use crate::terminal::frontend::clock::ManualClock;
     use crate::terminal::frontend::input::{QueueInput, SharedQueueInput};
     use crate::terminal::frontend::session_port::{Attached, LiveSource, SessionPort};
-    use crate::terminal::frontend::writer::{CaptureSink, WriteKind};
+    use crate::terminal::frontend::styled::Caret;
+    use crate::terminal::frontend::writer::{CaptureSink, TypedTraceEntry, WriteKind};
     use std::collections::VecDeque;
     use std::sync::Mutex as StdMutex;
 
@@ -2419,6 +2418,11 @@ mod tests {
         text.chars().map(InputEvent::Char).collect()
     }
 
+    /// The rows of a frame, with `‸` where the cursor is.
+    fn rows(entry: &TypedTraceEntry) -> Vec<String> {
+        crate::terminal::frontend::styled::plain_with_caret(&entry.lines)
+    }
+
     #[tokio::test]
     async fn loop_prints_history_prompt_and_streamed_reply_once() {
         let clock = Arc::new(ManualClock::new());
@@ -2558,7 +2562,7 @@ mod tests {
     async fn loop_tall_resize_passes_actual_height_to_sink() {
         let clock = Arc::new(ManualClock::new());
         let sink = CaptureSink::new(clock.clone());
-        let trace = sink.trace_handle();
+        let trace = sink.typed_trace_handle();
         let state = Arc::new(StdMutex::new(FakeState::default()));
         let port = Arc::new(FakePort {
             state: Arc::clone(&state),
@@ -2620,7 +2624,7 @@ mod tests {
             .find(|entry| entry.kind == WriteKind::Live)
             .expect("live frame after resize");
         assert!(
-            last_live.lines.iter().any(|l| l.contains('▏')),
+            rows(last_live).iter().any(|l| l.contains('‸')),
             "composer stays visible after a tall resize: {:?}",
             last_live.lines
         );
@@ -2890,7 +2894,7 @@ mod tests {
             VIM_EDITOR_OWNER, VIM_EDITOR_SOURCE,
         };
         let sink = CaptureSink::new(Arc::new(ManualClock::new()));
-        let trace = sink.trace_handle();
+        let trace = sink.typed_trace_handle();
         let mut initial = FakeState::default();
         initial.host = Some(load_host(&[(VIM_EDITOR_OWNER, VIM_EDITOR_SOURCE)]).await);
         let state = Arc::new(StdMutex::new(initial));
@@ -2921,7 +2925,7 @@ mod tests {
             .find(|entry| entry.kind == WriteKind::Live)
             .expect("a live frame was rendered");
         assert!(
-            last_live.lines.iter().any(|line| line == "h▏"),
+            rows(last_live).iter().any(|line| line.trim_end() == "h‸"),
             "Escape left insert mode and normal-mode x deleted 'i': {:?}",
             last_live.lines
         );
@@ -2947,7 +2951,7 @@ mod tests {
             WORDS_CONTRIBUTOR_OWNER, WORDS_CONTRIBUTOR_SOURCE,
         };
         let sink = CaptureSink::new(Arc::new(ManualClock::new()));
-        let trace = sink.trace_handle();
+        let trace = sink.typed_trace_handle();
         let mut initial = FakeState::default();
         initial.host = Some(
             load_host(&[
@@ -2971,7 +2975,7 @@ mod tests {
             .unwrap()
             .iter()
             .filter(|entry| entry.kind == WriteKind::Live)
-            .map(|entry| entry.lines.clone())
+            .map(rows)
             .collect();
         let interrupts = state.lock().unwrap().interrupts.clone();
         (interrupts, frames)
@@ -2986,34 +2990,28 @@ mod tests {
             "typing opened the menu"
         );
         let last = frames.last().expect("a live frame");
-        assert!(shows(last, "al▏"), "{last:?}");
+        assert!(shows(last, "al‸"), "{last:?}");
         assert!(!shows(last, "alpha"), "the edit reopened it: {last:?}");
     }
 
-    /// Keys that a loaded host routes show the cursor at once, as they do
-    /// without one, even when its blink was in the hidden half.
+    /// A host brings the shape its editor registered with, and takes it away.
     #[tokio::test]
-    async fn a_routed_key_restarts_the_cursor_blink() {
-        let clock = Arc::new(ManualClock::new());
+    async fn the_cursor_has_the_registered_shape_while_its_host_is_there() {
+        const EDITOR: &str = r#"return { setup = function()
+            mote.ui.register_editor({ input = function() end, presentation = { cursor = "bar" } })
+        end }"#;
         let mut core = TerminalCore::new(40, 10);
-        core.set_clock(clock.clone());
         let mut bridge = UiBridge::new();
-        let host = load_host(&[("editor", MENU_AND_TURN_EDITOR)]).await;
-        bridge.sync_host(Some(host), &mut core);
-        core.on_input(InputEvent::Char('a'));
-        clock.advance(Duration::from_millis(600));
-        let cursor_shown = |effects: &[Effect]| {
-            effects.iter().any(|effect| match effect {
-                Effect::Live(lines) => lines.iter().any(|line| line.contains('▏')),
-                _ => false,
-            })
+        let shape = |core: &TerminalCore| {
+            let lines = core.live_frame_styled().into_iter();
+            lines
+                .flat_map(|line| line.spans)
+                .find_map(|span| span.attributes.caret)
         };
-        assert!(!cursor_shown(&[core.render_live()]), "hidden half");
-        let effects = bridge
-            .route_input(&mut core, &InputEvent::Left)
-            .await
-            .expect("routed");
-        assert!(cursor_shown(&effects));
+        bridge.sync_host(Some(load_host(&[("editor", EDITOR)]).await), &mut core);
+        assert_eq!(shape(&core), Some(Caret::Bar));
+        bridge.sync_host(None, &mut core);
+        assert_eq!(shape(&core), Some(Caret::Default));
     }
 
     #[tokio::test]
@@ -3029,13 +3027,23 @@ mod tests {
         let (interrupts, frames) = run_editor(events(), running).await;
         assert_eq!(interrupts, vec![1]);
         assert!(
-            frames.last().unwrap().iter().any(|line| line == "z▏"),
+            frames
+                .last()
+                .unwrap()
+                .iter()
+                .any(|line| line.trim_end() == "z‸"),
             "{frames:?}"
         );
 
         let (interrupts, frames) = run_editor(events(), Vec::new()).await;
         assert!(interrupts.is_empty());
-        assert!(frames.last().unwrap().iter().any(|line| line == "z▏"));
+        assert!(
+            frames
+                .last()
+                .unwrap()
+                .iter()
+                .any(|line| line.trim_end() == "z‸")
+        );
     }
 
     const INTERRUPT_ACTION_SOURCE: &str = r##"return { setup = function() mote.ui.register_action("interrupt", function(t) return "ok" end, { shortcut = "ctrl+c", scope = "global" }) end }"##;
@@ -3046,7 +3054,7 @@ mod tests {
             WORDS_CONTRIBUTOR_OWNER, WORDS_CONTRIBUTOR_SOURCE,
         };
         let sink = CaptureSink::new(Arc::new(ManualClock::new()));
-        let trace = sink.trace_handle();
+        let trace = sink.typed_trace_handle();
         let mut initial = FakeState::default();
         initial.host = Some(
             load_host(&[
@@ -3084,8 +3092,9 @@ mod tests {
         .unwrap();
         assert_eq!(state.lock().unwrap().interrupts, vec![1]);
         let trace = trace.lock().unwrap().clone();
-        let is_live =
-            |entry: &crate::terminal::frontend::writer::TraceEntry| entry.kind == WriteKind::Live;
+        let is_live = |entry: &crate::terminal::frontend::writer::TypedTraceEntry| {
+            entry.kind == WriteKind::Live
+        };
         // The stop draws no status row now, so the checks below look at the
         // last live frame, which is the one after the interrupt.
         let stopping = trace.len();
@@ -3093,24 +3102,24 @@ mod tests {
             trace[..stopping]
                 .iter()
                 .filter(|entry| is_live(entry))
-                .any(|entry| entry.lines.iter().any(|line| line.contains("alpha"))),
+                .any(|entry| rows(entry).iter().any(|line| line.contains("alpha"))),
             "typing 'a' opened the contributor menu before Escape"
         );
         // The last frame that still held the draft: the one Escape left behind.
         let before_stop = trace[..stopping]
             .iter()
             .rev()
-            .find(|entry| is_live(entry) && entry.lines.iter().any(|line| line.contains("a▏")))
+            .find(|entry| is_live(entry) && rows(entry).iter().any(|line| line.contains("a‸")))
             .expect("a live frame keeps the draft after Escape");
         assert!(
-            before_stop.lines.iter().any(|line| line == "a▏"),
+            rows(before_stop).iter().any(|line| line.trim_end() == "a‸"),
             "Escape kept the draft: {:?}",
-            before_stop.lines
+            rows(before_stop)
         );
         assert!(
-            !before_stop.lines.iter().any(|line| line.contains("alpha")),
+            !rows(before_stop).iter().any(|line| line.contains("alpha")),
             "Escape dismissed the menu and it stayed closed: {:?}",
-            before_stop.lines
+            rows(before_stop)
         );
     }
 

@@ -48,7 +48,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::composer_elements::{Elements, Labels, is_element_char};
 use super::shown::ShownAs;
-use super::styled::{Alignment, Attributes, Padding, Span, StyledLine, Token};
+use super::styled::{Alignment, Attributes, Caret, Padding, Span, StyledLine, Token};
 
 use super::input::InputEvent;
 use crate::commands::{CommandDefinition, CommandRegistry};
@@ -308,12 +308,12 @@ struct OpenGroup {
 }
 
 /// How the selected editor wants the composer drawn. It keeps the last one
-/// it returned until the draft is replaced, the editor fails or the host
-/// changes.
+/// it returned. A replaced draft and a changed host return to the one the
+/// editor registered with, and a failure of the editor to the default.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EditorPresentation {
-    /// Draw the cursor over the character it is on, not between characters.
-    pub block_cursor: bool,
+    /// The shape of the terminal cursor on the draft.
+    pub cursor: Caret,
     /// Short text shown in a row the composer already has.
     pub label: Option<String>,
 }
@@ -337,7 +337,6 @@ pub struct Composer {
     menu: MenuState,
     warnings: Vec<String>,
     layout_width: Cell<usize>,
-    layout_cursor_width: Cell<usize>,
     preferred_column: Option<usize>,
     known_commands: Vec<String>,
     /// Where the menu was last dismissed: the start of the word and the text
@@ -351,6 +350,9 @@ pub struct Composer {
     /// submitted, cleared, restored, loaded or edited externally.
     draft_epoch: u64,
     editor_presentation: EditorPresentation,
+    /// What the selected editor registered to start from, and the default
+    /// without one.
+    initial_presentation: EditorPresentation,
     recall: recall::Recall,
     elements: Elements,
 }
@@ -367,7 +369,7 @@ impl Composer {
     pub fn expanded_draft(&self) -> String {
         self.elements.expand(&self.draft)
     }
-    /// How the large pastes in the draft are written on screen.
+    #[cfg(test)]
     pub(super) fn labels(&self) -> Labels {
         self.elements.labels(&self.draft)
     }
@@ -409,17 +411,24 @@ impl Composer {
         &self.editor_presentation
     }
     /// Drop what the selected editor left behind: its undo group and its
-    /// presentation. Used when it fails or the host changes. The draft stays.
+    /// presentation. Used when it fails. The draft stays.
     pub fn reset_editor(&mut self) {
         if self.editor_group_open() {
             self.end_undo_group();
         }
         self.editor_presentation = EditorPresentation::default();
     }
+    /// The host changed: start from what its selected editor registered with,
+    /// or from the default without an editor.
+    pub fn set_editor(&mut self, initial: EditorPresentation) {
+        self.reset_editor();
+        self.editor_presentation = initial.clone();
+        self.initial_presentation = initial;
+    }
     fn new_draft_epoch(&mut self) {
         self.draft_epoch = self.draft_epoch.wrapping_add(1);
         self.dismissed = None;
-        self.editor_presentation = EditorPresentation::default();
+        self.editor_presentation = self.initial_presentation.clone();
     }
     fn editor_group_open(&self) -> bool {
         self.open_group
@@ -988,21 +997,22 @@ impl Composer {
             0 => usize::MAX / 4,
             width => width,
         };
-        let cursor_width = match self.layout_cursor_width.get() {
-            0 => 1,
-            width => width,
-        };
         let layout = ComposerLayout::new(
             &self.draft,
             width,
             self.cursor,
-            cursor_width,
-            self.editor_presentation.block_cursor,
             self.elements.labels(&self.draft),
         );
-        let (row, column) = layout.marker_position();
+        let (row, column) = layout.cursor_position();
         let target = row as isize + delta;
-        if target < 0 || target as usize >= layout.rows.len() {
+        // After a last row that is full, the cursor has a row of its own.
+        let end = ComposerLayout::new(
+            &self.draft,
+            width,
+            usize::MAX,
+            self.elements.labels(&self.draft),
+        );
+        if target < 0 || target as usize >= layout.rows.len().max(end.rows.len()) {
             return false;
         }
         let preferred = self.preferred_column.unwrap_or(column);
@@ -1726,44 +1736,44 @@ impl EditorResponse {
     }
 }
 
+impl EditorPresentation {
+    /// Read a `presentation` table, of a reply or of a registration.
+    pub fn from_json(value: &JsonValue) -> anyhow::Result<EditorPresentation> {
+        // An empty Lua table arrives as an empty array.
+        if value.as_array().is_some_and(Vec::is_empty) {
+            return Ok(EditorPresentation::default());
+        }
+        let fields = value
+            .as_object()
+            .with_context(|| format!("editor presentation must be a table, got {value}"))?;
+        let cursor = match fields.get("cursor").map(|cursor| cursor.as_str()) {
+            None | Some(Some("default")) => Caret::Default,
+            Some(Some("block")) => Caret::Block,
+            Some(Some("bar")) => Caret::Bar,
+            _ => anyhow::bail!(
+                "editor presentation cursor must be 'default', 'block' or 'bar', got {}",
+                fields["cursor"]
+            ),
+        };
+        let label = match fields.get("label").map(|label| label.as_str()) {
+            None => None,
+            Some(Some(text)) => {
+                let text = super::styled::sanitize_text(text).replace('\n', " ");
+                let text = truncate_width(text.trim(), EDITOR_LABEL_WIDTH);
+                (!text.is_empty()).then_some(text)
+            }
+            Some(None) => anyhow::bail!("editor presentation label must be a string"),
+        };
+        Ok(EditorPresentation { cursor, label })
+    }
+}
+
 /// Parse an editor's `presentation`. Anything invalid keeps the current one
 /// and adds a warning.
 fn parse_presentation(value: &JsonValue, warnings: &mut Vec<String>) -> Option<EditorPresentation> {
-    // An empty Lua table arrives as an empty array.
-    if value.as_array().is_some_and(Vec::is_empty) {
-        return Some(EditorPresentation::default());
-    }
-    let Some(fields) = value.as_object() else {
-        warnings.push(format!("editor presentation must be a table, got {value}"));
-        return None;
-    };
-    let block_cursor = match fields.get("cursor").map(|cursor| cursor.as_str()) {
-        None | Some(Some("default")) => false,
-        Some(Some("block")) => true,
-        _ => {
-            warnings.push(format!(
-                "editor presentation cursor must be 'default' or 'block', got {}",
-                fields["cursor"]
-            ));
-            return None;
-        }
-    };
-    let label = match fields.get("label").map(|label| label.as_str()) {
-        None => None,
-        Some(Some(text)) => {
-            let text = super::styled::sanitize_text(text).replace('\n', " ");
-            let text = truncate_width(text.trim(), EDITOR_LABEL_WIDTH);
-            (!text.is_empty()).then_some(text)
-        }
-        Some(None) => {
-            warnings.push("editor presentation label must be a string".to_string());
-            return None;
-        }
-    };
-    Some(EditorPresentation {
-        block_cursor,
-        label,
-    })
+    EditorPresentation::from_json(value)
+        .map_err(|error| warnings.push(format!("{error:#}")))
+        .ok()
 }
 
 fn parse_menu_action(value: Option<&JsonValue>) -> Option<MenuAction> {
@@ -2040,7 +2050,6 @@ pub struct ComposerTokens {
     pub prompt: String,
     pub text: String,
     pub placeholder: String,
-    pub cursor: String,
     pub border: String,
     pub continuation: String,
     /// The label of a large paste.
@@ -2061,7 +2070,6 @@ impl Default for ComposerTokens {
             prompt: "composer.prompt".to_string(),
             text: "text.primary".to_string(),
             placeholder: "composer.placeholder".to_string(),
-            cursor: "composer.prompt".to_string(),
             border: "composer.border".to_string(),
             continuation: "text.muted".to_string(),
             element: "accent".to_string(),
@@ -2080,8 +2088,9 @@ impl Default for ComposerTokens {
 pub struct ComposerPresentation {
     pub prompt: String,
     pub placeholder: String,
-    pub cursor: String,
-    pub cursor_blink: bool,
+    /// False hides the terminal cursor: the input is not what keys act on at
+    /// the moment.
+    pub show_cursor: bool,
     pub border: bool,
     pub border_glyph: String,
     pub max_rows: usize,
@@ -2107,9 +2116,10 @@ impl ComposerPresentation {
     pub(super) fn for_another_session(&self, shown: &ShownAs) -> ComposerPresentation {
         let mut look = self.clone();
         let token = shown.token().as_str().to_string();
-        look.tokens.prompt = token.clone();
-        look.tokens.border = token.clone();
-        look.tokens.cursor = token;
+        look.tokens.prompt.clone_from(&token);
+        look.tokens.border.clone_from(&token);
+        // A look without a prompt and a border still shows it.
+        look.tokens.placeholder = token;
         if let Some(placeholder) = &shown.placeholder {
             look.placeholder.clone_from(placeholder);
         }
@@ -2122,8 +2132,7 @@ impl Default for ComposerPresentation {
         ComposerPresentation {
             prompt: "›".to_string(),
             placeholder: "Write a message…".to_string(),
-            cursor: "▌".to_string(),
-            cursor_blink: false,
+            show_cursor: true,
             border: true,
             border_glyph: "─".to_string(),
             max_rows: 6,
@@ -2149,7 +2158,6 @@ impl ComposerPresentation {
         let mut config = ComposerPresentation::default();
         for (field, target) in [
             ("prompt", &mut config.prompt),
-            ("cursor", &mut config.cursor),
             ("border_glyph", &mut config.border_glyph),
             ("menu_selected", &mut config.menu_selected),
             ("menu_unselected", &mut config.menu_unselected),
@@ -2187,12 +2195,8 @@ impl ComposerPresentation {
                 _ => anyhow::bail!("composer field 'placeholder' must be a string"),
             };
         }
-        if let Some(value) = object.get("cursor_blink") {
-            config.cursor_blink = value
-                .as_bool()
-                .context("composer field 'cursor_blink' must be a boolean")?;
-        }
         for (field, target) in [
+            ("show_cursor", &mut config.show_cursor),
             ("border", &mut config.border),
             ("menu_sources", &mut config.menu_sources),
             ("menu_below", &mut config.menu_below),
@@ -2294,7 +2298,6 @@ impl ComposerPresentation {
                     "prompt" => &mut config.tokens.prompt,
                     "text" => &mut config.tokens.text,
                     "placeholder" => &mut config.tokens.placeholder,
-                    "cursor" => &mut config.tokens.cursor,
                     "border" => &mut config.tokens.border,
                     "continuation" => &mut config.tokens.continuation,
                     "element" => &mut config.tokens.element,
@@ -2381,8 +2384,7 @@ pub fn parse_composer_style(value: &Value) -> anyhow::Result<ComposerStyle> {
             && [
                 "prompt",
                 "placeholder",
-                "cursor",
-                "cursor_blink",
+                "show_cursor",
                 "border",
                 "border_glyph",
                 "max_rows",
@@ -2411,10 +2413,9 @@ pub fn parse_composer_style(value: &Value) -> anyhow::Result<ComposerStyle> {
 struct LayoutCell {
     start: usize,
     end: usize,
+    /// Empty for the cell the cursor has after the end of a line.
     text: String,
-    /// A cell of its own for the cursor, with no draft text.
-    marker: bool,
-    /// The cursor is drawn here: a marker, or the text under a block cursor.
+    /// The cursor is on this cell.
     cursor: bool,
     /// The label of an element, not text from the draft.
     element: bool,
@@ -2431,50 +2432,29 @@ struct ComposerLayout {
     labels: Labels,
     rows: Vec<VisualRow>,
     content_width: usize,
-    cursor_width: usize,
 }
 
 impl ComposerLayout {
-    /// `block` puts the cursor on the text it covers. It then takes a cell of
-    /// its own only at a line end.
-    fn new(
-        draft: &str,
-        content_width: usize,
-        cursor: usize,
-        cursor_width: usize,
-        block: bool,
-        labels: Labels,
-    ) -> Self {
+    /// The cursor lies on the text it covers and takes no column of its own,
+    /// except at a line end.
+    fn new(draft: &str, content_width: usize, cursor: usize, labels: Labels) -> Self {
         let content_width = content_width.max(1);
-        let cursor_width = cursor_width.max(1);
         let cursor = cursor.min(draft.chars().count());
         let mut rows = Vec::new();
         let mut current = Vec::new();
         let mut used = 0usize;
         let mut offset = 0usize;
-        let mut cursor_inserted = false;
+        let mut placed = false;
         for grapheme in draft.graphemes(true) {
             let start = offset;
             let end = start + grapheme.chars().count();
             offset = end;
-            let covered = block && !cursor_inserted && cursor < end;
-            let marker_before = if block {
-                covered && is_line_break(grapheme)
-            } else {
-                !cursor_inserted && cursor <= start
-            };
-            if marker_before {
-                push_layout_marker(
-                    &mut rows,
-                    &mut current,
-                    &mut used,
-                    content_width,
-                    start,
-                    cursor_width,
-                );
-                cursor_inserted = true;
-            }
+            let covered = !placed && cursor < end;
             if is_line_break(grapheme) {
+                if covered {
+                    push_cursor_cell(&mut rows, &mut current, &mut used, content_width, start);
+                    placed = true;
+                }
                 rows.push(VisualRow {
                     cells: std::mem::take(&mut current),
                 });
@@ -2493,45 +2473,25 @@ impl ComposerLayout {
                 start,
                 end,
                 text,
-                marker: false,
                 cursor: covered,
                 element: labels.of(grapheme, content_width).is_some(),
                 width,
             });
-            cursor_inserted |= covered;
+            placed |= covered;
             used += width;
-            if !block && !cursor_inserted && cursor <= end {
-                push_layout_marker(
-                    &mut rows,
-                    &mut current,
-                    &mut used,
-                    content_width,
-                    cursor,
-                    cursor_width,
-                );
-                cursor_inserted = true;
-            }
         }
-        if !cursor_inserted {
-            push_layout_marker(
-                &mut rows,
-                &mut current,
-                &mut used,
-                content_width,
-                cursor,
-                cursor_width,
-            );
+        if !placed {
+            push_cursor_cell(&mut rows, &mut current, &mut used, content_width, cursor);
         }
         rows.push(VisualRow { cells: current });
         Self {
             labels,
             rows,
             content_width,
-            cursor_width,
         }
     }
 
-    fn marker_position(&self) -> (usize, usize) {
+    fn cursor_position(&self) -> (usize, usize) {
         for (row_index, row) in self.rows.iter().enumerate() {
             let mut column = 0usize;
             for cell in &row.cells {
@@ -2547,13 +2507,12 @@ impl ComposerLayout {
     fn cursor_in_row(&self, draft: &str, row_index: usize, preferred_column: usize) -> usize {
         let mut best: Option<(usize, usize)> = None;
         let mut consider = |offset: usize, row: usize, used: usize| {
-            let (marker_row, column) = if used > 0 && used + self.cursor_width > self.content_width
-            {
+            let (cursor_row, column) = if used > 0 && used + 1 > self.content_width {
                 (row + 1, 0)
             } else {
                 (row, used)
             };
-            if marker_row == row_index
+            if cursor_row == row_index
                 && best.is_none_or(|(_, best_column)| {
                     column.abs_diff(preferred_column) < best_column.abs_diff(preferred_column)
                 })
@@ -2586,15 +2545,15 @@ impl ComposerLayout {
     }
 }
 
-fn push_layout_marker(
+/// The cell the cursor has after the end of a line.
+fn push_cursor_cell(
     rows: &mut Vec<VisualRow>,
     current: &mut Vec<LayoutCell>,
     used: &mut usize,
     content_width: usize,
     cursor: usize,
-    cursor_width: usize,
 ) {
-    if *used > 0 && *used + cursor_width > content_width {
+    if *used >= content_width {
         rows.push(VisualRow {
             cells: std::mem::take(current),
         });
@@ -2604,12 +2563,11 @@ fn push_layout_marker(
         start: cursor,
         end: cursor,
         text: String::new(),
-        marker: true,
         cursor: true,
         element: false,
-        width: cursor_width,
+        width: 1,
     });
-    *used += cursor_width;
+    *used += 1;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2846,16 +2804,6 @@ impl Composer {
         height: usize,
         presentation: &ComposerPresentation,
     ) -> ComposerFrame {
-        self.styled_frame_with_cursor(width, height, presentation, true)
-    }
-
-    pub(crate) fn styled_frame_with_cursor(
-        &self,
-        width: usize,
-        height: usize,
-        presentation: &ComposerPresentation,
-        cursor_visible: bool,
-    ) -> ComposerFrame {
         let width = width.max(1);
         let usable_height = height.max(1);
         let show_borders = presentation.border && usable_height >= 3;
@@ -2923,12 +2871,6 @@ impl Composer {
         };
 
         let prompt = super::styled::sanitize_text(&presentation.prompt);
-        let cursor_glyph = super::styled::sanitize_text(&presentation.cursor);
-        let cursor_glyph = if cursor_glyph.is_empty() {
-            "▏".to_string()
-        } else {
-            cursor_glyph
-        };
         let max_prefix = inner_width.saturating_sub(1);
         let prompt_prefix = truncate_width(&prompt, max_prefix);
         let prompt_width = crate::terminal::frontend::styled::display_width(&prompt_prefix);
@@ -2947,47 +2889,28 @@ impl Composer {
         let char_len = draft.chars().count();
         let cursor_scalar = self.cursor.min(char_len);
         let selected_range = self.selected_range();
-        let block_cursor = self.editor_presentation.block_cursor;
-        let cursor_width = if block_cursor {
-            1
-        } else {
-            crate::terminal::frontend::styled::display_width(&cursor_glyph).max(1)
-        };
-        let cursor_token = Token::new(presentation.tokens.cursor.clone());
-        // `covered` is the text under a block cursor, empty for a marker.
-        let cursor_span = |covered: &str| {
-            let blank = " ".repeat(cursor_width);
-            if !block_cursor {
-                let text = if cursor_visible {
-                    &cursor_glyph
-                } else {
-                    &blank
-                };
-                return Span::new(text.clone(), cursor_token.clone());
-            }
-            let text = if covered.is_empty() { &blank } else { covered };
-            if cursor_visible {
-                Span::new(text, cursor_token.clone()).with_attributes(Attributes::reverse())
-            } else {
-                Span::new(text, Token::new(presentation.tokens.text.clone()))
-            }
+        // What the writer puts the terminal cursor on.
+        let caret = presentation
+            .show_cursor
+            .then_some(self.editor_presentation.cursor);
+        let marked = |text: &str, token: &str| {
+            let mut span = Span::new(text, Token::new(token));
+            span.attributes.caret = caret;
+            span
         };
 
         let layout = ComposerLayout::new(
             draft,
             content_width,
             cursor_scalar,
-            cursor_width,
-            block_cursor,
             self.elements.labels(draft),
         );
         self.layout_width.set(content_width);
-        self.layout_cursor_width.set(cursor_width);
         let rows = &layout.rows;
-        let (marker_row, marker_column) = layout.marker_position();
+        let (cursor_row, cursor_column) = layout.cursor_position();
 
         let total_rows = rows.len().max(1);
-        let viewport = viewport_for(total_rows, marker_row, content_budget);
+        let viewport = viewport_for(total_rows, cursor_row, content_budget);
         let scroll = viewport.scroll;
 
         let placeholder = super::styled::sanitize_text(&presentation.placeholder);
@@ -3022,14 +2945,19 @@ impl Composer {
                 .get(row_index)
                 .map(|row| row.cells.as_slice())
                 .unwrap_or(&[]);
-            if is_empty && !row.is_empty() && row.iter().all(|cell| cell.marker) {
-                spans.push(cursor_span(""));
-                if !placeholder.is_empty() {
-                    spans.push(Span::new(" ", Token::new(presentation.tokens.text.clone())));
-                    spans.push(Span::new(
-                        placeholder.clone(),
-                        Token::new(presentation.tokens.placeholder.clone()),
-                    ));
+            if is_empty {
+                // The cursor is on the first character of the placeholder.
+                let mut graphemes = placeholder.graphemes(true);
+                match graphemes.next() {
+                    Some(first) => {
+                        let token = &presentation.tokens.placeholder;
+                        spans.push(marked(first, token));
+                        let rest = graphemes.as_str();
+                        if !rest.is_empty() {
+                            spans.push(Span::new(rest, Token::new(token.clone())));
+                        }
+                    }
+                    None => spans.push(marked(" ", &presentation.tokens.text)),
                 }
                 let line = StyledLine::new(spans).with_alignment(Alignment::Left);
                 content_rows.push(band_line(clip_styled_line(&line, inner_width)));
@@ -3058,13 +2986,13 @@ impl Composer {
                 *run_selected = false;
             };
             for cell in row {
+                // The cell of the cursor is a span of its own.
                 if cell.cursor {
                     flush(&mut spans, &mut run_text, &mut run_token, &mut run_selected);
-                    spans.push(cursor_span(&cell.text));
-                    continue;
                 }
-                let selected =
-                    selected_range.is_some_and(|(start, end)| cell.start < end && cell.end > start);
+                let selected = !cell.text.is_empty()
+                    && selected_range
+                        .is_some_and(|(start, end)| cell.start < end && cell.end > start);
                 let token = if cell.element {
                     presentation.tokens.element.clone()
                 } else {
@@ -3078,7 +3006,17 @@ impl Composer {
                     run_token = token;
                     run_selected = selected;
                 }
-                run_text.push_str(&cell.text);
+                if cell.cursor && cell.text.is_empty() {
+                    run_text.push(' ');
+                } else {
+                    run_text.push_str(&cell.text);
+                }
+                if cell.cursor {
+                    flush(&mut spans, &mut run_text, &mut run_token, &mut run_selected);
+                    if let Some(span) = spans.last_mut() {
+                        span.attributes.caret = caret;
+                    }
+                }
             }
             flush(&mut spans, &mut run_text, &mut run_token, &mut run_selected);
             let line = StyledLine::new(spans).with_alignment(Alignment::Left);
@@ -3094,12 +3032,12 @@ impl Composer {
             )));
         }
         if content_rows.is_empty() {
-            let prefix = if marker_row == 0 {
+            let prefix = if cursor_row == 0 {
                 &prefix_text
             } else {
                 &continuation
             };
-            let token = if marker_row == 0 {
+            let token = if cursor_row == 0 {
                 &presentation.tokens.prompt
             } else {
                 &presentation.tokens.continuation
@@ -3108,20 +3046,20 @@ impl Composer {
             if !prefix.is_empty() {
                 spans.push(Span::new(prefix.clone(), Token::new(token.clone())));
             }
-            spans.push(cursor_span(""));
+            spans.push(marked(" ", &presentation.tokens.text));
             let line = StyledLine::new(spans);
             content_rows.push(band_line(clip_styled_line(&line, inner_width)));
         }
 
         let cursor = ComposerCursor {
-            row: marker_row
+            row: cursor_row
                 .saturating_sub(scroll)
                 .saturating_add(usize::from(viewport.show_above)),
             column: left
                 .saturating_add(prefix_width)
-                .saturating_add(marker_column)
+                .saturating_add(cursor_column)
                 .min(width.saturating_sub(1)),
-            absolute_row: marker_row,
+            absolute_row: cursor_row,
         };
 
         let mut menu_rows = Vec::new();
@@ -4273,77 +4211,95 @@ end)
     }
 
     #[test]
-    fn cursor_blink_option_defaults_false_and_requires_a_boolean() {
-        let default = parse_composer_style(&json!({"prompt": "›"})).unwrap();
-        let ComposerStyle::Structured(default) = default else {
+    fn show_cursor_defaults_true_and_requires_a_boolean() {
+        let parse = |style: Value| parse_composer_style(&style);
+        let ComposerStyle::Structured(default) = parse(json!({"prompt": "›"})).unwrap() else {
             panic!("structured composer");
         };
-        assert!(!default.cursor_blink);
-
-        let blinking = parse_composer_style(&json!({"cursor_blink": true})).unwrap();
-        let ComposerStyle::Structured(blinking) = blinking else {
+        assert!(default.show_cursor);
+        let ComposerStyle::Structured(hidden) = parse(json!({"show_cursor": false})).unwrap()
+        else {
             panic!("structured composer");
         };
-        assert!(blinking.cursor_blink);
+        assert!(!hidden.show_cursor);
         assert!(
-            parse_composer_style(&json!({"cursor_blink": "yes"}))
+            parse(json!({"show_cursor": "no"}))
                 .unwrap_err()
                 .to_string()
-                .contains("cursor_blink")
+                .contains("show_cursor")
         );
     }
 
+    /// The draft rows, and the column, text and shape of the one caret.
+    fn caret_of(
+        composer: &Composer,
+        presentation: &ComposerPresentation,
+    ) -> (Vec<String>, Option<(usize, String, Caret)>) {
+        let frame = composer.styled_frame(24, 6, presentation);
+        let rows = (frame.content_rows.iter())
+            .map(StyledLine::plain_text)
+            .collect();
+        let mut carets = Vec::new();
+        for line in frame.lines() {
+            let mut column = 0;
+            for span in line.spans {
+                if let Some(shape) = span.attributes.caret {
+                    carets.push((column, span.text.clone(), shape));
+                }
+                column += crate::terminal::frontend::styled::display_width(&span.text);
+            }
+        }
+        assert!(carets.len() <= 1, "one caret: {carets:?}");
+        (rows, carets.pop())
+    }
+
     #[test]
-    fn hidden_cursor_preserves_geometry_and_keeps_public_frame_visible() {
+    fn the_cursor_is_on_the_text_and_takes_no_column() {
         let mut composer = Composer::new();
         assert!(composer.replace_range(0, 0, "abc"));
+        for shape in [Caret::Default, Caret::Block, Caret::Bar] {
+            composer.editor_presentation.cursor = shape;
+            for (cursor, row, column, text) in [
+                (0, "› abc", 2, "a"),
+                (1, "› abc", 3, "b"),
+                (3, "› abc ", 5, " "),
+            ] {
+                composer.cursor = cursor;
+                let (rows, caret) = caret_of(&composer, &ComposerPresentation::default());
+                assert_eq!(rows, [row]);
+                assert_eq!(caret, Some((column, text.to_string(), shape)));
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_draft_has_the_cursor_on_its_placeholder() {
+        let composer = Composer::new();
         let mut presentation = ComposerPresentation::default();
-        presentation.cursor = "▏".to_string();
-        let visible = composer.styled_frame(24, 6, &presentation);
-        let hidden = composer.styled_frame_with_cursor(24, 6, &presentation, false);
+        let (rows, caret) = caret_of(&composer, &presentation);
+        assert_eq!(rows, ["› Write a message…"]);
+        assert_eq!(caret, Some((2, "W".to_string(), Caret::Default)));
 
-        assert_eq!(hidden.cursor, visible.cursor);
-        assert_eq!(hidden.lines().len(), visible.lines().len());
-        assert!(
-            visible
-                .lines()
-                .iter()
-                .any(|line| line.plain_text().contains('▏'))
-        );
-        assert!(
-            !hidden
-                .lines()
-                .iter()
-                .any(|line| line.plain_text().contains('▏'))
-        );
-        for (visible, hidden) in visible.lines().iter().zip(hidden.lines()) {
-            assert_eq!(
-                crate::terminal::frontend::styled::display_width(&hidden.plain_text()),
-                crate::terminal::frontend::styled::display_width(&visible.plain_text())
-            );
-        }
-        let visible_row = &visible.content_rows[0];
-        let hidden_row = &hidden.content_rows[0];
-        assert_eq!(
-            hidden_row.plain_text(),
-            visible_row.plain_text().replace('▏', " ")
-        );
-        assert_eq!(hidden_row.spans.len(), visible_row.spans.len());
-        for (visible_span, hidden_span) in visible_row.spans.iter().zip(&hidden_row.spans) {
-            assert_eq!(hidden_span.token, visible_span.token);
-            assert_eq!(hidden_span.background, visible_span.background);
-            assert_eq!(hidden_span.text, visible_span.text.replace('▏', " "));
-        }
-        assert!(visible_row.spans.iter().any(|span| span.text == "▏"));
-        assert!(hidden_row.spans.iter().all(|span| !span.text.contains('▏')));
+        presentation.placeholder.clear();
+        let (rows, caret) = caret_of(&composer, &presentation);
+        assert_eq!(rows, ["›  "]);
+        assert_eq!(caret, Some((2, " ".to_string(), Caret::Default)));
+    }
 
-        let public = composer.styled_frame(24, 6, &presentation);
-        assert!(
-            public
-                .lines()
-                .iter()
-                .any(|line| line.plain_text().contains('▏'))
-        );
+    #[test]
+    fn a_hidden_cursor_marks_no_caret_and_changes_no_text() {
+        for draft in ["", "abc"] {
+            let mut composer = Composer::new();
+            composer.load_draft(draft, draft.len());
+            let shown = ComposerPresentation::default();
+            let hidden = ComposerPresentation {
+                show_cursor: false,
+                ..ComposerPresentation::default()
+            };
+            let (rows, caret) = caret_of(&composer, &hidden);
+            assert_eq!(rows, caret_of(&composer, &shown).0);
+            assert_eq!(caret, None);
+        }
     }
 
     #[tokio::test]

@@ -11,7 +11,7 @@ use anyhow::Context as _;
 use serde_json::Value as JsonValue;
 
 use super::composer::clip_styled_line;
-use super::styled::{Alignment, Attributes, Span, StyledLine, Token};
+use super::styled::{Alignment, Attributes, Caret, Span, StyledLine, Token};
 use crate::terminal::frontend::render::wrap_line;
 
 /// Snapshot of provider choices shown by `/models` and `/model`.
@@ -412,7 +412,7 @@ impl MaskedPrompt {
 
     pub fn rendered(&self) -> String {
         format!(
-            "{}: {}▏",
+            "{}: {}",
             self.prompt,
             "•".repeat(self.value.0.chars().count())
         )
@@ -427,7 +427,6 @@ pub struct PickerTokens {
     pub title: String,
     pub query_prefix: String,
     pub query_text: String,
-    pub cursor: String,
     pub marker_selected: String,
     pub marker_unselected: String,
     pub group: String,
@@ -464,7 +463,6 @@ impl Default for PickerTokens {
             title: "text.secondary".to_string(),
             query_prefix: "composer.prompt".to_string(),
             query_text: "text.primary".to_string(),
-            cursor: "composer.prompt".to_string(),
             marker_selected: "accent".to_string(),
             marker_unselected: "text.muted".to_string(),
             group: "accent".to_string(),
@@ -489,7 +487,6 @@ impl Default for PickerTokens {
 pub struct PickerPresentation {
     pub title: String,
     pub query_prefix: String,
-    pub query_cursor: String,
     pub hint: String,
     pub empty_configured: String,
     pub empty_filtered: String,
@@ -507,7 +504,6 @@ impl Default for PickerPresentation {
         PickerPresentation {
             title: "Select model".to_string(),
             query_prefix: "models> ".to_string(),
-            query_cursor: "▏".to_string(),
             hint: "Enter/Ctrl+S save default · Ctrl+P cycle · Esc close".to_string(),
             empty_configured: "no models configured — use /login to connect a provider".to_string(),
             empty_filtered: "no models match this filter".to_string(),
@@ -535,7 +531,6 @@ pub fn parse_picker_style(value: &JsonValue) -> anyhow::Result<PickerStyle> {
         [
             "title",
             "query_prefix",
-            "query_cursor",
             "hint",
             "empty",
             "empty_filtered",
@@ -564,7 +559,6 @@ impl PickerPresentation {
         for (field, target) in [
             ("title", &mut config.title),
             ("query_prefix", &mut config.query_prefix),
-            ("query_cursor", &mut config.query_cursor),
             ("hint", &mut config.hint),
             ("empty_filtered", &mut config.empty_filtered),
         ] {
@@ -621,7 +615,6 @@ impl PickerPresentation {
                     "title" => &mut config.tokens.title,
                     "query_prefix" => &mut config.tokens.query_prefix,
                     "query_text" => &mut config.tokens.query_text,
-                    "cursor" => &mut config.tokens.cursor,
                     "marker_selected" => &mut config.tokens.marker_selected,
                     "marker_unselected" => &mut config.tokens.marker_unselected,
                     "group" => &mut config.tokens.group,
@@ -768,10 +761,10 @@ impl ModelPicker {
             &super::styled::sanitize_text(&presentation.query_prefix),
             width.saturating_sub(1),
         );
-        let cursor = "▏";
+        // The cursor has a cell after the query.
         let query_budget = width
             .saturating_sub(super::styled::display_width(&query_prefix))
-            .saturating_sub(super::styled::display_width(cursor));
+            .saturating_sub(1);
         let query_text = truncate_tail(&super::styled::sanitize_text(self.query()), query_budget);
         let query = picker_line(vec![
             Span::new(
@@ -782,7 +775,8 @@ impl ModelPicker {
                 query_text,
                 Token::new(presentation.tokens.query_text.clone()),
             ),
-            Span::new(cursor, Token::new(presentation.tokens.cursor.clone())),
+            Span::new(" ", Token::new(presentation.tokens.query_text.clone()))
+                .with_attributes(Attributes::caret(Caret::Default)),
         ]);
         let hint = picker_line(vec![Span::new(
             super::styled::sanitize_text(&presentation.hint),
@@ -1048,7 +1042,6 @@ pub fn masked_prompt_frame(
     height: usize,
 ) -> MaskedPromptFrame {
     let width = width.max(1);
-    let cursor = "▏";
     let raw_prefix = format!("{}: ", super::styled::sanitize_text(prompt.prompt()));
     let prefix = super::composer::truncate_width(&raw_prefix, width.saturating_sub(1));
     let prefix_width = super::styled::display_width(&prefix);
@@ -1059,7 +1052,8 @@ pub fn masked_prompt_frame(
     let line = picker_line(vec![
         Span::new(prefix, Token::new("text.secondary")),
         Span::new(bullets, Token::new("text.primary")),
-        Span::new(cursor, Token::new("composer.prompt")),
+        Span::new(" ", Token::new("composer.prompt"))
+            .with_attributes(Attributes::caret(Caret::Default)),
     ]);
     let mut lines = vec![line];
     if height > 1 {

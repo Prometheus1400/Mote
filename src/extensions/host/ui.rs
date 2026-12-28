@@ -10,6 +10,7 @@ use super::{
     ui_diff_style_options, ui_parse_spans, ui_span_rows_to_lua, ui_spans_to_lua, ui_width,
 };
 use crate::contracts::{ActionCondition, ActionScope, ViewData, ViewWhen};
+use crate::terminal::frontend::composer::EditorPresentation;
 
 pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Result<()> {
     let table = domain(lua, mote, "ui")?;
@@ -242,6 +243,7 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
         let c = ctx.clone();
         let make_editor = |c: Arc<PluginCtx>| {
             move |_lua: &Lua, value: Value| {
+                let mut presentation = None;
                 let func = match &value {
                     Value::Function(func) => func.clone(),
                     Value::Table(table) => {
@@ -251,6 +253,13 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                                 found = Some(func);
                                 break;
                             }
+                        }
+                        if let Some(given) = table.get::<Option<Value>>("presentation")? {
+                            let given = lua_to_json(&given).map_err(runtime_err)?;
+                            EditorPresentation::from_json(&given).map_err(|error| {
+                                runtime_err(format!("mote.ui.register_editor: {error:#}"))
+                            })?;
+                            presentation = Some(given);
                         }
                         found.ok_or_else(|| {
                             runtime_err("mote.ui.register_editor table needs an input function")
@@ -263,7 +272,7 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                     }
                 };
                 c.add_candidate(ROLE_COMPOSER_EDITOR.to_string());
-                c.register(|regs| regs.editors.push(Value::Function(func)));
+                c.register(|regs| regs.editors.push((Value::Function(func), presentation)));
                 Ok(())
             }
         };

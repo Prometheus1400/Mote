@@ -8,7 +8,7 @@ Finds what you wrote before. Press Up on an empty composer, type any words from 
 
 ```text
 Prompt history · repo
-search> retry▏
+search> retry
 ▌ fix the retry countdown     2h ago
   add a test for the retry    3d ago
 

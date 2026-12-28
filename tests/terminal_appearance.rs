@@ -6,6 +6,7 @@
 #[path = "terminal_appearance/fixtures.rs"]
 mod fixtures;
 
+use crate::caret;
 use std::{
     collections::VecDeque,
     io::{self, Write},
@@ -610,7 +611,7 @@ async fn semantic_spans_flow_through_live_commits_and_expanded_replay() {
         has_token(&live_typed, tokens::MESSAGE_ASSISTANT),
         "live streaming tail carries semantic role: {live_typed:?}"
     );
-    assert!(has_token(&live_typed, tokens::COMPOSER_PROMPT));
+    assert!(has_token(&live_typed, tokens::COMPOSER_PLACEHOLDER));
 
     // Ctrl+O redraws the same structured records in place, with roles
     // preserved and plain compatibility intact.
@@ -1067,6 +1068,7 @@ async fn pointer_geometry_maps_multispan_wrapped_rows_to_semantic_targets() {
     };
     let sink = CaptureSink::new(Arc::new(ManualClock::new()));
     let plain_trace = sink.trace_handle();
+    let typed_trace = sink.typed_trace_handle();
     let capture_calls = sink.pointer_capture_handle();
     run_terminal(
         Arc::new(port),
@@ -1112,18 +1114,19 @@ async fn pointer_geometry_maps_multispan_wrapped_rows_to_semantic_targets() {
     );
     // Cursor geometry: the prompt row is still last and carries the
     // composer cursor marker.
-    let last_live = lives.last().expect("last live");
+    let typed = typed_trace.lock().unwrap();
+    let last_live = (typed.iter().rev())
+        .find(|entry| entry.kind == WriteKind::Live)
+        .expect("last live");
     // At 24 columns and up the composer's tinted band adds one blank row
     // below the prompt row; narrower bands have no vertical padding.
+    let rows = caret::with_caret(&last_live.lines);
     assert!(
-        last_live
-            .lines
-            .iter()
+        rows.iter()
             .rev()
             .take(2)
-            .any(|line| line.contains('▏')),
-        "composer cursor remains on the final prompt row: {:?}",
-        last_live.lines
+            .any(|line| line.contains("‸Write a messag")),
+        "composer cursor remains on the final prompt row: {rows:?}"
     );
 }
 

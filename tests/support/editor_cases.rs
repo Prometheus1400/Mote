@@ -12,15 +12,16 @@
 //! | `opts` | Plugin options |
 //! | `width` | Draw the composer at this width first |
 //! | `turn_active` | Whether a turn is running |
-//! | `want` | Any of `draft`, `cursor`, `selection = {from, to}`, `block`, `label` (`false` for none), `last` (`handled`, `submit`, `default`, `unhandled` or `action` for the last key) |
+//! | `want` | Any of `draft`, `cursor`, `selection = {from, to}`, `shape` (of the terminal cursor), `label` (`false` for none), `last` (`handled`, `submit`, `default`, `unhandled` or `action` for the last key) |
 
 use std::path::Path;
 
 use mlua::{Lua, LuaSerdeExt as _, Table};
 use mote::extensions::host::{self, Loaded};
 use mote::terminal::frontend::composer::{
-    Composer, ComposerPresentation, KeyStroke, RouteContext, RouteOutcome,
+    Composer, ComposerPresentation, EditorPresentation, KeyStroke, RouteContext, RouteOutcome,
 };
+use mote::terminal::frontend::styled::Caret;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -45,7 +46,7 @@ struct Want {
     draft: Option<String>,
     cursor: Option<usize>,
     selection: Option<(usize, usize)>,
-    block: Option<bool>,
+    shape: Option<String>,
     label: Option<Value>,
     last: Option<String>,
 }
@@ -142,6 +143,13 @@ pub async fn press(
 async fn differences(folder: &Path, case: &Case) -> Vec<String> {
     let loaded = load(folder, case.opts.as_ref()).await;
     let mut composer = Composer::new();
+    // As the frontend does once the plugins are loaded.
+    let registered = loaded
+        .selected_editor()
+        .and_then(|editor| editor.presentation);
+    if let Some(given) = registered {
+        composer.set_editor(EditorPresentation::from_json(&given).expect("registered"));
+    }
     if let Some(width) = case.width {
         let presentation = ComposerPresentation {
             prompt: String::new(),
@@ -182,9 +190,13 @@ async fn differences(folder: &Path, case: &Case) -> Vec<String> {
         json!(composer.selected_range()),
     );
     check(
-        "block",
-        want.block.map(|b| json!(b)),
-        json!(shown.block_cursor),
+        "shape",
+        want.shape.as_ref().map(|shape| json!(shape)),
+        json!(match shown.cursor {
+            Caret::Default => "default",
+            Caret::Block => "block",
+            Caret::Bar => "bar",
+        }),
     );
     check(
         "label",

@@ -2689,6 +2689,8 @@ pub struct RefreshRequest {
 pub struct EditorRef {
     pub owner: String,
     pub export: String,
+    /// The `presentation` table it registered to start from, if any.
+    pub presentation: Option<JsonValue>,
 }
 
 /// One independent autocomplete contributor. Contributors are not

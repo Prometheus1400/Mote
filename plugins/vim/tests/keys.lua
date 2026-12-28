@@ -68,10 +68,10 @@ local function normal(from, keys, to, extra)
 	add(from:gsub("\n", "⏎") .. "  " .. keys, from, list, to, extra)
 end
 
-local NORMAL = { want = { block = true, label = "NORMAL" } }
-local VISUAL = { want = { block = true, label = "VISUAL" } }
-local V_LINE = { want = { block = true, label = "V-LINE" } }
-local INSERT = { want = { block = false, label = false } }
+local NORMAL = { want = { shape = "block", label = "NORMAL" } }
+local VISUAL = { want = { shape = "block", label = "VISUAL" } }
+local V_LINE = { want = { shape = "block", label = "V-LINE" } }
+local INSERT = { want = { shape = "bar", label = false } }
 
 -- Modes.
 add("typing starts in Insert", "|", "hi", "hi|", INSERT)
@@ -122,7 +122,7 @@ normal("|", "<Esc>", "|", { want = { last = "unhandled" } })
 normal("|ab", "d<Esc>", "|ab", { turn_active = true, want = { last = "handled" } })
 normal("|ab", "v<Esc>", "|ab", { turn_active = true, want = { last = "handled" } })
 add("Escape in Insert keeps the turn", "ab|", "<Esc>", "a|b", { turn_active = true, want = { last = "handled" } })
-normal("|ab", "<CR>", "|", { want = { last = "submit", block = false, label = false } })
+normal("|ab", "<CR>", "|", { want = { last = "submit", shape = "bar", label = false } })
 normal("|ab", "d<CR>", "|ab", { want = { last = "handled", label = "NORMAL" } })
 normal("|ab", "d<CR>w", "a|b", NORMAL)
 normal("|ab", "v<CR>", "|ab", { want = { last = "handled", label = "VISUAL" } })

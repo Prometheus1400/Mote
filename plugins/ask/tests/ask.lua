@@ -76,7 +76,7 @@ test("what the user types is an answer and a command is not", function()
 	)
 	eq(
 		answered(s, t, { { question = "What is it called?", name = "Name" } }, function()
-			t:shows({ "▸ ▏ Type your answer", "  enter answer · esc skip" }, { "select", "own" })
+			t:shows({ "▸ ‸Type your answer", "  enter answer · esc skip" }, { "select", "own" })
 			t:press("enter")
 			t:send("Mote")
 		end),
@@ -96,7 +96,7 @@ test("several questions come in order, with a way back", function()
 			t:send("on tape")
 			t:shows("✓ Cache · on tape")
 			t:press("left")
-			t:shows("▸ on tape", "✓ Cache")
+			t:shows("▸   on tape‸", "✓ Cache")
 			t:press("ctrl+u", "down", "enter")
 			t:shows({ "✓ Cache · On disk", "space check" })
 			t:press("space", "down", "down", "space")
@@ -277,6 +277,47 @@ test("previews can be off", function()
 	end)
 end)
 
+-- The column on screen where `text` starts.
+local function column_of(rows, text)
+	for row in (rows .. "\n"):gmatch("(.-)\n") do
+		local at = row:find(text, 1, true)
+		if at then return utf8.len(row:sub(1, at - 1)) end
+	end
+	error(("no %q in\n%s"):format(text, rows))
+end
+
+test("the text of the user's own row starts where the labels do", function()
+	for _, look in ipairs({ "mote", "quiet", "codex", "claude-code" }) do
+		for _, numbers in ipairs({ true, false }) do
+			local s, t = start(
+				("{ 'mote.ask', opts = { guard_ms = 0, widget = { numbers = %s } } }, "):format(numbers)
+					.. ("{ 'mote.ui.presets', opts = { preset = '%s' } }"):format(look)
+			)
+			for _, case in ipairs({ { CACHE, "In memory" }, { PARTS, "Parser" } }) do
+				local question, label = case[1], case[2]
+				local about = ("%s, numbers %s, %s"):format(look, numbers, question.name)
+				-- Each look has a mark of its own, so not `answered`.
+				local count = #s:requests()
+				s:expect_call("ask", { questions = { question } })
+				s:expect_answers(1)
+				t:send("go")
+				t:shows({ question.question, label })
+				t:handled()
+				-- Up from the first option is the row for the user's own words.
+				t:press("up")
+				local rows = t:shows("‸Type your own answer")
+				eq(column_of(rows, "‸"), column_of(rows, label), about)
+				t:paste("xyz")
+				rows = t:shows("xyz‸")
+				eq(column_of(rows, "xyz"), column_of(rows, label), about)
+				t:press("escape")
+				s:settled_after(count + 2)
+				t:hides("Type your")
+			end
+		end
+	end
+end)
+
 test("it takes the place of the composer and gives the draft back", function()
 	local s, t = start()
 	-- The turn starts with the draft in place, so not by typing.
@@ -287,18 +328,25 @@ test("it takes the place of the composer and gives the draft back", function()
 	s:until_asked(1)
 	t:paste("half a message")
 	t:press("left", "left")
-	t:shows("half a messa▏ge")
+	t:shows("half a messa‸ge")
+	eq(t:cursor(), "default")
 	s:write_file("done", "")
 	t:shows({ "▸ 1 In memory", "Type your own answer" }, "half a")
 	t:handled()
+	eq(t:cursor(), nil, "the keys act on the options")
 	-- Up from the first option is the row for the user's own words.
 	t:press("up", "enter")
-	t:shows({ "▸ ▏ Type your own answer", "  1 In memory" })
+	t:shows({ "▸   ‸Type your own answer", "  1 In memory" })
+	eq(t:cursor(), "default")
 	t:press("down")
+	t:shows("▸ 1 In memory", "‸")
+	eq(t:cursor(), nil)
+	-- Typing from an option goes into the row of the user's own words.
 	t:paste("on tape")
-	t:shows({ "▸ on tape▏", "    1 In memory" }, { "select", "▸ 1" })
+	t:shows({ "▸   on tape‸", "    1 In memory" }, { "select", "▸ 1" })
+	eq(t:cursor(), "default")
 	t:press("escape")
 	s:settled_after(3)
 	eq(s:result(id):find("The user closed", 1, true), 1)
-	t:shows("half a messa▏ge", { "on tape", "own answer" })
+	t:shows("half a messa‸ge", { "on tape", "own answer" })
 end)

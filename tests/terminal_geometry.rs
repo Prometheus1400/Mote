@@ -11,8 +11,8 @@ use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
 use mote::terminal::{
-    Attributes, Color, OutputSink, Palette, RatatuiSink, ResolvedStyle, StyledLine, Token, tokens,
-    wrap_styled_line,
+    Attributes, Caret, Color, OutputSink, Palette, RatatuiSink, ResolvedStyle, Span, StyledLine,
+    Token, tokens, wrap_styled_line,
 };
 
 struct GeometryPalette;
@@ -105,6 +105,9 @@ struct Terminal {
     synchronized_updates: usize,
     synchronized_open: bool,
     synchronized_unbalanced: bool,
+    cursor_visible: bool,
+    /// The last DECSCUSR shape asked for; 0 is the user's own.
+    cursor_shape: usize,
 }
 
 impl Terminal {
@@ -121,6 +124,8 @@ impl Terminal {
             synchronized_updates: 0,
             synchronized_open: false,
             synchronized_unbalanced: false,
+            cursor_visible: true,
+            cursor_shape: 0,
         }
     }
 
@@ -181,7 +186,9 @@ impl Terminal {
 
     fn csi(&mut self, seq: &str, final_ch: char) {
         if seq.starts_with('?') {
-            if final_ch == 'h' && seq == "?1049" {
+            if seq == "?25" {
+                self.cursor_visible = final_ch == 'h';
+            } else if final_ch == 'h' && seq == "?1049" {
                 let (cols, rows) = (self.main.cols, self.main.rows);
                 self.alt = Some(Screen::blank(cols, rows));
             } else if final_ch == 'l' && seq == "?1049" {
@@ -198,6 +205,12 @@ impl Terminal {
                 }
                 self.synchronized_open = false;
             }
+            return;
+        }
+        if final_ch == 'q'
+            && let Some(shape) = seq.strip_suffix(' ')
+        {
+            self.cursor_shape = shape.parse().unwrap_or(0);
             return;
         }
         let params: Vec<usize> = if seq.is_empty() {
@@ -1760,6 +1773,15 @@ fn differential_live_handles_background_wide_glyphs_zwj_and_removed_tails() {
     assert!(!term.main_text().contains("TAIL-OLD"));
 }
 
+/// A spinner row, with the caret after it once it has turned.
+fn spinner_row(spinner: &str) -> StyledLine {
+    let text = format!("SPINNER {spinner}");
+    match spinner {
+        "/" => StyledLine::plain(text),
+        _ => caret_row(&text, " ", "", Caret::Default),
+    }
+}
+
 #[test]
 fn failed_mid_diff_sync_closes_sink_and_rejects_same_content_or_same_size_retries() {
     let written = SharedWriter::default();
@@ -1772,7 +1794,7 @@ fn failed_mid_diff_sync_closes_sink_and_rejects_same_content_or_same_size_retrie
     let frame = |spinner: &str| {
         vec![
             StyledLine::plain("STATIC-ROW-ONE"),
-            StyledLine::plain(format!("SPINNER {spinner}")),
+            spinner_row(spinner),
             background.clone(),
         ]
     };
@@ -1780,7 +1802,7 @@ fn failed_mid_diff_sync_closes_sink_and_rejects_same_content_or_same_size_retrie
     pump(&mut term, &written, &mut seen);
 
     let before_failure = written.bytes().len();
-    *needle.lock().unwrap() = Some(b"\x1b[?25l".to_vec());
+    *needle.lock().unwrap() = Some(b"\x1b[?25h".to_vec());
     let error = sink.live_styled(&frame("|")).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Other);
     let failed_segment = String::from_utf8_lossy(&written.bytes()[before_failure..]).to_string();
@@ -1845,11 +1867,11 @@ fn failed_initial_live_draw_closes_sink_and_rejects_retries() {
     let mut sink = RatatuiSink::new_with_size(failing, 8, 28, 8).unwrap();
     let initial = vec![
         StyledLine::plain("INITIAL-ROW-ONE"),
-        StyledLine::plain("INITIAL-ROW-TWO"),
+        caret_row("INITIAL-ROW-TWO", " ", "", Caret::Default),
     ];
 
     let before_failure = written.bytes().len();
-    *needle.lock().unwrap() = Some(b"\x1b[?25l".to_vec());
+    *needle.lock().unwrap() = Some(b"\x1b[?25h".to_vec());
     let error = sink.live_styled(&initial).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Other);
     let failed_segment = String::from_utf8_lossy(&written.bytes()[before_failure..]).to_string();
@@ -2539,4 +2561,454 @@ async fn toggling_expansion_twice_leaves_the_emulated_screen_equal_to_a_fresh_re
     let toggled = emulated_transcript(vec![ctrl_o(), ctrl_o()]).await;
     assert_eq!(toggled, fresh, "two toggles equal a fresh collapsed render");
     assert_eq!(occurrences(&toggled, "final answer after the shell"), 1);
+}
+
+/// A row with the caret on `under`, between `before` and `after`.
+fn caret_row(before: &str, under: &str, after: &str, caret: Caret) -> StyledLine {
+    StyledLine::new(vec![
+        Span::plain(before),
+        Span::plain(under).with_attributes(Attributes::caret(caret)),
+        Span::plain(after),
+    ])
+}
+
+/// Output above, an input with rows below it, as a composer has.
+fn input_frame(typed: &str, footer: &str) -> Vec<StyledLine> {
+    vec![
+        StyledLine::plain("working"),
+        caret_row(&format!("> {typed}"), "_", " tail", Caret::Default),
+        StyledLine::plain("input border"),
+        StyledLine::plain(footer),
+    ]
+}
+
+fn history(count: usize) -> Vec<String> {
+    (1..=count).map(|n| format!("history {n}")).collect()
+}
+
+/// A sink, the emulator that reads it, and how far it has read.
+struct Emulated {
+    sink: RatatuiSink<SharedWriter>,
+    term: Terminal,
+    writer: SharedWriter,
+    seen: usize,
+}
+
+impl Emulated {
+    fn new(cols: u16, rows: u16) -> Emulated {
+        let writer = SharedWriter::default();
+        let sink = RatatuiSink::new_with_size(writer.clone(), 4, cols, rows).unwrap();
+        Emulated {
+            sink,
+            term: Terminal::new(cols as usize, rows as usize),
+            writer,
+            seen: 0,
+        }
+    }
+
+    fn pump(&mut self) -> String {
+        let bytes = self.writer.bytes();
+        let new = &bytes[self.seen..];
+        self.term.feed(new);
+        self.seen = bytes.len();
+        String::from_utf8_lossy(new).into_owned()
+    }
+
+    fn resize(&mut self, cols: u16, rows: u16) {
+        self.pump();
+        self.term.resize(cols as usize, rows as usize);
+        self.sink.resize(cols, rows).unwrap();
+        self.pump();
+    }
+
+    fn cursor(&self) -> (usize, usize) {
+        (self.term.main.x, self.term.main.y)
+    }
+
+    /// The rows on screen, without the empty ones at the end.
+    fn rows(&self) -> Vec<String> {
+        let mut rows: Vec<String> = self
+            .term
+            .main
+            .grid
+            .iter()
+            .map(|row| row_trim(row))
+            .collect();
+        while rows.last().is_some_and(String::is_empty) {
+            rows.pop();
+        }
+        rows
+    }
+
+    /// Scrollback followed by the screen.
+    fn everything(&self) -> Vec<String> {
+        let mut rows = self.term.scrollback.clone();
+        rows.extend(self.rows());
+        rows
+    }
+}
+
+#[test]
+fn the_cursor_is_shown_on_the_caret_between_frames() {
+    let mut vt = Emulated::new(40, 12);
+    vt.sink.commit(&history(2)).unwrap();
+    vt.sink.live_styled(&input_frame("ab", "footer")).unwrap();
+    vt.pump();
+    assert_eq!(vt.cursor(), (4, 3), "{:?}", vt.rows());
+    assert!(vt.term.cursor_visible);
+    assert_eq!(vt.rows()[3], "> ab_ tail", "the text under it stays");
+
+    // A diff that starts below the caret, then one that moves it.
+    vt.sink.live_styled(&input_frame("ab", "other")).unwrap();
+    vt.pump();
+    assert_eq!(vt.cursor(), (4, 3));
+    vt.sink.live_styled(&input_frame("abc", "other")).unwrap();
+    vt.pump();
+    assert_eq!(vt.cursor(), (5, 3));
+    assert_eq!(
+        vt.rows(),
+        [
+            "history 1",
+            "history 2",
+            "working",
+            "> abc_ tail",
+            "input border",
+            "other",
+        ]
+    );
+    assert!(vt.term.cursor_visible);
+    let all = String::from_utf8_lossy(&vt.writer.bytes()).into_owned();
+    assert!(!all.contains(" q"), "the user's shape stays");
+    assert_eq!(all.matches("\u{1b}[?25h").count(), 1, "shown only once");
+}
+
+#[test]
+fn a_caret_that_moves_over_unchanged_cells_moves_only_the_cursor() {
+    let mut vt = Emulated::new(40, 12);
+    let frame = |first: bool| {
+        let row = |marked: bool| {
+            if marked {
+                caret_row("> ", "a", "bc", Caret::Default)
+            } else {
+                StyledLine::plain("> abc")
+            }
+        };
+        vec![row(first), row(!first), StyledLine::plain("footer")]
+    };
+    vt.sink.live_styled(&frame(true)).unwrap();
+    vt.pump();
+    assert_eq!(vt.cursor(), (2, 0));
+    let rows = vt.rows();
+    vt.sink.live_styled(&frame(false)).unwrap();
+    let written = vt.pump();
+    assert_eq!(vt.cursor(), (2, 1));
+    assert_eq!(vt.rows(), rows);
+    assert!(!written.contains("abc"), "no cell is redrawn: {written:?}");
+
+    vt.sink.live_styled(&frame(false)).unwrap();
+    assert_eq!(vt.pump(), "", "an unchanged frame writes nothing");
+}
+
+#[test]
+fn commits_above_a_frame_with_its_caret_in_the_middle_keep_both() {
+    let mut vt = Emulated::new(40, 8);
+    vt.sink.commit(&history(3)).unwrap();
+    vt.sink.live_styled(&input_frame("ab", "footer")).unwrap();
+    vt.pump();
+    vt.sink.commit(&["printed".to_string()]).unwrap();
+    vt.pump();
+    assert_eq!(vt.cursor(), (4, 5), "{:?}", vt.rows());
+    vt.sink
+        .commit_styled_with_live(
+            &[vec![StyledLine::plain("more")]],
+            &input_frame("abc", "footer"),
+        )
+        .unwrap();
+    vt.pump();
+    assert_eq!(vt.cursor().0, 5);
+    let mut expected = history(3);
+    expected.extend(
+        [
+            "printed",
+            "more",
+            "working",
+            "> abc_ tail",
+            "input border",
+            "footer",
+        ]
+        .map(str::to_string),
+    );
+    assert_eq!(vt.everything(), expected);
+
+    // A frame without rows, then one without a caret.
+    vt.sink.live(&[]).unwrap();
+    vt.sink.commit(&["last".to_string()]).unwrap();
+    vt.sink.live(&["plain".to_string()]).unwrap();
+    vt.pump();
+    expected.truncate(5);
+    expected.extend(["last".to_string(), "plain".to_string()]);
+    assert_eq!(vt.everything(), expected);
+}
+
+/// Every row of `expected` is there once and in order, and nothing else.
+fn assert_screen(vt: &Emulated, live: &[&str], history_count: usize) {
+    let mut expected = history(history_count);
+    expected.extend(live.iter().map(|row| row.to_string()));
+    assert_eq!(vt.everything(), expected);
+}
+
+#[test]
+fn resizing_with_the_caret_in_the_middle_clears_exactly_the_live_rows() {
+    let footer = "footer that is much longer than the narrow width";
+    let typed = "a draft long enough to wrap";
+    let narrow = [
+        "working",
+        "> a draft long",
+        "input border",
+        "footer that is",
+    ];
+    for history_count in [0, 2, 9] {
+        let mut vt = Emulated::new(60, 12);
+        if history_count > 0 {
+            vt.sink.commit(&history(history_count)).unwrap();
+        }
+        vt.sink.live_styled(&input_frame(typed, footer)).unwrap();
+        // The caret's row and a row below it wrap, the caret onto its second.
+        vt.resize(14, 12);
+        assert_screen(&vt, &narrow, history_count);
+        assert_eq!(vt.cursor().1, vt.rows().len() - 1, "the caret is clipped");
+        vt.resize(60, 12);
+        let row = format!("> {typed}_ tail");
+        assert_screen(
+            &vt,
+            &["working", &row, "input border", footer],
+            history_count,
+        );
+        assert_eq!(vt.cursor(), (29, vt.rows().len() - 3));
+    }
+}
+
+#[test]
+fn shrinking_the_height_drops_no_history_when_rows_below_the_caret_go_first() {
+    let live = ["working", "> ab_ tail", "input border", "footer"];
+    for height in [11, 10, 9, 6, 5] {
+        let mut vt = Emulated::new(40, 12);
+        vt.sink.commit(&history(8)).unwrap();
+        vt.sink.live_styled(&input_frame("ab", "footer")).unwrap();
+        vt.resize(40, height);
+        assert_screen(&vt, &live, 8);
+        assert_eq!(vt.cursor(), (4, vt.rows().len() - 3), "height {height}");
+        vt.resize(40, 12);
+        assert_screen(&vt, &live, 8);
+    }
+    // Narrower and shorter at once.
+    let mut vt = Emulated::new(40, 12);
+    vt.sink.commit(&history(8)).unwrap();
+    vt.sink
+        .live_styled(&input_frame("a longer draft here", "footer"))
+        .unwrap();
+    vt.resize(14, 9);
+    assert_screen(
+        &vt,
+        &["working", "> a longer dra", "input border", "footer"],
+        8,
+    );
+}
+
+#[test]
+fn wide_characters_before_and_under_the_caret_place_it_by_columns() {
+    let mut vt = Emulated::new(20, 12);
+    let frame = |drawn: &str, caret: Caret| {
+        vec![
+            caret_row("> \u{754c}\u{754c}", drawn, "x", caret),
+            StyledLine::plain("footer"),
+        ]
+    };
+    vt.sink.live_styled(&frame("_", Caret::Default)).unwrap();
+    vt.pump();
+    assert_eq!(vt.cursor(), (6, 0));
+    vt.sink
+        .live_styled(&frame("\u{754c}", Caret::Default))
+        .unwrap();
+    vt.pump();
+    assert_eq!(vt.cursor(), (6, 0));
+    // The caret's glyph starts the second wrapped row.
+    vt.resize(6, 12);
+    assert_eq!(vt.rows().len(), 2, "{:?}", vt.rows());
+    assert_eq!(vt.rows()[1], "footer");
+}
+
+#[test]
+fn a_caret_in_the_last_column_wraps_with_its_row() {
+    let mut vt = Emulated::new(20, 12);
+    vt.sink.commit(&history(2)).unwrap();
+    let frame = [
+        caret_row(&"x".repeat(19), "_", "", Caret::Default),
+        StyledLine::plain("footer"),
+    ];
+    vt.sink.live_styled(&frame).unwrap();
+    vt.pump();
+    assert_eq!(vt.cursor(), (19, 2));
+    vt.resize(19, 12);
+    assert_screen(&vt, &[&"x".repeat(19), "footer"], 2);
+    vt.resize(20, 12);
+    assert_screen(&vt, &[&format!("{}_", "x".repeat(19)), "footer"], 2);
+    assert_eq!(vt.cursor(), (19, 2));
+}
+
+#[test]
+fn a_clipped_caret_is_no_caret_and_the_lowest_one_wins() {
+    let mut vt = Emulated::new(20, 4);
+    let mut frame = vec![caret_row("", "_", "gone", Caret::Default)];
+    frame.extend((1..=4).map(|n| StyledLine::plain(format!("row {n}"))));
+    vt.sink.live_styled(&frame).unwrap();
+    vt.pump();
+    assert_eq!(vt.cursor(), (4, 3), "the cursor stays at the frame's end");
+    assert!(!vt.term.cursor_visible, "hidden without a caret");
+
+    let both = [
+        caret_row("a", "_", "", Caret::Default),
+        caret_row("bb", "_", "", Caret::Default),
+        StyledLine::plain("end"),
+    ];
+    vt.sink.live_styled(&both).unwrap();
+    vt.pump();
+    assert_eq!(vt.cursor(), (2, 1));
+}
+
+#[test]
+fn leaving_the_terminal_goes_below_the_whole_frame() {
+    let mut vt = Emulated::new(40, 12);
+    vt.sink.commit(&history(2)).unwrap();
+    vt.sink.live_styled(&input_frame("ab", "footer")).unwrap();
+    vt.sink.suspend().unwrap();
+    vt.pump();
+    assert_eq!(vt.cursor(), (0, 2), "{:?}", vt.rows());
+    assert_eq!(vt.rows(), history(2));
+    assert!(vt.term.cursor_visible);
+
+    vt.sink.resume().unwrap();
+    vt.sink.live_styled(&input_frame("ab", "footer")).unwrap();
+    vt.pump();
+    assert_eq!(vt.cursor(), (4, 3));
+    assert!(vt.term.cursor_visible);
+
+    vt.sink.finish().unwrap();
+    vt.pump();
+    assert_eq!(vt.cursor(), (0, 6), "{:?}", vt.rows());
+    assert_eq!(vt.rows()[5], "footer");
+    assert!(vt.term.cursor_visible);
+}
+
+#[test]
+fn replacing_the_transcript_draws_the_frame_and_its_caret_again() {
+    let mut vt = Emulated::new(40, 12);
+    vt.sink.commit(&history(2)).unwrap();
+    vt.sink.live_styled(&input_frame("ab", "footer")).unwrap();
+    vt.sink
+        .replace_styled(&[StyledLine::plain("rebuilt")])
+        .unwrap();
+    vt.pump();
+    assert_eq!(
+        vt.rows(),
+        ["rebuilt", "working", "> ab_ tail", "input border", "footer"]
+    );
+    assert_eq!(vt.cursor(), (4, 2));
+}
+
+#[test]
+fn the_cursor_shape_and_visibility_are_written_only_when_they_change() {
+    let mut vt = Emulated::new(40, 12);
+    let frame = |under: &str, caret: Caret| {
+        vec![
+            caret_row("> ab", under, "", caret),
+            StyledLine::plain("footer"),
+        ]
+    };
+    vt.sink.live_styled(&frame(" ", Caret::Default)).unwrap();
+    let written = vt.pump();
+    assert_eq!(vt.rows(), ["> ab", "footer"]);
+    assert_eq!(vt.cursor(), (4, 0));
+    assert!(vt.term.cursor_visible);
+    assert!(
+        !written.contains(" q"),
+        "the user's shape stays: {written:?}"
+    );
+
+    vt.sink.live_styled(&frame("c", Caret::Default)).unwrap();
+    let written = vt.pump();
+    assert!(!written.contains("\u{1b}[?25"), "still shown: {written:?}");
+
+    // Only the shape changes: a steady block, then a blinking bar.
+    vt.sink.live_styled(&frame("c", Caret::Block)).unwrap();
+    let written = vt.pump();
+    assert_eq!(vt.term.cursor_shape, 2);
+    assert!(!written.contains('c'), "{written:?}");
+    assert!(!written.contains("\u{1b}[?25"), "{written:?}");
+    vt.sink.live_styled(&frame("c", Caret::Bar)).unwrap();
+    vt.pump();
+    assert_eq!(vt.term.cursor_shape, 5);
+    vt.sink.live_styled(&frame("c", Caret::Default)).unwrap();
+    vt.pump();
+    assert_eq!(vt.term.cursor_shape, 0);
+
+    vt.sink.live(&["no input".to_string()]).unwrap();
+    vt.pump();
+    assert!(!vt.term.cursor_visible, "hidden without a caret");
+
+    vt.sink.live_styled(&frame("c", Caret::Bar)).unwrap();
+    vt.pump();
+    assert!(vt.term.cursor_visible);
+    vt.sink.suspend().unwrap();
+    vt.pump();
+    assert_eq!((vt.term.cursor_shape, vt.term.cursor_visible), (0, true));
+
+    vt.sink.resume().unwrap();
+    vt.sink.live_styled(&frame("c", Caret::Block)).unwrap();
+    vt.pump();
+    assert_eq!((vt.term.cursor_shape, vt.term.cursor_visible), (2, true));
+    vt.sink.finish().unwrap();
+    let written = vt.pump();
+    assert_eq!((vt.term.cursor_shape, vt.term.cursor_visible), (0, true));
+    assert_eq!(vt.cursor(), (0, 2), "{written:?}");
+}
+
+#[tokio::test]
+async fn the_cursor_follows_typing_in_the_composer() {
+    use mote::terminal::InputEvent;
+    let writer = SharedWriter::default();
+    let sink = RatatuiSink::new_with_size(writer.clone(), 4, 60, 12).unwrap();
+    let inputs = [
+        InputEvent::Char('a'),
+        InputEvent::Char('b'),
+        InputEvent::Char('c'),
+        InputEvent::Left,
+    ];
+    let result = run_terminal_with_theme(
+        Arc::new(RecordsPort(shell_records())),
+        QueueInput::new(inputs),
+        sink,
+        Arc::new(ManualClock::new()),
+        LoopConfig {
+            width: 60,
+            height: 12,
+            tick_interval: Duration::from_millis(5),
+        },
+        None,
+        mote::terminal::frontend::theme::ColorCapability::Ansi256,
+    )
+    .await;
+    assert!(result.is_ok(), "loop completes: {result:?}");
+    let bytes = writer.bytes();
+    // Stop before the loop gives the terminal back.
+    let end = String::from_utf8_lossy(&bytes)
+        .rfind("\u{1b}[?2026l")
+        .unwrap();
+    let mut term = Terminal::new(60, 12);
+    term.feed(&bytes[..end]);
+    let screen = term.main.text_rows();
+    let row = &screen[term.main.y];
+    assert_eq!(row.trim_end(), " abc", "{screen:?}");
+    assert_eq!(term.main.x, 3, "{screen:?}");
+    assert!(term.cursor_visible);
 }

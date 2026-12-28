@@ -23,7 +23,6 @@ local DEFAULTS = {
 		indent = "  ",
 		numbers = true,
 		frame = { top = "", bottom = "", background = "message.userBackground" },
-		cursor = "▏",
 		preview = { beside = 90, max_rows = 12, border = { "╭", "─", "╮", "│", "╰", "╯" } },
 		icons = { answered = "✓", checked = "◉", unchecked = "○" },
 		separator = " · ",
@@ -371,20 +370,21 @@ return {
 				if look.numbers then spans[#spans + 1] = { text = number .. " ", token = tokens.description } end
 				return spans, { text = option.label, token = token }
 			end
-			-- Mote draws the text itself, after what every option starts with. The
-			-- cursor and the blank after it are as wide as a number.
+			-- Mote draws the text itself, where the labels of the options start.
 			local input
 			local function add_input()
 				local prompt = look.indent .. (cursor == own and look.marker or (" "):rep(width_of(look.marker)))
 				if question.multiple then prompt = prompt .. (typing and icons.checked or icons.unchecked) .. " " end
+				-- The column that the options have their numbers in.
+				if look.numbers and own > 1 then prompt = prompt .. (" "):rep(width_of(#question.options .. " ")) end
 				input = {
 					after = #lines,
 					prompt = prompt:gsub(" $", ""),
 					placeholder = own > 1 and words.own or words.open,
-					cursor = cursor == own and look.cursor or " ",
+					-- On an option the keys act on the options, not on the text.
+					show_cursor = cursor == own,
 					tokens = {
 						prompt = cursor == own and tokens.marker or tokens.option,
-						cursor = tokens.marker,
 						text = tokens.text,
 						placeholder = tokens.placeholder,
 					},

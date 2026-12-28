@@ -1,8 +1,9 @@
 -- Vim editing for the composer.
 --
 -- It registers one composer editor through the public API and owns everything
--- about Vim: Mote only applies the edits it returns and draws the cursor and
--- label it asks for. See README.md for the keys and options.
+-- about Vim: Mote only applies the edits it returns, gives the terminal cursor
+-- the shape it asks for and shows its label. See README.md for the keys and
+-- options.
 --
 --   buffer.lua       the draft as graphemes, lines and character classes
 --   motions.lua      cursor motions
@@ -16,6 +17,9 @@ local objects = require("./textobjects.lua")
 local actions = require("./commands.lua")
 
 local MAX_COUNT = 999
+
+-- What Insert mode looks like. The other modes have a block and their name.
+local INSERT = { cursor = "bar" }
 
 -- Keys with a name that act as a Normal-mode command.
 local NAMED = {
@@ -192,7 +196,7 @@ local function setup(opts)
 			separator = edit.insert.separator,
 		}
 		edit.ops[#edit.ops + 1] = { op = "set_cursor", index = buf:offset(edit.pos) }
-		return { ops = edit.ops, undo_group = "begin", menu = "dismiss", presentation = {} }
+		return { ops = edit.ops, undo_group = "begin", menu = "dismiss", presentation = INSERT }
 	end
 
 	---What was typed since `enter_insert`, or nil when the text around it
@@ -533,7 +537,7 @@ local function setup(opts)
 		return visual_command(ctx, edit, command)
 	end
 
-	mote.ui.register_editor(function(ctx)
+	local function input(ctx)
 		if ctx.draft_epoch ~= epoch then
 			-- A new draft: start as after a submit. The register, the last
 			-- change and the last find carry over.
@@ -545,7 +549,9 @@ local function setup(opts)
 		if text and key ~= "paste" and key:find("+", 1, true) and key ~= "+" then text = nil end
 		if mode == "insert" then return insert_key(ctx, key, key ~= "paste" and text or nil) end
 		return command_key(ctx, key, text)
-	end)
+	end
+	-- A new draft is in Insert mode, also before the first key.
+	mote.ui.register_editor({ input = input, presentation = INSERT })
 end
 
 return { setup = setup }

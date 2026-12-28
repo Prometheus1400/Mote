@@ -22,8 +22,6 @@ end
 return function(mote)
 	mote.ui.register_composer({
 		prompt = "›",
-		cursor = "▏",
-		cursor_blink = true,
 		border = false,
 		gap_above = 1,
 		background = "message.userBackground",

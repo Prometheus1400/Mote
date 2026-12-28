@@ -98,6 +98,19 @@ impl fmt::Display for Token {
     }
 }
 
+/// The terminal cursor's shape on a cell marked as the caret. The writer shows
+/// the cursor there between frames.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Caret {
+    /// The user's own shape.
+    #[default]
+    Default,
+    /// A steady block.
+    Block,
+    /// A blinking bar.
+    Bar,
+}
+
 /// Text attributes independent of color.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
@@ -106,8 +119,12 @@ pub struct Attributes {
     pub dim: bool,
     pub italic: bool,
     pub underline: bool,
-    /// Swap foreground and background. Rust uses it for the block cursor.
+    /// Swap foreground and background. Only Rust sets it.
     pub reverse: bool,
+    /// Where the cursor is. It does not change how the cell looks. Only Rust
+    /// sets it: serde and the Lua parsers never do, so no text or plugin can.
+    #[serde(skip)]
+    pub caret: Option<Caret>,
 }
 
 impl Attributes {
@@ -117,6 +134,7 @@ impl Attributes {
         italic: false,
         underline: false,
         reverse: false,
+        caret: None,
     };
 
     pub const fn bold() -> Attributes {
@@ -154,6 +172,13 @@ impl Attributes {
         }
     }
 
+    pub const fn caret(caret: Caret) -> Attributes {
+        Attributes {
+            caret: Some(caret),
+            ..Attributes::NONE
+        }
+    }
+
     pub const fn merge(self, other: Attributes) -> Attributes {
         Attributes {
             bold: self.bold || other.bold,
@@ -161,6 +186,10 @@ impl Attributes {
             italic: self.italic || other.italic,
             underline: self.underline || other.underline,
             reverse: self.reverse || other.reverse,
+            caret: match self.caret {
+                Some(caret) => Some(caret),
+                None => other.caret,
+            },
         }
     }
 }
@@ -573,6 +602,37 @@ fn fit_glyphs(line: &StyledLine, width: usize) -> Vec<StyledGlyph> {
         column += glyph_width;
     }
     slots.into_iter().flatten().collect()
+}
+
+/// The text of `lines` with `‸` before the cell that holds the caret, so that a
+/// test asserts on both.
+#[cfg(test)]
+pub(crate) fn plain_with_caret(lines: &[StyledLine]) -> Vec<String> {
+    let marked = |line: &StyledLine| {
+        let mut line = line.clone();
+        let caret = |span: &Span| span.attributes.caret.is_some();
+        if let Some(at) = line.spans.iter().position(caret) {
+            line.spans.insert(at, Span::plain("‸"));
+        }
+        line.plain_text()
+    };
+    lines.iter().map(marked).collect()
+}
+
+/// Make the last character of the last line a blank cell that holds the caret.
+/// A prompt is wrapped with a character there, so that the caret has a row.
+pub(crate) fn mark_trailing_caret(lines: &mut [StyledLine]) {
+    let Some(spans) = lines.last_mut().map(|line| &mut line.spans) else {
+        return;
+    };
+    let Some(last) = spans.last_mut() else {
+        return;
+    };
+    if last.text.pop().is_some() {
+        let caret =
+            Span::new(" ", last.token.clone()).with_attributes(Attributes::caret(Caret::Default));
+        spans.push(caret);
+    }
 }
 
 /// A full-width horizontal rule line.

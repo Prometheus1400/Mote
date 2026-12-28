@@ -40,7 +40,10 @@ use crate::terminal::frontend::styled::{
 };
 use crate::terminal::frontend::terminal_modes::TerminalModes;
 
+mod caret;
 mod diff;
+
+pub(crate) use caret::restore_after_panic;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum WriteKind {
@@ -754,6 +757,8 @@ pub struct RatatuiSink<W: Write> {
     /// so this sink refuses all further rendering rather than attempting a
     /// potentially destructive recovery.
     failed: bool,
+    /// Where the cursor rests between writes.
+    cursor: caret::CursorState,
 }
 
 impl<W: Write> RatatuiSink<W> {
@@ -937,6 +942,7 @@ impl<W: Write> RatatuiSink<W> {
             purge_scrollback: true,
             sync_active: false,
             failed: false,
+            cursor: caret::CursorState::default(),
         };
         sink.backend.hide_cursor()?;
         if !startup_lines.is_empty() {
@@ -1142,19 +1148,24 @@ impl<W: Write> RatatuiSink<W> {
     }
 
     /// Clear the previously painted live frame relative to the cursor.
-    /// The cursor sits on the frame's last physical row (terminal resize
-    /// reflow keeps it on the last wrapped row); clearing upward wipes
-    /// only live rows and never touches committed history above them.
-    /// Leaves the cursor on the top cleared row when `true` is returned.
+    /// The cursor sits on the caret, or else on the frame's last physical row
+    /// (terminal resize reflow keeps it on the last wrapped row); clearing
+    /// upward wipes only live rows and never touches committed history above
+    /// them. Leaves the cursor on the top cleared row when `true` is returned.
     fn clear_old_live(&mut self) -> io::Result<bool> {
         let Some(buffer) = self.prev_live.take() else {
             return Ok(false);
         };
-        let rows = Self::live_reflow_heights(&buffer, self.screen.width.max(1))
-            .into_iter()
+        let width = self.screen.width.max(1);
+        let heights = Self::live_reflow_heights(&buffer, width);
+        let rows = heights
+            .iter()
             .sum::<usize>()
             .clamp(1, self.screen.height.max(1) as usize) as u16;
         self.reset_style()?;
+        if self.clear_from_caret(&heights, width, rows)? {
+            return Ok(true);
+        }
         self.write_bytes(b"\r")?;
         queue!(self.backend, CtsClear(CtsClearType::CurrentLine))?;
         for _ in 1..rows {
@@ -1234,12 +1245,13 @@ impl<W: Write> RatatuiSink<W> {
             let y = self.history_rows.min(screen_height.saturating_sub(1));
             self.viewport = Rect::new(0, y, width, 1);
             self.last_live = Some((y, 0, 0));
-            return self.backend.hide_cursor();
+            return self.place_cursor(None, 0);
         }
 
-        let (planned, start) = self.live_planned();
+        let (mut planned, start) = self.live_planned();
         let desired_height = planned.len().max(1).min(screen_height as usize) as u16;
         let shown = planned.len().min(desired_height as usize);
+        let caret = caret::take_caret(&mut planned, shown);
         let target_fits =
             self.history_rows as usize + desired_height as usize <= screen_height as usize;
         if known_had_live.is_none() && target_fits {
@@ -1253,7 +1265,8 @@ impl<W: Write> RatatuiSink<W> {
                     self.prev_live = Some(next);
                     self.viewport = area;
                     self.last_live = Some((area.y, start, shown));
-                    return Ok(());
+                    // The caret can move while no cell changes.
+                    return self.place_cursor(caret, desired_height);
                 }
                 let start_row = previous.area.y + previous.area.height.saturating_sub(1);
                 let end_row = area.y + area.height.saturating_sub(1);
@@ -1263,6 +1276,7 @@ impl<W: Write> RatatuiSink<W> {
                     .unwrap_or(1)
                     .clamp(1, width)
                     - 1;
+                self.return_from_caret()?;
                 diff::draw_relative(
                     &mut self.backend,
                     commands.into_iter(),
@@ -1277,7 +1291,7 @@ impl<W: Write> RatatuiSink<W> {
                 self.prev_live = Some(next);
                 self.viewport = area;
                 self.last_live = Some((area.y, start, shown));
-                return self.backend.hide_cursor();
+                return self.place_cursor(caret, desired_height);
             }
         }
 
@@ -1285,7 +1299,8 @@ impl<W: Write> RatatuiSink<W> {
             Some(had_live) => had_live,
             None => self.clear_old_live()?,
         };
-        self.draw_live_full(had_live, &planned, desired_height, shown, start)
+        self.draw_live_full(had_live, &planned, desired_height, shown, start)?;
+        self.place_cursor(caret, desired_height)
     }
 
     fn draw_live_full(
@@ -1329,7 +1344,7 @@ impl<W: Write> RatatuiSink<W> {
         });
         self.viewport = area;
         self.last_live = Some((area.y, start, shown));
-        self.backend.hide_cursor()
+        Ok(())
     }
 
     fn live_planned(&self) -> (Vec<styled::TypedLine>, usize) {
@@ -1503,6 +1518,7 @@ impl<W: Write> RatatuiSink<W> {
         widths: Vec<u16>,
     ) -> io::Result<()> {
         self.backend.clear_for_replay(self.purge_scrollback)?;
+        self.forget_caret();
         for (index, row) in rows.iter().enumerate() {
             if index > 0 {
                 self.write_bytes(b"\r\n")?;
@@ -1539,7 +1555,10 @@ impl<W: Write> RatatuiSink<W> {
         }
         self.restored = true;
         let mut first_error = None;
-        // The cursor sits on the last row of the live frame. Move the shell
+        if let Err(error) = self.leave_caret() {
+            first_error = Some(error);
+        }
+        // The cursor is back on the last row of the live frame. Move the shell
         // prompt to column 0 of the row below it, once: this runs only on the
         // first restore, so finish, drop and error exits do not repeat it.
         if self.prev_live.is_some()
@@ -1724,7 +1743,7 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
             queue!(self.backend, crossterm::event::DisableMouseCapture)?;
         }
         self.reset_style()?;
-        self.backend.show_cursor()?;
+        self.show_cursor_for_another_program()?;
         match self.modes.as_mut() {
             Some(modes) => modes.leave(&mut self.backend),
             None => self.backend.flush(),
@@ -1762,7 +1781,7 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
         self.live_lines.clear();
         self.synchronized(|sink| {
             sink.reset_style()?;
-            sink.backend.hide_cursor()?;
+            sink.hide_cursor_again()?;
             // Return to the last committed row, where commits and live
             // frames start. The cursor is on the row `suspend` left, or
             // below whatever the program printed there.

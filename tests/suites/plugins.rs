@@ -4,6 +4,9 @@
 //! Run one file with `cargo test --test plugins <file>::`.
 
 // Helpers, once for the whole suite. No suite uses all of each.
+#[path = "../support/caret.rs"]
+#[allow(dead_code)]
+mod caret;
 #[path = "../support/editor_cases.rs"]
 #[allow(dead_code)]
 mod editor_cases;

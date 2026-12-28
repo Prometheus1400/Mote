@@ -154,12 +154,12 @@ async fn suggestions_and_pickers_follow_the_look() {
     let cases = [
         (
             "mote",
-            "\n▌ /probe-one    the first\n  /probe-three  the third",
+            "\n ▌ /probe-one    the first\n   /probe-three  the third",
             "▌ apple",
         ),
         (
             "quiet",
-            "\n/probe-one    the first\n/probe-three  the third",
+            "\n /probe-one    the first\n /probe-three  the third",
             "› apple",
         ),
         (

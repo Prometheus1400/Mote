@@ -601,6 +601,8 @@ impl UserData for LuaTerminal {
             this.0.input.push(InputEvent::Paste(text));
             Ok(())
         });
+        // The shape of the cursor on screen, or nil when it is hidden.
+        methods.add_method("cursor", |_, this, ()| Ok(this.0.cursor()));
         // Wait until every key so far is handled and drawn.
         methods.add_async_method("handled", |_, this, ()| async move {
             caught(this.0.handled()).await

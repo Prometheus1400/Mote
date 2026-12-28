@@ -24,8 +24,6 @@ end
 return function(mote)
 	mote.ui.register_composer({
 		prompt = ">",
-		cursor = "▏",
-		cursor_blink = true,
 		border = true,
 		border_glyph = "─",
 		padding = { top = 0, right = 1, bottom = 0, left = 0 },

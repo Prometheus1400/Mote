@@ -22,7 +22,9 @@ Licensed under Apache-2.0 (`LICENSE`) with the Ratatui MIT notice preserved in
   retains cursor-relative top anchoring, tracked cursor without device-status
   queries, and canonical structured replay, and does not import Codex's
   absolute viewport coordinates, async resize debounce, source-cell transcript
-  store or scrollback replay queue.
+  store or scrollback replay queue. Between draws Mote's cursor is the
+  terminal's, on the caret (`src/frontend/writer/caret.rs`, Mote's own). It
+  returns to the last live row before the adapted draw, which is unchanged.
 - `codex-rs/tui/src/insert_history.rs` and
   `codex-rs/tui/src/tui/scrollback.rs`: source for history insertion and
   scrollback growth mechanisms; Mote's writer uses cursor-relative
