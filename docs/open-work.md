@@ -22,7 +22,6 @@
 
 ## Gaps
 
-- [Extension API and Rust–Lua boundary](plans/extension-boundary.md): separate public exports from host callbacks, make view replacements explicit and let Lua choose project guidance.
 
 - [Model sizes](design/providers.md#context-windows) have to be refreshed by hand, and nothing says when the list is old. ChatGPT sizes are copied from Pi's list.
 - Plugins are not told when the effort level changes.

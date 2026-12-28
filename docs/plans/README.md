@@ -2,7 +2,7 @@
 
 **Proposed · 2026-12-26** · [Interrupt and queue](interrupt-and-queue.md) and [composer editing keys](composer-editing-keys.md#status) are partly built · [Evidence and ranking](../research/ux-gaps.md) · [Frontend design](../design/frontend.md)
 
-Two plans run separately from the terminal work: [plugin manager and first-party plugins](plugins.md) and [the extension API and Rust–Lua boundary](extension-boundary.md).
+One plan runs separately from the terminal work: [plugin manager and first-party plugins](plugins.md).
 
 These plans close the serious gaps that remain. A small foundation, F1, comes first because several plans need it. Work then runs in waves, limited mainly by who owns `src/frontend/core.rs`.
 
