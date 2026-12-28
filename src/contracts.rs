@@ -559,9 +559,63 @@ pub struct AgentMessage {
     /// Owner of the plugin that sent it.
     pub from: String,
     pub text: String,
+    /// How the transcript shows it. The model never sees this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<MessageDisplay>,
+}
+
+/// What a plugin's message says to the user, in parts that a look can draw.
+/// A part that is missing comes from the message's text.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MessageDisplay {
+    /// One row that says what happened. The first line of the text by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub status: MessageStatus,
+    /// What goes under it, shortened until the transcript is expanded. The
+    /// other lines of the text by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    /// The end of the body matters most, so shortening keeps that.
+    #[serde(default)]
+    pub tail: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageStatus {
+    #[default]
+    Info,
+    Success,
+    Failed,
+}
+
+/// The parts of a message as they are drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MessageParts<'a> {
+    pub title: &'a str,
+    pub status: MessageStatus,
+    pub body: &'a str,
+    pub tail: bool,
 }
 
 impl AgentMessage {
+    pub fn parts(&self) -> MessageParts<'_> {
+        let text = self.text.trim();
+        let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+        let display = self.display.as_ref();
+        MessageParts {
+            title: display.and_then(|d| d.title.as_deref()).unwrap_or(first),
+            status: display.map(|d| d.status).unwrap_or_default(),
+            body: display
+                .and_then(|d| d.body.as_deref())
+                .unwrap_or(rest)
+                .trim_matches('\n'),
+            tail: display.is_some_and(|d| d.tail),
+        }
+    }
+
     /// What the model reads. It names the sender, so that text a program
     /// printed is never taken for the user's own words.
     pub fn for_model(&self) -> String {
@@ -856,6 +910,8 @@ pub enum EntryData {
         /// The plugin that wrote it. Absent for the user's own input.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display: Option<MessageDisplay>,
     },
     Assistant {
         reply: ReplyData,
@@ -956,10 +1012,12 @@ pub fn entry_data(entry: &Entry) -> EntryData {
         Entry::User(text) => EntryData::User {
             text: text.clone(),
             from: None,
+            display: None,
         },
         Entry::Message(message) => EntryData::User {
             text: message.text.clone(),
             from: Some(message.from.clone()),
+            display: message.display.clone(),
         },
         Entry::Assistant(reply) => EntryData::Assistant {
             reply: ReplyData::from(reply),
@@ -978,13 +1036,17 @@ pub fn entry_data(entry: &Entry) -> EntryData {
 
 pub fn entry_from_data(data: &EntryData) -> Entry {
     match data {
-        EntryData::User { text, from: None } => Entry::User(text.clone()),
+        EntryData::User {
+            text, from: None, ..
+        } => Entry::User(text.clone()),
         EntryData::User {
             text,
             from: Some(from),
+            display,
         } => Entry::Message(AgentMessage {
             from: from.clone(),
             text: text.clone(),
+            display: display.clone(),
         }),
         EntryData::Assistant { reply } => Entry::Assistant(reply.clone().into()),
         EntryData::Tool { outcome, children } => {

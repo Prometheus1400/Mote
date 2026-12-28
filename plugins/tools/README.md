@@ -1,6 +1,6 @@
 # mote.tools
 
-How tool calls and notices look in the transcript.
+How tool calls, notices and messages from plugins look in the transcript.
 
 ```lua
 { "Prometheus1400/Mote", plugins = { "mote.tools" } }
@@ -28,7 +28,15 @@ By itself it changes nothing: `layout = "native"` is Mote's own drawing. A [look
 ╰ 3 + let a = 2;
 ```
 
-Ctrl+O shows calls in full in every layout. A tool that [describes its calls](../../docs/design/terminal-appearance.md#tools-that-describe-their-calls) is shown in its own words.
+`blocks` also draws [messages that plugins send to the agent](../../docs/design/extension-host.md#processes-and-messages-to-the-agent), such as the end of a process or an agent's answer, with the same marks:
+
+```text
+• Process web exited with code 1 after 4m 12s
+  └ listening on :3000
+    Error: address already in use
+```
+
+Ctrl+O shows everything in full in every layout. A tool that [describes its calls](../../docs/design/terminal-appearance.md#tools-that-describe-their-calls) is shown in its own words.
 
 ## Options
 

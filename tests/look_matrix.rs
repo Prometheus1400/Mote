@@ -137,8 +137,7 @@ fn all_scenarios() -> Vec<Scenario> {
             kind: FrameKind::Live,
             expected: &[
                 "Mote ",
-                "cwd unknown",
-                "no model connected",
+                "model  none connected",
                 "/login connect a model   /help commands",
                 "▏ Write a message…",
             ],
@@ -620,7 +619,7 @@ async fn load_appearance_host() -> Arc<Loaded> {
     let init = dir.path().join("init.lua");
     std::fs::write(
         &init,
-        "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.tools', { 'mote.ui.presets', opts = { preset = 'quiet' } } } }, { name = os.getenv('CARGO_MANIFEST_DIR') .. '/tests/fixtures/activity_views.lua' } }",
+        "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.dashboard', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'quiet' } } } }, { name = os.getenv('CARGO_MANIFEST_DIR') .. '/tests/fixtures/activity_views.lua' } }",
     )
     .unwrap();
     host::load_with_home(Some(&init), specs, None)

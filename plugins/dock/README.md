@@ -12,6 +12,19 @@ One place below the composer for work that goes on beside the conversation. It s
 enter look · x stop · escape back
 ```
 
+Enter shows more about a row. For a process, that is its command and its output, which you can scroll:
+
+```text
+web-dev · running for 3m 12s
+pid 4711 · npm run dev · site
+  GET / 200 in 12ms
+  GET /favicon.ico 404 in 2ms
+  GET /app.js 200 in 31ms
+lines 218–229 of 229 · up/down scroll · x stop · escape back
+```
+
+It follows new output while you are at the end, and keeps its place when you scroll back. When the process ends, it stays open and says how, until you leave.
+
 ```lua
 { "Prometheus1400/Mote", plugins = { "mote.processes", "mote.dock" } }
 ```
@@ -19,8 +32,9 @@ enter look · x stop · escape back
 | Key | Result |
 | --- | --- |
 | Down, with an empty composer | Opens the list |
-| Up, Down | Selects a row. Up on the first one goes back to the composer |
-| Enter | Opens it, such as the conversation of an [agent](../subagents/README.md), or shows its details, such as the newest output |
+| Up, Down | Selects a row. Up on the first one goes back to the composer. In a row you opened, scrolls its output |
+| Page Up, Page Down | Scrolls the output of a row you opened by a page |
+| Enter | Opens it, such as the conversation of an [agent](../subagents/README.md), or shows its details, such as its output |
 | x | Stops it |
 | Esc | Back |
 
@@ -40,12 +54,19 @@ These are the defaults. Give only what you want to change; a list replaces the d
     margin = nil,           -- blank columns, as in mote.widgets
     marker = "› ",
     main = "main",
-    words = { to_open = "to open", open = "open", look = "look", stop = "stop", back = "back", shown = "open" },
+    output = { first = "  ", rest = "  " },   -- before the first line of output, and before the others
+    words = {
+        to_open = "to open", open = "open", look = "look", stop = "stop", back = "back", shown = "open",
+        scroll = "scroll", empty = "no output yet", lines = "lines %d–%d of %d",
+    },
     hints = true,
-    keys = { open = { "down" }, up = "up", down = "down", inspect = "enter", stop = "x", close = "escape" },
+    keys = {
+        open = { "down" }, up = "up", down = "down", page_up = "pageup", page_down = "pagedown",
+        inspect = "enter", stop = "x", close = "escape",
+    },
     tokens = {
         summary = "text.secondary", hint = "text.muted", label = "text.primary", selected = "accent",
-        status = "text.secondary", detail = "text.muted", title = "accent", output = "text.secondary", error = "error",
+        status = "text.secondary", detail = "text.muted", title = "accent", facts = "text.muted", output = "text.secondary", error = "error",
     },
 } }
 ```
@@ -60,12 +81,19 @@ Export `dock_rows`. You do not need to know whether the dock is there.
 mote.extensions.export("dock_rows", function()
     return { {
         id = "sync", label = "sync", status = "running", singular = "job",
-        inspect = function(lines) return { title = "sync", lines = log } end,
+        -- The last `count` lines, without the newest `skip`.
+        inspect = function(count, skip)
+            local last = #log - skip
+            local lines = table.move(log, math.max(1, last - count + 1), last, 1, {})
+            return { status = "running", facts = { "every hour" }, lines = lines, total = #log }
+        end,
         stop = function() cancel() end,
     } }
 end)
 mote.emit("dock.changed", {})   -- after your rows change
 ```
+
+Mote asks for the details again on every redraw, also after you no longer return the row, so that the user sees how it ended.
 
 A row with `open = function() handle:show() end` opens [a session](../../docs/design/extension-host.md#sessions-of-a-plugin) instead; give its id as `session`.
 

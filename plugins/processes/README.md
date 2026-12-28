@@ -6,7 +6,7 @@ Commands that keep running beside the conversation: servers, watchers, long buil
 { "Prometheus1400/Mote", plugins = { "mote.processes", "mote.dock" } }
 ```
 
-[`mote.dock`](../dock/README.md) is optional. It lists running processes and lets you read their output or stop them.
+[`mote.dock`](../dock/README.md) is optional. It lists running processes, and lets you scroll through their output, see how they ended, and stop them.
 
 Mote stops every process on `/reload`, when you change session and when it exits. That includes a `--headless` run, which exits after its turn.
 
@@ -24,13 +24,16 @@ These are the defaults. Give only what you want to change.
     block_background = true,  -- refuse & and nohup in the shell tool, and say what to do instead
     dock = {
         singular = "process", plural = "processes",
-        tokens = { running = "accent", stopping = "warning" },
+        tokens = {
+            running = "accent", stopping = "warning",
+            succeeded = "success", failed = "error", stopped = "text.muted",
+        },
         row = nil,            -- function(process, default) changes a row, or drops it by returning nil
     },
 } }
 ```
 
-`notify` decides what the agent hears. Return `false` for nothing, `"quiet"` for a message that does not wake it, or `{ text = ..., wake = ... }`:
+`notify` decides what the agent hears. Return `false` for nothing, `"quiet"` for a message that does not wake it, or `{ text = ..., wake = ... }`, where the text is also what you see:
 
 ```lua
 notify = function(process, event)

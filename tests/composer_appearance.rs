@@ -165,7 +165,11 @@ fn composer_menu_is_bounded_and_keeps_selected_suggestion_visible() {
         "selected menu row visible: {menu:?}"
     );
     assert!(menu.iter().any(|line| line.contains("detail 7")));
-    assert!(menu.iter().any(|line| line.contains("(commands)")));
+    assert!(!menu.iter().any(|line| line.contains("commands")));
+    presentation.menu_sources = true;
+    let frame = composer.styled_frame(40, 9, &presentation);
+    let mut named = frame.menu_rows.iter().map(StyledLine::plain_text);
+    assert!(named.next_back().unwrap().ends_with("detail 7  commands"));
     assert_eq!(composer.draft(), "draft");
 
     composer.close_menu();
@@ -700,4 +704,39 @@ fn active_turn_native_look_draws_no_activity_row() {
         "{interrupted:?}"
     );
     assert!(idle.iter().all(|line| !line.contains("working")));
+}
+
+#[test]
+fn suggestions_line_up_and_can_go_under_the_composer() {
+    let mut composer = Composer::new();
+    let suggestions = vec![
+        Suggestion::new("/model", "test").with_detail("choose one"),
+        Suggestion::new("/models", "test").with_detail("list them"),
+        Suggestion::new("a label that is wider than half of the row", "test"),
+    ];
+    composer.set_suggestions(suggestions, true);
+    let value = json!({
+        "background": "message.userBackground",
+        "menu_below": true, "menu_selected": "", "menu_unselected": "",
+        "tokens": { "menu_selected_label": "accent", "menu_selected_detail": "warning" },
+    });
+    let ComposerStyle::Structured(look) = parse_composer_style(&value).unwrap() else {
+        panic!("structured");
+    };
+    let frame = composer.styled_frame(50, 12, &look);
+    let lines = frame.lines();
+    let menu = &lines[lines.len() - 3..];
+    let text: Vec<String> = menu.iter().map(StyledLine::plain_text).collect();
+    assert_eq!(text[..2], ["/model   choose one", "/models  list them"]);
+    assert_eq!(frame.menu_rows, menu, "the border comes first");
+    assert!(menu.iter().all(|line| line.background.is_none()));
+    let tokens = |row: usize| -> Vec<&str> {
+        menu[row]
+            .spans
+            .iter()
+            .map(|span| span.token.as_str())
+            .collect()
+    };
+    assert_eq!(tokens(0), ["accent", "warning"]);
+    assert_eq!(tokens(1), ["text.primary", "text.muted"]);
 }

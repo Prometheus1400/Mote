@@ -146,6 +146,7 @@
 ---@field kind "user"
 ---@field text string
 ---@field from? string  the plugin that wrote it with `mote.agent.send`; absent when the user did
+---@field display? MoteAgentMessageDisplay  how the transcript shows a plugin's message
 
 ---@class MoteAssistantEntry
 ---@field kind "assistant"
@@ -901,6 +902,8 @@
 ---@field menu_label? MoteSemanticToken
 ---@field menu_detail? MoteSemanticToken
 ---@field menu_source? MoteSemanticToken
+---@field menu_selected_label? MoteSemanticToken  `menu_label` by default
+---@field menu_selected_detail? MoteSemanticToken  `menu_detail` by default
 
 ---@class MoteComposerStyle
 ---@field prompt? string
@@ -912,8 +915,10 @@
 ---@field max_rows? number
 ---@field menu_rows? number
 ---@field gap_above? number Blank rows above the composer. Unset: the transcript gap from `mote.ui.register_transcript`.
----@field menu_selected? string
+---@field menu_selected? string  the mark of the selected suggestion, "▌" by default; an empty one takes no column
 ---@field menu_unselected? string
+---@field menu_sources? boolean  name what offers each suggestion, for finding out where one comes from; default false
+---@field menu_below? boolean  suggestions under the composer, outside its border and background; default false
 ---@field markers? MoteComposerMarkers
 ---@field tokens? MoteComposerTokenMap
 ---@field background? MoteSemanticToken|nil
@@ -1058,7 +1063,6 @@
 
 ---@class MotePickerContext
 ---@field surface "picker"
----@field title? string
 
 ---@class MotePickerMarkers
 ---@field selected? string
@@ -1075,7 +1079,8 @@
 ---@field marker_selected? MoteSemanticToken
 ---@field marker_unselected? MoteSemanticToken
 ---@field group? MoteSemanticToken
----@field model? MoteSemanticToken
+---@field model? MoteSemanticToken  the name in a row
+---@field selected? MoteSemanticToken  the name in the selected row, `model` by default
 ---@field provider? MoteSemanticToken
 ---@field account? MoteSemanticToken
 ---@field connection? MoteSemanticToken
@@ -1614,6 +1619,14 @@ function mote.queue.move(id, place) end
 
 ---@class MoteAgentSendOptions
 ---@field wake? boolean  default true: start a turn if none runs, or keep the running one going. With false it waits for the next step there is
+---@field display? MoteAgentMessageDisplay  how the transcript shows it. The model reads only the text
+
+---What a message says to the user, in parts that a look can draw.
+---@class MoteAgentMessageDisplay
+---@field title? string  one row that says what happened; by default the first line of the text
+---@field status? "info"|"success"|"failed"  default "info"
+---@field body? string  what goes under it, shortened until Ctrl+O; by default the other lines of the text, and "" for none
+---@field tail? boolean  shorten from the start, for output whose end matters most
 
 ---@class MoteCommandsApi
 mote.commands = {}
@@ -2264,6 +2277,25 @@ function mote.ui.register_composer(registration) end
 ---@param registration MoteMessagesRegistration
 ---@return nil
 function mote.ui.register_messages(registration) end
+
+---@class MoteAgentMessage
+---@field from string  the plugin that sent it
+---@field text string  what the model reads
+---@field title string
+---@field status "info"|"success"|"failed"
+---@field body string  without colours; empty when there is none
+---@field tail boolean  whether the end of the body matters most
+
+---@class MoteAgentMessageContext
+---@field width integer
+---@field expanded boolean  whether the user asked for everything with Ctrl+O
+
+--- Draw a message that a plugin sent with `mote.agent.send`. Return rows, or
+--- `nil` for the native look: a heading behind the mark of the `messages` role
+--- `message`, and the body muted under it.
+---@param callback fun(message: MoteAgentMessage, ctx: MoteAgentMessageContext): MoteUiReturn|nil
+---@return nil
+function mote.ui.register_agent_message(callback) end
 
 ---@param registration MoteToolsRegistration
 ---@return nil

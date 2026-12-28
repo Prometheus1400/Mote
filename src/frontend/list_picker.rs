@@ -306,15 +306,11 @@ impl ListPicker {
                 } else {
                     (&look.marker_unselected, &look.tokens.marker_unselected)
                 };
-                let title_token = if row.disabled.is_some() {
-                    &look.tokens.unavailable
-                } else {
-                    &look.tokens.model
-                };
+                let title_token = look.tokens.name(selected, row.disabled.is_none());
                 let title = clip_styled_line(
                     &picker_line(vec![Span::new(
                         sanitize_text(&row.title),
-                        Token::new(title_token.clone()),
+                        Token::new(title_token),
                     )]),
                     title_width,
                 );

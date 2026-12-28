@@ -2144,9 +2144,9 @@ impl TerminalCore {
             .collect()
     }
 
-    /// Pre-rendered rows keyed by buffered record position. Flushing a
-    /// buffered record uses and removes its rows so ordering and
-    /// deduplication stay with the core's buffer.
+    /// Pre-rendered rows keyed by the position of a record that is buffered or
+    /// about to be accepted. Printing the record uses and removes its rows, so
+    /// ordering and deduplication stay with the core's buffer.
     pub fn set_buffered_rendered(&mut self, rows: Vec<(Pos, Vec<StyledLine>)>) {
         for (pos, lines) in rows {
             self.buffered_rendered.insert(pos, lines);
@@ -2462,7 +2462,8 @@ impl TerminalCore {
             self.pending_input.remove(index);
         }
         if record.pos == self.printed_here() + 1 {
-            let mut effects = self.print_record(record, self.tracker_active, true);
+            let rendered = self.buffered_rendered.remove(&record.pos);
+            let mut effects = self.print_record_styled(record, self.tracker_active, true, rendered);
             effects.extend(self.flush_buffered());
             if !effects.is_empty() {
                 effects.push(self.live());
@@ -2516,15 +2517,6 @@ impl TerminalCore {
 
     /// Commit one accepted record exactly once. Returns the commit
     /// effect, if the record produces lines not already printed.
-    fn print_record(
-        &mut self,
-        record: Record,
-        tracker_owned: bool,
-        live_accepted: bool,
-    ) -> Vec<Effect> {
-        self.print_record_styled(record, tracker_owned, live_accepted, None)
-    }
-
     fn print_record_styled(
         &mut self,
         record: Record,

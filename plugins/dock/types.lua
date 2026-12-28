@@ -12,10 +12,18 @@
 ---@field parent? string `id` of another of your rows, to show this one below it
 ---@field singular? string what the summary counts, such as `process`
 ---@field plural? string default `singular` with an s
----@field inspect? fun(lines: integer): { title?: string, lines: string[] } called on every redraw while open
+---@field inspect? fun(count: integer, skip: integer): MoteDockDetails what Enter shows: the last `count` lines, without the newest `skip`. Called on every redraw while open, also after you no longer return the row, so that the user sees how it ended
 ---@field open? fun() what Enter does instead of `inspect`; the composer has the keys afterwards
 ---@field session? string the id of the session it opens, to mark the row while that is on screen
 ---@field stop? fun()
+
+---@class MoteDockDetails
+---@field title? string the label of the row by default
+---@field status? string
+---@field token? MoteSemanticToken colour of the status
+---@field facts? string[] a row of details under the title
+---@field lines string[] oldest first, without colours
+---@field total? integer how many lines there are in all. Without it the user cannot scroll
 
 ---@class MoteDockEntry
 ---@field key string
@@ -30,6 +38,7 @@
 ---@field status? MoteSemanticToken
 ---@field detail? MoteSemanticToken
 ---@field title? MoteSemanticToken
+---@field facts? MoteSemanticToken
 ---@field output? MoteSemanticToken
 ---@field error? MoteSemanticToken
 
@@ -37,6 +46,8 @@
 ---@field open? string[] work only while the composer is empty
 ---@field up? string on the first row it returns to the composer
 ---@field down? string
+---@field page_up? string in what Enter shows
+---@field page_down? string
 ---@field inspect? string
 ---@field stop? string
 ---@field close? string
@@ -50,7 +61,8 @@
 ---@field separator? string
 ---@field marker? string
 ---@field main? string label of the row that goes back to the main conversation
----@field words? { to_open?: string, open?: string, look?: string, stop?: string, back?: string, shown?: string } in the hints, and after a row that is on screen
+---@field output? { first?: string, rest?: string } before the first line of output, and before the others
+---@field words? { to_open?: string, open?: string, look?: string, stop?: string, back?: string, shown?: string, scroll?: string, empty?: string, lines?: string } in the hints, after a row that is on screen, and in what Enter shows
 ---@field hints? boolean
 ---@field keys? MoteDockKeys
 ---@field tokens? MoteDockTokens

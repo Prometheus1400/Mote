@@ -29,9 +29,17 @@ return function(mote)
 		border = true,
 		border_glyph = "─",
 		padding = { top = 0, right = 1, bottom = 0, left = 0 },
+		menu_below = true,
+		menu_selected = " ",
+		tokens = { menu_selected_label = "accent", menu_selected_detail = "accent" },
+	})
+	mote.ui.register_picker({
+		markers = { selected = "❯" },
+		tokens = { title = "text.primary", selected = "accent" },
 	})
 	mote.ui.register_messages(function(ctx)
 		if ctx.role == "assistant" then return { { spans = { { text = "⏺ ", token = "text.primary" } } } } end
+		if ctx.role == "message" then return { { spans = { { text = "⏺ ", token = "text.primary" } } } } end
 		return {
 			spans = { { text = "> ", token = "message.user", attributes = { bold = true } } },
 			background = "message.userBackground",
@@ -90,7 +98,21 @@ return function(mote)
 				tokens = { heading = "text.primary" },
 			},
 		},
-		dock = { marker = "❯ ", tokens = { selected = "text.primary", title = "text.primary" } },
+		dashboard = {
+			rows = { "logo", "title", "", "hints", "", "cwd", "branch", "model", "*" },
+			mark = "✻ ",
+			title = "Welcome to Mote",
+			version = false,
+			labels = { cwd = "cwd:", branch = "branch:", model = "model:" },
+			gap = 1,
+			frame = {},
+			tokens = { title = "text.primary", frame = "accent", command = "text.secondary" },
+		},
+		dock = {
+			marker = "❯ ",
+			output = { first = "  ⎿  ", rest = "     " },
+			tokens = { selected = "text.primary", title = "text.primary" },
+		},
 		ask = {
 			widget = {
 				frame = { top = "─", bottom = "─", background = false },

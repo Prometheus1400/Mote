@@ -243,18 +243,20 @@ return {
 		end
 
 		-- Tell the parent agent, unless `opts.notify` says otherwise.
-		local function tell(run, kind, message)
+		local function tell(run, kind, message, display)
 			local wake = kind ~= "stopped" and not run.by_user
 			if opts.notify then
 				local answer = opts.notify(describe(run), { kind = kind, text = message })
 				if answer == false then return end
 				if answer == "quiet" then wake = false end
 				if type(answer) == "table" then
-					message = answer.text or message
+					if answer.text then
+						message, display = answer.text, nil
+					end
 					if answer.wake ~= nil then wake = answer.wake end
 				end
 			end
-			mote.agent.send(message, { wake = wake })
+			mote.agent.send(message, { wake = wake, display = display })
 		end
 
 		-- How a run ended, for the agent that started it.
@@ -364,9 +366,19 @@ return {
 			-- The agent knows what it stopped.
 			if run.stopped_by == "agent" then return end
 			if run.status == "stopped" then
-				tell(run, "stopped", ("The user stopped agent %s: %s"):format(label(run), run.title))
+				tell(run, "stopped", ("The user stopped agent %s: %s"):format(label(run), run.title), {
+					title = ("Agent %s stopped: %s"):format(run.agent, run.title),
+				})
 			else
-				tell(run, run.status, outcome(run))
+				tell(run, run.status, outcome(run), {
+					title = ("Agent %s %s after %s: %s"):format(
+						run.agent,
+						run.status,
+						duration(seconds(run)),
+						run.title
+					),
+					status = run.status == "failed" and "failed" or "success",
+				})
 			end
 		end
 

@@ -419,6 +419,7 @@ async fn sqlite_lists_names_previews_and_last_use() {
     let sent = Entry::Message(AgentMessage {
         from: "watcher".into(),
         text: "a build ended".into(),
+        display: None,
     });
     let sent = Record {
         pos: 1,

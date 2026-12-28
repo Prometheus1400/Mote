@@ -4,8 +4,9 @@
 
 use std::collections::HashMap;
 
-use crate::contracts::{Call, Outcome, PendingInput, PendingKind};
+use crate::contracts::{AgentMessage, Call, MessageStatus, Outcome, PendingInput, PendingKind};
 use crate::terminal::frontend::composer::ComposerPresentation;
+use crate::terminal::frontend::render::{apply_message_prefix, message_body_width};
 use crate::terminal::frontend::spacing::DEFAULT_GAP;
 use crate::terminal::frontend::styled::{
     Attributes, Padding, Span, StyledLine, Token, display_width, sanitize_text, tokens,
@@ -200,6 +201,33 @@ pub fn outcome_rows(outcome: &Outcome, width: usize) -> Vec<StyledLine> {
 }
 
 /// Singular or plural "line" for a cut count.
+/// A plugin's message to the agent: a heading behind `prefix`, and what goes
+/// with it muted below, so it reads as neither the user nor the answer.
+pub fn agent_message_rows(
+    message: &AgentMessage,
+    width: usize,
+    prefix: &[StyledLine],
+    expanded: bool,
+) -> Vec<StyledLine> {
+    let parts = message.parts();
+    let body_width = message_body_width(width, prefix);
+    let token = match parts.status {
+        MessageStatus::Failed => tokens::ERROR,
+        MessageStatus::Info | MessageStatus::Success => tokens::TEXT_SECONDARY,
+    };
+    let mut rows = text_rows(parts.title, body_width, token, "");
+    rows.extend(select(
+        text_rows(&strip_ansi(parts.body), body_width, tokens::TEXT_MUTED, ""),
+        match (expanded, parts.tail) {
+            (true, _) => Keep::All,
+            (false, true) => Keep::Tail(TAIL_OUTPUT_ROWS),
+            (false, false) => Keep::Head(HEAD_TEXT_ROWS),
+        },
+    ));
+    let rows = rows.into_iter().map(|row| clip(row, body_width)).collect();
+    apply_message_prefix(prefix, rows, true)
+}
+
 fn line_word(count: usize) -> &'static str {
     if count == 1 { "line" } else { "lines" }
 }
@@ -794,6 +822,38 @@ mod tests {
             images: Vec::new(),
         });
         Tool::from_recorded(&call, outcome.as_ref())
+    }
+
+    #[test]
+    fn a_plugin_message_is_a_heading_with_muted_text_below() {
+        let prefix = crate::terminal::frontend::render::agent_message_prefix();
+        let mut message = AgentMessage {
+            from: "watcher".into(),
+            text: "build ended\n\n1\n2\n3\n4\n5".into(),
+            display: None,
+        };
+        let rows = agent_message_rows(&message, 60, &prefix, false);
+        assert_eq!(
+            plain(&rows),
+            [
+                "◇ build ended",
+                "  1",
+                "  2",
+                "  3",
+                "  4",
+                "  … 1 more line (ctrl+o to expand)"
+            ]
+        );
+        assert_eq!(rows[0].spans[1].token.as_str(), tokens::TEXT_SECONDARY);
+        message.display = Some(crate::contracts::MessageDisplay {
+            title: Some("Build failed".into()),
+            status: MessageStatus::Failed,
+            body: Some("\u{1b}[31ma\u{1b}[0m\nb".into()),
+            tail: true,
+        });
+        let rows = agent_message_rows(&message, 60, &prefix, false);
+        assert_eq!(plain(&rows), ["◇ Build failed", "  a", "  b"]);
+        assert_eq!(rows[0].spans[1].token.as_str(), tokens::ERROR);
     }
 
     fn plain(lines: &[StyledLine]) -> Vec<String> {

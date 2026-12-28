@@ -29,13 +29,16 @@ use super::spacing::{DEFAULT_GAP, is_unpainted_blank};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::contracts::{Call, Entry, Outcome, Pos, Record, Reply, Status, ToolPreview};
-use crate::extensions::host::{Loaded, ToolDisplay};
+use crate::contracts::{
+    AgentMessage, Call, Entry, Outcome, Pos, Record, Reply, Status, ToolPreview,
+};
+use crate::extensions::host::{Loaded, ToolDisplay, UiComponent};
 use crate::terminal::frontend::render::markdown::MarkdownStyle;
 use crate::terminal::frontend::render::{MessagePrefixes, render_record_styled_with_style};
 use crate::terminal::frontend::styled::{
     Span, StyledLine, Token, strip_escape_sequences, tokens, wrap_styled_line,
 };
+use crate::terminal::frontend::ui_helpers::strip_ansi;
 use crate::terminal::frontend::views::parse_ui_lines;
 
 /// Tab replacement used when presenting code rows, matching the visible
@@ -1835,20 +1838,38 @@ pub(crate) async fn render_timed_tool_group(
         "expanded": expanded,
         "calls": call_contexts,
     });
+    drawn_rows(
+        loaded,
+        &component,
+        "tool_group",
+        vec![context],
+        width,
+        expanded,
+    )
+    .await
+}
+
+/// Ask `component` for the rows of the UI surface `name`. A failure is
+/// reported to its owner.
+async fn drawn_rows(
+    loaded: &Loaded,
+    component: &UiComponent,
+    name: &str,
+    args: Vec<Value>,
+    width: usize,
+    expanded: bool,
+) -> GroupRows {
     let (max_lines, max_bytes) = if expanded {
         (MAX_TOOL_DETAIL_LINES, MAX_TOOL_DETAIL_TEXT_BYTES)
     } else {
         (MAX_TOOL_GROUP_LINES, MAX_TOOL_GROUP_TEXT_BYTES)
     };
-    let value = match loaded
-        .invoke_ui_component(&component, vec![context], None)
-        .await
-    {
+    let value = match loaded.invoke_ui_component(component, args, None).await {
         Ok(value) => value,
         Err(error) => {
             loaded.report_diagnostic(
                 component.owner(),
-                format!("ui.tool_group callback failed: {error:?}"),
+                format!("ui.{name} callback failed: {error:?}"),
             );
             return GroupRows::Failed;
         }
@@ -1861,7 +1882,7 @@ pub(crate) async fn render_timed_tool_group(
         Err(error) => {
             loaded.report_diagnostic(
                 component.owner(),
-                format!("ui.tool_group callback returned invalid data: {error:#}"),
+                format!("ui.{name} callback returned invalid data: {error:#}"),
             );
             return GroupRows::Failed;
         }
@@ -1874,7 +1895,7 @@ pub(crate) async fn render_timed_tool_group(
         loaded.report_diagnostic(
             component.owner(),
             format!(
-                "ui.tool_group callback returned oversized output: {} lines, {text_bytes} bytes",
+                "ui.{name} callback returned oversized output: {} lines, {text_bytes} bytes",
                 lines.len()
             ),
         );
@@ -1886,6 +1907,36 @@ pub(crate) async fn render_timed_tool_group(
             .flat_map(|line| wrap_styled_line(line, width))
             .collect(),
     )
+}
+
+/// A plugin's message to the agent, drawn by the `agent_message` hook or in the
+/// native look.
+pub(crate) async fn render_agent_message(
+    loaded: &Loaded,
+    message: &AgentMessage,
+    width: usize,
+    expanded: bool,
+    prefixes: &MessagePrefixes,
+) -> Vec<StyledLine> {
+    let width = width.max(1);
+    if let Some(component) = loaded.ui_component("agent_message") {
+        let parts = message.parts();
+        let shown = serde_json::json!({
+            "from": message.from,
+            "text": message.text,
+            "title": parts.title,
+            "status": parts.status,
+            "body": strip_ansi(parts.body),
+            "tail": parts.tail,
+        });
+        let context = serde_json::json!({ "width": width, "expanded": expanded });
+        let args = vec![shown, context];
+        let drawn = drawn_rows(loaded, &component, "agent_message", args, width, expanded).await;
+        if let GroupRows::Drawn(rows) = drawn {
+            return rows;
+        }
+    }
+    native::agent_message_rows(message, width, &prefixes.message, expanded)
 }
 
 pub(crate) async fn render_tool_group(
@@ -1900,7 +1951,7 @@ pub(crate) async fn render_tool_group(
 #[derive(Default)]
 pub(crate) struct ToolStyleCache {
     source: Option<(usize, u64, u64)>,
-    component: Option<crate::extensions::host::UiComponent>,
+    component: Option<UiComponent>,
     headers: HashMap<String, CachedHeader>,
 }
 
@@ -2773,12 +2824,14 @@ impl ToolHistorySummaryState {
                         &limits,
                     )
                     .await;
-                    blocks[index].rows.extend(render_record_without_calls(
-                        record,
-                        width,
-                        markdown_style,
-                        prefixes,
-                    ));
+                    let rows = match &record.entry {
+                        Entry::Message(message) => {
+                            render_agent_message(loaded, message, width, self.expanded, prefixes)
+                                .await
+                        }
+                        _ => render_record_without_calls(record, width, markdown_style, prefixes),
+                    };
+                    blocks[index].rows.extend(rows);
                     floor = index.saturating_add(1);
                 }
                 // Extension state renders no rows and does not end the group.

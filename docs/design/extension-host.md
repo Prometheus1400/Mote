@@ -136,7 +136,17 @@ server:stop()
 
 `mote.agent.send(text)` gives the agent a message. A running turn reads it at its next step. An idle agent starts a turn, unless you pass `{ wake = false }`: then it waits for the next one. When the user stops a turn, or it fails, waiting messages stay for the next turn instead of starting the agent again.
 
-A message is not the user's. It is saved as a `user` entry with `from`, the model is told which plugin sent it, the transcript marks it with `◇`, and it never goes to the composer or the user's queue. A look can change the mark through `mote.ui.register_messages`, role `message`. [Process code](../../src/extensions/process.rs), [session queue](../../src/session.rs).
+A message is not the user's. It is saved as a `user` entry with `from`, the model is told which plugin sent it, and it never goes to the composer or the user's queue.
+
+The transcript shows a message as a heading marked `◇` with the rest muted below, shortened until Ctrl+O. By default the heading is the first line of the text. `display` gives the user other words than the model, which reads only the text:
+
+```lua
+mote.agent.send("Process web (p1) failed with exit code 1.\nLast output:\n" .. output, {
+    display = { title = "web exited with code 1", status = "failed", body = output, tail = true },
+})
+```
+
+`status` is `info`, `success` or `failed`, which has the error colour. `tail` keeps the end of a long `body` instead of its start. A look can change the mark through `mote.ui.register_messages`, role `message`, or draw the whole message with `mote.ui.register_agent_message`, as [`mote.tools`](../../plugins/tools/README.md) does. [Process code](../../src/extensions/process.rs), [session queue](../../src/session.rs).
 
 ## The queue
 

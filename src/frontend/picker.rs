@@ -432,6 +432,8 @@ pub struct PickerTokens {
     pub marker_unselected: String,
     pub group: String,
     pub model: String,
+    /// The name in the selected row. The same as the others when missing.
+    pub selected: Option<String>,
     pub provider: String,
     pub account: String,
     pub connection: String,
@@ -445,6 +447,17 @@ pub struct PickerTokens {
     pub hint: String,
 }
 
+impl PickerTokens {
+    /// The token of the name in a row.
+    pub fn name(&self, selected: bool, available: bool) -> &str {
+        match &self.selected {
+            _ if !available => &self.unavailable,
+            Some(token) if selected => token,
+            _ => &self.model,
+        }
+    }
+}
+
 impl Default for PickerTokens {
     fn default() -> Self {
         PickerTokens {
@@ -456,6 +469,7 @@ impl Default for PickerTokens {
             marker_unselected: "text.muted".to_string(),
             group: "accent".to_string(),
             model: "text.primary".to_string(),
+            selected: None,
             provider: "text.secondary".to_string(),
             account: "text.secondary".to_string(),
             connection: "text.muted".to_string(),
@@ -612,6 +626,7 @@ impl PickerPresentation {
                     "marker_unselected" => &mut config.tokens.marker_unselected,
                     "group" => &mut config.tokens.group,
                     "model" => &mut config.tokens.model,
+                    "selected" => config.tokens.selected.get_or_insert_with(String::new),
                     "provider" => &mut config.tokens.provider,
                     "account" => &mut config.tokens.account,
                     "connection" => &mut config.tokens.connection,
@@ -902,11 +917,12 @@ impl ModelPicker {
                     ),
                     Span::new(
                         super::styled::sanitize_text(&entry.key.model),
-                        Token::new(if entry.available {
-                            presentation.tokens.model.clone()
-                        } else {
-                            presentation.tokens.unavailable.clone()
-                        }),
+                        Token::new(
+                            presentation
+                                .tokens
+                                .name(selected, entry.available)
+                                .to_string(),
+                        ),
                     ),
                     Span::new(" — ", Token::new(presentation.tokens.connection.clone())),
                     Span::new(

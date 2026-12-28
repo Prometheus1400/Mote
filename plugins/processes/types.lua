@@ -25,7 +25,7 @@
 ---@class MoteProcessesDock
 ---@field singular? string
 ---@field plural? string
----@field tokens? { running?: MoteSemanticToken, stopping?: MoteSemanticToken }
+---@field tokens? { running?: MoteSemanticToken, stopping?: MoteSemanticToken, succeeded?: MoteSemanticToken, failed?: MoteSemanticToken, stopped?: MoteSemanticToken } of the status
 ---@field row? fun(process: MoteProcessInfo, default: MoteDockRow): MoteDockRow|nil change a row, or return nil to leave it out
 
 ---@class MoteProcessesOptions

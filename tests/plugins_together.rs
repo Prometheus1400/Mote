@@ -54,3 +54,137 @@ async fn vim_insert_mode_accepts_a_mention() {
         .until("took the file", |_, live| live.contains("@src/composer.rs"))
         .await;
 }
+
+const FAILED_SERVER: &str = "mote.ui.register_action('tell', function()
+    mote.agent.send('for the model only', { wake = true, display = {
+        title = 'Server exited with code 1', status = 'failed', tail = true,
+        body = 'one\\ntwo\\nthree\\nfour\\nfive\\nport in use',
+    } })
+end, { scope = 'global', shortcut = 'ctrl+x' })";
+
+#[tokio::test]
+async fn a_message_to_the_agent_is_drawn_like_a_call_in_each_look() {
+    let cases = [
+        (
+            "mote",
+            "◇ Server exited",
+            "\n  … 1 earlier line",
+            "\n  one\n",
+        ),
+        (
+            "quiet",
+            "◇ Server exited",
+            "\n  … 1 earlier line",
+            "\n  one\n",
+        ),
+        ("codex", "• Server exited", "\n  └ … +1 line", "\n  └ one\n"),
+        (
+            "claude-code",
+            "⏺ Server exited",
+            "\n  ⎿  … +3 lines (ctrl+o",
+            "\n  ⎿  one\n",
+        ),
+    ];
+    for (look, heading, short, full) in cases {
+        let plugins =
+            format!("'mote.tools', {{ 'mote.ui.presets', opts = {{ preset = '{look}' }} }}");
+        let session = Session::open_with(FAILED_SERVER, &plugins, |_, headless| headless).await;
+        session.expect_answers(1);
+        let terminal = Terminal::open(&session);
+        terminal
+            .input
+            .push(InputEvent::Key(KeyStroke::new("ctrl+x")));
+        let (screen, _) = terminal
+            .until("showed the message", |screen, _| {
+                screen.contains("port in use")
+            })
+            .await;
+        assert!(screen.contains(heading), "{look}: {screen}");
+        assert!(screen.contains(short), "{look}: {screen}");
+        assert!(!screen.contains("for the model"), "{look}: {screen}");
+        assert_eq!(session.message("for the model").await, "for the model only");
+        terminal
+            .input
+            .push(InputEvent::Key(KeyStroke::new("ctrl+o")));
+        terminal
+            .until("showed all of it", |screen, _| screen.contains(full))
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn a_plugin_draws_messages_itself_or_leaves_them_to_mote() {
+    let own = format!(
+        "{FAILED_SERVER}
+        mote.ui.register_agent_message(function(message, ctx)
+            if ctx.expanded then return nil end
+            return {{ message.status .. ' / ' .. message.title .. ' / ' .. tostring(message.tail) }}
+        end)"
+    );
+    let session = Session::open_with(&own, "'mote.tools'", |_, headless| headless).await;
+    session.expect_answers(1);
+    let terminal = Terminal::open(&session);
+    terminal
+        .input
+        .push(InputEvent::Key(KeyStroke::new("ctrl+x")));
+    terminal
+        .until("used the hook", |screen, _| {
+            screen.contains("failed / Server exited with code 1 / true")
+        })
+        .await;
+    terminal
+        .input
+        .push(InputEvent::Key(KeyStroke::new("ctrl+o")));
+    terminal
+        .until("used the native look", |screen, _| {
+            screen.contains("◇ Server exited with code 1\n  one")
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn suggestions_and_pickers_follow_the_look() {
+    let own = "mote.commands.register('probe-one', function() end, { description = 'the first' })
+        mote.commands.register('probe-three', function() end, { description = 'the third' })
+        mote.ui.register_action('open', function()
+            mote.ui.pick({ title = 'Fruit', rows = { { title = 'apple' } }, on_choose = function() end })
+        end, { scope = 'global', shortcut = 'ctrl+x' })";
+    let cases = [
+        (
+            "mote",
+            "\n▌ /probe-one    the first\n  /probe-three  the third",
+            "▌ apple",
+        ),
+        (
+            "quiet",
+            "\n/probe-one    the first\n/probe-three  the third",
+            "› apple",
+        ),
+        (
+            "codex",
+            "\n\n  /probe-one    the first\n  /probe-three  the third",
+            "› apple",
+        ),
+        (
+            "claude-code",
+            "─\n  /probe-one    the first\n  /probe-three  the third",
+            "❯ apple",
+        ),
+    ];
+    for (look, menu, picked) in cases {
+        let plugins = format!("{{ 'mote.ui.presets', opts = {{ preset = '{look}' }} }}");
+        let session = Session::open_with(own, &plugins, |_, headless| headless).await;
+        let terminal = Terminal::open(&session);
+        terminal.write("/probe-");
+        terminal
+            .until("showed the commands", |_, live| live.contains(menu))
+            .await;
+        terminal.input.push(InputEvent::Escape);
+        terminal
+            .input
+            .push(InputEvent::Key(KeyStroke::new("ctrl+x")));
+        terminal
+            .until("showed the picker", |_, live| live.contains(picked))
+            .await;
+    }
+}

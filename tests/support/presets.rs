@@ -31,8 +31,10 @@ fn entry(preset: Option<&str>, tools: &str) -> String {
         Some(name) => format!(", opts = {{ preset = '{name}' }}"),
         None => String::new(),
     };
-    // The looks leave the footer and the tool calls to these.
-    format!("'mote.line', {{ 'mote.tools', opts = {tools} }}, {{ '{OWNER}'{opts} }}")
+    // The looks leave the footer, the dashboard and the tool calls to these.
+    format!(
+        "'mote.line', 'mote.dashboard', {{ 'mote.tools', opts = {tools} }}, {{ '{OWNER}'{opts} }}"
+    )
 }
 
 /// Write the enabling `init.lua` into `dir` and return its path.
@@ -73,7 +75,7 @@ pub async fn load_with(
     let loaded = host::load_with_home(Some(&init), mote, None).await?;
     // The loader only warns about a plugin it cannot find, and most checks of
     // a look also hold for the native one.
-    for owner in ["mote.line", "mote.tools", OWNER] {
+    for owner in ["mote.line", "mote.dashboard", "mote.tools", OWNER] {
         assert!(
             loaded.owners().iter().any(|o| o == owner),
             "{owner} is not loaded"

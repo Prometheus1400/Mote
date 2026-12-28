@@ -189,7 +189,7 @@ The renderer supports terminal-default colors, truecolor, 256 colors, basic ANSI
 
 ## Startup dashboard
 
-The `mote.ui.register_startup` registration supplies a compact, themed dashboard above the composer in a fresh, empty interactive session. The quiet version shows Mote's version, working directory, configured model/connection and command hints. Rust supplies cached local facts and dimensions; rendering does not require model discovery, authentication or network requests.
+The `mote.ui.register_startup` registration supplies a compact, themed dashboard above the composer in a fresh, empty interactive session. [`mote.dashboard`](../../plugins/dashboard/README.md) registers it, takes items from other plugins, and shows Mote's version, working directory, branch, model and command hints in the way the look wants. Without that plugin there is none. Rust supplies cached local facts and dimensions; rendering does not require model discovery, authentication or network requests.
 
 The dashboard is display-only, not a saved message. First submission or active work dismisses it for that session. Resize, reload and overflow reattachment do not restore it. Resumed and forked sessions omit it; a newly created session is eligible. Small panes clip dashboard rows before sacrificing the composer.
 
@@ -197,7 +197,7 @@ The lifecycle follows Codex's ephemeral empty-state policy, rather than its pers
 
 ## Replacing one part of the UI
 
-Each `mote.ui.register_*` hook accepts a table or a callback that returns one. The quiet look registers `startup`, `composer`, `messages` and `picker`, and `mote.tools` registers `tools`, `tool_group` and `notice`. When one of those three returns `nil`, the native look draws it. The footer is the `status` hook. To show just the model there, set it in `init.lua`:
+Each `mote.ui.register_*` hook accepts a table or a callback that returns one. The looks register `composer`, `messages` and `picker`, `mote.dashboard` registers `startup`, and `mote.tools` registers `tools`, `tool_group`, `agent_message` and `notice`. When one of those four returns `nil`, the native look draws it. The footer is the `status` hook. To show just the model there, set it in `init.lua`:
 
 ```lua
 mote.ui.register_status(function(ctx)
@@ -220,6 +220,8 @@ return {
 Mote resolves each hook independently. Direct calls in `init.lua` take priority over user plugins, which take priority over Mote's own. The presets are a user plugin here. Within a tier, the last successful registration wins, so list your plugin after them. Failed setup publishes nothing. A broken callback produces a diagnostic and a readable fallback for that surface. Independent widgets, custom tool views and editor replacements keep working.
 
 The `composer` callback can set `background` to a theme token and `padding` to a table with `left`, `right`, `top` and `bottom` cell counts. Set `border = false` and `prompt = ""` for a band without rules or a prompt marker.
+
+Suggestions are rows of the composer: a marker, the label, and the details in one column. `menu_rows` limits them, `menu_selected` and `menu_unselected` are the markers (an empty one takes no room), and the tokens `menu_selected_label` and `menu_selected_detail` colour the selected row. `menu_below = true` puts them under the composer, outside its border and background, as `codex` and `claude-code` do. `menu_sources = true` names the plugin or command that offers each one. These are settings and not a callback, so that typing never waits for Lua. Lists such as `/model` have the same choices in `register_picker`: `markers.selected` and the token `selected`.
 
 For a compact transcript, the `mote.ui.register_tool_group` callback receives the available `width` in columns and an ordered `calls` array. Use `mote.ui.display_width(text)` to measure a label before deciding whether to split a row. Each call includes its header fields, tool kind, bounded display text, child counts and, where applicable, highlighted command, code or diff spans. `changed` identifies the edited part of a paired line. `elapsed_ms` is available only when this terminal observed both the start and end of the call. Replay does not invent timings. The callback returns styled lines. Registering with `mote.ui.register_tools` disables the bundled group layout; registering with `mote.ui.register_tool_group` lets you control the entire summary instead.
 

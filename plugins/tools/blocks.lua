@@ -255,8 +255,47 @@ return function(mote, kit, look)
 		return out
 	end
 
+	-- A plugin's message to the agent, as if it were a call.
+	local function message(shown, ctx)
+		local width, failed = kit.width(ctx.width), shown.status == "failed"
+		local mark = type(tokens.mark) == "table" and tokens.mark[shown.status] or tokens.mark
+		mark = span(look.mark, type(mark) == "string" and mark or tokens.muted)
+		local blank = span((" "):rep(mote.ui.display_width(look.mark)), tokens.muted)
+		local out = {}
+		for index, row in ipairs(kit.wrap(shown.title, width - mote.ui.display_width(look.mark))) do
+			out[index] = line({
+				index == 1 and mark or blank,
+				span(row, failed and tokens.error or tokens.name),
+			})
+		end
+		local room = width - math.max(mote.ui.display_width(result.first), mote.ui.display_width(result.rest))
+		local rows = {}
+		for _, text in ipairs(kit.output_rows({ output = shown.body })) do
+			local fits = mote.ui.display_width(text) <= room
+			for _, row in ipairs(fits and { text } or kit.wrap(text, room)) do
+				rows[#rows + 1] = row
+			end
+		end
+		local limit = not ctx.expanded and result.rows or #rows
+		local first = shown.tail and math.max(1, #rows - limit + 1) or 1
+		local last = math.min(#rows, first + limit - 1)
+		local lead = result.first
+		local function add(text, token)
+			out[#out + 1] = line({ span(lead, tokens.muted), span(text, token) })
+			lead = result.rest
+		end
+		local hidden = #rows - (last - first + 1)
+		if hidden > 0 and shown.tail then add(kit.more(hidden, result.hint), tokens.muted) end
+		for index = first, last do
+			add(rows[index], tokens.output)
+		end
+		if hidden > 0 and not shown.tail then add(kit.more(hidden, result.hint), tokens.muted) end
+		return out
+	end
+
 	return {
 		group = group,
+		message = message,
 		single = function(call) return block(call, 240, false) end,
 	}
 end

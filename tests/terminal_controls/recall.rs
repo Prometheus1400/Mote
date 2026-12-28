@@ -191,7 +191,7 @@ async fn commands_are_recalled_without_the_menu_taking_the_next_up() {
 
     // An open menu still takes Up and Down.
     send(typed_events("/"));
-    wait_for(|| live("compact —")).await;
+    wait_for(|| live("/compact  ")).await;
     send(vec![InputEvent::Up]);
     send(typed_events("zz"));
     wait_for(|| live("/zz")).await;
