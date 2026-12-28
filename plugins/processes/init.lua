@@ -16,6 +16,7 @@ local DEFAULTS = {
 	dock = {
 		singular = "process",
 		plural = "processes",
+		icon = nil,
 		tokens = {
 			running = "accent",
 			stopping = "warning",
@@ -122,8 +123,8 @@ local ABOUT = "Run commands beside the conversation, such as servers, watchers a
 	.. "go on with other work instead of asking for `output` again and again. Processes stop when Mote reloads or exits."
 
 return {
-	setup = function(opts)
-		opts = restyle.merge(DEFAULTS, opts)
+	setup = function(given)
+		local opts = restyle.merge(DEFAULTS, given)
 		local items, next_id = {}, 1
 
 		local function find(id)
@@ -446,16 +447,20 @@ return {
 		-- Rows for whichever plugin collects them, such as mote.dock.
 		mote.extensions.export("dock_rows", function()
 			local rows = {}
+			-- With what the look that is on now wants.
+			local dock = restyle.options(mote, "mote.processes", DEFAULTS, given).dock
 			for _, item in ipairs(items) do
 				if not item.exit then
 					local about = describe(item)
 					local row = {
 						id = item.id,
-						singular = opts.dock.singular,
-						plural = opts.dock.plural,
+						singular = dock.singular,
+						plural = dock.plural,
+						icon = dock.icon,
+						state = about.status,
 						label = item.name,
 						status = about.status .. " " .. duration(about.seconds),
-						token = opts.dock.tokens[about.status],
+						token = dock.tokens[about.status],
 						detail = item.command:gsub("%s+", " "),
 						-- Also called after the end, for as long as the user looks at it.
 						inspect = function(count, skip)
@@ -473,7 +478,8 @@ return {
 							return {
 								title = item.name,
 								status = now.status,
-								token = opts.dock.tokens[kind],
+								state = kind,
+								token = dock.tokens[kind],
 								fields = fields,
 								lines = lines,
 								total = total,
@@ -481,7 +487,7 @@ return {
 						end,
 						stop = function() stop(item, "user") end,
 					}
-					if opts.dock.row then row = opts.dock.row(about, row) end
+					if dock.row then row = dock.row(about, row) end
 					if row then rows[#rows + 1] = row end
 				end
 			end

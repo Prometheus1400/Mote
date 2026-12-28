@@ -102,6 +102,7 @@ return function(mote)
 				rail = { row = "  ├─ ", last = "  └─ " },
 				tokens = { heading = "text.primary" },
 			},
+			dock = { icon = SPINNER },
 		},
 		dashboard = {
 			rows = { "logo", "title", "", "hints", "", "cwd", "branch", "model", "*" },
@@ -115,7 +116,9 @@ return function(mote)
 		},
 		dock = {
 			marker = "❯ ",
-			tokens = { selected = "text.primary", title = "text.primary" },
+			heading = "Background tasks",
+			icons = { running = "⏺" },
+			tokens = { heading = "text.primary", selected = "text.primary", title = "text.primary" },
 		},
 		ask = {
 			widget = {

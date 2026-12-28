@@ -19,6 +19,7 @@
 ---@field ask? MoteAskLook
 ---@field dock? table
 ---@field subagents? table
+---@field processes? table
 
 ---@class MotePresetsOptions
 ---@field preset? string the look to start with; without it, the one last chosen with `/preset`

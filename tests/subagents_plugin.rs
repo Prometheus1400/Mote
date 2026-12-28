@@ -971,7 +971,7 @@ async fn enter_in_the_dock_opens_an_agent_and_the_main_row_goes_back() {
     terminal.input.push(InputEvent::Down);
     terminal
         .until("listed them", |_, live| {
-            live.contains("› general · running") && live.contains("enter open")
+            live.contains("› • general · running") && live.contains("enter open")
         })
         .await;
     terminal.input.push(InputEvent::Enter);
@@ -986,7 +986,7 @@ async fn enter_in_the_dock_opens_an_agent_and_the_main_row_goes_back() {
     assert!(live.contains("main") && live.contains("· open"), "{live}");
     terminal.input.push(InputEvent::Up);
     terminal
-        .until("chose main", |_, live| live.contains("› main"))
+        .until("chose main", |_, live| live.contains("›   main"))
         .await;
     terminal.input.push(InputEvent::Enter);
     terminal

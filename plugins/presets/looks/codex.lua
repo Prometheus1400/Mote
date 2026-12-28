@@ -104,8 +104,15 @@ return function(mote)
 			tokens = { mark = "text.muted", title = "text.primary", value = "text.primary" },
 		},
 		dock = {
+			heading = "Background tasks",
+			icons = { running = "•" },
 			border = { "┌", "─", "┐", "│", "└", "┘" },
-			tokens = { selected = "text.primary", title = "text.primary" },
+			tokens = {
+				heading = "text.primary",
+				selected = "text.primary",
+				title = "text.primary",
+				icons = { running = "text.muted" },
+			},
 		},
 		ask = {
 			widget = {

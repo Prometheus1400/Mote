@@ -3,12 +3,12 @@
 One place below the composer for work that goes on beside the conversation. It shows rows from any plugin that offers them, such as [`mote.processes`](../processes/README.md), and nothing while there are none.
 
 ```text
-2 processes · down to open
+• 2 processes · down to open
 ```
 
 ```text
-› web-dev · running 3m 12s · npm run dev
-  tests · running 8s · cargo test
+› • web-dev · running 3m 12s · npm run dev
+  • tests · running 8s · cargo test
 enter details · x stop · escape back
 ```
 
@@ -16,7 +16,7 @@ Enter shows more about a row, in place of the composer. For a process, that is i
 
 ```text
 ────────────────────────────────────────────
-web-dev
+• web-dev
 
 Status:    running
 Runtime:   3m 12s
@@ -66,6 +66,14 @@ These are the defaults. Give only what you want to change; a list replaces the d
     margin = nil,           -- blank columns, as in mote.widgets
     marker = "› ",
     main = "main",
+    heading = "",           -- a row above the open list
+    rail = { row = "", last = "" },           -- before each row of the list, and before the last one
+    parts = { "label", "status", "shown", "detail" },   -- what a row shows; a narrow one is cut at its end
+    icons = {               -- by state; a list is the frames of a moving icon; false for none
+        running = "•", starting = "·", stopping = "◌", waiting = "?",
+        succeeded = "✓", failed = "×", stopped = "■",
+    },
+    interval_ms = 100,      -- how long each frame stays
     rule = "─",               -- repeated above what Enter shows, or false
     border = { "╭", "─", "╮", "│", "╰", "╯" },  -- around the output, or false
     words = {
@@ -82,9 +90,31 @@ These are the defaults. Give only what you want to change; a list replaces the d
         status = "text.secondary", detail = "text.muted", title = "accent",
         rule = "composer.border", border = "text.muted", field = "text.muted", value = "text.primary",
         output = "text.secondary", error = "error",
+        heading = "accent", rail = "text.muted",
+        icons = {           -- the colour of each state's icon
+            running = "success", starting = "text.muted", stopping = "warning", waiting = "warning",
+            succeeded = "success", failed = "error", stopped = "text.muted",
+        },
     },
 } }
 ```
+
+### Icons and colours
+
+A row's state picks its icon and colour. [`mote.processes`](../processes/README.md) and [`mote.subagents`](../subagents/README.md) also take `dock.icon`, to tell their kinds apart. The state still gives the colour. With a [Nerd Font](https://www.nerdfonts.com), for example:
+
+```lua
+{ "mote.dock", opts = {
+    heading = "Running",
+    rail = { row = "│ ", last = "╰ " },
+    icons = { running = { "●", "●", "•", "·", "•" } },   -- a slow pulse
+    interval_ms = 400,
+} },
+{ "mote.processes", opts = { dock = { icon = "\u{f018d}" } } },   -- a terminal
+{ "mote.subagents", opts = { dock = { icon = "\u{f06a9}" } } },   -- a robot
+```
+
+Colours are [theme tokens](../../docs/design/terminal-appearance.md), not fixed ones, so they follow your theme.
 
 `area` places the list. `render(rows, ctx, default)` draws it yourself: `ctx.view` is `"dock"` for the list and `"dock-details"` for what Enter shows, and `ctx.focused` says whether it has the keys.
 
@@ -96,6 +126,7 @@ Export `dock_rows`. You do not need to know whether the dock is there.
 mote.extensions.export("dock_rows", function()
     return { {
         id = "sync", label = "sync", status = "running", singular = "job",
+        state = "running",   -- picks the icon and its colour
         -- The last `count` lines, without the newest `skip`.
         inspect = function(count, skip)
             local last = #log - skip
