@@ -1,6 +1,6 @@
 # 0118. Read MCP servers from files, and approve a project's
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-28
 Decision maker: Kaleb
 
