@@ -805,7 +805,7 @@ local function fork_session(req, boundary_checked)
 end
 return {
 	setup = function(_opts)
-		mote.register_store({
+		mote.store.register({
 			list = list_sessions,
 			create = create_session,
 			open = open_session,

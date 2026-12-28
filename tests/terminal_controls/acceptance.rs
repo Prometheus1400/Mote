@@ -584,7 +584,7 @@ local function fork_session(req)
     return { id = child_id, directory = directory, lineage = { parent = req.parent, forked_through = through }, confirmed = through }
 end
 return { setup = function(_opts)
-    mote.register_store({
+    mote.store.register({
         list = list_sessions, create = create_session, open = open_session,
         read = read_range, fork = fork_session, append = append_record,
     })

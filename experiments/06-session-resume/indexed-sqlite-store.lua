@@ -79,7 +79,7 @@ function M.create(mote, opts)
 end
 
 function M.install(mote, opts)
-    mote.register_store(M.create(mote, opts))
+    mote.store.register(M.create(mote, opts))
 end
 
 return M

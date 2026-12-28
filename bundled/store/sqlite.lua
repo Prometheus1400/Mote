@@ -221,6 +221,6 @@ return {
 			if jsonl == nil then jsonl = require('bundled.store.jsonl') end
 			return jsonl.with_mote(mote).setup(opts)
 		end
-		mote.register_store({list=list_sessions,create=create,open=open,read=read,fork=fork,fork_metadata=metadata,append=append,latest=latest})
+		mote.store.register({list=list_sessions,create=create,open=open,read=read,fork=fork,fork_metadata=metadata,append=append,latest=latest})
 	end,
 }

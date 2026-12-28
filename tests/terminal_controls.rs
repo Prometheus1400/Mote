@@ -1150,7 +1150,7 @@ local function fork_session(req)
     error("fork unsupported in failing test store")
 end
 return { setup = function(_opts)
-    mote.register_store({
+    mote.store.register({
         list = list_sessions, create = create_session, open = open_session,
         read = read_range, fork = fork_session, append = append_record,
     })

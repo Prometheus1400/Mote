@@ -1983,7 +1983,7 @@ function mote.context.register(spec) end
 ---Only during setup; raises later.
 ---@param spec MoteStoreSpec
 ---@return nil
-function mote.register_store(spec) end
+function mote.store.register(spec) end
 
 ---Only during setup; raises later.
 ---@param callback MotePromptBuildCallback

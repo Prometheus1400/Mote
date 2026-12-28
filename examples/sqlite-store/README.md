@@ -19,7 +19,7 @@ single SQLite database file.
 - `sqlite-store.lua` — pure module. It never relies on an implicit global
   `mote`. Call `M.create(mote, { path = "sessions.sqlite3" })` to obtain a
   `MoteStoreSpec`, or `M.install(mote, opts)` to register it through
-  `mote.register_store`. `opts.path` is required; its parent directory must
+  `mote.store.register`. `opts.path` is required; its parent directory must
   already exist.
 
 ## Using it from `init.lua`
@@ -40,7 +40,7 @@ return {
 }
 ```
 
-A sole plugin that calls `mote.register_store` is selected for the
+A sole plugin that calls `mote.store.register` is selected for the
 `session.store` role automatically. `mote` is passed explicitly to
 `sqlite_store.install`; required modules use the shared Lua environment and do
 not inherit the entrypoint's private `mote` global.

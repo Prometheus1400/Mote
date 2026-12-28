@@ -1245,7 +1245,7 @@ mod tests {
     #[tokio::test]
     async fn indexed_misses_and_errors_never_fall_back_to_scan() {
         let source = r#"return { setup = function()
-            mote.register_store({
+            mote.store.register({
                 read = function() error('unexpected read') end,
                 latest = function(id, through, owner, key)
                     if key == 'missing' then return nil end
@@ -2232,7 +2232,7 @@ local function records_for(id)
         record(4, { kind = "assistant", reply = { text = "done", calls = mote.json.array() } }),
     }
 end
-mote.register_store({
+mote.store.register({
     read = function(id, first, last)
         local all = records_for(id)
         local records = mote.json.array()

@@ -473,10 +473,10 @@ end
 ---@param mote table
 ---@param opts ExampleSqliteStoreOptions
 function M.install(mote, opts)
-	if type(mote) ~= "table" or type(mote.register_store) ~= "function" then
+	if type(mote) ~= "table" or type(mote.store.register) ~= "function" then
 		fail("sqlite store install requires a mote table with register_store")
 	end
-	mote.register_store(M.create(mote, opts))
+	mote.store.register(M.create(mote, opts))
 end
 
 return M
