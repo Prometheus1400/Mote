@@ -21,9 +21,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request ends the run before it. On `main`, runs wait
+# their turn, so that none stops while it publishes.
 concurrency:
   group: site-${{ github.event.pull_request.number || 'main' }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
