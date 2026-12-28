@@ -718,7 +718,7 @@ async fn look_switch_cost() {
     write(
         &init,
         r#"
-local looks = { require("./codex.lua"), require("./claude-code.lua") }
+local looks = { require("./looks/codex.lua"), require("./looks/claude-code.lua") }
 local current = 1
 local function apply()
     mote.ui.set_look(function() looks[current](mote) end)
