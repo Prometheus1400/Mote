@@ -2,7 +2,7 @@
 
 **Proposed · 2026-12-27** · [Architecture](../design/architecture.md) · [Extension host](../design/extension-host.md) · [Lua API](../../types/mote.lua)
 
-The audit covered 16 first-party plugins, bundled Lua and their Rust bindings at `b0af240`. It found no production dispatch by first-party plugin owner. The strongest coupling comes from names that change host behaviour and policy a replacement plugin can't change. This was a source review. All implementation work and tests below are open.
+The audit covered 16 first-party plugins, bundled Lua and their Rust bindings at `b0af240`. It found no production dispatch by first-party plugin owner. The strongest coupling comes from names that change host behaviour and policy a replacement plugin can't change. This was a source review. Checked items are done on `feat/extension-boundary`.
 
 ## Handoff
 
@@ -24,7 +24,9 @@ flowchart LR
 
 ### 1. Public exports and internal callbacks
 
-- [ ] **Separate storage and dispatch.** In [`host.rs`](../../src/extensions/host.rs), trace `register_export` → `PluginCtx::add_export` → `PendingRegs` → `Shared::apply_pending`. Give explicit exports their own pending and committed maps, keyed by owner and name. Keep table fields and dotted member lookup public. Route tool, store, prompt, context, listener and UI callbacks to the internal map. Publish neither map on failed setup.
+**Done** in `0e1518f`, with the offline suite passing. Tests: `an_export_never_shadows_or_reveals_a_host_callback`, `extensions_exports_lists_public_values_only`.
+
+- [x] **Separate storage and dispatch.** In [`host.rs`](../../src/extensions/host.rs), trace `register_export` → `PluginCtx::add_export` → `PendingRegs` → `Shared::apply_pending`. Give explicit exports their own pending and committed maps, keyed by owner and name. Keep table fields and dotted member lookup public. Route tool, store, prompt, context, listener and UI callbacks to the internal map. Publish neither map on failed setup.
 
 Make `extensions.get` and `extensions.exports` read only public values. Give host invocations an unambiguous target: `CallbackKind::Export` currently also invokes internal commands, prompt builders, UI callbacks and tool checks. Audit those call sites before changing lookup. Don't fall back from one map to the other. Replace the `exports_of` probe for `store.latest` in [`open_vm`](../../src/headless.rs) with a check of the selected store's registered methods.
 
@@ -32,7 +34,9 @@ Make `extensions.get` and `extensions.exports` read only public values. Give hos
 
 ### 2. Registration lifetime
 
-- [ ] **Reject registrations that cannot take effect.** Compare each `PluginCtx::add_*` path with its reader in `Loaded`. Document the result beside the Lua binding. Guard setup-only calls before any mutation, especially before `register_tool` records display hints, handlers or role candidates.
+**Done** in `af2cdd1`, with the offline suite passing. Tests: `registrations_that_come_too_late_are_refused_whole`, `live_registrations_from_a_callback_take_effect`. Commands are setup-only, unlike the table below: the frontend copies the command list once, so a late one was silently lost.
+
+- [x] **Reject registrations that cannot take effect.** Compare each `PluginCtx::add_*` path with its reader in `Loaded`. Document the result beside the Lua binding. Guard setup-only calls before any mutation, especially before `register_tool` records display hints, handlers or role candidates.
 
 | Reader | Proposed rule |
 | --- | --- |
@@ -61,7 +65,9 @@ In [`frontend/ui.rs`](../../src/frontend/ui.rs), build `ctx.data` only from the 
 
 ### 4. Project guidance
 
-- [ ] **Move file choice and precedence into the two Lua contributors** ([0061](../decisions/0061-project-guidance.md), [0062](../decisions/0062-guidance-defaults.md)). In [`context.rs`](../../src/context.rs), keep `project_dirs`, bounded reads and metadata parsing. Make `list_skills(dir)` scan exactly `dir`. Let `fs.read_text` accept a lower byte limit within the host cap.
+**Done** in `02babca`, with the offline suite passing. Tests: `ui` → `readme_turn`, context unit tests.
+
+- [x] **Move file choice and precedence into the two Lua contributors** ([0061](../decisions/0061-project-guidance.md), [0062](../decisions/0062-guidance-defaults.md)). In [`context.rs`](../../src/context.rs), keep `project_dirs`, bounded reads and metadata parsing. Make `list_skills(dir)` scan exactly `dir`. Let `fs.read_text` accept a lower byte limit within the host cap.
 
 Use `env.home()` and `project_dirs(directory)` in [project guidance](../../bundled/context/project-guidance.lua). Read home first, then project root to working directory, deduplicate paths and preserve the 32-file and 64 KiB per-file limits. In [skill guidance](../../bundled/context/skill-guidance.lua), choose `.agents/skills` roots, let nearer names win and sort the catalog. Preserve the 128 KiB skill read bound, session cache and reload. Retire `discovery.discover` and its Rust policy helpers after moving callers and tests.
 
@@ -71,7 +77,9 @@ Use `env.home()` and `project_dirs(directory)` in [project guidance](../../bundl
 
 ### 5. Runtime timers
 
-- [ ] **Schedule non-UI callbacks for the lifetime of the loaded VM.** Add `mote.timers.after(key, delay_ms, callback)` alongside frontend-clock `ui.after`. Reuse owner/key replacement, request IDs, limits and generation checks from `PluginCtx::after` and `Loaded::run_after`. Keep the two clocks' keys separate. Drive deadlines from the runtime, never by draining the frontend queue.
+**Done** in `326c640`, with the offline suite passing. Tests: `runtime_timers_fire_by_owner_and_key_without_a_frontend`, `runtime_timers_end_with_their_generation`, `runtime_timers_run_headless_during_a_turn_and_end_with_the_session`.
+
+- [x] **Schedule non-UI callbacks for the lifetime of the loaded VM.** Add `mote.timers.after(key, delay_ms, callback)` alongside frontend-clock `ui.after`. Reuse owner/key replacement, request IDs, limits and generation checks from `PluginCtx::after` and `Loaded::run_after`. Keep the two clocks' keys separate. Drive deadlines from the runtime, never by draining the frontend queue.
 
 On expiry, dispatch once through the host with fresh session services. Drop superseded and retired callbacks. A pending timer must not keep a headless run alive. Move `watch_silence` in [subagents](../../plugins/subagents/init.lua) to this clock. Leave Vim key timeouts and redraws on the frontend clock.
 
@@ -79,13 +87,17 @@ On expiry, dispatch once through the host with fresh session services. Drop supe
 
 ### 6. Stable Lua failures and web search
 
-- [ ] **Preserve error identity at the Lua boundary.** `model.request` and `history.record_extension` currently format `Fault` with Rust debug output. Keep the throwing contract and readable `tostring(err)`. Expose a typed failure to `pcall` with a category and optional code. For `Fault::Model`, take the code from `ModelError.code`. Ensure the Lua binding preserves it through async callback error wrapping.
+**Done** in `05b198d`, with the offline suite passing. Tests: `a_caught_failure_keeps_its_category_and_code`, `another_failure_is_passed_on_as_it_is`. Read with `mote.errors.of(err)`, since Lua cannot index the error value itself.
+
+- [x] **Preserve error identity at the Lua boundary.** `model.request` and `history.record_extension` currently format `Fault` with Rust debug output. Keep the throwing contract and readable `tostring(err)`. Expose a typed failure to `pcall` with a category and optional code. For `Fault::Model`, take the code from `ModelError.code`. Ensure the Lua binding preserves it through async callback error wrapping.
 
 Change [web search](../../plugins/web-search/init.lua) to check category `model` and code `web_search_unsupported`. Propagate other errors unchanged. Keep provider request construction in Rust and search instructions in Lua. **Verify:** `ui` → `web_search_plugin` with a scripted refusal, a different failure containing the same text, a missing code and a successful reply with sources. Check existing compaction callers still catch and report errors.
 
 ### 7. Busy history and failed writes
 
-- [ ] **Retry only a busy session, using 5 and 6.** [`idle_appender`](../../src/headless.rs) also returns `Fault::Busy` for a stale session epoch. Distinguish that case before exposing a retryable busy code. Keep turn-bound appends on their existing path. Never wait for idle inside a callback the turn is waiting for.
+**Done** in `568addf`, with the offline suite passing. Tests: `ui` → `plugin_saves`.
+
+- [x] **Retry only a busy session, using 5 and 6.** [`idle_appender`](../../src/headless.rs) also returns `Fault::Busy` for a stale session epoch. Distinguish that case before exposing a retryable busy code. Keep turn-bound appends on their existing path. Never wait for idle inside a callback the turn is waiting for.
 
 In [todo](../../plugins/todo/init.lua) and [stash](../../plugins/stash/init.lua), keep the newest unsaved revision, coalesce retries under one owner-local timer key and retry promptly on `turn_ended`. A successful older write must not clear a newer edit. Stop on permanent failure, report it once and never replay into a different session. Check [subagent run saves](../../plugins/subagents/init.lua) for the same distinction. A queued retry is not a confirmed save.
 
@@ -95,27 +107,35 @@ In [todo](../../plugins/todo/init.lua) and [stash](../../plugins/stash/init.lua)
 
 ### 8. Shared tool headers
 
-- [ ] **Resolve display facts once.** Add `kind` and bounded MCP `server` to `ToolHeaderContext` in [`header_context_with`](../../src/frontend/tool_presentation.rs), after applying valid display hints. Reuse the fields in [group context](../../src/frontend/tool_presentation/group_context.rs) and share their Lua type. Remove the five-name `KINDS` lookup from [tools](../../plugins/tools/init.lua). Keep raw arguments and results out of single headers.
+**Done** in `391d4a7`, with the offline suite passing. Tests: `one_call_has_the_same_facts_alone_and_in_a_group`. Two fixtures were corrected in `515eb87`.
+
+- [x] **Resolve display facts once.** Add `kind` and bounded MCP `server` to `ToolHeaderContext` in [`header_context_with`](../../src/frontend/tool_presentation.rs), after applying valid display hints. Reuse the fields in [group context](../../src/frontend/tool_presentation/group_context.rs) and share their Lua type. Remove the five-name `KINDS` lookup from [tools](../../plugins/tools/init.lua). Keep raw arguments and results out of single headers.
 
 **Verify:** `ui` → `tool_display`, `tools_in_looks`. Compare one call alone and grouped for a custom read tool, an invalid hint and an MCP tool. Check labels and server names as well as kind.
 
 ### 9. Preview styling
 
-- [ ] **Split measurement from presentation.** In [`ui_helpers.rs`](../../src/frontend/ui_helpers.rs), expose bounded rows and omission facts for text, code and diffs. Keep ANSI handling, tab expansion, Unicode clipping and diff measurement in Rust. Move marker wording, token choice, head/tail placement and final-gutter rules to [preview composition](../../plugins/tools/summary/previews.lua) and [summary rows](../../plugins/tools/summary/rows.lua). Account for gutter width before clipping. Remove the policy-bearing helper once all callers use the new contract.
+**Done** in `515eb87`, with the offline suite passing. Tests: `ui` → `quiet_tools`: `previews_say_what_they_leave_out_and_close_on_the_last_row`, `previews_fit_at_every_width`. `mote.ui.preview` is gone rather than split, since only the tools plugin used it and the measuring helpers were public already.
+
+- [x] **Split measurement from presentation.** In [`ui_helpers.rs`](../../src/frontend/ui_helpers.rs), expose bounded rows and omission facts for text, code and diffs. Keep ANSI handling, tab expansion, Unicode clipping and diff measurement in Rust. Move marker wording, token choice, head/tail placement and final-gutter rules to [preview composition](../../plugins/tools/summary/previews.lua) and [summary rows](../../plugins/tools/summary/rows.lua). Account for gutter width before clipping. Remove the policy-bearing helper once all callers use the new contract.
 
 **Verify:** helper unit tests and `ui` → `tools_in_looks`, `quiet_tools`. Compare two looks on the same input, including a narrow terminal, wide characters, multiline shell commands and output already truncated by a tool. Distinguish omitted lines from omitted bytes.
 
 ### 10. Autocomplete refresh
 
-- [ ] **Tie refresh to a suggestion request.** Give a contributor an opaque refresh token scoped to owner, generation and request. Let Lua invalidate that token when results change. Allow [`fs.search`](../../src/extensions/host/files.rs) to watch index progress for an explicitly supplied token. Pass it from [mentions](../../bundled/mentions/init.lua). An ordinary file search must not mark the menu stale.
+**Done** in `62433fc`, with the offline suite passing. Tests: `a_late_answer_fills_the_menu_unless_the_user_moved_on`, unit tests in `host/suggestions.rs`, `ui` → `file_mentions`.
+
+- [x] **Tie refresh to a suggestion request.** Give a contributor an opaque refresh token scoped to owner, generation and request. Let Lua invalidate that token when results change. Allow [`fs.search`](../../src/extensions/host/files.rs) to watch index progress for an explicitly supplied token. Pass it from [mentions](../../bundled/mentions/init.lua). An ordinary file search must not mark the menu stale.
 
 Replace the global stale bit with coalesced invalidations for active requests. In [`refresh_late_suggestions`](../../src/frontend/composer/menu.rs), preserve the draft/cursor guard, dismissal and selection. Drop watches on completion, supersession or reload. **Verify:** `ui` → `file_mentions` plus composer tests for no initial matches, unrelated searches, a non-file contributor and a delayed response after dismissal or typing.
 
 ### 11. Provider discovery, presets and margins
 
-- [ ] **After 1 and 2, implement [0030](../decisions/0030-host-managed-provider-discovery.md) over public exports.** The audit counted 20 full export scans across 11 plugin files. Start with `mote.extensions.providers(name)` returning only matching public functions and owners in deterministic order. Reuse registration commit and rollback. Avoid a second registration API unless a capability needs more than a named export.
-- [ ] **Move the protocols to Lua.** Replace the [preset](../../plugins/presets/init.lua) consumer list and `*_options` functions with one `ui.options(owner)` provider reading the active look. Let third parties use full owner IDs. Map existing look keys in Lua and preserve user overrides. Migrate `line_items`, `dock_rows` and `activity_label` discovery too.
-- [ ] **Centralise margin precedence.** Seven files special-case `mote.widgets`. Have providers declare priority in Lua so a view's own margin wins, then widget settings, then look defaults. Share the resolver through a public Lua module or export that standalone plugins can use without requiring a preset. Keep names and merge rules out of Rust.
+**Done** in `2c954a4`, with the offline suite passing. Tests: `providers_are_the_published_functions_of_a_name_by_owner`, `any_plugin_takes_options_and_margins_from_any_look`, `a_look_restyles_somebody_elses_plugin_until_the_next_switch`.
+
+- [x] **After 1 and 2, implement [0030](../decisions/0030-host-managed-provider-discovery.md) over public exports.** The audit counted 20 full export scans across 11 plugin files. Start with `mote.extensions.providers(name)` returning only matching public functions and owners in deterministic order. Reuse registration commit and rollback. Avoid a second registration API unless a capability needs more than a named export.
+- [x] **Move the protocols to Lua.** Replace the [preset](../../plugins/presets/init.lua) consumer list and `*_options` functions with one `ui.options(owner)` provider reading the active look. Let third parties use full owner IDs. Map existing look keys in Lua and preserve user overrides. Migrate `line_items`, `dock_rows` and `activity_label` discovery too.
+- [x] **Centralise margin precedence.** Seven files special-case `mote.widgets`. Have providers declare priority in Lua so a view's own margin wins, then widget settings, then look defaults. Share the resolver through a public Lua module or export that standalone plugins can use without requiring a preset. Keep names and merge rules out of Rust.
 
 **Verify:** `ui` → `ui_presets`, `widgets_plugin`, `line_plugin`, `looks`. Load a third-party view before and after its provider, switch presets, omit widgets, fail provider setup and reload. Check deterministic precedence, independent left/right overrides and no stale rows.
 
@@ -123,13 +143,17 @@ Replace the global stale bit with coalesced invalidations for active requests. I
 
 ### 12. Tool result event
 
-- [ ] **Choose one tool name field.** In [`headless.rs`](../../src/headless.rs) keep `name`, `outcome`, `status` and `pos`. Remove `tool` and `tool_name`. Add `MoteToolResultAccepted` using `MoteOutcomeData` and `MoteOutcomeStatus` plus a `mote.on` overload. Update examples, listeners and fixtures. Keep dispatch awaited after acceptance rather than moving it into the queued event hook.
+**Done** in `b7ea94b`, with the offline suite passing. Tests: `an_accepted_result_reaches_every_listener_before_the_turn_goes_on`.
+
+- [x] **Choose one tool name field.** In [`headless.rs`](../../src/headless.rs) keep `name`, `outcome`, `status` and `pos`. Remove `tool` and `tool_name`. Add `MoteToolResultAccepted` using `MoteOutcomeData` and `MoteOutcomeStatus` plus a `mote.on` overload. Update examples, listeners and fixtures. Keep dispatch awaited after acceptance rather than moving it into the queued event hook.
 
 **Verify:** `agent` → `extensions_storage` and `ui` → `activity_plugin`. Check the history position is readable inside the listener, a listener error does not skip the next one and the turn waits for both.
 
 ### 13. View activation
 
-- [ ] **Use `action` on `MoteViewNode`.** Queue, dock and ask already emit it. Change the node parser in [`views.rs`](../../src/frontend/views.rs), the Lua declaration and fixtures including `tests/terminal_appearance/fixtures/pointer_scene.json` together. Remove `activate`, `on_activate` and `onActivate` from this node contract. Leave action registration and selection keys alone.
+**Done** in `8a48d05`, with the offline suite passing. Tests: `a_row_runs_only_what_its_action_field_names`.
+
+- [x] **Use `action` on `MoteViewNode`.** Queue, dock and ask already emit it. Change the node parser in [`views.rs`](../../src/frontend/views.rs), the Lua declaration and fixtures including `tests/terminal_appearance/fixtures/pointer_scene.json` together. Remove `activate`, `on_activate` and `onActivate` from this node contract. Leave action registration and selection keys alone.
 
 **Verify:** view unit tests and `ui` → `terminal_appearance`, `queue_plugin`, `ask_plugin`. Activate the same target by keyboard and pointer, including after a reorder.
 
