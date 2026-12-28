@@ -116,11 +116,16 @@
 ---@field url string
 ---@field title string may be empty
 
+---@class MoteReplyEffort
+---@field requested string `default` or a level
+---@field effective? string Level the request was sent with; nil for the provider default.
+
 ---@class MoteReplyData
 ---@field text string
 ---@field thinking? string Readable provider thinking, if supplied. Saved separately from the answer and not added to model input.
 ---@field sources? MoteSource[] the web pages the text cites, after a search
 ---@field calls MoteCall[]
+---@field effort? MoteReplyEffort
 ---@field usage? MoteUsage
 ---@field metadata? MoteProviderMetadata
 
