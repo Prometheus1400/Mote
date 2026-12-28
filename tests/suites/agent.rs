@@ -61,6 +61,8 @@ mod custom_endpoints;
 mod effort_contract;
 #[path = "../effort_routes.rs"]
 mod effort_routes;
+#[path = "../event_order.rs"]
+mod event_order;
 #[path = "../extensions_storage.rs"]
 mod extensions_storage;
 #[path = "../fixtures.rs"]

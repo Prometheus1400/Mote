@@ -111,7 +111,7 @@ A release build [embeds this Lua](../decisions/0057-embedded-luau-defaults.md). 
 | `turn_ended` | The turn completed, failed or was interrupted | Status, time, steps, tools, token use |
 | `queue_changed` | A message joins or leaves the queue, or it pauses | The messages that wait |
 
-The turn waits for `tool_result_accepted` listeners. The others run [soon after](../../src/session_events.rs), so they never hold up the session, and a headless run may exit before a `turn_ended` listener finishes. Calls made inside Code Mode are not announced. [`types/mote.lua`](../../types/mote.lua) has every field.
+Plugins hear events in the order in which they happen, and a turn's calls run only after its earlier events were heard. The turn waits for `tool_result_accepted` listeners to finish. The others run [soon after](../../src/session_events.rs). One that waits for something itself, such as a model, doesn't hold up the turn. Until it is done, the queued events after it wait too, and calls and their results can come before them. A headless run may exit before a `turn_ended` listener finishes. Calls made inside Code Mode are not announced. [`types/mote.lua`](../../types/mote.lua) has every field.
 
 ## Processes and messages to the agent
 

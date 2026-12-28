@@ -101,7 +101,9 @@ Items 2, 3 and 8 can start independently. Capture CI timings before changing the
 
 The defect was seen once in 4,084 runs. The proposed cause is unconfirmed. [The look switch test](../../tests/looks.rs) attaches first and should keep testing that different ordering. If the gate doesn't reproduce it, record the ordering tested and leave the defect open.
 
-**Found on GitHub:** plugins hear of an event a moment after the session goes on, so a test that looked at a plugin right after a turn could see the time before it ended. `Session::heard` sends an event of its own behind the others and waits until that arrives. With each event held up by 10 ms, two tests still fail, and by 100 ms a third: `tool_result_accepted` doesn't wait in line, so it can reach a plugin before `reply_accepted` or `turn_started`. That is Mote's order and not the tests'. **Decision for Kaleb:** should it wait for the events before it?
+**Found on GitHub:** plugins hear of an event a moment after the session goes on, so a test that looked at a plugin right after a turn could see the time before it ended. `Session::heard` sends an event of its own behind the others and waits until that arrives. Holding each event up by 10 ms then showed a fault in Mote: a call could run, and `tool_result_accepted` reach a plugin, before `turn_started` or `reply_accepted`. A turn now lets plugins hear those first, unless a listener waits for something itself. [`event_order`](../../tests/event_order.rs) covers both, and the plugin suite passes with each event held up by 100 ms.
+
+`a_first_prompt_is_kept…` in [provider management](../../tests/provider_management.rs) failed once on GitHub and once here on the original code. It sent a prompt while a shell command was still ending, which Mote holds back. Run 400 times, 16 at a time, it failed 12 times before and never after.
 
 ## P1: Who owns each assertion
 
@@ -246,7 +248,7 @@ Keep the local correctness suite fast. GitHub runs it too, then provides additio
 - [ ] **Cover measurements outside `bench`.** In the nightly list, **not yet run on GitHub**. `suite_layout` fails for an ignored test that the runner doesn't name. The interactive appearance preview stays manual.
 - [ ] **Publish comparable results.** Written, **not yet run on GitHub**: raw samples, commit, compiler and machine in `results.json`, and a summary against the last good run on `main`, which says when there is none or it ran elsewhere. Kaleb decides on a regression threshold once repeated runs show the variance.
 
-The [first run](https://github.com/Prometheus1400/Mote/actions/runs/52213470678) on GitHub measured mentions and the memory resume, and failed for the window, whose new check expected 13 requests where the script makes 12.
+The [first run](https://github.com/Prometheus1400/Mote/actions/runs/52213470678) on GitHub measured mentions and the memory resume, and failed for the window, whose new check expected 13 requests where the script makes 12. The [second](https://github.com/Prometheus1400/Mote/actions/runs/52215143224) passed with all three.
 
 **Verify in Actions:** show a small run, a full scheduled-equivalent run via manual dispatch and a failure from a missing fixture. Confirm a PR reports results without updating the trusted baseline. Record job duration and artifact links before deciding whether to expand the PR workload. No benchmark was run during this audit.
 
