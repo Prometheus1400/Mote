@@ -4543,6 +4543,30 @@ end"#,
         )?;
         let c = ctx.clone();
         extensions.raw_set(
+            "providers",
+            lua.create_function(move |lua: &Lua, name: String| {
+                // The map is ordered by owner.
+                let found: Vec<(String, Value)> = {
+                    let exports = c.shared.exports.lock().unwrap();
+                    let named = exports
+                        .iter()
+                        .filter(|((_, export), value)| *export == name && value.is_function());
+                    named
+                        .map(|((owner, _), value)| (owner.clone(), value.clone()))
+                        .collect()
+                };
+                let out = lua.create_table()?;
+                for (owner, value) in found {
+                    let provider = lua.create_table()?;
+                    provider.raw_set("owner", owner)?;
+                    provider.raw_set("call", value)?;
+                    out.raw_push(provider)?;
+                }
+                Ok(out)
+            })?,
+        )?;
+        let c = ctx.clone();
+        extensions.raw_set(
             "owners",
             lua.create_function(move |lua: &Lua, ()| {
                 let owners: Vec<String> = c
@@ -6607,8 +6631,14 @@ impl LoadVm {
             .lock()
             .unwrap()
             .insert(main_key, services.clone());
-        let bundled_map: Arc<BTreeMap<String, String>> =
-            Arc::new(bundled.iter().cloned().collect());
+        let mut bundled_map: BTreeMap<String, String> = bundled.iter().cloned().collect();
+        // Public modules are there whichever components are loaded.
+        for module in assets::embedded_modules() {
+            bundled_map
+                .entry(module.owner.to_string())
+                .or_insert_with(|| module.embedded.to_string());
+        }
+        let bundled_map = Arc::new(bundled_map);
         install_mote_searcher(&lua, bundled_map.clone(), shared.clone()).map_err(|err| {
             Fault::extension(
                 INIT_OWNER,
@@ -7024,6 +7054,7 @@ mote.register_export("api_probe", {
            and has(mote.fs.list)
            and has(mote.register_export)
            and has(mote.extensions.get) and has(mote.extensions.exports)
+           and has(mote.extensions.providers)
            and has(mote.extensions.owners) and has(mote.extensions.use)
            and has(mote.register_ui_composer) and has(mote.register_ui_messages)
            and has(mote.register_ui_tools) and has(mote.register_ui_tool_detail)
@@ -11749,6 +11780,59 @@ return {
         let pending = mine.iter().find(|r| r.key == "k2").unwrap();
         loaded.host.bump_generation();
         assert_eq!(loaded.run_after(pending).await, Err(Fault::Cancelled));
+    }
+
+    /// Providers are found whenever they are asked for, in one order, and only
+    /// what plugins have published counts.
+    #[tokio::test]
+    async fn providers_are_the_published_functions_of_a_name_by_owner() {
+        let provider = |body: &str| format!("return {{ setup = function() {body} end }}");
+        let offer = |name: &str| {
+            provider(&format!(
+                "mote.register_export('rows', function(arg) return '{name} ' .. arg end)"
+            ))
+        };
+        let reader = r#"
+mote.register_export("probe", { read = function()
+    local out = {}
+    for _, provider in ipairs(mote.extensions.providers("rows")) do
+        out[#out + 1] = provider.owner .. "=" .. provider.call("x")
+    end
+    return out
+end })
+"#;
+        let table = provider("mote.register_export('deep', { rows = function() return 'no' end })");
+        let value = provider("mote.register_export('rows', { 1 })");
+        let command = provider("mote.register_command('rows', function() return 'no' end)");
+        let failing = provider("mote.register_export('rows', function() end) error('no')");
+        let late = provider(
+            "mote.register_export('add', function() mote.register_export('rows', function(arg) return 'late ' .. arg end) end)",
+        );
+        let (z, a) = (offer("z"), offer("a"));
+        let loaded = load(
+            None,
+            bundled(&[
+                ("probe", reader),
+                ("z", &z),
+                ("a", &a),
+                ("table", &table),
+                ("value", &value),
+                ("command", &command),
+                ("failing", &failing),
+                ("late", &late),
+            ]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            probe(&loaded, "read", vec![]).await,
+            json!(["a=a x", "z=z x"])
+        );
+        call_ok(&loaded, "late", "add", CallbackKind::Export, vec![]).await;
+        assert_eq!(
+            probe(&loaded, "read", vec![]).await,
+            json!(["a=a x", "late=late x", "z=z x"])
+        );
     }
 
     fn notice_texts(loaded: &Loaded) -> Vec<String> {

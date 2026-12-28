@@ -1,6 +1,7 @@
 -- mote.tools: how tool calls and notices look in the transcript. See README.md
 -- for the options and types.lua for the types.
 
+local restyle = require("bundled.look")
 local make_kit = require("./kit.lua")
 local make_blocks = require("./blocks.lua")
 local make_summary = require("./summary.lua")
@@ -63,33 +64,13 @@ local DEFAULTS = {
 	render = nil,
 }
 
--- The user's options over the defaults, one table level at a time.
-local function with_defaults(defaults, given)
-	if type(defaults) ~= "table" or type(given) ~= "table" then
-		if given == nil then return defaults end
-		return given
-	end
-	local out = {}
-	for key, value in pairs(given) do out[key] = value end
-	for key, value in pairs(defaults) do out[key] = with_defaults(value, given[key]) end
-	return out
-end
-
 return {
 	setup = function(given)
 		local kit = make_kit(mote)
 
 		-- The options now: a look can offer some, and the user's win.
 		local function style()
-			local out, owners = DEFAULTS, {}
-			for owner, exports in pairs(mote.extensions.exports()) do
-				if type(exports.tools_options) == "function" then owners[#owners + 1] = owner end
-			end
-			table.sort(owners)
-			for _, owner in ipairs(owners) do
-				out = with_defaults(out, mote.extensions.get(owner, "tools_options")())
-			end
-			return with_defaults(out, given)
+			return restyle.options(mote, "mote.tools", DEFAULTS, given)
 		end
 
 		-- What draws them, or nil for Mote itself.

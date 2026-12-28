@@ -3,6 +3,8 @@
 -- Built on mote.process and mote.agent. See README.md for the options and
 -- types.lua for the types.
 
+local restyle = require("bundled.look")
+
 local DEFAULTS = {
 	max_running = 8,
 	keep_finished = 10,
@@ -18,18 +20,6 @@ local DEFAULTS = {
 		row = nil,
 	},
 }
-
--- The user's options over the defaults, one table level at a time.
-local function with_defaults(defaults, given)
-	if type(defaults) ~= "table" or type(given) ~= "table" then
-		if given == nil then return defaults end
-		return given
-	end
-	local out = {}
-	for key, value in pairs(given) do out[key] = value end
-	for key, value in pairs(defaults) do out[key] = with_defaults(value, given[key]) end
-	return out
-end
 
 local function trim(text) return (text:gsub("^%s+", ""):gsub("%s+$", "")) end
 
@@ -104,7 +94,7 @@ local ABOUT = "Run commands beside the conversation, such as servers, watchers a
 
 return {
 	setup = function(opts)
-		opts = with_defaults(DEFAULTS, opts)
+		opts = restyle.merge(DEFAULTS, opts)
 		local items, next_id = {}, 1
 
 		local function find(id)

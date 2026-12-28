@@ -84,7 +84,7 @@ return function(mote)
 end
 ```
 
-It returns options for each plugin, under the plugin's name without `mote.`. They are the ones in that plugin's README, and what you set in `init.lua` wins over them: `tools`, `line`, `widgets`, `queue`, `history`, `todo`, `ask`, `activity`, `dock` and `subagents`.
+It returns options for each plugin, under the plugin's full name, or without `mote.` for Mote's own. They are the ones in that plugin's README, and what you set in `init.lua` wins over them: `tools`, `line`, `widgets`, `queue`, `history`, `todo`, `ask`, `activity`, `dock` and `subagents`.
 
 Names are lowercase letters, digits and hyphens, starting with a letter. `mote` is reserved for the native look, and a name that is already taken is an error. Another plugin can add a look with `mote.extensions.get("mote.ui.presets", "add")(name, look)`. If that is the one saved by `/preset`, it applies as soon as it is added.
 
@@ -114,6 +114,37 @@ return {
 ```
 
 A module loaded with `require` does not see your `mote`, so pass it in, as above. A plugin loaded by path is named by its `init.lua`, not its folder.
+
+### Restyle a plugin from a look
+
+A look reaches a plugin through two exports, whoever wrote either of them:
+
+| Export | Returns |
+| --- | --- |
+| `ui.options(owner)` | Options for the plugin with that full name, such as `mote.line` or `you.clock`, or `nil` |
+| `ui.margin()` | `{ margin = 1, priority = 0 }`: blank columns at the sides of every plugin's rows, or `{ left = 1, right = 0 }` |
+
+The presets plugin exports both for the look that is on, so a look returns `["you.clock"] = { … }` beside `line` and `todo`.
+
+To make your own plugin follow looks, use [`bundled.look`](../bundled/look.lua), which comes with Mote:
+
+```lua
+local restyle = require("bundled.look")
+local DEFAULTS = { mark = "*", margin = nil }
+
+return {
+    setup = function(given)
+        mote.register_view({ id = "clock", area = "above-composer", render = function(ctx)
+            local opts = restyle.options(mote, "you.clock", DEFAULTS, given)
+            return restyle.in_margin(mote, opts.margin, ctx, function(inner)
+                return { lines = { opts.mark .. " " .. os.date("%H:%M") } }
+            end)
+        end })
+    end,
+}
+```
+
+The user's options go over the look's, and those over the defaults. For each side, the margin is the plugin's own option, then `mote.widgets`, then the look, then one column on the left. Ask while drawing, as here, so that a new look shows at once.
 
 ## Pick a theme
 

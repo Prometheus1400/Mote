@@ -3,6 +3,8 @@
 -- See README.md for the options and types.lua for the types.
 
 -- Mote gives a view with this name the queue of the session on screen.
+local restyle = require("bundled.look")
+
 local VIEW = "queue"
 
 local DEFAULTS = {
@@ -32,89 +34,19 @@ local DEFAULTS = {
 	render = nil,
 }
 
-local function with_defaults(defaults, given)
-	if type(defaults) ~= "table" or #defaults > 0 or type(given) ~= "table" then
-		if given == nil then return defaults end
-		return given
-	end
-	local out = {}
-	for key, value in pairs(given) do out[key] = value end
-	for key, value in pairs(defaults) do out[key] = with_defaults(value, given[key]) end
-	return out
-end
-
 local function keys_of(value)
 	if not value then return {} end
 	return type(value) == "table" and value or { value }
-end
-
--- Blank columns left and right: the plugin's own option, or else that of
--- `mote.widgets`, of the look, or one column, in line with the text. Each is a
--- number for both sides or `{ left = 1, right = 0 }`.
-local function margins(mote, own)
-	local exported, given = mote.extensions.exports(), { own }
-	local function ask(owner) given[#given + 1] = mote.extensions.get(owner, "margin")() end
-	if (exported["mote.widgets"] or {}).margin then ask("mote.widgets") end
-	for owner, exports in pairs(exported) do
-		if owner ~= "mote.widgets" and type(exports.margin) == "function" then ask(owner) end
-	end
-	given[#given + 1] = { left = 1, right = 0 }
-	local function side(name)
-		for _, margin in ipairs(given) do
-			local columns = margin
-			if type(margin) == "table" then columns = margin[name] end
-			if columns then return columns end
-		end
-	end
-	return side("left"), side("right")
-end
-
--- What `draw` returns, between those margins.
-local function in_margin(mote, own, ctx, draw)
-	local left, right = margins(mote, own)
-	local margin = (" "):rep(left)
-	local inner = {}
-	for key, value in pairs(ctx) do inner[key] = value end
-	inner.width = math.max(ctx.width - left - right, 1)
-	local function moved(line)
-		if type(line) == "string" then return line ~= "" and margin .. line or line end
-		local out = {}
-		for key, value in pairs(line) do out[key] = value end
-		if line.spans then
-			out.spans = { { text = margin }, table.unpack(line.spans) }
-		else
-			out.text = margin .. (line.text or "")
-		end
-		return out
-	end
-	local drawn = draw(inner)
-	if type(drawn) == "string" then return moved(drawn) end
-	if type(drawn) ~= "table" then return drawn end
-	if drawn.spans or drawn.text then return moved(drawn) end
-	if not drawn.lines then return drawn end
-	local out = {}
-	for key, value in pairs(drawn) do out[key] = value end
-	out.lines = {}
-	for index, line in ipairs(drawn.lines) do out.lines[index] = moved(line) end
-	return out
 end
 
 return {
 	setup = function(given)
 		-- The options now: a look can offer some, and the user's win.
 		local function options()
-			local opts, owners = DEFAULTS, {}
-			for owner, exports in pairs(mote.extensions.exports()) do
-				if type(exports.queue_options) == "function" then owners[#owners + 1] = owner end
-			end
-			table.sort(owners)
-			for _, owner in ipairs(owners) do
-				opts = with_defaults(opts, mote.extensions.get(owner, "queue_options")())
-			end
-			return with_defaults(opts, given)
+			return restyle.options(mote, "mote.queue", DEFAULTS, given)
 		end
 		-- Keys are bound once, so they are the user's alone.
-		local keys = with_defaults(DEFAULTS, given).keys
+		local keys = restyle.merge(DEFAULTS, given).keys
 
 		-- The id of the selected message, and its place for when it is gone.
 		local selected, place = nil, 1
@@ -201,7 +133,7 @@ return {
 		end
 
 		mote.register_view({ id = VIEW, area = "above-composer", focusable = true, render = function(ctx)
-			return in_margin(mote, options().margin, ctx, draw)
+			return restyle.in_margin(mote, options().margin, ctx, draw)
 		end })
 
 		local function ids(items)
@@ -220,7 +152,7 @@ return {
 			mote.queue.send(ids(items))
 		end
 
-		if with_defaults(DEFAULTS, given).enter then
+		if restyle.merge(DEFAULTS, given).enter then
 			mote.register_action("queue", function() return { submit = "follow_up" } end,
 				{ scope = "global", shortcut = "enter", when = { "turn_active", "draft_present" } })
 		end

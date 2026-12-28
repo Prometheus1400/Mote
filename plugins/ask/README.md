@@ -95,7 +95,7 @@ These are the defaults. Give only what you want to change.
 } }
 ```
 
-A look exports `ask_options`, a function that returns `{ widget = … }` as above. Your options win.
+A look can bring its own `{ widget = … }` with [`ui.options`](../README.md#restyle-a-plugin-from-a-look). Your options win.
 
 ## Use it from another plugin
 

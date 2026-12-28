@@ -232,7 +232,9 @@ async fn a_view_keeps_its_keys_wherever_it_is_and_gets_its_room() {
 #[tokio::test]
 async fn a_look_offers_an_order_and_the_user_has_the_last_word() {
     let look = "plugin('me.look', function()
-        mote.register_export('widgets_options', function() return { order = { 'me.last', 'me.first' }, gap = 1 } end)
+        mote.register_export('ui.options', function(owner)
+            if owner == 'mote.widgets' then return { order = { 'me.last', 'me.first' }, gap = 1 } end
+        end)
     end)";
     let folder = env!("CARGO_MANIFEST_DIR");
     let with = |opts: &str| {
@@ -377,6 +379,57 @@ async fn one_margin_is_for_every_plugin_and_can_be_zero() {
             (left, right),
             "the footer: {rows:?}"
         );
+    }
+}
+
+/// A plugin of somebody else is restyled as Mote's own are, whichever loads
+/// first, with none of them there. The user's own options win.
+#[tokio::test]
+async fn any_plugin_takes_options_and_margins_from_any_look() {
+    let view = |given: &str| {
+        format!(
+            "plugin('you.clock', function()
+                local restyle = require('bundled.look')
+                mote.register_view({{ id = 'clock', area = 'above-composer', render = function(ctx)
+                    local opts = restyle.options(mote, 'you.clock', {{ mark = '*', words = {{ a = 'a', b = 'b' }} }}, {given})
+                    return restyle.in_margin(mote, opts.margin, ctx, function(inner)
+                        return {{ lines = {{ opts.mark .. opts.words.a .. opts.words.b .. inner.width }} }}
+                    end)
+                end }})
+            end)"
+        )
+    };
+    let look = "plugin('LOOK', function()
+        mote.register_export('ui.options', function(owner)
+            if owner == 'you.clock' then return { mark = '>', words = { a = 'A' } } end
+        end)
+        mote.register_export('ui.margin', function() return { margin = { left = 2, right = 5 } } end)
+    end)";
+    let user = "plugin('zz.user', function()
+        mote.register_export('ui.margin', function() return { margin = { left = 4 }, priority = 1 } end)
+    end)";
+    let (before, after) = (
+        look.replace("LOOK", "a.look"),
+        look.replace("LOOK", "z.look"),
+    );
+    for (plugins, expected) in [
+        (view("nil"), " *ab79"),
+        (format!("{before}, {}", view("nil")), "  >Ab73"),
+        (format!("{}, {after}", view("nil")), "  >Ab73"),
+        (
+            format!(
+                "{before}, {}",
+                view("{ words = { a = 'mine' }, margin = { right = 0 } }")
+            ),
+            "  >mineb78",
+        ),
+        // Each side is the first one set, by priority and not by name.
+        (format!("{before}, {}, {user}", view("nil")), "    >Ab71"),
+    ] {
+        let screen = Screen::new(&plugins).await;
+        let rows = screen.rows();
+        let row = rows.iter().find(|row| row.contains("b7")).unwrap();
+        assert_eq!(row.trim_end(), expected);
     }
 }
 

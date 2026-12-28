@@ -41,7 +41,3 @@
 ---@field words? MoteQueueWords
 ---@field tokens? table<"header"|"paused"|"hint"|"marker"|"selected"|"steering"|"follow_up"|"text", MoteSemanticToken>
 ---@field render? fun(items: MoteQueueRow[], ctx: MoteViewContext, default: MoteUiReturn): MoteUiReturn has the last word
-
----What a look can export for it.
----@class MoteQueueExports
----@field queue_options? fun(): MoteQueueOptions|nil the user's options win

@@ -1432,3 +1432,45 @@ async fn a_copied_look_is_added_in_init_lua_and_switched_to() {
     let rows = drawn(&hl).await.unwrap();
     assert_eq!(rows[0], "* Read src/lib.rs", "{rows:?}");
 }
+
+/// A look styles a plugin that the presets have never heard of, by its full
+/// name, and nothing of it is left after a switch.
+#[tokio::test]
+async fn a_look_restyles_somebody_elses_plugin_until_the_next_switch() {
+    let home = Home::new();
+    home.file(
+        "clock.lua",
+        "local restyle = require('bundled.look')
+        return { name = 'you.clock', setup = function()
+            mote.register_view({ id = 'clock', area = 'above-composer', render = function(ctx)
+                local opts = restyle.options(mote, 'you.clock', { mark = 'plain' })
+                return restyle.in_margin(mote, nil, ctx, function() return { lines = { opts.mark } } end)
+            end })
+        end }",
+    );
+    let hl = home
+        .open(
+            "s1",
+            "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.ui.presets', opts = { looks = {
+                fancy = function() return { margin = 3, ['you.clock'] = { mark = 'fancy' }, clock = { mark = 'no' } } end,
+            } } } } }, './clock.lua' }",
+        )
+        .await;
+    let clock = async || {
+        let ctx = json!({ "width": 80, "height": 24, "now_ms": 0, "focused": false, "data": {} });
+        let host = hl.ui_host().unwrap();
+        let owner = host
+            .owners()
+            .into_iter()
+            .find(|owner| owner.contains("clock"));
+        let drawn = host
+            .refresh_view(&owner.unwrap(), "clock", vec![ctx], None)
+            .await;
+        parse_ui_lines(&drawn.unwrap().tree).unwrap()[0].plain_text()
+    };
+    assert_eq!(clock().await, " plain");
+    preset(&hl, &["fancy"]).await;
+    assert_eq!(clock().await, "   fancy");
+    preset(&hl, &["mote"]).await;
+    assert_eq!(clock().await, " plain");
+}

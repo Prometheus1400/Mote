@@ -172,9 +172,12 @@ session:stop()
 | --- | --- |
 | Share code | `require` |
 | Read another plugin's live state | `mote.extensions.get(owner, name)`, which returns [its export](../decisions/0027-extension-communication.md) |
+| Ask every plugin that offers something | `mote.extensions.providers(name)`, which returns [the owner and function of each export](../decisions/0030-host-managed-provider-discovery.md) of that name, in the order of the owners' names |
 | Announce a change | `mote.emit`. Listeners run [after the sender yields or returns](../decisions/0029-queued-custom-events.md) |
 | Remember something in this session | `mote.history.record_extension`. Forks inherit it |
 | Remember a setting between runs | [`mote.settings`](../decisions/0090-runtime-looks-and-plugin-settings.md) |
+
+Ask for providers each time you need them, since a plugin that loads later or a new look changes them. `line_items`, `dock_rows` and `activity_label` work this way, and so do `ui.options` and `ui.margin`, with which [a look restyles any plugin](../../plugins/README.md#restyle-a-plugin-from-a-look). Those names and how their answers are combined are agreed on in Lua. Mote knows none of them.
 
 Only what a plugin passes to `register_export` is public. The functions it gives Mote for a tool, view, listener or role are kept in a separate table, so another plugin cannot call them, and an export may have the same name as one of them.
 

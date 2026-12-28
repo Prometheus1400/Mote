@@ -67,4 +67,4 @@ render = function(ctx, default)
 end
 ```
 
-A look can export `tools_options`, a function that returns options as above.
+A look can bring its own options for it with [`ui.options`](../README.md#restyle-a-plugin-from-a-look).

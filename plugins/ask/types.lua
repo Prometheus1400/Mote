@@ -94,6 +94,6 @@
 ---@class MoteAskOpened
 ---@field questions MoteAskQuestion[]
 
----What a look exports as `ask_options`.
+---What a look can offer for `mote.ask`.
 ---@class MoteAskLook
 ---@field widget? MoteAskWidget

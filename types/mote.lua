@@ -1877,6 +1877,18 @@ function mote.extensions.get(owner, name) end
 ---@return table<string, table<string, any>> # Values are arbitrary Lua values, not JSON-converted.
 function mote.extensions.exports() end
 
+---@class MoteProvider
+---@field owner string
+---@field call function
+
+---The functions that plugins export as `name`, in the order of their owners'
+---names. This is how plugins work together without knowing each other: agree on
+---a name and on what the function takes and returns. Ask each time you need
+---them, since plugins that load later and looks add and drop exports.
+---@param name string
+---@return MoteProvider[]
+function mote.extensions.providers(name) end
+
 ---@return string[]
 function mote.extensions.owners() end
 

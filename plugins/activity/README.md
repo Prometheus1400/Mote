@@ -15,7 +15,7 @@ The looks of [`mote.ui.presets`](../README.md#looks) have no working row of thei
 
 ## Change how it looks
 
-These are the defaults. Give only what you want to change; a list replaces the default list. A look can bring its own choices, which it exports as `activity_options`. They come between these and yours.
+These are the defaults. Give only what you want to change; a list replaces the default list. The choices of a look, from [`ui.options`](../README.md#restyle-a-plugin-from-a-look), come between these and yours.
 
 ```lua
 { "mote.activity", opts = {

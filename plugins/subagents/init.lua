@@ -2,6 +2,7 @@
 -- with the answer. Each agent is a session of its own in another Mote process
 -- (mote.session). See README.md for the options and types.lua for the types.
 
+local restyle = require("bundled.look")
 local agents_in = require("./agents.lua")
 local child = require("./child.lua")
 local text = require("./text.lua")
@@ -59,30 +60,6 @@ local MAX_ANSWER = 30 * 1024
 local KEPT_LOG = 200
 local ALL_RECORDS = 1000000000
 
--- The user's options over the defaults, one table level at a time. Lists replace.
-local function with_defaults(defaults, given)
-	if type(defaults) ~= "table" or #defaults > 0 or type(given) ~= "table" then
-		if given == nil then return defaults end
-		return given
-	end
-	local out = {}
-	for key, value in pairs(given) do out[key] = value end
-	for key, value in pairs(defaults) do out[key] = with_defaults(value, given[key]) end
-	return out
-end
-
--- The defaults with what looks export as `subagents_options` over them, and the
--- user's options over that.
-local function styled(mote, defaults, given)
-	local out, owners = defaults, {}
-	for owner, exports in pairs(mote.extensions.exports()) do
-		if type(exports.subagents_options) == "function" then owners[#owners + 1] = owner end
-	end
-	table.sort(owners)
-	for _, owner in ipairs(owners) do out = with_defaults(out, mote.extensions.get(owner, "subagents_options")()) end
-	return with_defaults(out, given)
-end
-
 -- An error without the file and line it came from, or the traceback.
 local function reason(err)
 	return (tostring(err):match("^[^\n]*"):gsub("^runtime error: ", ""):gsub("^mote%.session: ", ""))
@@ -126,7 +103,7 @@ local ABOUT_NESTED = "Give a task to another agent, which works with its own con
 
 return {
 	setup = function(given)
-		local opts = with_defaults(DEFAULTS, given)
+		local opts = restyle.merge(DEFAULTS, given)
 		local self = child.run(mote)
 		local depth = self and self.depth or 0
 		if self then child.setup(mote, self, opts.hide) end
@@ -206,7 +183,7 @@ return {
 
 		local function label(run) return ("%s (%s)"):format(run.agent, run.id) end
 
-		local redraw = opts.widget and widget(mote, function() return styled(mote, DEFAULTS, given).widget end, function()
+		local redraw = opts.widget and widget(mote, function() return restyle.options(mote, "mote.subagents", DEFAULTS, given).widget end, function()
 			local out = {}
 			for _, run in ipairs(runs) do
 				if live(run) then

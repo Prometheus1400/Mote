@@ -44,7 +44,7 @@ An entry of `order` is one of these:
 | `max_rows` | The most rows it gets. The list of agents then says how many more there are; a view that does not look at `ctx.height` is cut off. It does not apply while the view has the keys |
 | `min_width`, `min_height` | Hide it while the terminal is smaller |
 
-`margin` is for all of Mote's own plugins above and below the composer, with the footer. A number is for both sides: with `margin = 0` they go from edge to edge. A plugin's own `margin` option wins over it. Your own views get the full width; they can read this with `mote.extensions.get("mote.widgets", "margin")()`.
+`margin` is for all of Mote's own plugins above and below the composer, with the footer. A number is for both sides: with `margin = 0` they go from edge to edge. A plugin's own `margin` option wins over it. Your own views get the full width; [`in_margin`](../README.md#restyle-a-plugin-from-a-look) gives them the same margins.
 
 `layout(default, ctx)` gets the list that these options make and returns another. For example, to hide the agents while the dock is open:
 
@@ -63,4 +63,4 @@ end
 
 A plugin that shows work in progress keeps doing that work while it is hidden. The row that names [another session on screen](../../docs/design/frontend.md) is not a view, and stays next to the composer. Running tool calls stay above all views.
 
-A look exports `widgets_options`, a function that returns options as above. It is built on [`mote.register_ui_views`](../../docs/design/frontend.md#views-from-plugins), which you can also use without this plugin. [`types.lua`](types.lua) lists every field.
+A look can bring its own options for it with [`ui.options`](../README.md#restyle-a-plugin-from-a-look). It is built on [`mote.register_ui_views`](../../docs/design/frontend.md#views-from-plugins), which you can also use without this plugin. [`types.lua`](types.lua) lists every field.

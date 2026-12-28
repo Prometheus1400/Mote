@@ -5,8 +5,8 @@
 --
 -- A look is a function of this plugin's `mote`. It registers the composer, the
 -- messages and whatever else belongs to no plugin, and returns options for the
--- plugins that draw the rest, under their names without `mote.`. `margin` is
--- how many blank columns all of them have at the sides. A switch goes through
+-- plugins that draw the rest, under their full names, or without `mote.` for
+-- Mote's own. `margin` is how many blank columns all of them have at the sides. A switch goes through
 -- `mote.ui.set_look`, so the registrations of the look before are dropped as
 -- one. `mote`, the native look, has none of either.
 --
@@ -24,8 +24,6 @@ local BUILT_IN = {
     { name = "codex", build = require("./looks/codex.lua") },
     { name = "claude-code", build = require("./looks/claude-code.lua") },
 }
--- The plugins that take options from a look.
-local PLUGINS = { "tools", "line", "widgets", "queue", "history", "todo", "ask", "activity", "dock", "subagents" }
 
 return {
     setup = function(opts)
@@ -165,9 +163,12 @@ return {
         })
 
         mote.register_export("add", add)
-        for _, name in ipairs(PLUGINS) do
-            mote.register_export(name .. "_options", function() return drawn[name] end)
-        end
-        mote.register_export("margin", function() return drawn.margin end)
+        -- Mote's own plugins go by their short names in a look.
+        mote.register_export("ui.options", function(owner)
+            local options, short = drawn[owner], owner:match("^mote%.(.+)$")
+            if options == nil and short then options = drawn[short] end
+            return options
+        end)
+        mote.register_export("ui.margin", function() return { margin = drawn.margin } end)
     end,
 }
