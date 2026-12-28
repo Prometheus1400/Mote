@@ -1,8 +1,21 @@
 # Open work
 
-**Updated 2026-12-27.** What is left to do or check. Remove an item when it is done.
+**Updated 2026-12-28.** What is left to do or check. Remove an item when it is done.
 
-## Next: terminal features
+## Next: beta releases
+
+Agreed with Kaleb on 2026-12-28. Mote and its plugins get one version, one tag and one set of notes.
+
+- **Repository settings**, once the `ci` check is on `main`: squash merges only, with the title and description of the pull request as the commit; delete merged branches; require a pull request, `ci` and `title` for `main`, with no approvals; refuse force pushes.
+- **Plugin pin.** A plugin repository without a pin follows the newest commit on `main`, which may need a newer Mote. It should follow the newest release whose manifest has this Mote's API number. This changes [0098](decisions/0098-git-plugin-manager.md), so it needs a decision record.
+- **API number.** It is still 1 after many changes to `types/mote.lua`. Raise it once per release in which the API changed, and check that in CI.
+- **`mote --version`** is an error today.
+- **Licence.** Add Apache-2.0 for Mote. Binaries also have to carry the notices in `third_party/`.
+- **Release workflow.** A pull request raises the version and adds notes made with `git-cliff`. Merging it tests on Linux and macOS, both required here although macOS is optional on pull requests, builds for both, tags and publishes with checksums. Use `v0.1.0`, not `v0.1.0-beta.1`: a pin such as `v0.*` skips pre-releases.
+- **Homebrew.** `brew install prometheus1400/tap/mote`, from a `homebrew-tap` repository of its own that the release workflow updates. That needs the repository and a token that can write to it. Add the command to the README, above building from source, in the change that makes it work.
+- **Before `v0.1.0`:** try every provider by hand, as [below](#unverified-against-real-services), and write the first notes by hand, because earlier commits have no types.
+
+## Then: terminal features
 
 [The open plans](plans/README.md) close the remaining gaps against Pi, Codex and Claude Code. The [comparison](research/ux-gaps.md) explains the ranking. Interrupt and queue is partly built, and Lua cannot name composer edits yet.
 
@@ -10,6 +23,7 @@
 
 - No live request has been made through any provider adapter: OpenAI, ChatGPT, Anthropic or OpenCode Go. Tests use recorded formats.
 - [Configured endpoints](design/providers.md#configured-endpoints) have not been tried with a real server such as Ollama, vLLM or LiteLLM. The accepted format differences come from knowledge of those servers, not from recordings.
+- [`mote.web-search`](../plugins/web-search/README.md) has not been tried with a real provider.
 - OpenCode Go: whether the gateway accepts `thinking` and `reasoning_content`, and `deepseek-v4.1-flash` over a long session. See [routing and billing](research/opencode-go.md).
 
 - Token counts: compare `/session` with the provider's own usage for one session on each connection. Only recorded shapes are tested.
@@ -17,10 +31,12 @@
 ## Known defects
 
 - **A shell command cancelled while running is recorded as cancelled** (found by reading, not reproduced). [Decision 0032](decisions/0032-cancellation-grace-period.md) says work that may have had effects should be recorded as unknown.
-- `StepBuilder` in `src/prepare.rs` has no callers.
 
 ## Gaps
 
+- [Writing an extension](writing-extensions.md): nothing outside a clone of Mote can run a plugin's Lua tests. A plugin that `init.lua` loads by path cannot be given a name, so its exports are found under that path. `mote --headless --invoke` does not print the notices of a plugin's command.
+- `mote plugins update` moves to the newest release that a `tag` pattern matches, also when that needs another API number. Mote then skips its plugins. The [pin for the beta](#next-beta-releases) has the same question.
+- [`mote.subagents`](../plugins/subagents/README.md) does not show progress inside its tool call, how many agents an agent has started, or permission prompts from an agent.
 
 - [Model sizes](design/providers.md#context-windows) have to be refreshed by hand, and nothing says when the list is old. ChatGPT sizes are copied from Pi's list.
 - Plugins are not told when the effort level changes.
@@ -52,10 +68,11 @@
 
 ## Tests and platforms
 
-[Testing and GitHub CI](plans/testing.md) tracks the audit findings, including the replay checks below, plugin isolation, build costs and terminal tests with a PTY and Rex.
-
 - Windows has never been tried.
 - The Vim plugin has not been checked in every common terminal, or with typing during a busy Lua tool.
+- CI build times with a cold and a warm cache have not been compared for one revision. Do that before splitting the job or changing its setup.
+- Not yet seen on GitHub: a new push to a pull request ending its older run.
+- Benchmarks on GitHub: a comparison with an earlier run has not been checked, and there is no regression threshold. Kaleb sets one once repeated runs show the variance.
 
 ## Open questions
 
@@ -63,6 +80,7 @@
 - A TLS certificate failure looks like any other transport failure, so it is retried.
 - Should opening a session that is already open elsewhere be refused? Today both can write, [one at a time](decisions/0096-jsonl-append-lock.md), and `--continue` makes it easier to do by accident.
 - Should plugins be able to open full-screen views?
+- In the quiet and codex looks the composer moves up a row when a turn ends without reply text. Should it, or should two blank rows stay? The composer test skips this case.
 
 ## Upgrading a session database
 

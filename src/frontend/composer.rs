@@ -496,16 +496,6 @@ impl Composer {
         text
     }
 
-    pub fn begin_undo_group(&mut self) {
-        if self.open_group.is_none() {
-            self.open_group = Some(OpenGroup {
-                snapshot: self.snapshot(),
-                changed: false,
-                by_editor: false,
-            });
-        }
-        self.typing_run = false;
-    }
     /// End the group default editing opened. One the editor opened stays
     /// open until the editor, undo, redo or a new draft ends it.
     fn end_default_undo_group(&mut self) {

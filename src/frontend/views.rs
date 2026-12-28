@@ -392,14 +392,6 @@ impl ViewFrame {
         self.views.iter().find(|view| view.key == *key)
     }
 
-    pub fn rows_for_area(&self, area: &str) -> Vec<String> {
-        self.views
-            .iter()
-            .filter(|view| view.area == area)
-            .flat_map(|view| view.rows.iter().cloned())
-            .collect()
-    }
-
     pub fn pointer_targets(&self) -> Vec<PointerTarget> {
         self.views
             .iter()
@@ -464,10 +456,6 @@ pub struct ToolGroup {
 }
 
 impl ToolGroup {
-    pub fn top_level(&self) -> Vec<&CallActivity> {
-        self.calls.iter().map(|call| &call.call).collect()
-    }
-
     /// Wrapped plain lines for this group at `width`, in the native look.
     pub fn rows(&self, width: usize) -> Vec<String> {
         self.styled_rows(width)
@@ -1062,12 +1050,6 @@ impl ToolGroupTracker {
     /// group first (returned rows commit before this call's rows).
     pub fn on_separate_call(&mut self, call: CallActivity) -> Vec<String> {
         let committed = self.close_open();
-        let _ = self.on_call(call);
-        committed
-    }
-
-    pub fn on_separate_call_styled(&mut self, call: CallActivity) -> Vec<StyledLine> {
-        let committed = self.close_open_styled();
         let _ = self.on_call(call);
         committed
     }
@@ -1963,10 +1945,6 @@ impl ViewManager {
             .collect()
     }
 
-    pub fn view_keys(&self) -> Vec<ViewKey> {
-        self.order.clone()
-    }
-
     // -- focus ---------------------------------------------------------
 
     pub fn focus(&self) -> &FocusOwner {
@@ -1977,10 +1955,6 @@ impl ViewManager {
     /// view/component — not the composer — has focus.
     pub fn focused_view(&self) -> Option<ViewKey> {
         self.focus.view_key().cloned()
-    }
-
-    pub fn focus_target_id(&self) -> Option<&str> {
-        self.focus.target_id()
     }
 
     /// The state that shortcut conditions are checked against.
@@ -2479,19 +2453,6 @@ impl ViewManager {
             .cloned()
     }
 
-    pub fn displayed_targets(&self, view: &ViewKey) -> Vec<PointerTarget> {
-        self.displayed
-            .get(view)
-            .map(|view| view.pointer_targets.clone())
-            .unwrap_or_default()
-    }
-
-    pub fn displayed_selected(&self, view: &ViewKey) -> Option<String> {
-        self.displayed
-            .get(view)
-            .and_then(|view| view.selected_target.clone())
-    }
-
     /// The focused view in the composer's identity terms, for
     /// `composer::resolve_shortcut` / its `RouteContext`. `None`
     /// when the composer itself has focus.
@@ -2555,10 +2516,6 @@ impl ViewManager {
 
     pub fn tool_tracker(&self) -> &ToolGroupTracker {
         &self.tools
-    }
-
-    pub fn tool_tracker_mut(&mut self) -> &mut ToolGroupTracker {
-        &mut self.tools
     }
 
     pub fn set_clock(&mut self, clock: Arc<dyn Clock>) {
@@ -2638,10 +2595,6 @@ impl ViewManager {
 
     pub fn seed_tool_calls(&mut self, calls: &[CallActivity]) {
         self.tools.seed_calls(calls);
-    }
-
-    pub fn on_tool_call_separate(&mut self, call: CallActivity) -> Vec<String> {
-        self.tools.on_separate_call(call)
     }
 
     /// Visible assistant text: commit the returned group rows

@@ -86,11 +86,6 @@ impl PluginPicker {
 }
 
 impl TerminalCore {
-    /// The list a plugin opened, for focused tests.
-    pub fn plugin_list(&self) -> Option<&ListPicker> {
-        self.plugin_picker.as_ref().map(|picker| &picker.list)
-    }
-
     /// Open a list over the composer, in place of an earlier one of a plugin.
     /// One that Mote itself opened stays.
     pub fn open_pick(&mut self, mut request: PickRequest) {

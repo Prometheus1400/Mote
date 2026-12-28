@@ -32,9 +32,9 @@ pub use pick::PickChoice;
 
 use crate::commands::{CommandDefinition, CommandTarget, command_text};
 use crate::contracts::{
-    Call, ControlReply, Entry, Fault, InvokeOutcome, LiveEvent, MAX_PAGE_ENTRIES, Page,
-    PendingInput, PendingKind, Phase, Pos, PreviewState, QueueId, Record, ResultOf, SessionId,
-    Snapshot, ToolPreview, TurnId, Undelivered,
+    Call, ControlReply, Entry, Fault, InvokeOutcome, LiveEvent, Page, PendingInput, PendingKind,
+    Phase, Pos, PreviewState, QueueId, Record, ResultOf, SessionId, Snapshot, ToolPreview, TurnId,
+    Undelivered,
 };
 use crate::providers::catalog::management::ModelKey;
 use crate::terminal::frontend::clock::{Clock, SystemClock};
@@ -302,10 +302,6 @@ pub struct TranscriptReplay {
 pub const TRANSCRIPT_ROW_BUDGET: usize = 1000;
 /// Bounded source bytes retained for one replay pass.
 pub const TRANSCRIPT_SOURCE_BYTE_BUDGET: usize = 256 * 1024;
-/// Bounded history page reads for one replay pass (also the widening
-/// refill bound).
-pub const TRANSCRIPT_REPLAY_PAGE_BUDGET: usize =
-    TRANSCRIPT_ROW_BUDGET.div_ceil(MAX_PAGE_ENTRIES) + 1;
 /// Bounded display-only replay notices (count and UTF-8 bytes).
 pub(super) const REPLAY_NOTICE_LIMIT: usize = 512;
 pub(super) const REPLAY_NOTICE_BYTE_BUDGET: usize = 64 * 1024;

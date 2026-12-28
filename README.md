@@ -6,11 +6,20 @@ A fast coding agent for the terminal. The core is Rust. Almost everything you mi
 - **You can replace the parts.** A plugin can swap the `edit` tool, the way long conversations are summarised, or the footer, without rebuilding Mote. The parts Mote ships use the same API.
 - **Tools run without asking.** Mote reads and writes files and runs shell commands with your permissions, and shows no approval prompts. Add checks with a plugin if you want them.
 
-Mote is in active development. Commands, the plugin API and saved sessions can change without a migration. It has been developed on macOS and is tested on Linux in CI; Windows is untested. Provider support is tested against recorded formats, not live services.
+## The beta
+
+Mote is in beta. Know this first:
+
+- **Updates can break things.** Commands, configuration, the plugin API and the format of saved sessions can change without a migration. An update can leave you unable to open old sessions.
+- **It acts without asking.** Use it where you can undo what it does, such as a clean Git checkout.
+- **Providers are tested against recorded replies, not live services.** Signing in or streaming can fail in ways that no test has seen. [Tell us](#report-a-problem).
+- **macOS and Linux only.** The tests run on both. Windows is untested.
+
+[Open work](docs/open-work.md) lists known defects and gaps.
 
 ## Install
 
-You need a recent Rust toolchain and a C compiler.
+You need the current stable [Rust](https://rustup.rs) and a C compiler. Plugins also need `git`.
 
 ```sh
 git clone https://github.com/Prometheus1400/Mote.git
@@ -18,7 +27,7 @@ cd Mote
 cargo install --locked --path .
 ```
 
-Then run `mote` in a project directory.
+Then run `mote` in a project directory. To update, run `git pull` in the clone and install again, then `mote plugins update` if you use plugins.
 
 ## Connect a model
 
@@ -114,7 +123,9 @@ Add `--json` to [follow and steer the session from another program](docs/design/
 
 Add an MCP server with `--mcp 'github=["my-server","--stdio"]'`. `mote --help` lists every option.
 
-## Configure it
+## Add plugins and configure it
+
+A new Mote is plain: no footer, no working row, no list of tasks. Those are [plugins](plugins/README.md), and you choose the ones you want in `init.lua`.
 
 `~/.config/mote/init.lua` is optional. It returns the plugins to load, and can call the API directly:
 
@@ -130,7 +141,9 @@ return {
 }
 ```
 
-`mote plugins install` downloads the plugins it names from git, and `mote plugins update` moves them to newer commits. `/plugins` does the same inside Mote. Run `/reload` to apply changes. The [plugin guide](plugins/README.md) covers looks, themes, Vim editing and writing your own. [`types/mote.lua`](types/mote.lua) describes the whole API and gives completion in editors that use LuaLS.
+`mote plugins install` downloads the plugins it names from git, and `mote plugins update` moves them to newer commits. `/plugins` does the same inside Mote. Run `/reload` to apply changes. The [plugin guide](plugins/README.md) lists the plugins, looks and themes.
+
+**[Write an extension](docs/writing-extensions.md)** to add a command, a tool, a key or something on screen. It starts with three lines of Lua and ends with a plugin that others can install.
 
 | Files | Location |
 | --- | --- |
@@ -141,6 +154,16 @@ return {
 | Diagnostic logs | `$XDG_DATA_HOME/mote/logs`, or `~/.local/share/mote/logs` |
 
 Mote also reads `AGENTS.md` files and `.agents/skills` folders, in your home directory and from the project root down to the working directory.
+
+## Report a problem
+
+[Open an issue](https://github.com/Prometheus1400/Mote/issues) with:
+
+- What you did, what you expected and what happened.
+- Your system and terminal, and the commit you built: `git rev-parse --short HEAD` in the clone.
+- The provider and model, without keys.
+- Whether it also happens without your plugins: `mote --init /dev/null`.
+- The log of a run with `RUST_LOG=mote=debug mote`, from `~/.local/share/mote/logs/mote.log`. Read it before you post it.
 
 ## Diagnostics
 

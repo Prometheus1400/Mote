@@ -13,9 +13,7 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::contracts::{
-    Call, EffortBoundary, Outcome, Pending, Pos, Prepare, Reply, Request, ResultOf, Status,
-};
+use crate::contracts::{EffortBoundary, Pending, Pos, Prepare, Reply, Request, ResultOf};
 use crate::effort::{EffortChoice, ResolveMode, ResolvedEffort, resolve_for_route};
 use crate::extensions::host::prompt::PromptContributor;
 use crate::extensions::host::{ReportFailure, callback_error};
@@ -23,242 +21,6 @@ use crate::providers::EffortRoute;
 use crate::user_shell::ShellRecord;
 
 const FIXED_GUIDANCE: &str = "Report file changes.";
-
-pub struct StepBuilder {
-    model: String,
-    connection: String,
-    limits: Limits,
-    effort_route: EffortRoute,
-    preparations: AtomicUsize,
-}
-
-impl StepBuilder {
-    pub fn new(model: String, connection: String, limits: Limits) -> StepBuilder {
-        StepBuilder {
-            model,
-            connection,
-            limits,
-            effort_route: EffortRoute::unknown(),
-            preparations: AtomicUsize::new(0),
-        }
-    }
-
-    /// Capability identity of the route this builder prepares for.
-    pub fn with_effort_route(mut self, route: EffortRoute) -> StepBuilder {
-        self.effort_route = route;
-        self
-    }
-
-    fn resolve_for(&self, choice: EffortChoice) -> ResultOf<ResolvedEffort> {
-        resolve_for_route(
-            &self.effort_route.provider,
-            self.effort_route.protocol,
-            &self.model,
-            choice,
-            ResolveMode::Restored,
-        )
-        .map_err(|_| Fault::Invalid("effort resolution failed".into()))
-    }
-
-    pub fn preparations(&self) -> usize {
-        self.preparations.load(Ordering::Relaxed)
-    }
-
-    /// Room kept for the answer: the larger of the configured reserve and
-    /// the effort's output requirement (which already includes answer room),
-    /// so the two are never added together.
-    fn remaining_budget(
-        &self,
-        tools: &[Definition],
-        estimator: &Estimator,
-        effort: &ResolvedEffort,
-    ) -> ResultOf<usize> {
-        let reserve = self.limits.reserve.max(effort.output_reserve);
-        let fixed = reserve
-            .checked_add(self.limits.framing)
-            .and_then(|used| used.checked_add(estimator.definitions(tools)))
-            .ok_or(Fault::Budget)?;
-        self.limits.window.checked_sub(fixed).ok_or(Fault::Budget)
-    }
-
-    #[tracing::instrument(
-        name = "request.prepare", level = "debug", skip_all,
-        fields(connection = %self.connection, model = %self.model, through,
-            window_tokens = self.limits.window, framing_tokens = self.limits.framing,
-            reserve_tokens = self.limits.reserve.max(effort.output_reserve),
-            tool_count = tools.len(), input_budget = tracing::field::Empty,
-            input_count = tracing::field::Empty, outcome = "incomplete")
-    )]
-    async fn prepare_with<M: Manager>(
-        &self,
-        manager: &mut M,
-        view: Arc<dyn HistoryView>,
-        through: Pos,
-        tools: Vec<Definition>,
-        effort: ResolvedEffort,
-    ) -> ResultOf<Request> {
-        self.preparations.fetch_add(1, Ordering::Relaxed);
-        let estimator = Estimator;
-        let budget = self.remaining_budget(&tools, &estimator, &effort)?;
-        tracing::Span::current().record("input_budget", budget);
-        let items = manager.select(budget, FIXED_GUIDANCE, &estimator, through)?;
-        let input = resolve_items(items, view.as_ref(), budget, &|message| {
-            estimator.message(message)
-        })
-        .await?;
-        tracing::Span::current().record("input_count", input.len());
-        tracing::Span::current().record("outcome", "succeeded");
-        Ok(Request {
-            web_search: false,
-            effort,
-            model: self.model.clone(),
-            connection: self.connection.clone(),
-            input,
-            tools,
-        })
-    }
-}
-
-impl Prepare for StepBuilder {
-    fn build<'a>(
-        &'a self,
-        view: Arc<dyn HistoryView>,
-        through: Pos,
-        tools: Vec<Definition>,
-    ) -> Pending<'a, ResultOf<Request>> {
-        Box::pin(async move {
-            let effort = self.resolve_for(EffortChoice::ProviderDefault)?;
-            let mut manager = LocalManager;
-            self.prepare_with(&mut manager, view, through, tools, effort)
-                .await
-        })
-    }
-
-    fn resolve_effort(&self, choice: EffortChoice) -> ResultOf<ResolvedEffort> {
-        self.resolve_for(choice)
-    }
-
-    fn build_at_boundary<'a>(
-        &'a self,
-        view: Arc<dyn HistoryView>,
-        boundary: EffortBoundary,
-        tools: Vec<Definition>,
-    ) -> Pending<'a, ResultOf<Request>> {
-        Box::pin(async move {
-            let mut manager = LocalManager;
-            self.prepare_with(
-                &mut manager,
-                view,
-                boundary.through,
-                tools,
-                boundary.resolved,
-            )
-            .await
-        })
-    }
-}
-
-/// Deterministic fixture estimator: one token per started four-byte chunk of
-/// each transmitted string. Definitions count their name and schema; messages
-/// and entries count their fields.
-struct Estimator;
-
-impl Estimator {
-    fn text(&self, text: &str) -> usize {
-        text.len().div_ceil(4)
-    }
-
-    fn message(&self, message: &Message) -> usize {
-        match message {
-            Message::Instruction(text) => self.text(text),
-            Message::Conversation(entry) => self.entry(entry),
-        }
-    }
-
-    fn entry(&self, entry: &Entry) -> usize {
-        match entry {
-            Entry::User(text) => self.text(text),
-            Entry::Message(message) => self.text(&message.for_model()),
-            Entry::Assistant(reply) => self.reply(reply),
-            Entry::Tool(outcome) => self.outcome(outcome),
-            Entry::Extension(ext) => {
-                self.text(&ext.owner) + self.text(&ext.kind) + self.text(&ext.payload.to_string())
-            }
-        }
-    }
-
-    fn reply(&self, reply: &Reply) -> usize {
-        self.text(&reply.text)
-            + reply
-                .calls
-                .iter()
-                .map(|call| self.call(call))
-                .sum::<usize>()
-    }
-
-    fn call(&self, call: &Call) -> usize {
-        self.text(&call.id) + self.text(&call.name) + self.text(&call.args)
-    }
-
-    fn outcome(&self, outcome: &Outcome) -> usize {
-        self.text(&outcome.id)
-            + self.text(&outcome.content)
-            + self.text(status_name(&outcome.status))
-            + outcome
-                .images
-                .iter()
-                .map(crate::contracts::Image::estimated_tokens)
-                .sum::<usize>()
-    }
-
-    fn definition(&self, definition: &Definition) -> usize {
-        self.text(&definition.name)
-            + self.text(&definition.description)
-            + self.text(&definition.schema)
-    }
-
-    fn definitions(&self, tools: &[Definition]) -> usize {
-        tools.iter().map(|tool| self.definition(tool)).sum()
-    }
-}
-
-fn status_name(status: &Status) -> &'static str {
-    match status {
-        Status::Succeeded => "succeeded",
-        Status::Rejected => "rejected",
-        Status::Failed => "failed",
-        Status::Cancelled => "cancelled",
-        Status::Unresolved => "unresolved",
-    }
-}
-
-trait Manager {
-    fn select(
-        &mut self,
-        budget: usize,
-        guidance: &str,
-        estimator: &Estimator,
-        through: Pos,
-    ) -> ResultOf<Vec<Item>>;
-}
-
-struct LocalManager;
-
-impl Manager for LocalManager {
-    fn select(
-        &mut self,
-        budget: usize,
-        guidance: &str,
-        estimator: &Estimator,
-        through: Pos,
-    ) -> ResultOf<Vec<Item>> {
-        let instruction = Message::Instruction(guidance.to_string());
-        if estimator.message(&instruction) > budget {
-            return Err(Fault::Budget);
-        }
-        Ok(vec![Item::New(instruction), Item::History(1, through)])
-    }
-}
 
 /// Resolve a manager's selection into model input within `budget`.
 /// Adjacent references share one read, so selecting history entry by entry
@@ -576,11 +338,6 @@ impl ContextAdapter {
         )
     }
 
-    pub fn with_estimator(mut self, estimator: Arc<dyn TokenEstimator>) -> ContextAdapter {
-        self.estimator = estimator;
-        self
-    }
-
     pub fn with_directory(mut self, directory: PathBuf) -> ContextAdapter {
         self.directory = Some(directory);
         self
@@ -657,8 +414,9 @@ impl ContextAdapter {
         self
     }
 
-    /// See [`StepBuilder`]: the reserve is the larger of the configured
-    /// reserve and the effort output requirement, never their sum.
+    /// Room for the input. The reserve is the larger of the configured one
+    /// and the effort's output requirement, which already includes room for
+    /// the answer, so the two are never added together.
     fn remaining_budget(&self, tools: &[Definition], effort: &ResolvedEffort) -> ResultOf<usize> {
         let reserve = self.limits.reserve.max(effort.output_reserve);
         let fixed = reserve
@@ -1044,6 +802,7 @@ impl Prepare for ContextAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contracts::{Call, Outcome, Status};
     use std::sync::Mutex;
 
     struct StaticView {

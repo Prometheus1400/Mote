@@ -50,10 +50,6 @@ impl TextStyle {
         self.background = Some(token.into());
         self
     }
-
-    pub fn merged_attributes(&self, extra: Attributes) -> Attributes {
-        self.attributes.merge(extra)
-    }
 }
 
 /// Semantic token/attribute choices for Markdown and syntax highlighting.
@@ -136,27 +132,6 @@ impl WorkStats {
     pub fn total_parser_bytes(&self) -> usize {
         self.parser_bytes + self.live_parser_bytes
     }
-}
-
-/// Render a complete Markdown document for an independent surface.
-pub fn render_markdown(
-    source: &str,
-    width: usize,
-    style: &MarkdownStyle,
-) -> Vec<crate::terminal::frontend::styled::StyledLine> {
-    render(source, width, style)
-}
-
-/// Render a complete Markdown document with parser-work accounting.
-pub fn render_markdown_with_stats(
-    source: &str,
-    width: usize,
-    style: &MarkdownStyle,
-) -> (
-    Vec<crate::terminal::frontend::styled::StyledLine>,
-    WorkStats,
-) {
-    render_with_stats(source, width, style)
 }
 
 fn nonempty_token(value: &serde_json::Value, label: &str) -> anyhow::Result<Token> {

@@ -2,6 +2,7 @@ name: Rust
 
 on:
   push:
+    branches: [main]
   pull_request:
   schedule:
     - cron: "17 3 * * *"
@@ -98,3 +99,79 @@ jobs:
         run: |
           .github/offline.sh 'cargo clean --locked -p mote'
           du -sh target
+
+  # No container here, so the script blocks the network itself. `ci` does not
+  # wait for this: GitHub sometimes has no Mac to run it on.
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare toolchain and fetch locked dependencies
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          echo "RUST_CACHE_KEY=$(rustc -V | tr -c 'a-zA-Z0-9.\n' '-')" >> "$GITHUB_ENV"
+          cargo fetch --locked
+
+      - name: Cache compiled dependencies
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: target
+          key: macos-${{ env.RUST_CACHE_KEY }}-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
+
+      - name: Build the tests
+        id: build
+        run: |
+          .github/offline_macos.sh 'cargo test --locked --no-run'
+          echo "BUILD_SECONDS=$SECONDS" >> "$GITHUB_ENV"
+
+      - name: Run the tests
+        id: tests
+        run: |
+          mkdir -p test-output
+          status=0
+          .github/offline_macos.sh 'cargo test --locked --no-fail-fast 2>&1' \
+            | tee test-output/tests.log || status=$?
+          echo "TEST_SECONDS=$SECONDS" >> "$GITHUB_ENV"
+          exit "$status"
+
+      - name: Summarize
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          python3 -B .github/test_summary.py test-output/tests.log \
+            "Build=${BUILD_SECONDS:-failed}" "Run=${TEST_SECONDS:-not run}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the output of a failed run
+        if: ${{ failure() && steps.tests.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-output-macos
+          path: test-output
+          retention-days: 14
+
+      - name: Drop Mote's own build output before saving the cache
+        if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+        run: cargo clean --locked -p mote
+
+  # The one check that `main` requires. Jobs can change without changing the
+  # repository settings. It has to run after a failure too: GitHub counts a
+  # skipped check as passed.
+  ci:
+    if: ${{ always() }}
+    needs: [test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every required job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do
+            [ "$result" = success ]
+          done

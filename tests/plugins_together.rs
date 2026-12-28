@@ -140,6 +140,8 @@ async fn a_plugin_draws_messages_itself_or_leaves_them_to_mote() {
             screen.contains("◇ Server exited with code 1\n  one")
         })
         .await;
+    // The message woke the agent, whose answer the screen does not wait for.
+    session.settled_after(1).await;
 }
 
 #[tokio::test]

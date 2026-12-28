@@ -92,9 +92,17 @@ This needs the `rex` command and a Rex server that it can reach or start, and fa
 
 ## On GitHub
 
-[`rust.yml`](../../.github/workflows/rust.yml) checks the format of Rust and Lua, runs Clippy with every warning as an error, and runs `cargo test --locked --no-fail-fast` in a container without a network, on each push and pull request. Every suite runs after one has failed. The job's summary lists each target with its time, and each failed test or Lua case with the command that runs it alone. The whole output of a failed run is kept as an artifact.
+[`rust.yml`](../../.github/workflows/rust.yml) checks the format of Rust and Lua, runs Clippy with every warning as an error, and runs `cargo test --locked --no-fail-fast` in a container without a network, on each pull request and each push to `main`. Every suite runs after one has failed. The job's summary lists each target with its time, and each failed test or Lua case with the command that runs it alone. The whole output of a failed run is kept as an artifact.
 
-Each night it also repeats the tests that depend on timing, and runs the Lua tests and the spacing matrix on both stores. The same here:
+The `macos` job runs the same tests on macOS. There is no container there, so [`offline_macos.sh`](../../.github/offline_macos.sh) lets the tests reach only the machine itself. It also works on your own Mac:
+
+```sh
+.github/offline_macos.sh 'cargo test --locked'
+```
+
+The `ci` job passes when the Linux job has passed. It is the check to require for `main`, so jobs can be added or renamed without changing the repository settings. The `macos` job is optional on a pull request, because GitHub sometimes has no Mac to run it on. It also runs on `main` and each night, where a failure fails the run. [`pr-title.yml`](../../.github/workflows/pr-title.yml) checks the [title of a pull request](../../AGENTS.md#pull-requests) on its own, so editing one does not run the tests again.
+
+Each night the Linux job also repeats the tests that depend on timing, and runs the Lua tests and the spacing matrix on both stores. The same here:
 
 ```sh
 .github/repeat_tests.sh 20 ui running_tool_rows::

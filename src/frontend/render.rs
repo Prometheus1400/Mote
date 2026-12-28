@@ -576,16 +576,6 @@ pub fn render_record_styled_with_style(
     }
 }
 
-/// Render an accepted record with the selected Markdown style and the
-/// bundled role prefixes.
-pub fn render_record_styled_with_markdown(
-    record: &Record,
-    width: usize,
-    style: &markdown::MarkdownStyle,
-) -> Vec<StyledLine> {
-    render_record_styled_with_style(record, width, style, &MessagePrefixes::default())
-}
-
 /// Render one accepted history record as committed lines.
 pub fn render_record(record: &Record, width: usize) -> Vec<String> {
     match &record.entry {

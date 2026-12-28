@@ -14,7 +14,7 @@ model   gpt-5 · openai
 /model choose model   /help commands
 ```
 
-A [look](../README.md#looks) can make it its own. This is `codex`; `claude-code` has a box too, and other words:
+A [look](../presets/README.md) can make it its own. This is `codex`; `claude-code` has a box too, and other words:
 
 ```text
 ╭──────────────────────────────────────────────╮

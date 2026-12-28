@@ -1,0 +1,28 @@
+name: Pull request title
+
+# The title becomes the commit on `main`, and release notes are made from those.
+# Apart from the tests, so that editing a title does not run them again.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  title:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          types='feat|fix|perf|refactor|docs|test|ci|build|chore|revert'
+          if ! printf '%s\n' "$TITLE" | grep -qE "^($types)(\([a-z0-9-]+\))?!?: [^ ]"; then
+            echo "::error::Write the title as 'type: What changed' or 'type(scope): What changed', with one of $types. See AGENTS.md."
+            exit 1
+          fi

@@ -27,11 +27,6 @@ impl TerminalCore {
         self.model_missing = reason;
     }
 
-    /// The open `/login` list, for focused tests.
-    pub fn login_list(&self) -> Option<&ListPicker> {
-        self.login_picker.as_ref().map(|picker| &picker.list)
-    }
-
     /// With no model, keep the draft where it is and offer to connect one.
     pub(super) fn hold_for_model(&mut self) -> Option<Vec<Effect>> {
         match self.model_missing.clone() {

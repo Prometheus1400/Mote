@@ -496,18 +496,6 @@ impl ProviderSettings {
             .map_err(|failure| store_failure("credential could not be saved", failure))
     }
 
-    pub fn clear_key(&self, connection_id: &str) -> Result<(), SettingsError> {
-        if !self.takes_key(connection_id) {
-            return Err(SettingsError::InvalidInput(
-                "unsupported credential connection".to_string(),
-            ));
-        }
-        self.inner
-            .credentials
-            .remove(connection_id)
-            .map_err(|failure| store_failure("credential could not be removed", failure))
-    }
-
     /// Remove stored access for one connection. For a key connection
     /// this deletes the private stored key; for ChatGPT it signs out the
     /// explicit account, or the single signed-in account when `account`
