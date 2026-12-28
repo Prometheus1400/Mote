@@ -206,6 +206,7 @@ async fn embedded_ui_assets_define_themes_and_default_hooks_without_disk() {
 async fn tool_options_win_over_those_of_the_look() {
     let loaded = load_tools_opts(
         r#"
+            layouts = { shell = "one", codemode = "one" },
             diff_rows = 1,
             command_rows = 1,
             code_rows = 2,

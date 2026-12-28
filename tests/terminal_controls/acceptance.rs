@@ -990,7 +990,7 @@ async fn terminal_interrupt_resumes_without_replay_and_ticks_commit_nothing() {
     };
     let read_rows = committed_at_interrupt
         .iter()
-        .filter(|line| line.contains("read") && line.contains("README.md"))
+        .filter(|line| line.contains("▸ \u{f0219} read"))
         .count();
     let edit_rows = committed_at_interrupt
         .iter()
@@ -1021,7 +1021,7 @@ async fn terminal_interrupt_resumes_without_replay_and_ticks_commit_nothing() {
     );
     let read_at = committed_at_interrupt
         .iter()
-        .position(|line| line.contains("read") && line.contains("README.md"))
+        .position(|line| line.contains("▸ \u{f0219} read"))
         .expect("read summary committed on interrupt");
     let edit_at = committed_at_interrupt
         .iter()

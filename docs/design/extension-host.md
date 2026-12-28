@@ -105,7 +105,7 @@ A release build [embeds this Lua](../decisions/0057-embedded-luau-defaults.md). 
 | Event | When | Carries |
 | --- | --- | --- |
 | `turn_started` | A prompt, a queued message or a [plugin's message](#processes-and-messages-to-the-agent) starts a turn. Steering does not | Its text and position, and the plugin if it came from one |
-| `reply_accepted` | The model's reply is in history | Step, tool calls, token use of the reply and of the turn so far |
+| `reply_accepted` | The model's reply is in history | Step, tool calls with the argument that identifies each, token use of the reply and of the turn so far |
 | `tool_result_accepted` | A tool's result is in history | The tool's name, the outcome and its position |
 | `step_retrying` | A failed request will be sent again | The attempt number, why, and how long Mote waits first |
 | `turn_ended` | The turn completed, failed or was interrupted | Status, time, steps, tools, token use |

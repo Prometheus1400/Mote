@@ -387,7 +387,8 @@ async fn a_preset_that_draws_its_own_groups_shows_one_row() {
     std::fs::write(fixture.path("work/go"), "").unwrap();
     within(running).await.unwrap().unwrap();
     let after = terminal.shows("AFTERTOOL").await;
-    assert_eq!(count(&after, "OUTPUT_PRESET"), 1, "{after}");
+    assert_eq!(count(&after, "▸ \u{e795} shell"), 1, "{after}");
+    assert_eq!(count(&after, "PRESET"), 0, "{after}");
     terminal.stop().await;
     hl.shutdown().await;
 }
@@ -487,7 +488,8 @@ async fn a_preset_switch_mid_call_keeps_one_row() {
     std::fs::write(fixture.path("work/go"), "").unwrap();
     within(running).await.unwrap().unwrap();
     let after = terminal.shows("AFTERTOOL").await;
-    assert_eq!(count(&after, "OUTPUT_SWITCHED"), 1, "{after}");
+    assert_eq!(count(&after, "▸ \u{e795} shell"), 1, "{after}");
+    assert_eq!(count(&after, "SWITCHED"), 0, "{after}");
     terminal.stop().await;
     hl.shutdown().await;
 }

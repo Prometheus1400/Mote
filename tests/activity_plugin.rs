@@ -85,6 +85,10 @@ const PROBE: &str = r#"return { setup = function()
         local turn = mote.extensions.get("mote.activity", "get")()
         return { text = mote.json.encode({ seen = seen, turn = turn }) }
     end })
+    mote.extensions.export("activity_label", function()
+        local turn = mote.extensions.get("mote.activity", "get")()
+        return turn and turn.call and turn.call.argument == "label.txt" and "waiting" or nil
+    end)
 end }"#;
 
 struct Session {
@@ -248,7 +252,10 @@ async fn a_turn_is_shown_while_it_runs_and_summed_up_after() {
     assert_eq!(events(&probe, "turn_started")[0]["text"], "go");
     let replies = events(&probe, "reply_accepted");
     assert_eq!(replies.len(), 2);
-    assert_eq!(replies[0]["calls"], json!([{ "id": "c1", "name": "read" }]));
+    assert_eq!(
+        replies[0]["calls"],
+        json!([{ "id": "c1", "name": "read", "argument": "a.txt" }])
+    );
     assert_eq!(replies[1]["usage"]["input_tokens"], 12_000);
     assert_eq!(replies[1]["turn_usage"]["input_tokens"], 22_000);
     let ended = events(&probe, "turn_ended");
@@ -262,6 +269,86 @@ async fn a_turn_is_shown_while_it_runs_and_summed_up_after() {
         .filter_map(|turn| turn["text"]["tools"].as_str())
         .collect();
     assert_eq!(named, ["read"], "the running tool was announced");
+}
+
+/// With `working.call` the row says what runs, for how long and what waits,
+/// and keeps the last call until the next reply.
+#[tokio::test]
+async fn the_running_call_is_shown_with_its_own_time() {
+    let gates: [Arc<Notify>; 2] = Default::default();
+    let call = |id: &str, name: &str, args: Value| Call {
+        id: id.into(),
+        name: name.into(),
+        args: args.to_string(),
+    };
+    let wait = "until [ -e go ]; do sleep 0.01; done; exit 3";
+    let session = Session::open(
+        "{ working = { call = { icons = { shell = '$', read = 'R' } } } }",
+        vec![
+            (
+                None,
+                Ok(reply(
+                    "",
+                    vec![
+                        call("c1", "shell", json!({ "command": wait })),
+                        call("c2", "read", json!({ "path": "missing.txt" })),
+                    ],
+                    None,
+                )),
+            ),
+            (
+                Some(Arc::clone(&gates[0])),
+                Ok(reply(
+                    "",
+                    vec![call("c3", "read", json!({ "path": "label.txt" }))],
+                    None,
+                )),
+            ),
+            (Some(Arc::clone(&gates[1])), Ok(reply("done", vec![], None))),
+        ],
+    )
+    .await;
+    let headless = Arc::clone(&session.headless);
+    let turn = tokio::spawn(async move { headless.turn("go".into()).await });
+    let probe = session
+        .until(|probe| probe["turn"]["call"]["id"] == "c1")
+        .await;
+    assert_eq!(probe["turn"]["call"]["status"], "running");
+    assert_eq!(
+        session.row(1_000, 80).await,
+        format!("⠋ 0s · $ {wait} · +1")
+    );
+    assert_eq!(
+        session.row(5_000, 80).await,
+        format!("⠋ 4s · $ {wait} · 4s · +1")
+    );
+    assert_eq!(
+        session.row(5_000, 32).await,
+        "⠋ 4s · $ until [ -e … · 4s · +1",
+        "the command is what gets cut"
+    );
+
+    std::fs::write(session._root.path().join("work/go"), "").unwrap();
+    session
+        .until(|probe| probe["turn"]["call"]["status"] == "failed")
+        .await;
+    assert_eq!(session.row(6_000, 80).await, "⠋ 5s · R missing.txt");
+    // Its time stands still once it is done.
+    assert_eq!(session.row(9_000, 80).await, "⠋ 8s · R missing.txt");
+
+    // What another plugin says comes before the call.
+    gates[0].notify_one();
+    session
+        .until(|probe| probe["turn"]["call"]["id"] == "c3")
+        .await;
+    assert_eq!(session.row(9_000, 80).await, "⠋ waiting · 8s");
+
+    gates[1].notify_one();
+    turn.await.unwrap().unwrap();
+    let probe = session
+        .until(|probe| probe["turn"]["status"] == "completed")
+        .await;
+    assert!(probe["turn"]["call"].is_null(), "{probe}");
 }
 
 #[tokio::test]

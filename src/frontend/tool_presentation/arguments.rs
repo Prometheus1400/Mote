@@ -225,6 +225,25 @@ mod tests {
     }
 
     #[test]
+    fn the_identifying_argument_is_one_safe_line() {
+        let shown = |args: Value, hint: Option<&str>| {
+            let call = crate::contracts::Call {
+                id: "c".into(),
+                name: "t".into(),
+                args: args.to_string(),
+            };
+            crate::terminal::frontend::tool_presentation::identifying_argument(&call, hint)
+        };
+        let command = json!({"command": "echo \u{1b}[31mred\u{1b}[0m\n\tdone"});
+        assert_eq!(shown(command, None).unwrap(), "echo red done");
+        let secret = json!({"api_key": "hunter2"});
+        assert_eq!(shown(secret.clone(), None), None);
+        assert_eq!(shown(secret, Some("api_key")).unwrap(), MASK);
+        assert!(shown(json!({"path": "é".repeat(500)}), None).unwrap().len() <= 200);
+        assert_eq!(shown(json!([1]), None), None);
+    }
+
+    #[test]
     fn primary_argument_prefers_hint_then_known_names_then_shape() {
         for (arguments, hint, primary, rest) in [
             (

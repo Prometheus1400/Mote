@@ -617,9 +617,10 @@ fn group_blank_rows(
             let prompt = rows
                 .iter()
                 .position(|row| row.plain_text().contains("PROMPT"))?;
+            // Its band has a blank row of its own.
             let gap = rows[prompt + 1..]
                 .iter()
-                .take_while(|row| is_unpainted_blank(row))
+                .take_while(|row| row.plain_text().trim().is_empty())
                 .count();
             Some(prompt + 1 + gap)
         });
@@ -1264,6 +1265,12 @@ async fn live_rows_are_spaced_like_the_transcript_on_every_look() {
             let hl = Arc::clone(&hl);
             tokio::spawn(async move { hl.turn("SCENARIO".to_string()).await })
         };
+        // The row of quiet leaves the path to the working row.
+        let read = if preset.name == "quiet" {
+            " read"
+        } else {
+            "README1"
+        };
         for (gate, mark) in [
             (0, "INTROMARK"),
             (0, "README1"),
@@ -1301,8 +1308,8 @@ async fn live_rows_are_spaced_like_the_transcript_on_every_look() {
             let mut problems = Vec::new();
             for (above, below) in [
                 ("SCENARIO", "INTROMARK"),
-                ("INTROMARK", "README1"),
-                ("README1", "STAGEONE"),
+                ("INTROMARK", read),
+                (read, "STAGEONE"),
                 ("STAGEONE", "STAGETWO"),
             ] {
                 if let Some(count) = blanks_between(&rows, above, below)

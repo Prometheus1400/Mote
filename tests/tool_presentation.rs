@@ -37,6 +37,15 @@ const UI_OWNERS: [&str; 3] = [
     "bundled.theme.terminal",
 ];
 
+async fn load_previews() -> Arc<Loaded> {
+    let specs = BundledSources::embedded_only().specs_for(&UI_OWNERS);
+    Arc::new(
+        presets::load_with(specs, Some("quiet"), presets::COMMAND_PREVIEWS)
+            .await
+            .expect("tool presentation UI fixture load"),
+    )
+}
+
 async fn load_tools_ui(plugin: Option<(&str, &str)>) -> Arc<Loaded> {
     let mut specs = BundledSources::embedded_only().specs_for(&UI_OWNERS);
     if let Some((owner, source)) = plugin {
@@ -1142,7 +1151,7 @@ fn adapted_line_number_width_uses_digits_or_one() {
 
 #[tokio::test]
 async fn bundled_group_renders_running_success_interrupted_and_child() {
-    let loaded = load_tools_ui(None).await;
+    let loaded = load_previews().await;
     let mut tracker = ToolGroupTracker::new(80);
 
     let read = call("read-1", "read", json!({"path": "src/agent_loop.rs"}));
@@ -1156,7 +1165,6 @@ async fn bundled_group_renders_running_success_interrupted_and_child() {
         header.plain_text().starts_with("▸ ") && header.plain_text().contains("read"),
         "bundled group renders the compact read header: {header:?}"
     );
-    assert!(header.plain_text().contains("agent_loop.rs"), "{header:?}");
     let span_with = |text: &str| {
         header
             .spans
@@ -1166,17 +1174,13 @@ async fn bundled_group_renders_running_success_interrupted_and_child() {
     };
     assert_eq!(span_with("▸").token.as_str(), tokens::ACCENT);
     assert_eq!(span_with("read").token.as_str(), tokens::TEXT_MUTED);
-    assert_eq!(
-        span_with("agent_loop.rs").token.as_str(),
-        tokens::TEXT_SECONDARY
-    );
 
     let shell = call("shell-1", "shell", json!({"command": "cargo test"}));
     tracker.on_call(activity("shell-1", "shell", None, CallState::Accepted));
     assert!(tracker.feed_record(&assistant_record(3, vec![shell])));
     let rows = tracker.drain_live_rows_styled(&loaded).await;
     assert_eq!(rows.len(), 2, "{rows:?}");
-    assert_eq!(rows[0].plain_text(), "▸ \u{f0219} read · agent_loop.rs");
+    assert_eq!(rows[0].plain_text(), "▸ \u{f0219} read");
     assert!(
         rows[1].plain_text().contains("shell")
             && rows[1].plain_text().contains("cargo test")
@@ -1242,7 +1246,7 @@ async fn bundled_group_renders_running_success_interrupted_and_child() {
 
 #[tokio::test]
 async fn tracker_summary_renders_diff_gutters_backgrounds_and_explicit_truncation() {
-    let loaded = load_tools_ui(None).await;
+    let loaded = load_previews().await;
     let mut tracker = ToolGroupTracker::new(120);
 
     let mut old = String::from("old first\n");
@@ -2106,7 +2110,7 @@ async fn catchup_flushes_unresolved_calls_at_turn_boundary_or_finish() {
         .map(|line| line.plain_text())
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(boundary_text.contains("make check"), "{boundary_text}");
+    assert!(boundary_text.contains("shell"), "{boundary_text}");
     assert!(boundary_text.contains("fresh turn"), "{boundary_text}");
 
     let pending = vec![record(
@@ -2131,7 +2135,7 @@ async fn catchup_flushes_unresolved_calls_at_turn_boundary_or_finish() {
         .map(|line| line.plain_text())
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(tail.contains("tail.rs"), "{tail}");
+    assert!(tail.contains("read"), "{tail}");
     let empty: String = state
         .finish_styled(&loaded, 100)
         .await

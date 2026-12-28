@@ -622,9 +622,8 @@ fn assert_group_spacing(rows: &[String], width: u16, context: &str) {
         1
     );
     assert_eq!(
-        rows.iter().filter(|row| row.contains("README.md")).count(),
-        1,
-        "{context} {width}: read row once: {rows:?}"
+        rows[first_group], "▸ \u{f0219} read",
+        "{context} {width}: read row first: {rows:?}"
     );
     assert_eq!(
         rows.iter().filter(|row| row.contains("note.txt")).count(),
@@ -767,7 +766,7 @@ async fn live_held_group_spacing_and_composer_gap_at_both_widths() {
                 .is_some_and(|entry| {
                     let text: Vec<String> =
                         entry.lines.iter().map(|line| line.plain_text()).collect();
-                    text.iter().any(|line| line.contains("README.md"))
+                    text.iter().any(|line| line.contains("▸ \u{f0219} read"))
                         && text.iter().any(|line| line.contains("shell"))
                         && text.iter().any(|line| line.contains("codemode"))
                 })
@@ -819,7 +818,7 @@ async fn live_held_group_spacing_and_composer_gap_at_both_widths() {
                         entry
                             .lines
                             .iter()
-                            .any(|line| line.plain_text().contains("README.md"))
+                            .any(|line| line.plain_text().contains("▸ \u{f0219} read"))
                     })
             })
             .await;
@@ -833,7 +832,7 @@ async fn live_held_group_spacing_and_composer_gap_at_both_widths() {
         let live = latest_typed_live(&typed.lock().unwrap()).expect("live held frame");
         let first_group = live
             .iter()
-            .position(|line| line.plain_text().contains("README.md"))
+            .position(|line| line.plain_text().contains("▸ \u{f0219} read"))
             .expect("group read row live");
         assert!(
             first_group >= 1 && is_unpainted_blank(&live[first_group - 1]),
@@ -893,7 +892,9 @@ async fn live_held_group_spacing_and_composer_gap_at_both_widths() {
         }
         let text: Vec<String> = live.iter().map(|line| line.plain_text()).collect();
         assert_eq!(
-            text.iter().filter(|row| row.contains("README.md")).count(),
+            text.iter()
+                .filter(|row| row.contains("\u{f0219} read"))
+                .count(),
             1
         );
         assert_eq!(

@@ -30,6 +30,7 @@ These are the defaults. Give only what you want to change; a list replaces the d
         bold = false,
         around = { " · ", "" },                -- before and after the parts
         hint = false,                          -- "to interrupt" adds "esc to interrupt"
+        call = false,                          -- true: what the running call does
         parts = { "attempt", "elapsed", "output" },
         tokens = { icon = "accent", label = "text.primary", parts = "text.muted" },
     },
@@ -42,6 +43,11 @@ These are the defaults. Give only what you want to change; a list replaces the d
 ```
 
 - `working = false` or `summary = false` leaves that row blank. `view = false` draws nothing and keeps the exports and the event.
+- `working.call = true` shows the running call instead of the tool names: its icon, from a [Nerd Font](https://www.nerdfonts.com), then the command, path or other argument that identifies it, its own time from one second on, and `+2` when two more wait. The last call stays, with a red icon if it failed, until the next reply. Give a table to change `icons` and `tokens`, by tool name. The look `quiet` turns this on:
+
+  ```text
+  ⠹ 12s · 1.2K out ·  cargo test --lib · 3s · +1
+  ```
 - Both rows have the same place, right above what is next, so the composer stays put when a turn ends.
 - The parts are `status` (only when stopped or failed), `step`, `attempt` (only on a retry), `retry` (why and how long Mote waits before it sends a failed request again; Mote shows this itself as `mote/retry`, so it is off by default; to have it only here, hide that with [`mote.widgets`](../widgets/README.md)), `tools`, `input`, `output`, `cache`, `elapsed` and `age` (after a minute). A part with nothing to say is left out, and a summary that does not fit drops the tokens first and the time last.
 - While [another session](../../docs/design/extension-host.md#sessions-of-a-plugin) is on screen, the row says only whether that one works. `ctx.shown` is set then.

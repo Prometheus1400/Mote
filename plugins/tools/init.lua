@@ -52,7 +52,7 @@ local DEFAULTS = {
 			shell = "tool.shell", read = "tool.read", edit = "tool.edit", write = "tool.write", codemode = "tool.codemode",
 			other = "tool.read",
 		},
-		layouts = { edit = "one", write = "one", shell = "one_if_alone", codemode = "one_if_alone" },
+		layouts = { edit = "one", write = "one" },
 		diff_rows = 8,
 		code_rows = 5,
 		command_rows = 2,

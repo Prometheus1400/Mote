@@ -19,17 +19,21 @@ pub fn init_source(preset: Option<&str>) -> String {
     format!(
         "return {{ {{ dir = {:?}, plugins = {{ {} }} }} }}\n",
         env!("CARGO_MANIFEST_DIR"),
-        entry(preset)
+        entry(preset, "{}")
     )
 }
 
-fn entry(preset: Option<&str>) -> String {
+/// Options for `mote.tools` that give a command by itself its preview.
+pub const COMMAND_PREVIEWS: &str =
+    "{ summary = { layouts = { shell = 'one', codemode = 'one' } } }";
+
+fn entry(preset: Option<&str>, tools: &str) -> String {
     let opts = match preset {
         Some(name) => format!(", opts = {{ preset = '{name}' }}"),
         None => String::new(),
     };
     // The looks leave the footer and the tool calls to these.
-    format!("'mote.line', 'mote.tools', {{ '{OWNER}'{opts} }}")
+    format!("'mote.line', {{ 'mote.tools', opts = {tools} }}, {{ '{OWNER}'{opts} }}")
 }
 
 /// Write the enabling `init.lua` into `dir` and return its path.
@@ -43,6 +47,15 @@ pub fn write_init(dir: &Path, preset: Option<&str>) -> PathBuf {
 /// that is not one of Mote's own is a user plugin: it becomes a file listed
 /// after the presets, so its hooks win as they would for a user.
 pub async fn load(specs: Vec<(String, String)>, preset: Option<&str>) -> ResultOf<Loaded> {
+    load_with(specs, preset, "{}").await
+}
+
+/// [`load`], with these options for `mote.tools`.
+pub async fn load_with(
+    specs: Vec<(String, String)>,
+    preset: Option<&str>,
+    tools: &str,
+) -> ResultOf<Loaded> {
     let dir = tempfile::tempdir().unwrap();
     let init = write_init(dir.path(), preset);
     let (mote, user): (Vec<_>, Vec<_>) = specs
@@ -51,7 +64,7 @@ pub async fn load(specs: Vec<(String, String)>, preset: Option<&str>) -> ResultO
     let mut entries = format!(
         "{{ dir = {:?}, plugins = {{ {} }} }}",
         env!("CARGO_MANIFEST_DIR"),
-        entry(preset)
+        entry(preset, tools)
     );
     for (index, (_, source)) in user.iter().enumerate() {
         std::fs::write(dir.path().join(format!("user-{index}.lua")), source).unwrap();

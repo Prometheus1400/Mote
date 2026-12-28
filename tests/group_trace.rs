@@ -41,8 +41,8 @@ use serde_json::json;
 use tempfile::TempDir;
 
 const ALPHA_MARKER: &str = "alpha-marker-content";
-const READ_PATH: &str = "alpha.txt";
-const EDIT_PATH: &str = "beta.txt";
+const READ_ROW: &str = "▸ \u{f0219} read";
+const EDIT_ROW: &str = "edit  beta.txt";
 const EDIT_REMOVED: &str = "recieve";
 const EDIT_ADDED: &str = "receive";
 const FINAL_TEXT: &str = "group-final-text";
@@ -276,8 +276,8 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
 
     wait_for(|| {
         gate.started.load(Ordering::SeqCst)
-            && latest_live_contains(&trace, READ_PATH)
-            && latest_live_contains(&trace, EDIT_PATH)
+            && latest_live_contains(&trace, READ_ROW)
+            && latest_live_contains(&trace, EDIT_ROW)
             && latest_live_contains(&trace, EDIT_REMOVED)
             && latest_live_contains(&trace, EDIT_ADDED)
     })
@@ -286,8 +286,8 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
     let committed_before_release = committed_lines(&trace);
     eprintln!(
         "[group-trace] held: read_live={} edit_live={} removed_live={} added_live={} committed_removed={} committed_added={} final_committed={}",
-        count_containing(&live_before, READ_PATH),
-        count_containing(&live_before, EDIT_PATH),
+        count_containing(&live_before, READ_ROW),
+        count_containing(&live_before, EDIT_ROW),
         count_containing(&live_before, EDIT_REMOVED),
         count_containing(&live_before, EDIT_ADDED),
         count_containing(&committed_before_release, EDIT_REMOVED),
@@ -295,12 +295,12 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
         count_containing(&committed_before_release, FINAL_TEXT),
     );
     assert_eq!(
-        count_containing(&live_before, READ_PATH),
+        count_containing(&live_before, READ_ROW),
         1,
         "one read summary in live frame: {live_before:?}"
     );
     assert_eq!(
-        count_containing(&live_before, EDIT_PATH),
+        count_containing(&live_before, EDIT_ROW),
         1,
         "one edit summary in live frame: {live_before:?}"
     );
@@ -315,15 +315,11 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
         "added edit line visible live once: {live_before:?}"
     );
     assert!(
-        live_before
-            .iter()
-            .any(|line| line.contains("read") && line.contains(READ_PATH)),
+        live_before.iter().any(|line| line.contains(READ_ROW)),
         "read identity visible live: {live_before:?}"
     );
     assert!(
-        live_before
-            .iter()
-            .any(|line| line.contains("edit") && line.contains(EDIT_PATH)),
+        live_before.iter().any(|line| line.contains(EDIT_ROW)),
         "edit identity visible live: {live_before:?}"
     );
     assert_eq!(
@@ -340,8 +336,8 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
     });
     wait_for(|| live_write_count(&trace) > lw0).await;
     wait_for(|| {
-        latest_live_contains(&trace, READ_PATH)
-            && latest_live_contains(&trace, EDIT_PATH)
+        latest_live_contains(&trace, READ_ROW)
+            && latest_live_contains(&trace, EDIT_ROW)
             && latest_live_contains(&trace, EDIT_REMOVED)
             && latest_live_contains(&trace, EDIT_ADDED)
     })
@@ -352,12 +348,12 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
         "post-resize live frame rewrapped to width 40: {live_resized:?}"
     );
     assert_eq!(
-        count_containing(&live_resized, READ_PATH),
+        count_containing(&live_resized, READ_ROW),
         1,
         "read summary survives resize exactly once: {live_resized:?}"
     );
     assert_eq!(
-        count_containing(&live_resized, EDIT_PATH),
+        count_containing(&live_resized, EDIT_ROW),
         1,
         "edit summary survives resize exactly once: {live_resized:?}"
     );
@@ -403,12 +399,12 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
         "final text committed exactly once: {committed:?}"
     );
     assert_eq!(
-        count_containing(&committed, READ_PATH),
+        count_containing(&committed, READ_ROW),
         1,
         "read summary committed exactly once: {committed:?}"
     );
     assert_eq!(
-        count_containing(&committed, EDIT_PATH),
+        count_containing(&committed, EDIT_ROW),
         1,
         "edit summary committed exactly once (no per-tool duplicate): {committed:?}"
     );
@@ -426,8 +422,8 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
         !committed.iter().any(|line| line.contains("\"path\"")),
         "no legacy per-call argument lines committed: {committed:?}"
     );
-    let read_at = position_of(&committed, READ_PATH).expect("read summary committed");
-    let edit_at = position_of(&committed, EDIT_PATH).expect("edit summary committed");
+    let read_at = position_of(&committed, READ_ROW).expect("read summary committed");
+    let edit_at = position_of(&committed, EDIT_ROW).expect("edit summary committed");
     let removed_at = position_of(&committed, EDIT_REMOVED).expect("removed edit line committed");
     let added_at = position_of(&committed, EDIT_ADDED).expect("added edit line committed");
     let final_at = position_of(&committed, FINAL_TEXT).expect("final text committed");

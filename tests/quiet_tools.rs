@@ -27,6 +27,15 @@ async fn load_preset() -> Arc<Loaded> {
     )
 }
 
+async fn load_previews() -> Arc<Loaded> {
+    let specs = BundledSources::embedded_only().specs_for(&UI_OWNERS);
+    Arc::new(
+        presets::load_with(specs, Some("quiet"), presets::COMMAND_PREVIEWS)
+            .await
+            .expect("quiet tools fixture load"),
+    )
+}
+
 fn call(id: &str, name: &str, args: Value) -> Call {
     Call {
         id: id.into(),
@@ -116,14 +125,7 @@ async fn bundled_group_uses_compact_icon_rows_and_standalone_file_diffs() {
         ],
     )
     .await;
-    assert!(
-        rows.iter()
-            .any(|row| row.starts_with("▸ ") && row.contains("read"))
-    );
-    assert!(
-        rows.iter()
-            .any(|row| row.starts_with("▸ ") && row.contains("lib.rs"))
-    );
+    assert_eq!(rows[0], "▸ \u{f0219} read", "{rows:?}");
     assert!(
         rows.iter()
             .any(|row| row.contains("edit") && row.contains("src/lib.rs"))
@@ -134,10 +136,51 @@ async fn bundled_group_uses_compact_icon_rows_and_standalone_file_diffs() {
     );
     assert!(rows.iter().any(|row| row.contains("alpha")));
     assert!(rows.iter().any(|row| row.contains("beta")));
-    let shell_row = rows.iter().find(|row| row.contains("shell")).unwrap();
-    assert!(shell_row.contains("echo ok"));
-    assert!(shell_row.contains("1 line"));
-    assert!(rows.iter().any(|row| row == "╰ ok"));
+    assert_eq!(rows.last().unwrap(), "▸ \u{e795} shell", "{rows:?}");
+}
+
+/// Commands and Code Mode join the reads around them. One row says how many
+/// calls there were; what they were about needs a row for each tool.
+#[tokio::test]
+async fn a_run_of_routine_calls_is_one_row_until_it_does_not_fit() {
+    let loaded = load_preset().await;
+    let read =
+        |path: &str| json!({ "name": "read", "kind": "read", "status": "success", "path": path });
+    let calls = json!([
+        read("src/alpha.rs"),
+        { "name": "shell", "kind": "shell", "status": "success", "command": "cargo test --locked --lib frontend",
+          "output": "one\ntwo", "elapsed_ms": 2200 },
+        read("src/beta.rs"),
+        { "name": "codemode", "kind": "codemode", "status": "success", "code": "return 1", "output": "1" },
+        read("src/gamma.rs"),
+    ]);
+    assert_eq!(
+        plain(&render_group(&loaded, 80, calls.clone()).await),
+        ["▸ \u{f0219} read 3 · \u{e795} shell · \u{f031e} codemode · 2.2s"]
+    );
+    assert_eq!(
+        plain(&render_group(&loaded, 32, calls).await),
+        [
+            "▸ \u{f0219} read 3 · alpha.rs, +2",
+            "  \u{e795} shell 1 · cargo test…  2.2s",
+            "  \u{f031e} codemode 1 · return 1",
+        ],
+        "a command too long for its row is cut, not counted"
+    );
+
+    // A call that runs is told where it fits, and never opens the row.
+    let calls = json!([
+        read("src/alpha.rs"),
+        { "name": "shell", "kind": "shell", "status": "running", "command": "cargo test" },
+    ]);
+    assert_eq!(
+        plain(&render_group(&loaded, 40, calls.clone()).await),
+        ["▸ \u{f0219} read · \u{e795} shell · 1 running"]
+    );
+    assert_eq!(
+        plain(&render_group(&loaded, 24, calls).await),
+        ["▸ \u{f0219} read · \u{e795} shell"]
+    );
 }
 
 #[tokio::test]
@@ -305,7 +348,7 @@ async fn render_group(loaded: &Loaded, width: usize, calls: Value) -> Value {
 }
 
 #[tokio::test]
-async fn bundled_group_keeps_read_basename_and_codemode_nested_counts_visible() {
+async fn bundled_group_counts_nested_calls_and_leaves_paths_out() {
     let loaded = load_preset().await;
     let read = render_group(
         &loaded,
@@ -322,7 +365,7 @@ async fn bundled_group_keeps_read_basename_and_codemode_nested_counts_visible() 
     )
     .await;
     let read_text = read.to_string();
-    assert!(read_text.contains("README.md"), "{read_text}");
+    assert!(!read_text.contains("README.md"), "{read_text}");
     assert!(read_text.contains("tool.read"), "{read_text}");
 
     let codemode = render_group(
@@ -344,7 +387,7 @@ async fn bundled_group_keeps_read_basename_and_codemode_nested_counts_visible() 
     .await;
     let code_text = codemode.to_string();
     assert!(code_text.contains("2 children"), "{code_text}");
-    assert!(code_text.contains("1 failed"), "{code_text}");
+    assert!(code_text.contains("1 nested failed"), "{code_text}");
     assert!(code_text.contains("tool.codemode"), "{code_text}");
 }
 
@@ -375,7 +418,6 @@ async fn bundled_group_marks_non_success_states_and_keeps_interrupted_writes_una
         .await;
         let text = value.to_string();
         assert!(text.contains(label), "{status}: {text}");
-        assert!(text.contains("lib.rs"), "{status}: {text}");
         assert!(text.contains("\"token\":\"warning\""), "{status}: {text}");
         assert!(
             !text.contains("\"token\":\"tool.read\""),
@@ -465,7 +507,7 @@ async fn bundled_group_styles_skill_reads_and_hides_successful_todos() {
 
 #[tokio::test]
 async fn bundled_group_renders_bounded_highlighted_shell_continuations_at_40_cols() {
-    let loaded = load_preset().await;
+    let loaded = load_previews().await;
     let shell = call(
         "shell-1",
         "shell",
@@ -549,7 +591,7 @@ fn plain(lines: &Value) -> Vec<String> {
 /// What a preview leaves out, and which row closes its rail.
 #[tokio::test]
 async fn previews_say_what_they_leave_out_and_close_on_the_last_row() {
-    let loaded = load_preset().await;
+    let loaded = load_previews().await;
     let shell = |command: &str, output: Value| {
         let mut call = json!({
             "name": "shell", "label": "shell", "kind": "shell", "status": "success",
@@ -616,7 +658,7 @@ async fn previews_say_what_they_leave_out_and_close_on_the_last_row() {
 /// The rail is measured before the text is cut, so no row is too wide.
 #[tokio::test]
 async fn previews_fit_at_every_width() {
-    let loaded = load_preset().await;
+    let loaded = load_previews().await;
     let wide = "界界界 a wide row\nand 界";
     let calls = [
         json!({ "name": "shell", "label": "shell", "kind": "shell", "status": "success", "command": wide, "output": wide }),

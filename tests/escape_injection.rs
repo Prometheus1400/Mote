@@ -358,7 +358,10 @@ async fn run_matrix(field: Field) {
                 );
                 // A collapsed child is summarised, so its name may not be shown;
                 // the residue and control-byte checks still apply to it.
-                let require_visible = !(field == Field::ChildName && !expanded);
+                // Neither is what a call of quiet's one row was about.
+                let summarised = field == Field::ChildName
+                    || owner == Some("quiet") && matches!(field, Field::Argument | Field::Path);
+                let require_visible = expanded || !summarised;
                 check(&label, case, &bytes, require_visible);
             }
         }
