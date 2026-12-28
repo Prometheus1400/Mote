@@ -356,7 +356,7 @@ impl Session {
     /// workflow feedback, or an answer) ends, then recorded once as a
     /// user entry before that boundary's continuation. Returns
     /// [`ControlReply::Queued`]. An unmatched, stopping, or already
-    /// finishing turn is an error and the caller keeps its input.
+    /// finishing turn is [`Fault::StaleTurn`] and the caller keeps its input.
     pub async fn steer(&self, turn: TurnId, text: String) -> ResultOf<ControlReply> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd_tx
@@ -2476,21 +2476,16 @@ async fn inbox_task(
                     Command::Steer { turn, text, reply } => {
                         let result = if let Some(fault) = state.save_fault.clone() {
                             Err(fault)
-                        } else if state.active == Some(turn) && state.held.is_some() {
-                            Err(Fault::Invalid(format!(
-                                "turn {turn} is already finishing; steering is not accepted"
-                            )))
-                        } else if state.active == Some(turn) && state.cancelling {
-                            Err(Fault::Invalid(format!(
-                                "turn {turn} is stopping; steering is not accepted"
-                            )))
-                        } else if state.active == Some(turn) {
+                        } else if state.active == Some(turn)
+                            && state.held.is_none()
+                            && !state.cancelling
+                        {
                             let queued = state.enqueue(text);
                             state.steering.push_back(queued);
                             state.publish_pending();
                             Ok(ControlReply::Queued(turn))
                         } else {
-                            Err(Fault::Invalid(format!("unmatched turn {turn}")))
+                            Err(Fault::StaleTurn)
                         };
                         let _ = reply.send(result);
                     }
@@ -4916,12 +4911,10 @@ mod tests {
                 session.cancel(turn_id).await,
                 Ok(ControlReply::Stopping(turn_id))
             );
-            match session.steer(turn_id, "too late".into()).await {
-                Err(Fault::Invalid(message)) => {
-                    assert!(message.contains("is stopping"), "{message}")
-                }
-                other => panic!("steering must be refused, got {other:?}"),
-            }
+            assert_eq!(
+                session.steer(turn_id, "too late".into()).await,
+                Err(Fault::StaleTurn)
+            );
             assert_eq!(turn.end_step(reason).await, Ok(Next::Closed));
             assert_eq!(
                 next_event(&mut event_rx).await,
@@ -5205,12 +5198,10 @@ mod tests {
             _ = turn.check_active() => {}
         }
         assert_eq!(session.cancel(turn_id).await, Err(Fault::Busy));
-        match session.steer(turn_id, "one more thing".into()).await {
-            Err(Fault::Invalid(message)) => {
-                assert!(message.contains("already finishing"), "{message}");
-            }
-            other => panic!("expected refused steering, got {other:?}"),
-        }
+        assert_eq!(
+            session.steer(turn_id, "one more thing".into()).await,
+            Err(Fault::StaleTurn)
+        );
         assert!(!turn.cancel_token().is_cancelled());
         request.reply.send(Ok(2)).unwrap();
         assert_eq!(end.await, Ok(Next::Closed));
@@ -5701,10 +5692,7 @@ mod tests {
     async fn unmatched_controls_error() {
         let (store, _store_rx) = controlled_store();
         let (session, _event_rx) = test_session(store);
-        match session.steer(99, "x".into()).await {
-            Err(Fault::Invalid(message)) => assert!(message.contains("unmatched"), "{message}"),
-            other => panic!("expected unmatched steer error, got {other:?}"),
-        }
+        assert_eq!(session.steer(99, "x".into()).await, Err(Fault::StaleTurn));
         assert_eq!(session.cancel(99).await, Err(Fault::StaleTurn));
         assert_eq!(session.shutdown().await, Ok(()));
     }

@@ -1102,7 +1102,7 @@ where
                     }
                     Effect::Steer(turn, text) => {
                         let reply = port.steer(turn, text).await;
-                        pending_effects.extend(core.on_control_reply(reply));
+                        pending_effects.extend(core.on_steer_reply(reply));
                     }
                     Effect::FollowUp(text) => {
                         let reply = port.followup(text).await;

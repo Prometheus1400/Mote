@@ -41,7 +41,7 @@ A client attaches by getting [the current state and a subscription together](../
 | `detach` | `stream` | `{}` |
 | `page` | `through`, `cursor` (1), `limit` (64, the most) | `records`, and `next` if there are more |
 | `prompt`, `follow_up` | `text` | `state`: `started`, `queued` or `queued_for_later`, with the `turn` |
-| `steer` | `turn`, `text` | The same |
+| `steer` | `turn`, `text` | The same. Refused with `stale_turn` if the turn is over, stopping or saving its last step |
 | `interrupt` | `turn` | `state`: `stopping`. Refused with `stale_turn` if the turn is over, and `busy` if its last step is being saved |
 | `resume_follow_ups` | | `{}` |
 | `queue` | | The waiting messages: `id`, `kind` (`steering` or `follow_up`), `text`, `held` |
