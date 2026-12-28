@@ -1,8 +1,6 @@
 //! In-memory terminal writer for the offline UI tests. Clones share one
 //! buffer, so a test can read what the sink wrote while the loop runs.
 
-#![allow(dead_code)]
-
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 

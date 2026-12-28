@@ -33,4 +33,4 @@ Extend the public editor contract. Every addition describes the composer, not a 
 
 - An editor receives the whole draft and its rows on every key. With the Vim plugin, a release build took a median 3.4 ms per typed key and 10.5 ms per deletion in a 100 KB draft, and 0.4 ms and 1.2 ms at 10 KB ([measurement](../../experiments/07-vim-editor-contract/README.md#typing-latency)).
 - Rust gains a `reverse` text attribute for the block cursor. Lua cannot set it.
-- Checks: `tests/composer_editor_contract.rs`, the `loop_editor_*` tests in `src/frontend/loop.rs`, and `tests/editor_plugins.rs`, which runs the `cases.lua` of any plugin that has one. None of them names a plugin.
+- Checks: `tests/composer_editor_contract.rs`, the `loop_editor_*` tests in `src/frontend/loop.rs`, and the key cases in `plugins/vim/tests/keys.lua`, in a format that any editor plugin can use.

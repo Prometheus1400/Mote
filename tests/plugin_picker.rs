@@ -3,11 +3,9 @@
 use mote::terminal::InputEvent;
 use mote::terminal::frontend::composer::KeyStroke;
 
-#[path = "support/plugin_session.rs"]
-mod plugin_session;
+use crate::plugin_session;
+use crate::plugin_terminal;
 use plugin_session::Session;
-#[path = "support/plugin_terminal.rs"]
-mod plugin_terminal;
 use plugin_terminal::Terminal;
 
 /// A terminal in which Ctrl+X runs `body`.
@@ -152,22 +150,12 @@ async fn tabs_ask_for_their_rows_and_keep_what_was_typed() {
     press(&terminal, "shift+tab");
     std::fs::write(session.work().join("go"), "").unwrap();
     shows(&terminal, &["two", "find o"], &["loading"]).await;
+    session.expect_answers(1);
     press(&terminal, "enter");
     terminal
         .until("sent it", |transcript, _| transcript.contains("two2"))
         .await;
-}
-
-#[tokio::test]
-async fn it_takes_the_look_and_changes_of_its_own() {
-    let body = FRUIT.replace(
-        "preview_rows = 3,",
-        "preview_rows = 0, hint = 'pick one', style = { max_rows = 1, markers = { selected = '=>' } },",
-    );
-    let look = "{ 'mote.ui.presets', opts = { preset = 'codex' } }";
-    let (_session, terminal) = open(&body, look).await;
-    press(&terminal, "ctrl+x");
-    shows(&terminal, &["=> apple", "pick one"], &["banana", "three"]).await;
+    session.settled_after(1).await;
 }
 
 #[tokio::test]

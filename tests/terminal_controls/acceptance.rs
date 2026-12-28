@@ -9,35 +9,31 @@
 //! exercised through the running loop against a gated model.
 //!
 //! Everything is offline and deterministic: strict scripted models
-//! (an unexpected attempt panics), real Lua plugins and stores,
+//! (an unexpected attempt fails the test), real Lua plugins and stores,
 //! injected input queues and a capturing sink. Waits are bounded
 //! polls on observable state (`yield_now`, never sleeps) under the
 //! parent fixture's deadlock guard.
 
 use mote::headless::PreparedRoute;
 use std::{
-    collections::VecDeque,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, atomic::Ordering},
     time::Duration,
 };
 
 use mote::contracts::{
-    Call, CancelToken, Entry, Fault, Limits, Message, Model, ModelError, ModelResolver, Page,
-    Pending, Phase, Record, Reply, Request, ResultOf, Snapshot,
+    Call, Entry, Fault, Limits, Message, Model, ModelResolver, Page, Phase, Record, Request,
+    ResultOf, Snapshot,
 };
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use serde_json::{Value, json};
 
-use super::{Fixture, QueueModel, TestResolver, session_records, turn_ok, within};
+use super::{Attempt, Fixture, Gate, QueueModel, Resolver, session_records, turn_ok, within};
+use crate::scripted::reply;
 use mote::terminal::{
     CaptureSink, Clock, Effect, InputEvent, LoopConfig, ManualClock, PagePurpose, PageToken,
     SharedQueueInput, TerminalCore, TraceEntry, WriteKind, run_terminal,
 };
-use tokio::sync::Notify;
 
 const README_PROMPT: &str = "Fix the README typo and explain it";
 const TYPO_CONTENT: &str = "# Proejct\nFix teh typo in this file.\n";
@@ -704,121 +700,18 @@ async fn terminal_save_failure_exits_cleanly_with_error() {
 // nothing (gated model, real loop).
 // ---------------------------------------------------------------------------
 
-struct Gate {
-    started: AtomicBool,
-    released: AtomicBool,
-    notify: Notify,
-}
-
-impl Gate {
-    fn new() -> Arc<Gate> {
-        Arc::new(Gate {
-            started: AtomicBool::new(false),
-            released: AtomicBool::new(false),
-            notify: Notify::new(),
-        })
-    }
-
-    async fn wait(&self) {
-        self.started.store(true, Ordering::SeqCst);
-        self.notify.notify_waiters();
-        while !self.released.load(Ordering::SeqCst) {
-            self.notify.notified().await;
-        }
-    }
-}
-
-enum GatedScript {
-    Ready(Reply),
-    Gated(Reply, Arc<Gate>),
-}
-
-struct GatedModel {
-    queue: Mutex<VecDeque<GatedScript>>,
-    captured: Mutex<Vec<Request>>,
-}
-
-impl GatedModel {
-    fn new() -> Arc<GatedModel> {
-        Arc::new(GatedModel {
-            queue: Mutex::new(VecDeque::new()),
-            captured: Mutex::new(Vec::new()),
-        })
-    }
-
-    fn reply(&self, text: &str, calls: Vec<Call>) {
-        self.queue
-            .lock()
-            .unwrap()
-            .push_back(GatedScript::Ready(Reply {
-                sources: Vec::new(),
-                effort: None,
-                replay: None,
-                usage: None,
-                metadata: None,
-                text: text.to_string(),
-                calls,
-            }));
-    }
-
-    fn gated_reply(&self, gate: Arc<Gate>, text: &str, calls: Vec<Call>) {
-        self.queue.lock().unwrap().push_back(GatedScript::Gated(
-            Reply {
-                sources: Vec::new(),
-                effort: None,
-                replay: None,
-                usage: None,
-                metadata: None,
-                text: text.to_string(),
-                calls,
-            },
-            gate,
-        ));
-    }
-
-    fn requests(&self) -> Vec<Request> {
-        self.captured.lock().unwrap().clone()
-    }
-}
-
-impl Model for GatedModel {
-    fn attempt(
-        &self,
-        req: Arc<Request>,
-        _cancel: CancelToken,
-        _emit: Arc<dyn Fn(mote::contracts::Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, ModelError>> {
-        let script = self
-            .queue
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| panic!("unexpected model attempt: {:?}", req.input));
-        self.captured.lock().unwrap().push((*req).clone());
-        Box::pin(async move {
-            match script {
-                GatedScript::Ready(reply) => Ok(reply),
-                GatedScript::Gated(reply, gate) => {
-                    gate.wait().await;
-                    Ok(reply)
-                }
-            }
-        })
-    }
-}
-
 /// The parent fixture's headless is typed to `QueueModel`; build the
 /// same configuration directly for the gated model.
-fn gated_headless(fx: &Fixture, model: Arc<GatedModel>) -> Arc<PersistentHeadless> {
+fn gated_headless(fx: &Fixture, model: Arc<QueueModel>) -> Arc<PersistentHeadless> {
     let observe: mote::contracts::Observe = Arc::new(|_turn, _event| {});
     Arc::new(PersistentHeadless::new(PersistentConfig {
-        init: Some(super::jsonl::init_quiet(&fx.store_root, None)),
+        init: Some(super::jsonl::init(&fx.store_root, None)),
         home: Some(fx.home.clone()),
         store_root: fx.store_root.clone(),
         directory: fx.work.clone(),
         route: Some(PreparedRoute {
             model: model as Arc<dyn Model>,
-            resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+            resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
             limits: Limits {
                 window: 100_000,
                 reserve: 1_000,
@@ -835,7 +728,7 @@ async fn terminal_interrupt_resumes_without_replay_and_ticks_commit_nothing() {
     let fx = Fixture::new();
     fx.write("work/README.md", TYPO_CONTENT);
     let explanation_gate = Gate::new();
-    let model = GatedModel::new();
+    let model = QueueModel::new();
     model.reply(
         "",
         vec![scripted_call("c1", "read", json!({ "path": "README.md" }))],
@@ -851,7 +744,11 @@ async fn terminal_interrupt_resumes_without_replay_and_ticks_commit_nothing() {
     // The explanation attempt parks behind the gate: the turn is
     // active, both calls are already saved with outcomes, and the
     // spinner must be able to tick without committing anything.
-    model.gated_reply(explanation_gate.clone(), "Explained (gated).", vec![]);
+    model.attempt_with(
+        Attempt::reply(reply("Explained (gated).", vec![]))
+            .hold(&explanation_gate)
+            .cut_off(),
+    );
     model.reply("still here after interrupt", vec![]);
 
     let hl = gated_headless(&fx, model.clone());
@@ -990,7 +887,7 @@ async fn terminal_interrupt_resumes_without_replay_and_ticks_commit_nothing() {
     };
     let read_rows = committed_at_interrupt
         .iter()
-        .filter(|line| line.contains("▸ \u{f0219} read"))
+        .filter(|line| line.contains("read") && line.contains("README.md"))
         .count();
     let edit_rows = committed_at_interrupt
         .iter()
@@ -1021,7 +918,7 @@ async fn terminal_interrupt_resumes_without_replay_and_ticks_commit_nothing() {
     );
     let read_at = committed_at_interrupt
         .iter()
-        .position(|line| line.contains("▸ \u{f0219} read"))
+        .position(|line| line.contains("read") && line.contains("README.md"))
         .expect("read summary committed on interrupt");
     let edit_at = committed_at_interrupt
         .iter()
@@ -1104,9 +1001,8 @@ async fn wait_live_shows(trace: &Arc<Mutex<Vec<TraceEntry>>>, needle: &str) {
 /// of the draft, the queue rows go, and nothing is sent by itself.
 async fn steering_returns_to_composer_when_the_turn_stops(stop: InputEvent) {
     let fx = Fixture::new();
-    let gate = Gate::new();
-    let model = GatedModel::new();
-    model.gated_reply(gate.clone(), "never shown", vec![]);
+    let model = QueueModel::new();
+    model.never_answer();
     let hl = gated_headless(&fx, model.clone());
     within(hl.create("s1")).await.unwrap();
 
@@ -1124,7 +1020,7 @@ async fn steering_returns_to_composer_when_the_turn_stops(stop: InputEvent) {
     for event in prompt_events("start the work") {
         input.push(event);
     }
-    wait_for(|| gate.started.load(Ordering::SeqCst)).await;
+    wait_for(|| !model.requests().is_empty()).await;
     input.push(InputEvent::Paste("first correction".to_string()));
     input.push(InputEvent::Enter);
     wait_live_shows(&trace, "first correction").await;

@@ -1821,8 +1821,10 @@ function mote.ui.split_span_lines(spans) end
 -- Root API and event/callback registration
 -- ---------------------------------------------------------------------------
 
---- Session events. Except for `tool_result_accepted`, the session does not wait
---- for their listeners.
+--- Session events, in the order in which they happen. The turn waits for
+--- `tool_result_accepted` listeners to finish. Before it runs the calls of a
+--- reply it lets the others hear of the turn so far, but it does not wait for a
+--- listener that itself waits for something, such as a model.
 
 ---@class MoteTurnStarted
 ---@field turn integer

@@ -11,11 +11,9 @@ use mote::providers::catalog::management::ModelKey;
 use mote::remote::client::Program;
 use serde_json::{Value, json};
 
-#[path = "support/fixture_provider.rs"]
-mod fixture_provider;
+use crate::fixture_provider;
+use crate::runner;
 use fixture_provider::FixtureProvider;
-#[path = "support/runner.rs"]
-mod runner;
 use runner::{Runner, alive};
 
 /// The session under test never asks a model.

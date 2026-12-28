@@ -1499,6 +1499,8 @@ impl UiBridge {
         let chosen = match answer.await {
             Ok(value) => ViewPlacement::parse(&value)
                 .map_err(|error| format!("ui.layout callback returned invalid data: {error}")),
+            // A reload stopped it, so nothing failed.
+            Err(Fault::Cancelled) => return None,
             Err(fault) => Err(format!("ui.layout callback failed: {fault:?}")),
         };
         let (views, problem) = match chosen {
@@ -1545,6 +1547,7 @@ impl UiBridge {
                     Some(rows.into_iter().map(clip).collect())
                 })
                 .map_err(|error| format!("ui.shown callback returned invalid data: {error}")),
+            Err(Fault::Cancelled) => return None,
             Err(fault) => Err(format!("ui.shown callback failed: {fault:?}")),
         };
         let (rows, problem) = match drawn {
@@ -1618,6 +1621,7 @@ impl UiBridge {
                     self.note_ui_error(loaded, owner.as_deref(), message)
                 }
             },
+            Err(Fault::Cancelled) => None,
             Err(fault) => {
                 let message = format!("ui.startup callback failed: {fault:?}");
                 self.note_ui_error(loaded, owner.as_deref(), message)
@@ -1715,6 +1719,7 @@ impl UiBridge {
                         self.status_output = Some(CachedStatusOutput::Lines(fallback_style_rows()));
                     }
                 },
+                Err(Fault::Cancelled) => {}
                 Err(fault) => {
                     let message = format!("ui.status callback failed: {fault:?}");
                     if let Some(new_warning) = self.note_ui_error(loaded, owner.as_deref(), message)

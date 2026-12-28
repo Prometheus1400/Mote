@@ -1,82 +1,19 @@
 //! `mote.process` and `mote.agent`, the building blocks for plugins that work
 //! beside a turn.
 
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use crate::scripted::{Attempt, Gate, QueueModel, Scripted, reply};
+use std::sync::Arc;
 use std::time::Duration;
 
-use mote::contracts::{
-    CancelToken, Entry, Message, Model, ModelError, Pending, Preview, Reply, Request,
-};
+use mote::contracts::{Entry, Message, Model};
 use mote::terminal::SessionPort;
 use serde_json::json;
-use tokio::sync::Notify;
 
-#[path = "support/runner.rs"]
-mod runner;
+use crate::runner;
 use runner::{Runner, alive};
 
-/// Answers in order, each when its gate opens, and keeps the requests.
-#[derive(Default)]
-struct Script {
-    replies: Mutex<VecDeque<Option<Arc<Notify>>>>,
-    requests: Mutex<Vec<Vec<Message>>>,
-}
-
-impl Script {
-    /// What the model read as user input in its newest request.
-    fn input(&self) -> Vec<String> {
-        let requests = self.requests.lock().unwrap();
-        requests
-            .last()
-            .into_iter()
-            .flatten()
-            .filter_map(|message| match message {
-                Message::Conversation(Entry::User(text)) => Some(text.clone()),
-                Message::Conversation(Entry::Message(message)) => Some(message.for_model()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn count(&self) -> usize {
-        self.requests.lock().unwrap().len()
-    }
-}
-
-impl Model for Script {
-    fn attempt(
-        &self,
-        req: Arc<Request>,
-        cancel: CancelToken,
-        _emit: Arc<dyn Fn(Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, ModelError>> {
-        self.requests.lock().unwrap().push(req.input.clone());
-        let gate = self.replies.lock().unwrap().pop_front();
-        Box::pin(async move {
-            if let Some(gate) = gate.expect("a scripted reply") {
-                tokio::select! {
-                    _ = gate.notified() => {}
-                    _ = cancel.cancelled() => {
-                        return Err(mote::contracts::Stop::Cancelled.into());
-                    }
-                }
-            }
-            Ok(Reply {
-                sources: Vec::new(),
-                text: "ok".into(),
-                effort: None,
-                replay: None,
-                calls: Vec::new(),
-                usage: None,
-                metadata: None,
-            })
-        })
-    }
-}
-
 struct Session {
-    model: Arc<Script>,
+    model: Scripted,
     runner: Runner,
 }
 
@@ -89,15 +26,34 @@ impl std::ops::Deref for Session {
 }
 
 impl Session {
-    async fn open(replies: Vec<Option<Arc<Notify>>>) -> Session {
-        let model = Arc::new(Script::default());
-        *model.replies.lock().unwrap() = replies.into();
-        let runner = Runner::open(Arc::clone(&model) as Arc<dyn Model>, |_, headless| headless);
+    async fn open(replies: Vec<Attempt>) -> Session {
+        let model = QueueModel::new();
+        for reply in replies {
+            model.attempt_with(reply);
+        }
+        let runner = Runner::open(model.clone() as Arc<dyn Model>, |_, headless| headless);
         Session {
-            model,
             runner: runner.await,
+            model,
         }
     }
+
+    /// What the model read as user input in its newest request.
+    fn input(&self) -> Vec<String> {
+        let requests = self.model.requests();
+        let messages = requests.last().into_iter().flat_map(|last| &last.input);
+        messages
+            .filter_map(|message| match message {
+                Message::Conversation(Entry::User(text)) => Some(text.clone()),
+                Message::Conversation(Entry::Message(message)) => Some(message.for_model()),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+fn ok() -> Attempt {
+    Attempt::reply(reply("ok", vec![]))
 }
 
 async fn eventually(what: &str, ready: impl Fn() -> bool) {
@@ -263,13 +219,13 @@ async fn reload_and_shutdown_stop_processes_before_they_return() {
 
 #[tokio::test]
 async fn a_message_wakes_an_idle_agent_and_names_its_sender() {
-    let session = Session::open(vec![None, None]).await;
+    let session = Session::open(vec![ok(), ok()]).await;
     // Without `wake` it waits for the next turn, whoever starts that.
     session
         .run(r#"mote.agent.send("quiet news", { wake = false })"#)
         .await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(session.model.count(), 0);
+    assert_eq!(session.model.attempts(), 0);
     session
         .run(
             r#"
@@ -293,8 +249,8 @@ async fn a_message_wakes_an_idle_agent_and_names_its_sender() {
             .unwrap()
             .ends_with("runner.lua")
     );
-    assert_eq!(session.model.count(), 1);
-    let input = session.model.input();
+    assert_eq!(session.model.attempts(), 1);
+    let input = session.input();
     assert_eq!(input.len(), 2, "{input:?}");
     for (message, text) in input.iter().zip(["quiet news", "tests failed with 1"]) {
         assert!(
@@ -308,41 +264,41 @@ async fn a_message_wakes_an_idle_agent_and_names_its_sender() {
     // It is saved as the plugin's, and a reload brings it back as that.
     session.headless.reload().await.unwrap();
     session.headless.turn("thanks".into()).await.unwrap();
-    let again = session.model.input();
+    let again = session.input();
     assert_eq!(again[..2], input[..]);
     assert_eq!(again[2], "thanks");
 }
 
 #[tokio::test]
 async fn a_message_joins_the_running_turn_but_not_one_the_user_stopped() {
-    let (first, second) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let (first, never) = (Gate::new(), Gate::new());
     let session = Session::open(vec![
-        Some(Arc::clone(&first)),
-        None,
-        Some(Arc::clone(&second)),
-        None,
+        ok().hold(&first),
+        ok(),
+        ok().hold(&never).cut_off(),
+        ok(),
     ])
     .await;
     let headless = Arc::clone(&session.headless);
     let turn = tokio::spawn(async move { headless.turn("go".into()).await });
-    eventually("the first request", || session.model.count() == 1).await;
+    eventually("the first request", || session.model.attempts() == 1).await;
     session.run(r#"mote.agent.send("server is ready")"#).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
-    first.notify_one();
+    first.release();
     turn.await.unwrap().unwrap();
-    assert_eq!(session.model.count(), 2, "the answer was not the end");
-    assert!(session.model.input()[1].ends_with("server is ready"));
+    assert_eq!(session.model.attempts(), 2, "the answer was not the end");
+    assert!(session.input()[1].ends_with("server is ready"));
 
     let port: &dyn SessionPort = &*session.headless;
     port.prompt("work".into()).await.unwrap();
-    eventually("the third request", || session.model.count() == 3).await;
+    eventually("the third request", || session.model.attempts() == 3).await;
     session.run(r#"mote.agent.send("too late")"#).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     let turn = port.attach().await.unwrap().snapshot.turn.unwrap();
     port.interrupt(turn).await.unwrap();
     eventually("the end of the turn", || !session.headless.is_busy()).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(session.model.count(), 3, "a stopped agent started again");
+    assert_eq!(session.model.attempts(), 3, "a stopped agent started again");
     let snapshot = port.attach().await.unwrap().snapshot;
     assert!(
         snapshot.pending_input.is_empty(),
@@ -350,7 +306,7 @@ async fn a_message_joins_the_running_turn_but_not_one_the_user_stopped() {
     );
 
     session.headless.turn("carry on".into()).await.unwrap();
-    let input = session.model.input();
+    let input = session.input();
     assert_eq!(input[input.len() - 2], "carry on");
     assert!(input[input.len() - 1].ends_with("too late"));
 }

@@ -2,11 +2,10 @@
 //! replaceable `mote.ui.register_startup`, fresh-vs-resumed eligibility, dismissal and
 //! latch behavior, width/height safety, and full composer band padding.
 
-#[path = "support/jsonl.rs"]
-mod jsonl;
+use crate::jsonl;
+use crate::scripted::Resolver;
 
-#[path = "support/wait.rs"]
-mod wait;
+use crate::wait;
 use mote::headless::PreparedRoute;
 use wait::{DEADLOCK, wait_for, within};
 
@@ -18,7 +17,7 @@ use std::{
 
 use mote::contracts::{
     CallActivity, CallState, Entry, ExtensionEntry, InvokeOutcome, Limits, LiveEvent, Model,
-    ModelAddress, ModelResolver, Phase, Record, ResultOf, Snapshot,
+    ModelResolver, Phase, Record, ResultOf, Snapshot,
 };
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::terminal::frontend::core::TerminalCore;
@@ -39,20 +38,8 @@ const FRESH_MARKERS: [&str; 4] = [
     "/model choose model   /help commands",
 ];
 
-#[path = "support/scripted.rs"]
-mod scripted;
+use crate::scripted;
 use scripted::{Gate, QueueModel};
-
-struct TestResolver;
-
-impl ModelResolver for TestResolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".to_string(),
-            connection: "scripted".to_string(),
-        })
-    }
-}
 
 struct Fixture {
     root: TempDir,
@@ -91,13 +78,17 @@ impl Fixture {
         init: Option<PathBuf>,
     ) -> Arc<PersistentHeadless> {
         Arc::new(PersistentHeadless::new(PersistentConfig {
-            init: Some(jsonl::init_quiet(&self.store_root, init)),
+            init: Some(jsonl::init_with(
+                &self.store_root,
+                init,
+                &["activity_views", "dashboard"],
+            )),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),
             route: Some(PreparedRoute {
                 model: model as Arc<dyn Model>,
-                resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
                 limits: Limits {
                     window: 100_000,
                     reserve: 1_000,
@@ -350,7 +341,7 @@ fn fresh_snapshot() -> Snapshot {
 }
 
 #[tokio::test]
-async fn fresh_bundled_startup_is_ephemeral_adaptive_and_keeps_full_composer_band() {
+async fn a_fresh_startup_is_ephemeral_adaptive_and_keeps_the_composer_band() {
     let fx = Fixture::new();
     let model = QueueModel::new();
     model.reply("STARTUP_PROMPT_ANSWER", vec![]);
@@ -634,8 +625,8 @@ async fn resumed_empty_session_never_shows_startup_and_keeps_normal_empty_compos
         );
     }
     let (start, band) = band_metrics(&initial);
-    // No startup dashboard. The one blank row above the band is the quiet
-    // preset's idle activity row, which keeps the composer where a turn puts it.
+    // No startup dashboard. The one blank row above the band is the
+    // idle activity row, which keeps the composer where a turn puts it.
     assert_eq!(
         start, 1,
         "no startup, only the idle activity row above: {rows:?}"
@@ -646,12 +637,13 @@ async fn resumed_empty_session_never_shows_startup_and_keeps_normal_empty_compos
     );
     assert!(model.requests().is_empty());
 
+    let before = terminal.live_count();
     terminal.input.push(InputEvent::Resize {
         width: 100,
         height: 12,
     });
     terminal
-        .wait_live(|lines| lines.len() != initial.len() || row_texts(lines) != rows)
+        .wait_new_live(before, |lines| lines.iter().any(is_painted_band))
         .await;
     let resized = terminal.latest_live();
     let resized_rows = row_texts(&resized);
@@ -800,19 +792,33 @@ end }"#,
     .await;
     let records_before_reload = records(&fx.store_root, "s1.jsonl").len();
     let host_before = SessionPort::ui_host(&*hl).expect("bundled host loaded");
+    let shows = |lines: &[StyledLine], text: &str| {
+        let rows = row_texts(lines);
+        rows.iter().any(|row| row.contains(text))
+    };
+    // While the turn runs, Escape is about the turn and /reload is refused.
+    wait_for(|| !hl.is_busy()).await;
+    terminal.wait_live(|lines| !shows(lines, "working")).await;
     terminal
         .input
         .push(InputEvent::Paste("/reload".to_string()));
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let menu = "Reload extensions";
+    terminal.wait_live(|lines| shows(lines, menu)).await;
     terminal.input.push(InputEvent::Escape);
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    terminal
+        .wait_live(|lines| shows(lines, "/reload") && !shows(lines, menu))
+        .await;
     terminal.input.push(InputEvent::Enter);
     wait_for(|| SessionPort::ui_host(&*hl).is_some_and(|host| !Arc::ptr_eq(&host, &host_before)))
         .await;
     // The new host is installed before the session reopens; freshness is
     // only meaningful once it has.
     wait_for(|| SessionPort::session_fresh(&*hl)).await;
-    live_sleep().await;
+    // A frame after the reload: one with a draft that was typed after it.
+    terminal.type_text("typed later");
+    terminal
+        .wait_live(|lines| shows(lines, "typed later"))
+        .await;
     let reloaded = terminal.latest_live();
     let reloaded_rows = row_texts(&reloaded);
     assert!(
@@ -849,12 +855,6 @@ end }"#,
     assert_eq!(model.requests().len(), 1);
     terminal.finish().await;
     within(hl.shutdown()).await;
-}
-
-async fn live_sleep() {
-    for _ in 0..20 {
-        tokio::task::yield_now().await;
-    }
 }
 
 #[test]

@@ -1,12 +1,12 @@
 # Interactive resume measurements
 
-Measurements compare opening a confirmed session under the bundled SQLite default with creating an empty fresh session. They use an offline scripted model and the real terminal frontend. They do not start the normal Mote CLI or read user configuration.
+Measurements compare opening a confirmed session under the bundled SQLite default with creating an empty fresh session. No model is called, and a request would fail the run. They use the real terminal frontend. They do not start the normal Mote CLI or read user configuration.
 
 ## Method and reproduction
 
 The ignored integration test runs in a PTY at 100x30. Fixture generation is outside timing. Resume timing starts at test-process launch and ends when the app's `Write a message` prompt first appears. The driver then sends `Q7`; input echo is the time when that text is rendered by Mote. PTY `ECHO` is disabled, so local terminal echo cannot satisfy this measurement. Resume also records when the marker in the latest assistant entry becomes visible. The fresh-create baseline uses the same test executable and PTY but calls `PersistentHeadless::create` instead of resuming a seeded session; it reports prompt and early echo only.
 
-Bundled SQLite fixtures use the schema extracted from `bundled/store/sqlite.lua`, with the equivalent records and indexed extension keys bulk seeded before timing. Bundled SQLite runs do not compile or load the example `lsqlite3` module. The module is compiled only for the optional historical `sqlite-example` backend. Each fixture is temporary. Shutdown sends Ctrl-C twice and Ctrl-D, with a 10-second bound. The driver defaults to a 30-second measurement timeout.
+Bundled SQLite fixtures are made before timing by the `seed_session` entry of the same binary, with [`seeded_store.rs`](../../../tests/support/seeded_store.rs). Bundled SQLite runs do not compile or load the example `lsqlite3` module. The module is compiled only for the optional historical `sqlite-example` backend. Each fixture is temporary. Shutdown sends Ctrl-C twice and Ctrl-D, with a 10-second bound. The driver defaults to a 30-second measurement timeout.
 
 Recorded environment: macOS 27.2.1, arm64; `rustc 1.97.0-nightly (d7f14d3d8 2026-05-15)`; Python 3.15.3. Commands from the repository root:
 
@@ -17,7 +17,7 @@ python3 -B experiments/06-session-resume/interactive/run.py \
   --sizes 100 1000 --backends sqlite --repeat 3 --fresh-repeat 0
 ```
 
-The script builds the release ignored test with the platform's export-dynamic linker flag. It prints each trial. Fixture database sizes were 11,661,312 bytes (10 MiB target), 116,236,288 bytes (100 MiB), and 1,163,419,648 bytes (1,000 MiB). Record counts were 2,209, 22,040, and 220,390.
+The script builds the release ignored test with the platform's export-dynamic linker flag, or takes it from `--binary`. It prints each trial, and a `MEASURE` line with the samples of each case. Fixture database sizes were 11,661,312 bytes (10 MiB target), 116,236,288 bytes (100 MiB), and 1,163,419,648 bytes (1,000 MiB). Record counts were 2,209, 22,040, and 220,390.
 
 ## Current bundled SQLite results
 

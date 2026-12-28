@@ -3,7 +3,7 @@
 
 Build the release test executable first:
 
-    cargo test --release --locked --test bench --no-run
+    cargo test --release --locked --features bench --test bench --no-run
 
 Then run this probe with the executable (or let it find the newest
 `target/release/deps/bench-*` binary):
@@ -74,6 +74,8 @@ def load_module(name, path):
 
 ff = load_module("first_frame", os.path.join(HERE, "first_frame.py"))
 rp = load_module("release_probe", os.path.join(HERE, "release_probe.py"))
+
+bench = load_module("bench_binary", os.path.join(HERE, "..", "bench_binary.py"))
 
 Probe = ff.Probe
 CTRL_C = ff.CTRL_C
@@ -207,13 +209,16 @@ def exit_code_of(status):
     return None
 
 
-def run_one(binary_copy, tmp, scene, width, height, timeout,
+def run_one(seeder, binary_copy, tmp, scene, width, height, timeout,
             trace_dir, entries, label):
     store = os.path.join(tmp, "store")
     work = os.path.join(tmp, "work")
     settings = os.path.join(tmp, "settings")
     ready_file = os.path.join(tmp, "ready.ns")
-    rp.seed_store(store, work, entries)
+    # Not with the copy, whose first launch is measured.
+    transcript = rp.seed_store(store, work, entries)
+    bench.seed_session(seeder, store, "s1", work, transcript)
+    os.unlink(transcript)
     seed_provider_fixture(settings, scene["cache"])
     env = rp.scrubbed_env(tmp)
     env["MOTE_PROBE_ROOT"] = tmp
@@ -483,7 +488,7 @@ def main(argv):
     if not binary or not os.path.isfile(binary) or not os.access(binary, os.X_OK):
         print(f"error: test executable not found/executable: {binary or '(auto)'}",
               file=sys.stderr)
-        print("build it with: cargo test --release --locked --test bench --no-run",
+        print("build it with: cargo test --release --locked --features bench --test bench --no-run",
               file=sys.stderr)
         return 2
     trace_dir = opts.trace_dir or os.path.join(
@@ -512,7 +517,7 @@ def main(argv):
                 label = f"{scene['name']}-r{i + 1}"
                 tmp = os.path.join(scene_root, f"r{i + 1}")
                 os.makedirs(tmp)
-                res = run_one(binary_copy, tmp, scene, opts.width,
+                res = run_one(binary, binary_copy, tmp, scene, opts.width,
                               opts.height, opts.timeout, trace_dir,
                               opts.entries, label)
                 results.append(res)
@@ -535,6 +540,10 @@ def main(argv):
                            "spawn_to_ready_ms",
                            "sentinel_echo_latency_ms"):
                 summarize(scene["name"], results, metric)
+                measured = [r[metric] for r in results if r[metric] is not None]
+                # A stalled discovery never becomes ready.
+                if measured:
+                    bench.measure(f"startup {scene['name']}: {metric.removesuffix('_ms')}", measured)
         for failure in failures:
             print(f"failure: {failure}")
         print(f"temp_root: {tmp_root}{' (kept)' if opts.keep else ''}")

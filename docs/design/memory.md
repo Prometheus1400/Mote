@@ -1,6 +1,6 @@
 # Reversible memory
 
-Code: [`plugins/memory/`](../../plugins/memory) · Tests: `tests/memory_*.rs`, `tests/reversible_memory.rs`
+Code: [`plugins/memory/`](../../plugins/memory) · Tests: `plugins/memory/tests/`, `tests/memory_wire.rs`, `tests/reversible_memory.rs`
 
 `mote.memory` is a plugin that replaces the context manager. The model itself folds finished stretches of the conversation into summaries, and can get the exact originals back later. History is never changed. It follows the behaviour of `billion-context@0.1.219`, without a proxy or a second agent loop.
 

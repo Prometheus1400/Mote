@@ -63,4 +63,4 @@ Counts work on motions, operators and inserts. `j` and `k` move by row as drawn 
 | `commands.lua` | Operators and commands that change the draft |
 | `motions.lua`, `textobjects.lua` | What a motion or text object covers |
 | `buffer.lua` | The draft as characters, lines and words |
-| `cases.lua` | Expected behavior, run by `cargo test --test ui editor_plugins::` |
+| `tests/keys.lua` | Expected behavior, run by `MOTE_LUA_TESTS=vim/ cargo test --test plugins plugin_tests` |

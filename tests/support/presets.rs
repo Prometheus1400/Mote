@@ -1,4 +1,3 @@
-#![allow(dead_code)] // each test binary includes this module and uses some of it
 //! The first-party presets plugin (`mote.ui.presets`) in tests.
 //!
 //! A test enables it the way a user does: an `init.lua` names the plugin and
@@ -71,5 +70,14 @@ pub async fn load_with(
         entries.push_str(&format!(", \"./user-{index}.lua\""));
     }
     std::fs::write(&init, format!("return {{ {entries} }}\n")).unwrap();
-    host::load_with_home(Some(&init), mote, None).await
+    let loaded = host::load_with_home(Some(&init), mote, None).await?;
+    // The loader only warns about a plugin it cannot find, and most checks of
+    // a look also hold for the native one.
+    for owner in ["mote.line", "mote.tools", OWNER] {
+        assert!(
+            loaded.owners().iter().any(|o| o == owner),
+            "{owner} is not loaded"
+        );
+    }
+    Ok(loaded)
 }

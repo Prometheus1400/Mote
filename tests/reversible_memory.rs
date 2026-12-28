@@ -2,12 +2,10 @@
 
 #[allow(dead_code, unused_imports)]
 mod support;
+use crate::scripted::Resolver;
 use mote::headless::PreparedRoute;
 use mote::{
-    contracts::{
-        Call, CancelToken, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending, Reply,
-        Request, ResultOf,
-    },
+    contracts::{Call, CancelToken, Limits, Model, ModelError, Pending, Reply, Request},
     headless::{PersistentConfig, PersistentHeadless},
 };
 use serde_json::{Value, json};
@@ -71,15 +69,6 @@ impl Model for Script {
             }
         }
         Box::pin(async move { Ok(reply) })
-    }
-}
-struct Resolver;
-impl ModelResolver for Resolver {
-    fn resolve(&self, _: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".into(),
-            connection: "scripted".into(),
-        })
     }
 }
 fn reply(text: &str, calls: Vec<Call>) -> Reply {
@@ -922,5 +911,25 @@ async fn default_manager_summarizes_after_a_provider_overflow() {
     assert!(retry.contains("Summary of the older answers.") && retry.contains("three"));
     assert!(retry.len() < request_text(&requests[2]).len());
     assert_eq!(script.remaining(), 0);
+    hl.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_shell_run_is_conversation_to_the_memory_manager() {
+    let fx = Fixture::new();
+    let script = Script::new(vec![reply("noted", vec![])]);
+    let hl = fx.headless(&script, fx.init_memory_default());
+    hl.create("s1").await.unwrap();
+    for draft in ["!printf %s-%s kept here", "!!printf %s-%s hid den"] {
+        let shell = mote::user_shell::ShellCommand::parse(draft).unwrap();
+        hl.run_shell(shell, CancelToken::new(), Arc::new(|_| {}))
+            .await
+            .unwrap();
+    }
+    hl.turn("read that".into()).await.unwrap();
+    let sent = format!("{:?}", script.requests.lock().unwrap());
+    assert!(sent.contains("memory_search"), "the memory manager ran");
+    assert!(sent.contains("kept-here"), "{sent}");
+    assert!(!sent.contains("hid"), "{sent}");
     hl.shutdown().await;
 }

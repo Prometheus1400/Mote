@@ -3,8 +3,7 @@ use std::process::{Command, Stdio};
 
 use tempfile::TempDir;
 
-#[path = "support/fixture_provider.rs"]
-mod fixture_provider;
+use crate::fixture_provider;
 use fixture_provider::{FixtureProvider, SELECT};
 
 fn run_mote(root: &TempDir, extra_args: &[&str]) -> std::process::Output {

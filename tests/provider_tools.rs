@@ -14,10 +14,8 @@
 //! Passing this target verifies fixture behavior only; it makes no
 //! claim about current account access or service compatibility.
 
-#[path = "support/jsonl.rs"]
-mod jsonl;
-#[path = "support/transport.rs"]
-mod transport_support;
+use crate::jsonl;
+use crate::transport as transport_support;
 
 use mote::headless::PreparedRoute;
 use std::{

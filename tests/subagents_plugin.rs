@@ -8,16 +8,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mote::contracts::{Call, Fault, InvokeOutcome, Status};
+use mote::contracts::{Fault, InvokeOutcome, Status};
 use mote::remote::client::Program;
 use mote::terminal::{InputEvent, SessionPort};
 use serde_json::{Value, json};
 
-#[path = "support/plugin_session.rs"]
-mod plugin_session;
+use crate::plugin_session;
+use crate::plugin_terminal;
 use plugin_session::Session;
-#[path = "support/plugin_terminal.rs"]
-mod plugin_terminal;
 use plugin_terminal::Terminal;
 
 /// The model of every agent. It echoes the newest message. `HOLD` in a message
@@ -226,6 +224,7 @@ async fn an_agent_answers_with_a_message_and_goes_on_when_told_more() {
     );
     let (_, listed) = session.call("agent", json!({ "action": "list" })).await;
     assert!(listed.starts_with("a1  general  running, "), "{listed}");
+    session.expect_answers(1);
     endpoint.release();
     let told = session.message("Agent general (a1) finished after").await;
     assert!(
@@ -307,10 +306,7 @@ async fn agents_come_from_the_nearest_file_and_broken_ones_are_named() {
             .contains("Review only the diff.")
     );
 
-    let first = {
-        let requests = session.model.requests.lock().unwrap();
-        format!("{:?}", requests[0])
-    };
+    let first = format!("{:?}", session.model.requests()[0].input);
     assert!(
         first.contains("- reviewer: Finds bugs in a diff"),
         "{first}"
@@ -418,7 +414,7 @@ async fn a_running_agent_is_corrected_and_stopped() {
     let outcome = session.headless.invoke_command("agents", args).await;
     assert_eq!(outcome, Ok(InvokeOutcome::Handled));
     tokio::time::sleep(Duration::from_millis(100)).await;
-    session.headless.turn("next".into()).await.unwrap();
+    session.turn("next").await;
     assert_eq!(
         session.messages(),
         ["The user stopped agent general (a2): Look around"]
@@ -434,11 +430,7 @@ async fn a_running_agent_is_corrected_and_stopped() {
 async fn stopping_the_turn_stops_the_agent_it_waits_for() {
     let endpoint = Endpoint::start();
     let session = open(&endpoint, "", &[]).await;
-    session.model.replies.lock().unwrap().push_back(vec![Call {
-        id: "held".into(),
-        name: "agent".into(),
-        args: waiting("HOLD here").to_string(),
-    }]);
+    session.expect_call("agent", waiting("HOLD here"));
     let stop = async {
         endpoint.until_asked("HOLD here").await;
         SessionPort::interrupt(&*session.headless, 1).await.unwrap();
@@ -499,6 +491,7 @@ async fn launch_prompt_and_notify_change_or_refuse_a_run() {
     assert_eq!(status, Status::Failed);
     assert!(text.contains("not today"), "{text}");
     session.call("agent", start("HOLD it")).await;
+    session.expect_answers(1);
     endpoint.release();
     let told = session.message("a1").await;
     assert_eq!(told, "a1 finished answer to HOLD it");
@@ -550,7 +543,7 @@ end }"#;
 async fn another_plugin_starts_an_agent_and_silence_is_reported() {
     let endpoint = Endpoint::start();
     let secret = "---\ndescription: Not for the model\nhidden: true\n---\nWhisper.";
-    let plugins = "{ 'mote.subagents', opts = { quiet_after = 1 } }";
+    let plugins = "{ 'mote.subagents', opts = { quiet_after = 60 } }";
     let session = Session::open(plugins, |root, headless| {
         let agents = root.join("home/.agents/agents");
         std::fs::create_dir_all(&agents).unwrap();
@@ -590,17 +583,47 @@ async fn another_plugin_starts_an_agent_and_silence_is_reported() {
     );
 
     // No terminal is attached: the runtime's clock alone gets here.
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_millis(1100)).await;
-    tokio::time::resume();
+    let pass = async |time: u64| {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(time)).await;
+        tokio::time::resume();
+    };
+    let warnings = || {
+        let messages = session.messages();
+        let quiet = messages.iter().filter(|m| m.contains("no progress"));
+        quiet.count()
+    };
+    endpoint.until_asked("HOLD the line").await;
+    pass(50).await;
+    session.turn("not yet").await;
+    assert_eq!(warnings(), 0);
+    // The report wakes the main agent. The last sign of life can have come a
+    // little late, and the wait starts there.
+    session.expect_answers(1);
+    for _ in 0..70 {
+        if warnings() == 1 {
+            break;
+        }
+        pass(1).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     let told = session.message("has shown no progress").await;
     assert!(
         told.ends_with("s: HOLD the line\nLast: nothing yet"),
         "{told}"
     );
+    // Once is enough while nothing changes.
+    pass(300).await;
+    session.turn("still nothing").await;
+    assert_eq!(warnings(), 1);
 
+    session.expect_answers(1);
     endpoint.release();
     let told = session.message("Agent secret (a1) finished").await;
+    // It answered, so its last sign of life starts no wait that ends.
+    pass(300).await;
+    session.turn("after the end").await;
+    assert_eq!(warnings(), 1);
     assert!(told.ends_with("answer to HOLD the line"), "{told}");
     let row = shown().await;
     assert_eq!(
@@ -614,6 +637,7 @@ async fn another_plugin_starts_an_agent_and_silence_is_reported() {
         (&json!("started"), &json!("ended"))
     );
 
+    session.expect_answers(1);
     command("tell", "thanks").await;
     session.message("answer to thanks").await;
     assert!(
@@ -691,6 +715,7 @@ async fn an_agents_conversation_replaces_the_transcript_and_takes_what_is_typed(
     terminal.send("also four");
     let (status, _) = session.call("agent", json!({ "action": "list" })).await;
     assert_eq!(status, Status::Succeeded);
+    session.expect_answers(1);
     endpoint.release();
     let (transcript, _) = terminal
         .until("showed the answer", |transcript, _| {
@@ -715,7 +740,7 @@ async fn an_agents_conversation_replaces_the_transcript_and_takes_what_is_typed(
     for _ in 0.."/compact".len() {
         terminal.input.push(InputEvent::Backspace);
     }
-    let asked = session.model.requests.lock().unwrap().len();
+    let asked = session.model.attempts();
     terminal.send("and five");
     terminal
         .until("went on", |transcript, _| {
@@ -726,7 +751,7 @@ async fn an_agents_conversation_replaces_the_transcript_and_takes_what_is_typed(
     terminal
         .until("took the draft", |_, live| live.contains("for the agent"))
         .await;
-    assert_eq!(session.model.requests.lock().unwrap().len(), asked);
+    assert_eq!(session.model.attempts(), asked);
 
     terminal.input.push(InputEvent::Escape);
     let (_, live) = terminal
@@ -829,7 +854,10 @@ async fn enter_in_the_dock_opens_an_agent_and_the_main_row_goes_back() {
         .unwrap();
     terminal
         .until("went back", |transcript, live| {
-            transcript.contains("general · Look around has ended") && !live.contains(BACK)
+            // It ends while it is shown, or while the terminal asks it again.
+            transcript.contains("general · Look around")
+                && transcript.contains("has ended")
+                && !live.contains(BACK)
         })
         .await;
     assert!(!terminal.running.is_finished());

@@ -7,8 +7,7 @@ use std::process::{Command, Output, Stdio};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-#[path = "support/fixture_provider.rs"]
-mod fixture_provider;
+use crate::fixture_provider;
 use fixture_provider::{FixtureProvider, SELECT};
 
 fn compile_native_module(dir: &Path) {

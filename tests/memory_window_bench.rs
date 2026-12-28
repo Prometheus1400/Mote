@@ -6,7 +6,6 @@ use mote::headless::PreparedRoute;
 use std::{
     io::Write,
     path::PathBuf,
-    process::Command,
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -19,6 +18,9 @@ use mote::{
     headless::{PersistentConfig, PersistentHeadless},
 };
 use tempfile::TempDir;
+
+use crate::measure::millis;
+use crate::seeded_store::seed;
 
 const STEPS: usize = 12;
 
@@ -93,7 +95,7 @@ impl ModelResolver for Resolver {
     }
 }
 
-fn seed(root: &std::path::Path, tokens: usize) -> (PathBuf, u64) {
+async fn fixture(root: &std::path::Path, tokens: usize) -> (PathBuf, u64) {
     let store = root.join("store");
     std::fs::create_dir_all(&store).unwrap();
     let path = root.join("fixture.jsonl");
@@ -143,21 +145,8 @@ fn seed(root: &std::path::Path, tokens: usize) -> (PathBuf, u64) {
         )));
     }
     file.sync_all().unwrap();
-    let seed = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("experiments/06-session-resume/seed_bundled_sqlite.py");
-    let out = Command::new("python3")
-        .arg(seed)
-        .arg(store.join("sessions.sqlite3"))
-        .arg("bench")
-        .arg("/synthetic/work")
-        .arg(&path)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let work = std::path::Path::new("/synthetic/work");
+    assert_eq!(seed(&store, "bench", work, &path).await, last);
     (store, last)
 }
 
@@ -170,7 +159,7 @@ async fn window_latency() {
         .unwrap();
     let manager = std::env::var("MOTE_MANAGER").unwrap_or_else(|_| "memory".into());
     let temp = TempDir::new().unwrap();
-    let (store, records) = seed(temp.path(), tokens);
+    let (store, records) = fixture(temp.path(), tokens).await;
     let (work, home) = (temp.path().join("work"), temp.path().join("home"));
     std::fs::create_dir_all(&work).unwrap();
     std::fs::create_dir_all(&home).unwrap();
@@ -214,15 +203,12 @@ async fn window_latency() {
     *model.last_reply.lock().unwrap() = Some(Instant::now());
     client.turn("continue".into()).await.expect("turn");
     let gaps = model.gaps_us.lock().unwrap().clone();
-    let mut warm = gaps[1..].to_vec();
-    warm.sort();
-    println!(
-        "RESULT manager={manager} tokens={tokens} records={records} items={} cold_ms={:.1} step_median_ms={:.1} step_max_ms={:.1}",
-        *model.items.lock().unwrap(),
-        gaps[0] as f64 / 1e3,
-        warm[warm.len() / 2] as f64 / 1e3,
-        warm[warm.len() - 1] as f64 / 1e3
-    );
+    assert_eq!(gaps.len(), STEPS, "one request for each step");
+    let gaps: Vec<f64> = gaps.iter().map(|gap| *gap as f64 / 1e3).collect();
+    println!("{records} records, {} items", *model.items.lock().unwrap());
+    let name = format!("window {manager} {tokens} tokens");
+    millis(&format!("{name}: first request"), &gaps[..1]);
+    millis(&format!("{name}: later requests"), &gaps[1..]);
     let last = model.previous.lock().unwrap();
     println!(
         "PREFIX breaks={} sample={:?}",

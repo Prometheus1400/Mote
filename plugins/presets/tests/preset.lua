@@ -1,0 +1,123 @@
+-- The `/preset` command and what it keeps. How each look draws is tested in Rust.
+
+local function start(opts, entries, files)
+	return open({
+		plugins = ("'mote.tools', { 'mote.ui.presets', opts = %s }"):format(opts or "{}"),
+		-- After the presets, to which it adds a look.
+		init = entries and "ADDS = " .. entries or nil,
+		after = entries and "ADDS," or nil,
+		files = files,
+	})
+end
+
+local function adds(name, body)
+	return ([[{ name = "me.%s", setup = function()
+		mote.extensions.get("mote.ui.presets", "add")("%s", function(mote) %s end)
+	end }]]):format(name, name, body or "")
+end
+
+-- The rows of a failed command, or nil in the native look.
+local function drawn(s)
+	return (s:draw("tool_group", { width = 100, calls = { {
+		id = "1", name = "shell", kind = "command", status = "error", label = "shell", argument = "make", command = "make",
+		exit = "exit 2", output = "no rule", output_lines = 1, children_count = 0,
+	} } }))
+end
+
+local FRESH = {}
+local function look(name)
+	FRESH[name] = FRESH[name] or drawn(start(("{ preset = '%s' }"):format(name)))
+	return FRESH[name]
+end
+
+-- What `/preset` says: one notice with `text`.
+local function preset(s, level, text, ...)
+	s:notices()
+	s:command("preset", ...)
+	local said = s:notices()
+	eq({ #said, said[1] and said[1][1] }, { 1, level })
+	has(said[1][2], text)
+	return said[1][2]
+end
+
+test("it lists every look and marks the current one", function()
+	eq(preset(start(), "info", "presets"), "presets: mote (current), quiet, codex, claude-code. Switch with /preset <name>.")
+	eq(preset(start("{ preset = 'quiet' }"), "info", "presets"),
+		"presets: mote, quiet (current), codex, claude-code. Switch with /preset <name>.")
+end)
+
+test("it switches the look and says so once", function()
+	local s = start()
+	eq(drawn(s), nil, "no choice made, so the native look")
+	preset(s, "info", "preset mote is already on", "mote")
+	preset(s, "info", "preset: codex", "codex")
+	eq(drawn(s), look("codex"))
+	preset(s, "info", "already on", "codex")
+	eq(drawn(s), look("codex"))
+	preset(s, "info", "preset: mote", "mote")
+	eq(drawn(s), nil)
+end)
+
+test("the choice survives a restart, and init.lua comes before it", function()
+	local s = start()
+	preset(s, "info", "preset: claude-code", "claude-code")
+	s:restart()
+	eq(drawn(s), look("claude-code"))
+
+	s = start("{ preset = 'codex' }")
+	preset(s, "info", "preset: quiet", "quiet")
+	s:restart()
+	eq(drawn(s), look("codex"))
+end)
+
+test("an unknown name warns and changes nothing", function()
+	local s = start("{ preset = 'quiet' }")
+	has(preset(s, "warning", 'no preset "nope"', "nope"), "codex")
+	preset(s, "warning", "usage", "codex", "quiet")
+	eq(drawn(s), look("quiet"))
+end)
+
+test("a switch that cannot be saved still switches", function()
+	local s = start("{}", nil, { ["../settings"] = "a file where the folder would be" })
+	preset(s, "warning", "not saved", "codex")
+	eq(drawn(s), look("codex"))
+end)
+
+test("another plugin adds a look, which Tab offers and a restart finds", function()
+	local s = start("{}", adds("loud", "mote.ui.register_tool_group(function() return { lines = { 'LOUD' } } end)"))
+	has(preset(s, "info", "presets"), "loud")
+	eq(s:complete("preset", ""), { "mote", "quiet", "codex", "claude-code", "loud" })
+	eq(s:complete("preset", "co"), { "codex" })
+	preset(s, "info", "preset: loud", "loud")
+	eq(drawn(s), { "LOUD" })
+	s:restart()
+	eq(drawn(s), { "LOUD" })
+	-- Without that plugin the saved name is unknown.
+	s:rewrite_init("ADDS,", "")
+	s:restart()
+	eq(drawn(s), nil)
+	local said = s:notices()[1]
+	eq(said[1], "warning")
+	has(said[2], 'saved choice names no preset "loud"; using mote (valid: mote, quiet, codex, claude-code)')
+end)
+
+test("a look that fails keeps the one before", function()
+	local s = start("{ preset = 'quiet' }", adds("broken",
+		"mote.ui.register_tool_group(function() return { lines = { 'BROKEN' } } end) error('this look is broken')"))
+	preset(s, "error", "this look is broken", "broken")
+	eq(drawn(s), look("quiet"))
+	preset(s, "info", "preset: codex", "codex")
+end)
+
+test("a name for a new look has to be new, simple and not `mote`", function()
+	local s = start("{}", [[{ name = "me.names", setup = function()
+		local add = mote.extensions.get("mote.ui.presets", "add")
+		for _, name in ipairs({ "quiet", "Bad Name", "mote" }) do
+			mote.ui.notify(select(2, pcall(add, name, function() end)))
+		end
+	end }]])
+	local said = s:notices()
+	has(said[1][2], 'preset "quiet" is already defined')
+	has(said[2][2], "lowercase letters")
+	has(said[3][2], '"mote" is reserved')
+end)

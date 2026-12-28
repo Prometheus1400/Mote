@@ -3,12 +3,10 @@
 //! is a replacement of the retained transcript; the test reads the trace.
 //! No live models or network services are used.
 
-#[path = "support/jsonl.rs"]
-mod jsonl;
-#[path = "support/scripted.rs"]
-mod scripted;
-#[path = "support/wait.rs"]
-mod wait;
+use crate::jsonl;
+use crate::scripted;
+use crate::scripted::Resolver;
+use crate::wait;
 
 use mote::headless::PreparedRoute;
 use std::{
@@ -17,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-use mote::contracts::{Call, Event, Limits, Model, ModelAddress, ModelResolver, ResultOf, TurnId};
+use mote::contracts::{Call, Event, Limits, Model, ModelResolver, ResultOf, TurnId};
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::terminal::frontend::composer::KeyStroke;
 use mote::terminal::frontend::theme::ColorCapability;
@@ -31,17 +29,6 @@ use tempfile::TempDir;
 use wait::{wait_for, within};
 
 const SHELL_LINES: usize = 30;
-
-struct TestResolver;
-
-impl ModelResolver for TestResolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".to_string(),
-            connection: "scripted".to_string(),
-        })
-    }
-}
 
 struct Fixture {
     _root: TempDir,
@@ -76,7 +63,7 @@ impl Fixture {
             directory: self.work.clone(),
             route: Some(PreparedRoute {
                 model: model as Arc<dyn Model>,
-                resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
                 limits: Limits {
                     window: 100_000,
                     reserve: 1_000,

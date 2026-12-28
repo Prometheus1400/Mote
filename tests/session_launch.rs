@@ -6,8 +6,7 @@ use std::process::{Command, Output, Stdio};
 
 use tempfile::TempDir;
 
-#[path = "support/fixture_provider.rs"]
-mod fixture_provider;
+use crate::fixture_provider;
 use fixture_provider::{FixtureProvider, SELECT};
 
 /// Run one prompt with the fixture's model, which answers once.

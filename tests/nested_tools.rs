@@ -12,23 +12,19 @@
 
 #![allow(dead_code)]
 
-#[path = "support/mcp.rs"]
-mod fake;
+use crate::mcp as fake;
+use crate::scripted::{QueueModel, Resolver};
 
 use mote::headless::PreparedRoute;
 use std::{
-    collections::VecDeque,
     future::Future,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 
 use mote::{
-    contracts::{
-        CancelToken, Entry, Fault, Limits, LiveEvent, Message, Model, ModelAddress, ModelError,
-        ModelResolver, Pending, Preview, Reply, Request, ResultOf, TurnId,
-    },
+    contracts::{Entry, Fault, Limits, LiveEvent, Message, Model, ModelResolver, Request, TurnId},
     headless::{PersistentConfig, PersistentHeadless},
     terminal::SessionPort as _,
     tools::{
@@ -59,70 +55,6 @@ fn call(id: &str, name: &str, args: Value) -> mote::contracts::Call {
 // ---------------------------------------------------------------------------
 // Scripted model + resolver (injected everywhere; never a real LLM).
 // ---------------------------------------------------------------------------
-
-struct QueueModel {
-    queue: Mutex<VecDeque<Reply>>,
-    captured: Mutex<Vec<Request>>,
-}
-
-impl QueueModel {
-    fn new() -> Arc<QueueModel> {
-        Arc::new(QueueModel {
-            queue: Mutex::new(VecDeque::new()),
-            captured: Mutex::new(Vec::new()),
-        })
-    }
-
-    fn reply(&self, text: &str, calls: Vec<mote::contracts::Call>) {
-        self.queue.lock().unwrap().push_back(Reply {
-            sources: Vec::new(),
-            effort: None,
-            replay: None,
-            usage: None,
-            metadata: None,
-            text: text.to_string(),
-            calls,
-        });
-    }
-
-    fn requests(&self) -> Vec<Request> {
-        self.captured.lock().unwrap().clone()
-    }
-
-    fn check_exhausted(&self) {
-        let remaining = self.queue.lock().unwrap().len();
-        assert_eq!(remaining, 0, "{remaining} scripted attempt(s) never used");
-    }
-}
-
-impl Model for QueueModel {
-    fn attempt(
-        &self,
-        req: Arc<Request>,
-        _cancel: CancelToken,
-        _emit: Arc<dyn Fn(Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, ModelError>> {
-        let item = self
-            .queue
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| panic!("unexpected model attempt: {:?}", req.input));
-        self.captured.lock().unwrap().push((*req).clone());
-        Box::pin(async move { Ok(item) })
-    }
-}
-
-struct TestResolver;
-
-impl ModelResolver for TestResolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".to_string(),
-            connection: "scripted".to_string(),
-        })
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Fixture.
@@ -189,7 +121,7 @@ impl Fixture {
                 directory: self.work.clone(),
                 route: Some(PreparedRoute {
                     model: model as Arc<dyn Model>,
-                    resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                    resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
                     limits: big_limits(),
                 }),
                 model_alias: None,
@@ -444,7 +376,7 @@ return 'ok=' + ok.status + ':' + ok.content.includes('alpha-readme') \
     // Reopen over the same JSONL store: children survive the round trip.
     within(hl.shutdown()).await;
     let model2 = QueueModel::new();
-    let hl2 = fx.headless(model2, None, ToolOptions::default());
+    let hl2 = fx.headless(model2.clone(), None, ToolOptions::default());
     within(hl2.resume("s1")).await.unwrap();
     let snapshot = hl2.attach().await.unwrap().snapshot;
     let page = within(hl2.page(snapshot.session.clone(), snapshot.through, 1, 100))

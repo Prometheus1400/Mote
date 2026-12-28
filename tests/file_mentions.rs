@@ -1,20 +1,17 @@
 //! `@` mentions through the composer: the bundled `bundled.mentions` plugin over
 //! `mote.fs.search`, with real keys and a temporary directory.
 
-#[path = "support/jsonl.rs"]
-mod jsonl;
+use crate::jsonl;
+use crate::scripted::{QueueModel, Resolver};
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use mote::{
-    contracts::{
-        CancelToken, Event, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending, Reply,
-        Request, ResultOf, TurnId,
-    },
+    contracts::{Event, Limits, Model, ModelResolver, TurnId},
     extensions::{
         assets::BundledSources,
         host::{self, Loaded},
@@ -320,74 +317,17 @@ async fn a_disabled_plugin_leaves_at_as_plain_text() {
     assert!(terminal.rows().is_empty());
 }
 
-#[tokio::test]
-async fn vim_insert_mode_accepts_a_mention() {
-    let dir = tempfile::tempdir().unwrap();
-    let vim = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/vim/init.lua");
-    write(
-        dir.path(),
-        "init.lua",
-        &format!("return {{ {{ {:?} }} }}", vim.to_str().unwrap()),
-    );
-    let specs = BundledSources::embedded_only().specs_for(&["bundled.mentions"]);
-    let loaded = host::load_with_home(Some(&dir.path().join("init.lua")), specs, None)
-        .await
-        .unwrap();
-    assert!(loaded.selected_editor().is_some());
-    let mut terminal = Terminal::with(loaded).await;
-    // Vim keeps its Normal mode across drafts, so start from Insert.
-    terminal.type_text("@comp").await;
-    assert_eq!(terminal.rows(), ["src/frontend/composer.rs"]);
-    terminal.press(InputEvent::Enter).await;
-    assert_eq!(terminal.draft(), "@src/frontend/composer.rs ");
-}
-
 // ---------------------------------------------------------------------------
 // What the model receives.
 // ---------------------------------------------------------------------------
-
-#[derive(Default)]
-struct Capture(Mutex<Vec<Request>>);
-
-impl Model for Capture {
-    fn attempt(
-        &self,
-        req: Arc<Request>,
-        _cancel: CancelToken,
-        _emit: Arc<dyn Fn(mote::contracts::Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, ModelError>> {
-        self.0.lock().unwrap().push((*req).clone());
-        Box::pin(async {
-            Ok(Reply {
-                sources: Vec::new(),
-                effort: None,
-                replay: None,
-                usage: None,
-                metadata: None,
-                text: "done".to_string(),
-                calls: Vec::new(),
-            })
-        })
-    }
-}
-
-struct Resolver;
-
-impl ModelResolver for Resolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".to_string(),
-            connection: "scripted".to_string(),
-        })
-    }
-}
 
 #[tokio::test]
 async fn mention_reaches_the_model_as_literal_text() {
     let project = project();
     let store = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
-    let model = Arc::new(Capture::default());
+    let model = QueueModel::new();
+    model.reply("done", vec![]);
     let headless = Arc::new(PersistentHeadless::new(PersistentConfig {
         init: Some(jsonl::init(store.path(), None)),
         home: Some(PathBuf::from(home.path())),
@@ -408,7 +348,7 @@ async fn mention_reaches_the_model_as_literal_text() {
     headless.start().await.unwrap();
     let prompt = "explain @src/main.rs and @\"my notes/a b.md\"";
     headless.turn(prompt.to_string()).await.unwrap();
-    let request = format!("{:?}", model.0.lock().unwrap()[0].input);
+    let request = format!("{:?}", model.requests()[0].input);
     assert!(
         request.contains(&format!("{prompt:?}")[1..format!("{prompt:?}").len() - 1]),
         "{request}"

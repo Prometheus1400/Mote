@@ -2222,9 +2222,11 @@ impl ViewManager {
                             )
                         }
                         Err(fault) => {
-                            frame
-                                .warnings
-                                .push(format!("view {key} failed to render: {fault:?}"));
+                            if !matches!(fault, Fault::Cancelled) {
+                                frame
+                                    .warnings
+                                    .push(format!("view {key} failed to render: {fault:?}"));
+                            }
                             match self.cache.get(&key) {
                                 // It was stopped, by a reload for example.
                                 Some(entry) if matches!(fault, Fault::Cancelled) => {

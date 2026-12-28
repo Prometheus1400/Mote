@@ -1,17 +1,16 @@
 //! Phase 3D (preliminary): the persistent headless wires the Phase
 //! 3B command registry to genuine life-cycle operations. Offline
 //! and deterministic: the model is a strict scripted queue (an
-//! unexpected attempt panics — command invocation must never
+//! unexpected attempt fails the test — command invocation must never
 //! consume a model attempt), plugins are real Lua files loaded
 //! through a real init, and every wait is bounded by a deadlock
 //! guard — no sleeps, no live models.
 
-#[path = "support/jsonl.rs"]
-mod jsonl;
+use crate::jsonl;
+use crate::scripted::{Attempt, Gate, QueueModel, Resolver, reply};
 
 use mote::headless::PreparedRoute;
 use std::{
-    collections::VecDeque,
     future::Future,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -21,9 +20,8 @@ use std::{
 use mote::{
     commands::FrontendInvokeOutcome,
     contracts::{
-        Call, CancelToken, ControlReply, Event, Fault, InvokeOutcome, Limits, LiveEvent, Model,
-        ModelAddress, ModelError, ModelResolver, Pending, QueueChange, Reply, Request, ResultOf,
-        Stop, TurnId, Usage,
+        Call, ControlReply, Event, Fault, InvokeOutcome, Limits, LiveEvent, Model, ModelResolver,
+        QueueChange, Reply, Stop, TurnId, Usage,
     },
     headless::{PersistentConfig, PersistentHeadless},
 };
@@ -56,125 +54,24 @@ async fn within<F: Future>(future: F) -> F::Output {
 }
 
 // ---------------------------------------------------------------------------
-// Strict scripted model + resolver (injected everywhere).
+// Fixture.
 // ---------------------------------------------------------------------------
-
-struct QueueItem {
-    result: Result<Reply, ModelError>,
-    gate: Option<tokio::sync::watch::Receiver<bool>>,
-}
-
-struct QueueModel {
-    queue: Mutex<VecDeque<QueueItem>>,
-    captured: Mutex<Vec<Request>>,
-}
-
-impl QueueModel {
-    fn new() -> Arc<QueueModel> {
-        Arc::new(QueueModel {
-            queue: Mutex::new(VecDeque::new()),
-            captured: Mutex::new(Vec::new()),
-        })
-    }
-
-    fn reply(&self, text: &str, calls: Vec<Call>) {
-        self.queue.lock().unwrap().push_back(QueueItem {
-            result: Ok(Reply {
-                sources: Vec::new(),
-                effort: None,
-                replay: None,
-                usage: None,
-                metadata: None,
-                text: text.to_string(),
-                calls,
-            }),
-            gate: None,
-        });
-    }
-
-    /// A reply whose provider counted `input` tokens in and 100 out.
-    fn reply_using(&self, text: &str, input: u64) {
-        self.reply(text, Vec::new());
-        let mut queue = self.queue.lock().unwrap();
-        if let Some(Ok(reply)) = queue.back_mut().map(|item| item.result.as_mut()) {
-            reply.usage = Some(Usage {
-                input_tokens: Some(input),
-                output_tokens: Some(100),
-                ..Usage::default()
-            });
-        }
-    }
-
-    /// An attempt that fails permanently (no retry) once the gate opens.
-    fn fail_gated(&self, stop: Stop, gate: tokio::sync::watch::Receiver<bool>) {
-        self.queue.lock().unwrap().push_back(QueueItem {
-            result: Err(ModelError::new(stop)),
-            gate: Some(gate),
-        });
-    }
-
-    fn reply_gated(&self, text: &str, gate: tokio::sync::watch::Receiver<bool>) {
-        self.queue.lock().unwrap().push_back(QueueItem {
-            result: Ok(Reply {
-                sources: Vec::new(),
-                effort: None,
-                replay: None,
-                usage: None,
-                metadata: None,
-                text: text.to_string(),
-                calls: Vec::new(),
-            }),
-            gate: Some(gate),
-        });
-    }
-
-    fn requests(&self) -> Vec<Request> {
-        self.captured.lock().unwrap().clone()
-    }
-
-    fn check_exhausted(&self) {
-        let remaining = self.queue.lock().unwrap().len();
-        assert_eq!(remaining, 0, "{remaining} scripted attempt(s) never used");
-    }
-}
-
-impl Model for QueueModel {
-    fn attempt(
-        &self,
-        req: Arc<Request>,
-        _cancel: CancelToken,
-        _emit: Arc<dyn Fn(mote::contracts::Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, ModelError>> {
-        let item = self
-            .queue
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| panic!("unexpected model attempt: {:?}", req.input));
-        self.captured.lock().unwrap().push((*req).clone());
-        Box::pin(async move {
-            if let Some(mut gate) = item.gate {
-                let _ = gate.wait_for(|open| *open).await;
-            }
-            item.result
-        })
-    }
-}
-
-struct TestResolver;
-
-impl ModelResolver for TestResolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".to_string(),
-            connection: "scripted".to_string(),
-        })
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Fixture.
 // ---------------------------------------------------------------------------
+
+/// A reply whose provider counted `input` tokens in and 100 out.
+fn reply_using(text: &str, input: u64) -> Reply {
+    Reply {
+        usage: Some(Usage {
+            input_tokens: Some(input),
+            output_tokens: Some(100),
+            ..Usage::default()
+        }),
+        ..reply(text, Vec::new())
+    }
+}
 
 struct Fixture {
     root: TempDir,
@@ -222,7 +119,7 @@ impl Fixture {
             directory: self.work.clone(),
             route: Some(PreparedRoute {
                 model: model as Arc<dyn Model>,
-                resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
                 limits: Limits {
                     window: 100_000,
                     reserve: 1_000,
@@ -670,9 +567,9 @@ async fn wait_through(hl: &PersistentHeadless, expected: u64) {
 async fn port_prompt_acknowledges_on_acceptance_and_drives_to_completion() {
     use mote::terminal::SessionPort as _;
     let fx = Fixture::new();
-    let (gate_tx, gate_rx) = tokio::sync::watch::channel(false);
+    let gate = Gate::new();
     let model = QueueModel::new();
-    model.reply_gated("port-answer", gate_rx);
+    model.reply_held("port-answer", &gate);
     let hl = fx.headless(model.clone(), None);
     within(hl.create("s1")).await.unwrap();
 
@@ -710,7 +607,7 @@ async fn port_prompt_acknowledges_on_acceptance_and_drives_to_completion() {
         Err(Fault::Busy)
     ));
 
-    gate_tx.send(true).unwrap();
+    gate.release();
     within(async {
         loop {
             match attached.source.recv().await {
@@ -735,9 +632,8 @@ async fn port_prompt_acknowledges_on_acceptance_and_drives_to_completion() {
 async fn port_interrupt_pauses_followups_and_resume_drives_the_next() {
     use mote::terminal::SessionPort as _;
     let fx = Fixture::new();
-    let (gate_tx, gate_rx) = tokio::sync::watch::channel(false);
     let model = QueueModel::new();
-    model.reply_gated("first-answer", gate_rx);
+    model.never_answer();
     model.reply("second-answer", vec![]);
     let hl = fx.headless(model.clone(), None);
     within(hl.create("s1")).await.unwrap();
@@ -773,9 +669,8 @@ async fn port_interrupt_pauses_followups_and_resume_drives_the_next() {
         within(hl.interrupt(turn)).await.unwrap(),
         ControlReply::Stopping(turn)
     );
-    // Cancellation ends the gated turn without opening the gate.
+    // Cancellation ends the turn without an answer.
     wait_idle(&hl).await;
-    let _ = gate_tx.send(true);
 
     // Only the accepted user entry was saved; follow-ups are paused.
     let records = session_records(&fx.store_root, "s1.jsonl");
@@ -811,8 +706,8 @@ async fn port_failed_turn_holds_followups_until_resume() {
     use mote::terminal::SessionPort as _;
     let fx = Fixture::new();
     let model = QueueModel::new();
-    let (gate_tx, gate_rx) = tokio::sync::watch::channel(false);
-    model.fail_gated(Stop::Failed, gate_rx);
+    let gate = Gate::new();
+    model.attempt_with(Attempt::fail(Stop::Failed).hold(&gate));
     model.reply("second-answer", vec![]);
     model.reply("third-answer", vec![]);
     model.reply("fourth-answer", vec![]);
@@ -829,7 +724,7 @@ async fn port_failed_turn_holds_followups_until_resume() {
         within(hl.followup("queued A".to_string())).await.unwrap(),
         ControlReply::QueuedForLater
     );
-    gate_tx.send(true).unwrap();
+    gate.release();
     wait_idle(&hl).await;
     assert_eq!(model.requests().len(), 1, "only the failed attempt ran");
 
@@ -879,10 +774,8 @@ async fn port_undelivered_steering_returns_for_each_interrupt_across_session_swi
     use mote::terminal::{SessionPort as _, TerminalCore};
     let fx = Fixture::new();
     let model = QueueModel::new();
-    let (_first_gate, first_rx) = tokio::sync::watch::channel(false);
-    model.reply_gated("answer-1", first_rx);
-    let (_second_gate, second_rx) = tokio::sync::watch::channel(false);
-    model.reply_gated("answer-2", second_rx);
+    model.never_answer();
+    model.never_answer();
     let hl = fx.headless(model.clone(), None);
     within(hl.create("A")).await.unwrap();
     let mut core = TerminalCore::new(60, 12);
@@ -897,6 +790,13 @@ async fn port_undelivered_steering_returns_for_each_interrupt_across_session_swi
             .unwrap(),
         ControlReply::Queued(first)
     );
+    // The model is asked first, or the turn would leave its reply behind.
+    within(async {
+        while model.requests().len() < 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     assert_eq!(
         within(hl.interrupt(first)).await.unwrap(),
         ControlReply::Stopping(first)
@@ -924,6 +824,13 @@ async fn port_undelivered_steering_returns_for_each_interrupt_across_session_swi
             .unwrap(),
         ControlReply::Queued(second)
     );
+    // The model is asked first, or the turn would leave its reply behind.
+    within(async {
+        while model.requests().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     assert_eq!(
         within(hl.interrupt(second)).await.unwrap(),
         ControlReply::Stopping(second)
@@ -995,9 +902,9 @@ end }"#,
 async fn headless_turn_drives_followup_queued_via_port_during_turn() {
     use mote::terminal::SessionPort as _;
     let fx = Fixture::new();
-    let (gate_tx, gate_rx) = tokio::sync::watch::channel(false);
+    let gate = Gate::new();
     let model = QueueModel::new();
-    model.reply_gated("first-answer", gate_rx);
+    model.reply_held("first-answer", &gate);
     model.reply("second-answer", vec![]);
     let hl = fx.headless(model.clone(), None);
     within(hl.create("s1")).await.unwrap();
@@ -1020,7 +927,7 @@ async fn headless_turn_drives_followup_queued_via_port_during_turn() {
         ControlReply::QueuedForLater
     );
 
-    gate_tx.send(true).unwrap();
+    gate.release();
     // Without driven follow-ups in `turn()`, the accepted second
     // turn would never run and this await would deadlock-guard out.
     within(driven)
@@ -1043,11 +950,10 @@ async fn shutdown_cancels_gated_turn_and_starts_no_followup() {
     use mote::terminal::SessionPort as _;
 
     let fx = Fixture::new();
-    // Never opened: only cancellation can end this turn.
-    let (_gate_tx, gate_rx) = tokio::sync::watch::channel(false);
+    // Only cancellation can end this turn. The follow-up has no answer, so
+    // asking for one would fail the test.
     let model = QueueModel::new();
-    model.reply_gated("never-answered", gate_rx);
-    model.reply("followup-answer", vec![]);
+    model.never_answer();
     let hl = fx.headless(model.clone(), None);
     within(hl.create("s1")).await.unwrap();
 
@@ -1078,8 +984,7 @@ async fn shutdown_cancels_gated_turn_and_starts_no_followup() {
     within(hl.shutdown()).await;
 
     // Only the accepted user entry was saved; the queued
-    // follow-up was never started (its scripted reply is
-    // unconsumed and no second attempt was captured).
+    // follow-up was never started.
     let records = session_records(&fx.store_root, "s1.jsonl");
     assert_eq!(records.len(), 1, "only the user entry: {records:?}");
     assert_eq!(records[0]["entry"]["text"], "gated question");
@@ -1252,14 +1157,13 @@ end }"#,
 async fn retry_reuses_the_saved_turn_and_refuses_an_answered_one() {
     let fx = Fixture::new();
     let model = QueueModel::new();
-    let (_open, gate) = tokio::sync::watch::channel(true);
     let write = Call {
         id: "c1".to_string(),
         name: "write".to_string(),
         args: json!({ "path": "out.txt", "content": "one" }).to_string(),
     };
     model.reply("", vec![write]);
-    model.fail_gated(Stop::Failed, gate);
+    model.fail(Stop::Failed);
 
     let first = fx.headless(model.clone(), None);
     within(first.create("s1")).await.unwrap();

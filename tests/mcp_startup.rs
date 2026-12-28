@@ -10,8 +10,7 @@ use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
-#[path = "support/fixture_provider.rs"]
-mod fixture_provider;
+use crate::fixture_provider;
 use fixture_provider::{FixtureProvider, SELECT};
 
 const SCRIPT: &str = include_str!("support/mcp_stdio.sh");

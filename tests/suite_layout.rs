@@ -1,6 +1,76 @@
 //! `autotests` is off, so a test file that no suite lists would never run.
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
+
+/// The file of each `mod name;`, with or without `#[path = "..."]`, and of each
+/// `include!("...")` in a file.
+fn includes(file: &Path) -> Vec<PathBuf> {
+    let source = fs::read_to_string(file).unwrap();
+    let folder = file.parent().unwrap();
+    let mut found = Vec::new();
+    let mut path = None;
+    for line in source.lines().map(str::trim) {
+        if let Some(rest) = line.strip_prefix("#[path = \"") {
+            path = rest.strip_suffix("\"]").map(|name| folder.join(name));
+        } else if let Some(rest) = line.strip_prefix("include!(\"") {
+            found.extend(rest.strip_suffix("\");").map(|name| folder.join(name)));
+        } else if let Some(rest) = line.strip_suffix(';') {
+            let Some(name) = rest.split_once("mod ").map(|(_, name)| name) else {
+                continue;
+            };
+            let inner = folder.join(file.file_stem().unwrap());
+            let places = [
+                folder.join(format!("{name}.rs")),
+                inner.join(format!("{name}.rs")),
+            ];
+            let plain = places.into_iter().find(|place| place.is_file());
+            found.extend(path.take().or(plain));
+        }
+    }
+    found
+}
+
+fn rust_files(folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(rust_files(&path));
+        } else if path.extension().is_some_and(|kind| kind == "rs") {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// A module in a folder and a helper compile only when another file names them.
+#[test]
+fn every_nested_test_file_and_helper_is_used() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .canonicalize()
+        .unwrap();
+    // Unit tests in `src/` use a few of the helpers.
+    let mut todo = rust_files(&root.join("tests/suites"));
+    todo.extend(rust_files(&root.join("src")));
+    let mut used = BTreeSet::new();
+    while let Some(file) = todo.pop() {
+        if let Ok(file) = file.canonicalize()
+            && used.insert(file.clone())
+        {
+            todo.extend(includes(&file));
+        }
+    }
+    let unused: Vec<String> = rust_files(&root.join("tests"))
+        .iter()
+        .filter(|file| !used.contains(*file))
+        .map(|file| file.strip_prefix(&root).unwrap().display().to_string())
+        .collect();
+    assert!(unused.is_empty(), "no suite includes {unused:?}");
+}
 
 #[test]
 fn every_test_file_belongs_to_exactly_one_suite() {
@@ -33,5 +103,82 @@ fn every_test_file_belongs_to_exactly_one_suite() {
         problems.is_empty(),
         "list each test file once in a tests/suites/*.rs file:\n{}",
         problems.join("\n")
+    );
+}
+
+/// The core suites must pass without `plugins/`, so no file of theirs may name
+/// a first-party plugin. A test that needs one belongs in the `plugins` suite.
+#[test]
+fn core_suites_do_not_use_first_party_plugins() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = mote::plugins::Repo::local("mote", root.to_path_buf())
+        .manifest()
+        .unwrap();
+    let mut todo = vec![
+        root.join("tests/suites/agent.rs"),
+        root.join("tests/suites/ui.rs"),
+    ];
+    let mut seen = BTreeSet::new();
+    let mut problems = Vec::new();
+    while let Some(file) = todo.pop() {
+        let file = file.canonicalize().unwrap();
+        if file.ends_with("tests/suite_layout.rs") || !seen.insert(file.clone()) {
+            continue;
+        }
+        todo.extend(includes(&file));
+        for (index, line) in fs::read_to_string(&file).unwrap().lines().enumerate() {
+            let named = manifest.plugins.iter().any(|(name, plugin)| {
+                line.contains(&format!("'{name}'"))
+                    || line.contains(&format!("\"{name}\""))
+                    || line.contains(&format!("{}/", plugin.path))
+            });
+            if named {
+                let shown = file.strip_prefix(root).unwrap_or(&file);
+                problems.push(format!(
+                    "{}:{}: {}",
+                    shown.display(),
+                    index + 1,
+                    line.trim()
+                ));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// A measurement that nothing runs says nothing, so each ignored test has a
+/// place in the list for GitHub, if only as one that a person runs.
+#[test]
+fn every_ignored_test_is_known_to_the_benchmark_runner() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let runner = fs::read_to_string(root.join("experiments/run_benchmarks.py")).unwrap();
+    let mut folders = vec![root.join("tests")];
+    let (mut found, mut unknown) = (0, Vec::new());
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|extension| extension != "rs") {
+                continue;
+            }
+            let source = fs::read_to_string(&path).unwrap();
+            for after in source.split("\n#[ignore").skip(1) {
+                let name = after.split("fn ").nth(1).unwrap();
+                let name = name.split('(').next().unwrap();
+                found += 1;
+                if !runner.contains(name) {
+                    unknown.push(format!("{}: {name}", path.display()));
+                }
+            }
+        }
+    }
+    assert!(found > 10, "found only {found} ignored tests");
+    assert!(
+        unknown.is_empty(),
+        "not in experiments/run_benchmarks.py:\n{}",
+        unknown.join("\n")
     );
 }

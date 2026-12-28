@@ -20,11 +20,8 @@ use mote::{
 };
 use tempfile::TempDir;
 
-#[path = "support/jsonl.rs"]
-mod jsonl;
-#[allow(dead_code)]
-#[path = "support/wait.rs"]
-mod wait;
+use crate::jsonl;
+use crate::wait;
 
 use wait::within;
 

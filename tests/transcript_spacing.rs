@@ -1,13 +1,13 @@
 //! Transcript separation: one rule decides the blank rows between blocks, and
 //! live output, replay in the same process and a fresh resume must agree.
 //!
-//! Every ordered pair of block kinds runs through the real terminal loop with
-//! scripted model replies (offline; no provider, no network). The session is
-//! then replayed in the same process and resumed by a fresh headless instance.
-//! Presets are listed in `PRESETS`, so more can be added without new code.
+//! One session has every ordered pair of block kinds, run through the real
+//! terminal loop with scripted model replies. It is then replayed in the same
+//! process and resumed by a fresh headless instance. To put another look under
+//! the whole matrix, add it to `PRESETS` with its two tests.
 
-#[path = "support/jsonl.rs"]
-mod jsonl;
+use crate::plugin_session::Store;
+use crate::scripted::Resolver;
 
 use mote::headless::PreparedRoute;
 use std::{
@@ -21,8 +21,8 @@ use std::{
 };
 
 use mote::contracts::{
-    Call, CancelToken, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending, Preview,
-    Reply, Request, ResultOf, Stop, ToolPreview,
+    Call, CancelToken, Limits, Model, ModelError, ModelResolver, Pending, Preview, Reply, Request,
+    ResultOf, Stop, ToolPreview,
 };
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::retry::RetryPolicy;
@@ -81,9 +81,8 @@ const PRESETS: &[Preset] = &[
     },
 ];
 
-/// Block kinds the scripted model can produce through the live loop. Notices,
-/// extension rows and interrupted turns are not in the matrix yet; see the
-/// report that accompanies this file.
+/// Block kinds that a scripted reply can make. Notices have a test of their
+/// own, since they are not saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     User,
@@ -110,6 +109,15 @@ fn marker(kind: Kind, index: usize) -> String {
         Kind::ToolOk => format!("README{index}"),
         Kind::ToolFail => format!("missing{index}"),
         Kind::ToolUnknown => format!("nosuch{index}"),
+    }
+}
+
+/// What to look for in the rows of a block. The one row of quiet says that a
+/// call read something, not what.
+fn shown(preset: &Preset, expanded: bool, kind: Kind, index: usize) -> String {
+    match (preset.name, kind) {
+        ("quiet", Kind::ToolOk) if !expanded => "\u{f0219} read".to_string(),
+        _ => marker(kind, index),
     }
 }
 
@@ -308,17 +316,6 @@ impl Model for QueueModel {
     }
 }
 
-struct TestResolver;
-
-impl ModelResolver for TestResolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".to_string(),
-            connection: "scripted".to_string(),
-        })
-    }
-}
-
 struct Fixture {
     root: TempDir,
     work: PathBuf,
@@ -350,8 +347,7 @@ impl Fixture {
         }
     }
 
-    /// Init file that enables the preset's plugins, imported by the JSONL
-    /// store init so the store selection is unchanged.
+    /// Init file that enables the preset's plugins.
     fn preset_init(&self, preset: &Preset) -> Option<PathBuf> {
         if preset.entries.is_empty() {
             return None;
@@ -369,14 +365,18 @@ impl Fixture {
     fn headless(&self, model: Arc<QueueModel>, init: Option<PathBuf>) -> Arc<PersistentHeadless> {
         let observe = Arc::new(|_turn: mote::contracts::TurnId, _event: mote::contracts::Event| {})
             as mote::contracts::Observe;
+        let init = match Store::usual() {
+            Store::Sqlite => init,
+            Store::Jsonl => Some(crate::jsonl::init(&self.store_root, init)),
+        };
         let headless = PersistentHeadless::new(PersistentConfig {
-            init: Some(jsonl::init(&self.store_root, init)),
+            init,
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),
             route: Some(PreparedRoute {
                 model: model as Arc<dyn Model>,
-                resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
                 limits: Limits {
                     window: 100_000,
                     reserve: 1_000,
@@ -418,93 +418,6 @@ fn committed_rows(entries: &[TypedTraceEntry]) -> Vec<StyledLine> {
         }
     }
     rows
-}
-
-/// Run the terminal loop over `hl`, optionally driving turns while it runs
-/// (live), until every marker is committed. Returns the committed rows.
-async fn drive_frames(
-    hl: &Arc<PersistentHeadless>,
-    width: u16,
-    turns: Vec<Turn>,
-    markers: &[String],
-    expanded: bool,
-) -> (Vec<StyledLine>, Vec<StyledLine>) {
-    let entries = drive_entries(hl, width, turns, markers, expanded).await;
-    let live = entries
-        .iter()
-        .rev()
-        .find(|entry| entry.kind == WriteKind::Live)
-        .map(|entry| entry.lines.clone())
-        .unwrap_or_default();
-    (committed_rows(&entries), live)
-}
-
-/// Every write the terminal loop made while `turns` ran, in order.
-async fn drive_entries(
-    hl: &Arc<PersistentHeadless>,
-    width: u16,
-    turns: Vec<Turn>,
-    markers: &[String],
-    expanded: bool,
-) -> Vec<TypedTraceEntry> {
-    let manual = Arc::new(ManualClock::new());
-    let clock: Arc<dyn Clock> = manual.clone();
-    let sink = CaptureSink::new(clock.clone());
-    let typed = sink.typed_trace_handle();
-    let input = SharedQueueInput::new();
-    if expanded {
-        // Ctrl+O before anything else: the live and replayed rows all use
-        // the expanded view.
-        input.push(InputEvent::Key(KeyStroke::named("ctrl+o", None)));
-    }
-    let handle = tokio::spawn(run_terminal_with_theme(
-        Arc::clone(hl),
-        input.clone(),
-        sink,
-        clock,
-        loop_config(width),
-        None,
-        ColorCapability::TrueColor,
-    ));
-    for turn in turns {
-        within(hl.turn(turn.prompt.clone()))
-            .await
-            .unwrap_or_else(|fault| panic!("scripted turn failed: {fault:?}"));
-    }
-    // Wait until the committed transcript stops growing. Markers can be
-    // collapsed inside a group, so they are not a reliable settle signal.
-    let mut stable = 0usize;
-    let mut last_len = usize::MAX;
-    let mut spins = 0usize;
-    // Each check rebuilds the committed rows, so a long settle window costs
-    // more than the turn itself. 200 quiet yields is ample: a still-running
-    // turn is blocked on the scripted model, not on the terminal loop.
-    while stable < 200 {
-        let len = committed_rows(&typed.lock().unwrap()).len();
-        if len == last_len && len > 0 {
-            stable += 1;
-        } else {
-            stable = 0;
-            last_len = len;
-        }
-        spins += 1;
-        if spins > 2_000_000 {
-            panic!("transcript never settled for markers {markers:?}");
-        }
-        tokio::task::yield_now().await;
-    }
-    input.push(InputEvent::InterruptKey);
-    let mut presses = 0usize;
-    while !handle.is_finished() {
-        tokio::task::yield_now().await;
-        presses += 1;
-        if presses % 1_000 == 0 {
-            input.push(InputEvent::InterruptKey);
-        }
-    }
-    handle.await.expect("terminal task panicked").unwrap();
-    let entries = typed.lock().unwrap().clone();
-    entries
 }
 
 /// An unpainted blank row: no text and no background on any span.
@@ -671,119 +584,6 @@ struct Failure {
     detail: String,
 }
 
-fn case_label(preset: &str, width: u16, first: Kind, second: Kind) -> String {
-    format!("[{preset}] width {width} {first:?} -> {second:?}")
-}
-
-/// Full matrix: every ordered pair x presets x widths, checked on live,
-/// replay and fresh resume. All failures are collected and reported together.
-/// Runs every width and block pair for one preset. Returns the number of
-/// cases run with the failures found.
-async fn separation_matrix_failures(preset_name: &str, expanded: bool) -> (usize, Vec<Failure>) {
-    let mut failures: Vec<Failure> = Vec::new();
-    let mut cases = 0usize;
-    for preset in PRESETS.iter().filter(|preset| preset.name == preset_name) {
-        for width in WIDTHS {
-            for first in KINDS {
-                for second in KINDS {
-                    let case = format!(
-                        "{} expanded={expanded}",
-                        case_label(preset.name, width, first, second)
-                    );
-                    cases += 1;
-                    let fx = Fixture::new();
-                    let init = fx.preset_init(preset);
-                    let turns = script_pair(first, second);
-                    let model = QueueModel::new();
-                    // A second prose block starts a new turn, so the block that
-                    // follows the first prose is that turn's prompt.
-                    let second_marker = if first == Kind::Prose && second == Kind::Prose {
-                        "PROMPT".to_string()
-                    } else {
-                        marker(second, 2)
-                    };
-                    let markers = [marker(first, 1), second_marker];
-                    let hl = fx.headless(Arc::clone(&model), init.clone());
-                    within(hl.create("s1")).await.unwrap();
-                    model.script(&turns);
-                    let (live, live_frame) =
-                        drive_frames(&hl, width, turns, &markers, expanded).await;
-                    let (replay, replay_frame) =
-                        drive_frames(&hl, width, Vec::new(), &markers, expanded).await;
-                    let resumed_host = fx.headless(QueueModel::new(), init);
-                    within(resumed_host.resume("s1")).await.unwrap();
-                    let (resume, resume_frame) =
-                        drive_frames(&resumed_host, width, Vec::new(), &markers, expanded).await;
-
-                    // Idle live area: the composer sits `composer_gap` unpainted
-                    // rows below the transcript, on every path.
-                    for (path, frame) in [
-                        ("live", &live_frame),
-                        ("replay", &replay_frame),
-                        ("resume", &resume_frame),
-                    ] {
-                        let leading = frame
-                            .iter()
-                            .take_while(|row| is_unpainted_blank(row))
-                            .count();
-                        if leading != preset.composer_gap {
-                            failures.push(Failure {
-                                case: format!("{case} ({path}) composer gap"),
-                                detail: format!(
-                                    "{leading} blank rows above the composer, expected {}: {:?}",
-                                    preset.composer_gap,
-                                    texts(frame)
-                                ),
-                            });
-                        }
-                    }
-                    let (live_text, replay_text, resume_text) =
-                        (texts(&live), texts(&replay), texts(&resume));
-                    if live_text != replay_text || live_text != resume_text {
-                        failures.push(Failure {
-                            case: case.clone(),
-                            detail: format!(
-                                "paths differ\nlive:   {live_text:?}\nreplay: {replay_text:?}\nresume: {resume_text:?}"
-                            ),
-                        });
-                    }
-                    for (path, rows) in [("live", &live), ("replay", &replay), ("resume", &resume)]
-                    {
-                        let problems = structural_violations(rows);
-                        if !problems.is_empty() {
-                            failures.push(Failure {
-                                case: format!("{case} ({path})"),
-                                detail: problems.join("; "),
-                            });
-                        }
-                        // Blank rows between blocks: every blank row except
-                        // those inside a tool group.
-                        let total = rows.iter().filter(|row| is_unpainted_blank(row)).count();
-                        let blanks = total - group_blank_rows(rows, first, second, &markers);
-                        let expected = expected_blocks(first, second) - 1;
-                        if blanks != expected {
-                            failures.push(Failure {
-                                case: format!("{case} ({path})"),
-                                detail: format!(
-                                    "{blanks} blank rows, expected {expected}: {:?}",
-                                    texts(rows)
-                                ),
-                            });
-                        }
-                        if let Some(problem) = gap_problem(rows, first, second, &markers) {
-                            failures.push(Failure {
-                                case: format!("{case} ({path})"),
-                                detail: problem,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-    }
-    (cases, failures)
-}
-
 fn assert_no_failures(failures: Vec<Failure>) {
     assert!(
         failures.is_empty(),
@@ -797,16 +597,208 @@ fn assert_no_failures(failures: Vec<Failure>) {
     );
 }
 
-/// One test per preset and mode, so the matrix runs in parallel and a failure
-/// names its preset. Together they cover every preset in `PRESETS`, both
-/// modes, and every width and block pair (see the coverage test below).
-async fn run_matrix(preset: &str, expanded: bool) {
-    let (cases, failures) = separation_matrix_failures(preset, expanded).await;
-    assert_eq!(
-        cases,
-        WIDTHS.len() * KINDS.len() * KINDS.len(),
-        "{preset}: every width and block pair must run"
+/// The last answer of a session with many pairs. Prose is always shown, and
+/// rows are committed in order, so all rows before it are there once it is.
+const LAST: &str = "LASTANSWER";
+
+/// Every ordered pair of block kinds, each with a prompt that names it.
+fn all_pairs() -> Vec<(Kind, Kind, String)> {
+    let pairs = KINDS
+        .iter()
+        .flat_map(|first| KINDS.map(|second| (*first, second)));
+    pairs
+        .enumerate()
+        .map(|(index, (first, second))| (first, second, format!("P{index:02}")))
+        .collect()
+}
+
+/// The turns of all pairs in one session, and one that ends it.
+fn script_all_pairs() -> Vec<Turn> {
+    let mut turns = Vec::new();
+    for (first, second, name) in all_pairs() {
+        let mut pair = script_pair(first, second);
+        pair[0].prompt = format!("{} {name}", pair[0].prompt);
+        turns.extend(pair);
+    }
+    turns.push(Turn {
+        prompt: "END".to_string(),
+        replies: vec![reply(LAST, vec![])],
+    });
+    turns
+}
+
+/// Run `turns` in a terminal over `hl`, or show what is saved when there are
+/// none, up to the row with `last`. Returns the committed rows and the idle
+/// frame.
+async fn whole_session(
+    hl: &Arc<PersistentHeadless>,
+    width: u16,
+    turns: Vec<Turn>,
+    last: &str,
+    expanded: bool,
+) -> (Vec<StyledLine>, Vec<StyledLine>) {
+    let running = Running::sized(hl, width);
+    if expanded {
+        // Before anything else: all rows use the expanded view.
+        let key = KeyStroke::named("ctrl+o", None);
+        running.input.push(InputEvent::Key(key));
+    }
+    for turn in turns {
+        within(hl.turn(turn.prompt)).await.unwrap();
+    }
+    running
+        .wait(last, |entries| {
+            // It is in one of the newest writes, or not there yet.
+            let committed = entries
+                .iter()
+                .rev()
+                .filter(|entry| entry.kind != WriteKind::Live);
+            committed.take(3).any(|entry| {
+                let mut rows = entry.lines.iter().rev();
+                rows.any(|row| row.plain_text().contains(last))
+            })
+        })
+        .await;
+    running.caught_up().await;
+    let entries = running.stop().await;
+    let live = entries
+        .iter()
+        .rev()
+        .find(|entry| entry.kind == WriteKind::Live);
+    (committed_rows(&entries), live.unwrap().lines.clone())
+}
+
+/// The rows of each pair, from its prompt to the blank row before the next.
+fn split_pairs(rows: &[StyledLine]) -> Vec<Vec<StyledLine>> {
+    let at = |mark: &str| {
+        rows.iter()
+            .position(|row| row.plain_text().contains(mark))
+            .unwrap_or_else(|| panic!("no {mark} in {:#?}", texts(rows)))
+    };
+    let mut starts: Vec<usize> = all_pairs().iter().map(|(_, _, name)| at(name)).collect();
+    starts.push(at("END"));
+    let slices = starts.windows(2).map(|pair| &rows[pair[0]..pair[1]]);
+    slices
+        .map(|slice| {
+            let end = slice.iter().rposition(is_unpainted_blank).unwrap_or(0);
+            slice[..end].to_vec()
+        })
+        .collect()
+}
+
+/// All block pairs at one width, on live, replay and resume.
+async fn check_all_pairs(preset: &Preset, width: u16, expanded: bool) -> Vec<Failure> {
+    let label = format!("[{}] width {width} expanded={expanded}", preset.name);
+    let mut failures = Vec::new();
+    let mut fail = |case: String, detail: String| failures.push(Failure { case, detail });
+    let fx = Fixture::new();
+    let init = fx.preset_init(preset);
+    let model = QueueModel::new();
+    let turns = script_all_pairs();
+    model.script(&turns);
+    let hl = fx.headless(Arc::clone(&model), init.clone());
+    within(hl.create("s1")).await.unwrap();
+    let live = whole_session(&hl, width, turns, LAST, expanded).await;
+    assert!(
+        model.queue.lock().unwrap().is_empty(),
+        "{label}: unused replies"
     );
+    let replay = whole_session(&hl, width, Vec::new(), LAST, expanded).await;
+    let resumed = fx.headless(QueueModel::new(), init);
+    within(resumed.resume("s1")).await.unwrap();
+    let resume = whole_session(&resumed, width, Vec::new(), LAST, expanded).await;
+
+    let live_text = texts(&live.0);
+    for (path, (rows, frame)) in [("live", &live), ("replay", &replay), ("resume", &resume)] {
+        let label = format!("{label} ({path})");
+        let leading = frame.iter().take_while(|row| is_unpainted_blank(row));
+        let leading = leading.count();
+        if leading != preset.composer_gap {
+            fail(
+                format!("{label} composer gap"),
+                format!(
+                    "{leading} blank rows above the composer: {:?}",
+                    texts(frame)
+                ),
+            );
+        }
+        let text = texts(rows);
+        if let Some(at) = (0..text.len().max(live_text.len()))
+            .find(|index| text.get(*index) != live_text.get(*index))
+        {
+            let around = |rows: &[String]| {
+                let range = at.saturating_sub(3).min(rows.len())..(at + 3).min(rows.len());
+                format!("{:?}", &rows[range])
+            };
+            fail(
+                format!("{label} row {at} differs from live"),
+                format!("\nlive: {}\nhere: {}", around(&live_text), around(&text)),
+            );
+        }
+        for problem in structural_violations(rows) {
+            fail(label.clone(), problem);
+        }
+        for ((first, second, _), rows) in all_pairs().into_iter().zip(split_pairs(rows)) {
+            let case = format!("{label} {first:?} -> {second:?}");
+            let second_marker = match (first, second) {
+                // It starts a turn, so the prompt follows the first prose.
+                (Kind::Prose, Kind::Prose) => "PROMPT".to_string(),
+                _ => shown(preset, expanded, second, 2),
+            };
+            let markers = [shown(preset, expanded, first, 1), second_marker];
+            let blanks = rows.iter().filter(|row| is_unpainted_blank(row)).count()
+                - group_blank_rows(&rows, first, second, &markers);
+            let expected = expected_blocks(first, second) - 1;
+            if blanks != expected {
+                fail(
+                    case.clone(),
+                    format!(
+                        "{blanks} blank rows, expected {expected}: {:?}",
+                        texts(&rows)
+                    ),
+                );
+            }
+            if let Some(problem) = gap_problem(&rows, first, second, &markers) {
+                fail(case, problem);
+            }
+        }
+    }
+    failures
+}
+
+/// One test per look and mode, so they run in parallel and a failure names its
+/// look. Together they cover every look in `PRESETS`, both modes, and every
+/// width and block pair.
+async fn run_matrix(name: &str, expanded: bool) {
+    let preset = PRESETS.iter().find(|preset| preset.name == name).unwrap();
+    let mut failures = Vec::new();
+    for width in WIDTHS {
+        failures.extend(check_all_pairs(preset, width, expanded).await);
+    }
+    // Those sessions end with an answer. Replay draws a last group of calls
+    // without one, and a prompt nobody answered, in another place.
+    for last in [Kind::User, Kind::ToolOk, Kind::ToolFail, Kind::ToolUnknown] {
+        let fx = Fixture::new();
+        let init = fx.preset_init(preset);
+        let markers = [marker(Kind::Prose, 1), shown(preset, expanded, last, 2)];
+        let paths = three_paths(&fx, init, 100, Kind::Prose, last, &markers[1], expanded).await;
+        for (path, rows) in ["live", "replay", "resume"].iter().zip(&paths) {
+            let case = format!("[{name}] expanded={expanded} ends with {last:?} ({path})");
+            let mut problems = structural_violations(rows);
+            problems.extend(gap_problem(rows, Kind::Prose, last, &markers));
+            if texts(rows) != texts(&paths[0]) {
+                problems.push(format!(
+                    "{:?} is not live {:?}",
+                    texts(rows),
+                    texts(&paths[0])
+                ));
+            }
+            failures.extend(problems.into_iter().map(|detail| Failure {
+                case: case.clone(),
+                detail,
+            }));
+        }
+    }
     assert_no_failures(failures);
 }
 
@@ -830,8 +822,7 @@ async fn transcript_separation_matrix_claude_code_is_one_blank_row_on_every_path
     run_matrix("claude-code", false).await;
 }
 
-/// The same matrix with Ctrl+O applied: live, replayed and resumed rows must
-/// still agree, with one blank row between blocks, in the expanded view.
+/// The same with Ctrl+O applied.
 #[tokio::test]
 async fn transcript_separation_matrix_no_plugin_is_one_blank_row_when_expanded() {
     run_matrix("no plugin", true).await;
@@ -852,10 +843,77 @@ async fn transcript_separation_matrix_claude_code_is_one_blank_row_when_expanded
     run_matrix("claude-code", true).await;
 }
 
-/// Row of the composer's placeholder in a live frame.
+/// What no reply makes: the notice of a stopped turn, a notice of a plugin right
+/// after it, and a record of a plugin that nothing draws. The notices are one
+/// block. They are not saved, so replay closes up without a second blank row.
+#[tokio::test]
+async fn notices_are_one_block_and_a_record_without_rows_leaves_no_gap() {
+    const PLUGIN: &str = r#"{ name = "test.rows", setup = function()
+        mote.commands.register("tell", function() mote.ui.notify("NOTICEMARK") end)
+        mote.commands.register("note", function() mote.history.record_extension("note", { text = "NOTEMARK" }) end)
+    end }"#;
+    for preset in PRESETS {
+        let fx = Fixture::new();
+        let entries = [&[PLUGIN], preset.entries].concat().join(", ");
+        let init = fx.custom_init("rows.lua", &format!("return {{ {entries} }}"));
+        let model = QueueModel::new();
+        let hl = fx.headless(Arc::clone(&model), Some(init.clone()));
+        within(hl.create("s1")).await.unwrap();
+        let running = Running::start(&hl);
+        model.push(Attempt {
+            previews: vec![Preview::Text("PARTIALMARK".to_string())],
+            ..Attempt::new(End::Cancel)
+        });
+        for (text, shown) in [("FIRST", "PARTIALMARK"), ("/tell", "NOTICEMARK")] {
+            if text == "/tell" {
+                running.input.push(InputEvent::Escape);
+                running.shows("interrupted").await;
+                running.caught_up().await;
+            }
+            running.input.push(InputEvent::Paste(text.to_string()));
+            running.input.push(InputEvent::Enter);
+            running.shows(shown).await;
+        }
+        running.input.push(InputEvent::Paste("/note".to_string()));
+        running.input.push(InputEvent::Enter);
+        running.caught_up().await;
+        model.push(Attempt::new(End::Reply(reply(LAST, vec![]))));
+        within(hl.turn("SECOND".to_string())).await.unwrap();
+        running.caught_up().await;
+        let live = committed_rows(&running.stop().await);
+        let (replay, _) = whole_session(&hl, 60, Vec::new(), LAST, false).await;
+        let context = format!("{}: {:#?}", preset.name, texts(&live));
+        for (above, below, blanks) in [
+            ("FIRST", "interrupted", 1),
+            ("interrupted", "NOTICEMARK", 0),
+            ("NOTICEMARK", "SECOND", 1),
+            ("SECOND", LAST, 1),
+        ] {
+            let found = blanks_between(&live, above, below);
+            assert_eq!(found, Some(blanks), "{above} to {below}, {context}");
+        }
+        assert_eq!(structural_violations(&live), [""; 0], "{context}");
+        assert!(!context.contains("NOTEMARK"), "{context}");
+
+        let context = format!("{}: {:#?}", preset.name, texts(&replay));
+        assert_eq!(
+            blanks_between(&replay, "FIRST", "SECOND"),
+            Some(1),
+            "{context}"
+        );
+        assert_eq!(structural_violations(&replay), [""; 0], "{context}");
+    }
+}
+
+/// What `Running::caught_up` types.
+const DRAFT: &str = "CAUGHTUP";
+
+/// Row of the composer in a live frame, by its placeholder or the draft.
 fn composer_row(live: &[StyledLine]) -> Option<usize> {
-    live.iter()
-        .position(|line| line.plain_text().contains("Write a message"))
+    live.iter().position(|line| {
+        let text = line.plain_text();
+        text.contains("Write a message") || text.contains(DRAFT)
+    })
 }
 
 /// What happens during one turn of the composer test. Only Escape in the
@@ -898,6 +956,10 @@ struct Running {
 
 impl Running {
     fn start(hl: &Arc<PersistentHeadless>) -> Running {
+        Running::sized(hl, 60)
+    }
+
+    fn sized(hl: &Arc<PersistentHeadless>, width: u16) -> Running {
         let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
         let sink = CaptureSink::new(clock.clone());
         let typed = sink.typed_trace_handle();
@@ -907,7 +969,7 @@ impl Running {
             input.clone(),
             sink,
             clock,
-            loop_config(60),
+            loop_config(width),
             None,
             ColorCapability::TrueColor,
         ));
@@ -950,20 +1012,24 @@ impl Running {
         .await;
     }
 
-    /// Let the loop catch up: wait until nothing has been committed for a
-    /// while. A running turn keeps redrawing its spinner, so live frames
-    /// alone never go quiet.
-    async fn settle(&self) {
-        let (mut stable, mut last) = (0usize, usize::MAX);
-        within(async {
-            while stable < 20 {
-                let len = committed_rows(&self.typed.lock().unwrap()).len();
-                stable = if len == last { stable + 1 } else { 0 };
-                last = len;
-                tokio::time::sleep(Duration::from_millis(2)).await;
-            }
-        })
-        .await;
+    /// Wait until the loop has drawn everything that happened before this call.
+    /// It takes live events before input, so once it draws a draft typed now,
+    /// they are done.
+    async fn caught_up(&self) {
+        let last = |entries: &[TypedTraceEntry], draft: bool| {
+            let live = entries
+                .iter()
+                .rev()
+                .find(|entry| entry.kind == WriteKind::Live);
+            live.is_some_and(|entry| {
+                texts(&entry.lines).iter().any(|row| row.contains(DRAFT)) == draft
+            })
+        };
+        self.input.push(InputEvent::Paste(DRAFT.to_string()));
+        self.wait("the draft", |entries| last(entries, true)).await;
+        self.input
+            .push(InputEvent::Key(KeyStroke::named("ctrl+u", None)));
+        self.wait("no draft", |entries| last(entries, false)).await;
     }
 
     async fn stop(self) -> Vec<TypedTraceEntry> {
@@ -1037,12 +1103,20 @@ async fn play(
         let hl = Arc::clone(hl);
         tokio::spawn(async move { hl.turn("SCENARIO".to_string()).await })
     };
+    let asked = || {
+        within(async {
+            while model.attempts.load(Ordering::SeqCst) == started {
+                tokio::task::yield_now().await;
+            }
+        })
+    };
     running.shows("SCENARIO").await;
     match scenario {
         Scenario::QueuedFollowUp => {
-            running.settle().await;
+            // No draft here: a typed one hides the hint of the queue.
+            asked().await;
             within(hl.followup("FOLLOWUP".to_string())).await.unwrap();
-            running.settle().await;
+            running.shows("FOLLOWUP").await;
             gate.notify_one();
         }
         Scenario::FailedAfterText | Scenario::RetryDiscardsText => {
@@ -1050,13 +1124,8 @@ async fn play(
             gate.notify_one();
         }
         Scenario::CancelledBeforeText => {
-            within(async {
-                while model.attempts.load(Ordering::SeqCst) == started {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await;
-            running.settle().await;
+            asked().await;
+            running.caught_up().await;
             running.input.push(InputEvent::Escape);
         }
         Scenario::CancelledAfterText => {
@@ -1075,7 +1144,8 @@ async fn play(
 
         _ => {}
     }
-    running.settle().await;
+    running.caught_up().await;
+    assert!(model.queue.lock().unwrap().is_empty(), "unused replies");
 }
 
 /// Each live frame whose composer sits higher, in document rows (everything
@@ -1153,12 +1223,12 @@ async fn composer_never_moves_up_during_a_full_turn_on_any_look() {
             within(hl.create("s1")).await.unwrap();
             if !fresh {
                 model.script(&script_pair(Kind::Prose, Kind::Prose));
-                let _ =
-                    drive_entries(&hl, 60, script_pair(Kind::Prose, Kind::Prose), &[], false).await;
+                let turns = script_pair(Kind::Prose, Kind::Prose);
+                whole_session(&hl, 60, turns, "PROSEMARK2", false).await;
             }
             let running = Running::start(&hl);
             running.shows("Write a message").await;
-            running.settle().await;
+            running.caught_up().await;
             play(&hl, &model, &running, scenario).await;
             let entries = running.stop().await;
             failures.extend(upward_moves(&label, &entries, fresh));
@@ -1260,7 +1330,7 @@ async fn live_rows_are_spaced_like_the_transcript_on_every_look() {
         });
         let running = Running::start(&hl);
         running.shows("Write a message").await;
-        running.settle().await;
+        running.caught_up().await;
         let turn = {
             let hl = Arc::clone(&hl);
             tokio::spawn(async move { hl.turn("SCENARIO".to_string()).await })
@@ -1281,12 +1351,12 @@ async fn live_rows_are_spaced_like_the_transcript_on_every_look() {
             (1, "STAGETHREE"),
         ] {
             running.shows(mark).await;
-            running.settle().await;
+            running.caught_up().await;
             gates[gate].notify_one();
         }
         within(turn).await.expect("turn task panicked").unwrap();
         running.shows("LASTMARK").await;
-        running.settle().await;
+        running.caught_up().await;
         let entries = running.stop().await;
 
         failures.extend(upward_moves(preset.name, &entries, true));
@@ -1357,7 +1427,7 @@ async fn a_submitted_prompt_never_leaves_the_screen_on_any_look() {
         running.shows("TYPEDMARK").await;
         running.input.push(InputEvent::Enter);
         running.shows("ANSWERMARK").await;
-        running.settle().await;
+        running.caught_up().await;
         let entries = running.stop().await;
         let mut committed = false;
         let mut typed = false;
@@ -1380,19 +1450,8 @@ async fn a_submitted_prompt_never_leaves_the_screen_on_any_look() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// The split tests above must name every preset in `PRESETS`, and the matrix
-/// must still be 4 presets x 3 widths x 5 x 5 block pairs per mode.
-#[test]
-fn transcript_separation_matrix_split_covers_every_preset() {
-    let split = ["no plugin", "quiet", "codex", "claude-code"];
-    let names: Vec<&str> = PRESETS.iter().map(|preset| preset.name).collect();
-    assert_eq!(names, split);
-    assert_eq!(names.len() * WIDTHS.len() * KINDS.len() * KINDS.len(), 300);
-}
-
 impl Fixture {
-    /// Init file with one extra plugin source. The file is passed as the
-    /// init, which the JSONL store init imports.
+    /// Init file with one extra plugin source.
     fn custom_init(&self, name: &str, source: &str) -> PathBuf {
         let path = self.root.path().join(name);
         std::fs::write(&path, source).unwrap();
@@ -1400,27 +1459,28 @@ impl Fixture {
     }
 }
 
-/// Run one scripted pair live, then replay and resume it. Returns the three
-/// row sets, live first.
+/// Run one scripted pair live, then replay and resume it, each up to the row
+/// with `last`. Returns the three row sets, live first.
 async fn three_paths(
     fx: &Fixture,
     init: Option<PathBuf>,
     width: u16,
     first: Kind,
     second: Kind,
+    last: &str,
+    expanded: bool,
 ) -> [Vec<StyledLine>; 3] {
     let turns = script_pair(first, second);
     let model = QueueModel::new();
     model.script(&turns);
-    let markers = [marker(first, 1), marker(second, 2)];
     let hl = fx.headless(Arc::clone(&model), init.clone());
     within(hl.create("s1")).await.unwrap();
-    let (live, _) = drive_frames(&hl, width, turns, &markers, false).await;
-    let (replay, _) = drive_frames(&hl, width, Vec::new(), &markers, false).await;
+    let live = whole_session(&hl, width, turns, last, expanded).await;
+    let replay = whole_session(&hl, width, Vec::new(), last, expanded).await;
     let resumed = fx.headless(QueueModel::new(), init);
     within(resumed.resume("s1")).await.unwrap();
-    let (resume, _) = drive_frames(&resumed, width, Vec::new(), &markers, false).await;
-    [live, replay, resume]
+    let resume = whole_session(&resumed, width, Vec::new(), last, expanded).await;
+    [live.0, replay.0, resume.0]
 }
 
 fn assert_paths_agree(paths: &[Vec<StyledLine>; 3], context: &str) {
@@ -1448,7 +1508,16 @@ async fn gap_hook_sets_blank_rows_between_blocks_on_every_path() {
         for (first, second) in [(Kind::User, Kind::Prose), (Kind::Prose, Kind::ToolOk)] {
             let fx = Fixture::new();
             let init = fx.custom_init("gap-init.lua", &init_source);
-            let paths = three_paths(&fx, Some(init), 40, first, second).await;
+            let paths = three_paths(
+                &fx,
+                Some(init),
+                40,
+                first,
+                second,
+                &marker(second, 2),
+                false,
+            )
+            .await;
             let context = format!("gap {gap} {first:?} -> {second:?}");
             assert_paths_agree(&paths, &context);
             let rows = &paths[0];
@@ -1481,7 +1550,16 @@ async fn transcript_hook_gutter_indents_rust_drawn_prose() {
                  mote.ui.register_transcript({{ gap = 1, gutter = {gutter} }}) end }} }}"
             ),
         );
-        let paths = three_paths(&fx, Some(init), 40, Kind::Prose, Kind::Prose).await;
+        let paths = three_paths(
+            &fx,
+            Some(init),
+            40,
+            Kind::Prose,
+            Kind::Prose,
+            "PROSEMARK2",
+            false,
+        )
+        .await;
         let prose = paths[0]
             .iter()
             .map(StyledLine::plain_text)
@@ -1513,7 +1591,16 @@ async fn transcript_hook_trims_extra_blank_rows_and_keeps_tinted_rows() {
             end)
         end } }"#,
     );
-    let paths = three_paths(&fx, Some(init), 40, Kind::Prose, Kind::ToolOk).await;
+    let paths = three_paths(
+        &fx,
+        Some(init),
+        40,
+        Kind::Prose,
+        Kind::ToolOk,
+        "TRIMROW",
+        false,
+    )
+    .await;
     assert_paths_agree(&paths, "trim hook");
     let rows = &paths[0];
     let hook = rows
@@ -1558,10 +1645,10 @@ async fn a_failed_turn_leaves_its_report_and_retry_answers_it() {
     };
     send("QUESTION");
     running.shows("/model to switch").await;
-    running.settle().await;
+    running.caught_up().await;
     send("/retry");
     running.shows("RECOVERED").await;
-    running.settle().await;
+    running.caught_up().await;
 
     let rows = texts(&committed_rows(&running.stop().await));
     let transcript = rows.join("\n");

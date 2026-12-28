@@ -12,6 +12,8 @@ use mote::{
     terminal::frontend::{core::TerminalCore, input::InputEvent, ui::UiBridge},
 };
 
+use crate::measure::times;
+
 const WORDS: [&str; 16] = [
     "core", "view", "store", "model", "client", "index", "utils", "config", "session", "render",
     "parser", "token", "event", "query", "cache", "server",
@@ -61,18 +63,6 @@ impl Terminal {
     }
 }
 
-fn summary(label: &str, mut times: Vec<Duration>) {
-    times.sort();
-    let at = |share: usize| times[(times.len() - 1) * share / 100].as_secs_f64() * 1e3;
-    println!(
-        "{label}: {} keys, median {:.1} ms, p95 {:.1} ms, max {:.1} ms",
-        times.len(),
-        at(50),
-        at(95),
-        at(100),
-    );
-}
-
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "benchmark: see experiments/08-file-mentions"]
 async fn mention_latency_on_a_large_tree() {
@@ -99,11 +89,8 @@ async fn mention_latency_on_a_large_tree() {
     // The first mention starts the walk. Keys typed during it are timed too.
     let started = Instant::now();
     let first = terminal.key('@').await;
-    println!(
-        "first key: {:.1} ms, {} rows",
-        first.as_secs_f64() * 1e3,
-        terminal.state().0
-    );
+    let name = |what: &str| format!("mentions in {files} files: {what}");
+    times(&name("first key"), &[first]);
     let mut rows_after = (terminal.state().0 > 0).then(|| started.elapsed());
     let mut walking = Vec::new();
     let query: Vec<char> = "sessionview".chars().collect();
@@ -124,8 +111,8 @@ async fn mention_latency_on_a_large_tree() {
         }
         assert!(started.elapsed() < Duration::from_secs(300));
     }
-    println!("first rows after {:?}", rows_after.unwrap_or_default());
-    println!("walk finished after {:?}", started.elapsed());
+    times(&name("first rows"), &[rows_after.unwrap()]);
+    times(&name("whole walk"), &[started.elapsed()]);
     let note = terminal
         .core
         .composer()
@@ -135,7 +122,7 @@ async fn mention_latency_on_a_large_tree() {
         .and_then(|row| row.detail.clone());
     println!("menu note after the walk: {note:?}");
     if !walking.is_empty() {
-        summary("while walking", walking);
+        times(&name("keys while walking"), &walking);
     }
 
     let mut indexed = Vec::new();
@@ -150,9 +137,16 @@ async fn mention_latency_on_a_large_tree() {
         "srvrndr.rs",
     ] {
         terminal.core.composer_mut().load_draft("", 0);
-        let mut times = vec![terminal.key('@').await];
+        let mut keys = vec![terminal.key('@').await];
         for ch in query.chars() {
-            times.push(terminal.key(ch).await);
+            keys.push(terminal.key(ch).await);
+        }
+        // What is in every such tree is found, and what is not is not.
+        let found = terminal.state().0 > 0;
+        match query {
+            "core" | "a" => assert!(found, "nothing for @{query}"),
+            "zzzz" => assert!(!found, "something for @{query}"),
+            _ => {}
         }
         println!(
             "  @{query}: {} rows, first {:?}",
@@ -165,7 +159,7 @@ async fn mention_latency_on_a_large_tree() {
                 .first()
                 .map(|row| row.label.as_str()),
         );
-        indexed.extend(times);
+        indexed.extend(keys);
     }
-    summary("indexed", indexed);
+    times(&name("keys after the walk"), &indexed);
 }

@@ -5,8 +5,6 @@
 
 #[path = "terminal_appearance/fixtures.rs"]
 mod fixtures;
-#[path = "terminal_appearance/preview.rs"]
-mod preview;
 
 use std::{
     collections::VecDeque,
@@ -488,23 +486,19 @@ fn wrappers_and_snapshots_handle_graphemes_wide_emoji_clipping_and_styles() {
     assert_eq!(clipped.text(), " ");
 }
 
+/// Where rows break is tested with `wrap_styled_line`. This is what reaches the
+/// cells of the rows after a break.
 #[test]
-fn wrapped_semantics_preserve_indentation_spaces_urls_and_padding() {
-    // Explicit indentation and repeated space runs keep their own token,
-    // attributes, and background instead of being replaced by default spaces.
+fn the_cells_of_a_wrapped_row_keep_the_style_of_spaces_urls_and_padding() {
     let indent = StyledLine::new(vec![
         Span::new("    ", Token::new(tokens::ACCENT))
             .with_attributes(Attributes::bold())
             .with_background(Token::new(tokens::DIFF_ADDED_BACKGROUND)),
         Span::new("a", Token::new(tokens::TEXT_PRIMARY)),
     ]);
-    let wrapped = wrap_styled_line(&indent, 4);
-    let rows: Vec<String> = wrapped.iter().map(StyledLine::plain_text).collect();
-    assert_eq!(rows, vec!["    ", "a"]);
-    let indent_cells = layout_styled_line(&wrapped[0], 4, &TestPalette);
-    assert_eq!(indent_cells.text(), "    ");
-    for cell in &indent_cells.cells {
-        assert_eq!(cell.symbol, " ");
+    let cells = layout_styled_line(&wrap_styled_line(&indent, 4)[0], 4, &TestPalette);
+    assert_eq!(cells.text(), "    ");
+    for cell in &cells.cells {
         assert_eq!(cell.style.foreground, Color::Rgb(12, 34, 56));
         assert_eq!(cell.style.background, Color::Rgb(1, 2, 3));
         assert!(cell.style.attributes.bold);
@@ -514,73 +508,31 @@ fn wrapped_semantics_preserve_indentation_spaces_urls_and_padding() {
         Span::new("abad", Token::new(tokens::TEXT_PRIMARY)),
         Span::new("  ", Token::new(tokens::TEXT_MUTED)).with_attributes(Attributes::italic()),
     ]);
-    let wrapped = wrap_styled_line(&trailing, 4);
-    let rows: Vec<String> = wrapped.iter().map(StyledLine::plain_text).collect();
-    assert_eq!(rows, vec!["abad", "  "]);
-    let space_cells = layout_styled_line(&wrapped[1], 4, &TestPalette);
-    assert_eq!(space_cells.text(), "    ");
-    for cell in &space_cells.cells[..2] {
-        assert_eq!(cell.symbol, " ");
+    let cells = layout_styled_line(&wrap_styled_line(&trailing, 4)[1], 4, &TestPalette);
+    assert_eq!(cells.text(), "    ");
+    for cell in &cells.cells[..2] {
         assert_eq!(cell.style.foreground, Color::Indexed(240));
         assert!(cell.style.attributes.italic);
     }
 
-    // A fitting URL stays intact under its semantic style across capture and
-    // typed-cell layout, while prose continues wrapping around it.
     let url = "https://example.com/path";
     let prose = StyledLine::new(vec![
         Span::new("see ", Token::new(tokens::TEXT_PRIMARY)),
         Span::new(url, Token::new(tokens::ACCENT)).with_attributes(Attributes::bold()),
-        Span::new(
-            " and keep strikethrough intact while wrapping prose",
-            Token::new(tokens::TEXT_SECONDARY),
-        ),
+        Span::new(" and more prose", Token::new(tokens::TEXT_SECONDARY)),
     ]);
-    let wrapped = wrap_styled_line(&prose, 36);
-    let rendered: Vec<String> = wrapped
-        .iter()
-        .map(|row| {
-            layout_styled_line(row, 36, &TestPalette)
-                .text()
-                .trim_end()
-                .to_string()
-        })
-        .collect();
-    assert_eq!(
-        rendered,
-        vec![
-            "see https://example.com/path and",
-            "keep strikethrough intact while",
-            "wrapping prose"
-        ]
-    );
-    let url_row = layout_styled_line(&wrapped[0], 36, &TestPalette);
-    let url_start = url_row.text().find(url).expect("URL intact in typed row");
-    for cell in url_row.cells.iter().skip(url_start).take(url.len()) {
+    let cells = layout_styled_line(&wrap_styled_line(&prose, 36)[0], 36, &TestPalette);
+    let start = cells.text().find(url).expect("the URL is in one row");
+    for cell in cells.cells.iter().skip(start).take(url.len()) {
         assert_eq!(cell.style.foreground, Color::Rgb(12, 34, 56));
         assert!(cell.style.attributes.bold);
     }
 
-    // Horizontal padding consumes layout width, so the wrapper must subtract
-    // it before breaking or the final columns are silently clipped.
     let padded = StyledLine::from_spans([Span::new("abcde", Token::new(tokens::TEXT_PRIMARY))])
         .with_padding(Padding::horizontal(1, 1));
-    let single = wrap_styled_line(&padded, 7);
-    assert_eq!(single.len(), 1);
-    assert_eq!(single[0].plain_text(), "abcde");
-    let cells = layout_styled_line(&single[0], 7, &TestPalette);
-    assert_eq!(cells.text(), " abcde ");
+    let cells = layout_styled_line(&wrap_styled_line(&padded, 6)[1], 6, &TestPalette);
+    assert_eq!(cells.text(), " e    ");
     assert_eq!(cells.cells[1].style.foreground, Color::Rgb(9, 9, 9));
-
-    let split = wrap_styled_line(&padded, 6);
-    let rows: Vec<String> = split.iter().map(StyledLine::plain_text).collect();
-    assert_eq!(rows, vec!["abcd", "e"]);
-    let first = layout_styled_line(&split[0], 6, &TestPalette);
-    let second = layout_styled_line(&split[1], 6, &TestPalette);
-    assert_eq!(first.text(), " abcd ");
-    assert_eq!(second.text(), " e    ");
-    assert_eq!(second.cells[1].symbol, "e");
-    assert_eq!(second.cells[1].style.foreground, Color::Rgb(9, 9, 9));
 }
 
 #[tokio::test]

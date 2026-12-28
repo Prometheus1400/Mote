@@ -13,7 +13,7 @@ use super::picker::{
     finish_terminal, latest_live_contains, prompt_events, start_terminal, trace_contains,
     typed_events, wait_for,
 };
-use super::{Fixture, QueueModel, session_records, turn_ok, wait_idle, within};
+use super::{Fixture, Gate, QueueModel, session_records, turn_ok, wait_idle, within};
 
 async fn run(hl: &PersistentHeadless, draft: &str) -> ShellDone {
     let shell = ShellCommand::parse(draft).expect("a command");
@@ -82,48 +82,32 @@ async fn the_model_sees_bang_runs_with_the_next_prompt_and_never_hidden_ones() {
 }
 
 #[tokio::test]
-async fn compaction_and_the_memory_manager_read_a_run_as_conversation() {
-    for memory in [false, true] {
-        let fx = Fixture::new();
-        let model = QueueModel::new();
-        let init = memory.then(|| {
-            fx.write(
-                "memory.lua",
-                concat!(
-                    "return { { dir = '",
-                    env!("CARGO_MANIFEST_DIR"),
-                    "', plugins = { 'mote.memory' } } }"
-                ),
-            )
-        });
-        let hl = fx.headless(model.clone(), init);
-        within(hl.create("a")).await.unwrap();
-        run(&hl, "!printf %s-%s kept here").await;
-        run(&hl, "!!printf %s-%s hid den").await;
-        model.reply("noted", vec![]);
-        turn_ok(&hl, "read that").await;
-        if !memory {
-            model.reply("second", vec![]);
-            turn_ok(&hl, "and more").await;
-            // The summary request reads the run as part of the conversation.
-            model.reply("SUMMARY", vec![]);
-            assert!(within(hl.compact()).await.unwrap().is_some());
-            let summarized = format!("{:?}", model.requests().last().unwrap());
-            assert!(summarized.contains("kept-here"), "{summarized}");
-            assert!(!summarized.contains("hid"), "{summarized}");
-        }
-        let sent = format!("{:?}", model.requests());
-        assert_eq!(sent.contains("memory_search"), memory, "which manager ran");
-        assert!(sent.contains("kept-here"), "memory {memory}: {sent}");
-        assert!(!sent.contains("hid"), "memory {memory}: {sent}");
-        within(hl.shutdown()).await;
-    }
+async fn compaction_reads_a_run_as_conversation() {
+    let fx = Fixture::new();
+    let model = QueueModel::new();
+    let hl = fx.headless(model.clone(), None);
+    within(hl.create("a")).await.unwrap();
+    run(&hl, "!printf %s-%s kept here").await;
+    run(&hl, "!!printf %s-%s hid den").await;
+    model.reply("noted", vec![]);
+    turn_ok(&hl, "read that").await;
+    model.reply("second", vec![]);
+    turn_ok(&hl, "and more").await;
+    // The summary request reads the run as part of the conversation.
+    model.reply("SUMMARY", vec![]);
+    assert!(within(hl.compact()).await.unwrap().is_some());
+    let summarized = format!("{:?}", model.requests().last().unwrap());
+    assert!(summarized.contains("kept-here"), "{summarized}");
+    let sent = format!("{:?}", model.requests());
+    assert!(!sent.contains("hid"), "{sent}");
+    within(hl.shutdown()).await;
 }
 
 #[tokio::test]
 async fn a_session_of_commands_is_listed_and_a_hidden_one_creates_none() {
     let fx = Fixture::new();
-    let hl = fx.headless(QueueModel::new(), None);
+    let no_model = QueueModel::new();
+    let hl = fx.headless(no_model.clone(), None);
     within(hl.create("a")).await.unwrap();
     run(&hl, "!!printf %s hidden").await;
     assert!(!within(hl.has_prompt()).await.unwrap());
@@ -141,8 +125,8 @@ async fn a_session_of_commands_is_listed_and_a_hidden_one_creates_none() {
 async fn a_run_is_refused_during_a_turn_and_the_draft_is_kept() {
     let fx = Fixture::new();
     let model = QueueModel::new();
-    let (open, gate) = tokio::sync::watch::channel(false);
-    model.reply_gated("done", gate);
+    let open = Gate::new();
+    model.reply_held("done", &open);
     let hl = fx.headless(model.clone(), None);
     within(hl.create("a")).await.unwrap();
     let (input, trace, handle) = start_terminal(&hl);
@@ -162,7 +146,7 @@ async fn a_run_is_refused_during_a_turn_and_the_draft_is_kept() {
     }
     wait_for(|| trace_contains(&trace, "a turn is running ·")).await;
     assert!(latest_live_contains(&trace, "!touch made"));
-    open.send(true).unwrap();
+    open.release();
     wait_idle(&hl).await;
     assert!(!fx.work.join("made").exists());
 
@@ -176,7 +160,8 @@ async fn a_run_is_refused_during_a_turn_and_the_draft_is_kept() {
 #[tokio::test]
 async fn escape_stops_a_command_and_messages_wait_for_it() {
     let fx = Fixture::new();
-    let hl = fx.headless(QueueModel::new(), None);
+    let no_model = QueueModel::new();
+    let hl = fx.headless(no_model.clone(), None);
     within(hl.create("a")).await.unwrap();
     let (input, trace, handle) = start_terminal(&hl);
     for event in prompt_events("!printf '%s\\n' beg-un; sleep 30") {
@@ -211,7 +196,8 @@ async fn escape_stops_a_command_and_messages_wait_for_it() {
 #[tokio::test]
 async fn a_pasted_command_needs_a_second_enter() {
     let fx = Fixture::new();
-    let hl = fx.headless(QueueModel::new(), None);
+    let no_model = QueueModel::new();
+    let hl = fx.headless(no_model.clone(), None);
     within(hl.create("a")).await.unwrap();
     let (input, trace, handle) = start_terminal(&hl);
     input.push(InputEvent::Paste("!touch pasted".to_string()));

@@ -23,11 +23,12 @@ The generator emits complete exchange boundaries: user, assistant tool call, mat
 From the repository root on macOS, build with exported symbols for the test-only dynamically loaded `lsqlite3` fixture, then run the ignored benchmark executable:
 
 ```sh
-cargo rustc --release --locked --test bench -- -C link-arg=-Wl,-export_dynamic
-./target/release/deps/bench-<hash> session_resume_bench::benchmark_session_resume_sizes --ignored --nocapture
+cargo rustc --release --locked --features bench --test bench -- -C link-arg=-Wl,-export_dynamic
+MOTE_RESUME_MIB=10,100,1000 ./target/release/deps/bench-<hash> --ignored --exact --nocapture \
+  session_resume_bench::benchmark_session_resume_sizes
 ```
 
-The smoke test can be run separately by replacing `benchmark_session_resume_sizes` with `benchmark_session_resume_storage`. Requires `cc`, SQLite development headers/library, `sqlite3`, and Python 3. The benchmark builds temporary transcript and database fixtures under `TempDir`; test cleanup removes them.
+`MOTE_RESUME_MIB` lists the sizes, and is 10 when left out. The smoke test can be run separately by replacing `benchmark_session_resume_sizes` with `benchmark_session_resume_storage`. Requires `cc`, SQLite development headers/library, `sqlite3`, and Python 3. The benchmark builds temporary transcript and database fixtures under `TempDir`; test cleanup removes them.
 
 ## Method and cache boundary
 
@@ -78,13 +79,14 @@ The early-boundary case is not a tail-to-old-position search. Checkpoint baselin
 
 ## Bundled SQLite default and indexed API
 
-The current bundled SQLite store was added as a fourth backend, using the exact schema declared in `bundled/store/sqlite.lua`. `seed_bundled_sqlite.py` extracts the DDL from that Lua source and bulk loads the encoded records, matching fork metadata, and extension keys. This avoids maintaining a second hand-copied schema. The measurement calls `LuaSessionBackend::latest` with `with_latest(true)` and checks the returned record, so the timing includes actual Lua host dispatch, SQLite lookup, and record decode. It is distinct from the backwards-page scan timings above.
+The current bundled SQLite store was added as a fourth backend, whose fixtures come from [`seeded_store.rs`](../../tests/support/seeded_store.rs): the store itself makes the database and the session, the records and extension keys are inserted in bulk by column name, and the result is read back through the store. `bench_fixtures` checks in every test run that such a session equals one that the store wrote. The measurement calls `LuaSessionBackend::latest` with `with_latest(true)` and checks the returned record, so the timing includes actual Lua host dispatch, SQLite lookup, and record decode. It is distinct from the backwards-page scan timings above.
 
 Reproduce on macOS with the release test binary:
 
 ```sh
-cargo rustc --release --test bench -- -C link-arg=-Wl,-export_dynamic
-./target/release/deps/bench-<hash> session_resume_bench::benchmark_session_resume_sizes --ignored --exact --nocapture
+cargo rustc --release --locked --features bench --test bench -- -C link-arg=-Wl,-export_dynamic
+MOTE_RESUME_MIB=10,100,1000 ./target/release/deps/bench-<hash> --ignored --exact --nocapture \
+  session_resume_bench::benchmark_session_resume_sizes
 ```
 
 Environment: macOS 27.2.1 arm64; rustc 1.97.0-nightly (`d7f14d3d8`); Python 3.15.3. Each bundled API timing is one operation in each of three fresh Lua hosts; fixture creation and bulk seeding are outside timing, and OS page cache is warm. Times below are median (min–max), in microseconds.

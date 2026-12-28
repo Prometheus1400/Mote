@@ -2,8 +2,6 @@
 //! commits, accepted suffix rendering, and expanded replay through the real
 //! terminal core and loop. The run is fully scripted and offline.
 
-#[path = "support/presets.rs"]
-mod presets;
 use std::{path::Path, sync::Arc, time::Duration};
 
 use mote::contracts::{Call, Entry, LiveEvent, Phase, Pos, Preview, Record, Reply, Snapshot};
@@ -23,8 +21,7 @@ use mote::terminal::{
 };
 use serde_json::json;
 
-#[path = "support/port.rs"]
-mod port;
+use crate::port;
 use port::ScriptPort;
 
 const UI_OWNERS: [&str; 3] = [
@@ -37,18 +34,10 @@ fn bundled_ui() -> Vec<(String, String)> {
     BundledSources::embedded_only().specs_for(&UI_OWNERS)
 }
 
-/// Loads the probe init with the quiet look enabled. The probe registers
-/// its own hooks at top level, so the enabling spec goes after them.
+/// Loads the probe init over the native look.
 async fn load_probe_host(init: &Path) -> Arc<Loaded> {
-    let source = std::fs::read_to_string(init).unwrap();
-    let enabled = format!(
-        "{source}\nreturn {{ {{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = {{ 'mote.queue', 'mote.activity', 'mote.tools', {{ 'mote.ui.presets', opts = {{ preset = 'quiet' }} }} }} }} }}\n"
-    );
-    let dir = tempfile::tempdir().unwrap();
-    let with_look = dir.path().join("init.lua");
-    std::fs::write(&with_look, enabled).unwrap();
     Arc::new(
-        host::load_with_home(Some(&with_look), bundled_ui(), None)
+        host::load_with_home(Some(init), bundled_ui(), None)
             .await
             .expect("appearance probe host loads offline"),
     )
@@ -286,8 +275,7 @@ end)
     );
 }
 
-#[path = "support/replay.rs"]
-mod replay;
+use crate::replay;
 
 #[tokio::test(flavor = "current_thread")]
 async fn expanded_replay_renders_accepted_markdown_independently_with_active_style() {

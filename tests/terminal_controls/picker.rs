@@ -21,7 +21,7 @@ use mote::terminal::{
 };
 use tokio::sync::watch;
 
-use super::{Fixture, QueueModel, TestResolver, turn_ok, within};
+use super::{Fixture, Gate, QueueModel, Resolver, turn_ok, within};
 
 fn key(connection: &str, account: Option<&str>, model: &str) -> ModelKey {
     ModelKey::new(connection, account.map(str::to_string), model)
@@ -216,7 +216,7 @@ impl ProviderActions for ScriptedActions {
                 model.ok_or_else(|| Fault::Invalid(format!("model route unavailable: {key:?}")))?;
             Ok(PreparedRoute {
                 model: model as Arc<dyn Model>,
-                resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
                 limits,
             })
         })
@@ -282,7 +282,7 @@ fn headless_with_actions_init(
         directory: fx.work.clone(),
         route: Some(PreparedRoute {
             model: launch as Arc<dyn Model>,
-            resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+            resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
             limits: Limits {
                 window: 100_000,
                 reserve: 1_000,
@@ -419,9 +419,10 @@ async fn history_selection_restores_on_reload_and_fork_but_cli_override_wins() {
         vec![(default.clone(), a.clone()), (selected.clone(), b.clone())],
         Some(default.clone()),
     );
+    let no_model = QueueModel::new();
     let hl = headless_with_actions(
         &fx,
-        QueueModel::new(),
+        no_model.clone(),
         actions.clone() as Arc<dyn ProviderActions>,
     );
     a.reply("default route", vec![]);
@@ -438,7 +439,8 @@ async fn history_selection_restores_on_reload_and_fork_but_cli_override_wins() {
     assert_eq!(hl.active_model_key(), Some(selected.clone()));
 
     within(hl.shutdown()).await;
-    let base = headless_with_actions(&fx, QueueModel::new(), actions as Arc<dyn ProviderActions>);
+    let no_model = QueueModel::new();
+    let base = headless_with_actions(&fx, no_model.clone(), actions as Arc<dyn ProviderActions>);
     let base = match Arc::try_unwrap(base) {
         Ok(headless) => headless,
         Err(_) => panic!("new headless should be uniquely owned"),
@@ -462,17 +464,17 @@ async fn a_session_opens_with_the_first_model_choice_there_is_and_writes_none() 
         );
         let [launch, chosen, default] =
             ["gpt-launch", "gpt-chosen", "gpt-default"].map(|id| key("api-key", None, id));
-        let first = QueueModel::new();
+        let (first, unused) = (QueueModel::new(), QueueModel::new());
         let actions = |default: Option<&ModelKey>| {
-            let routes = [&launch, &chosen].map(|key| (key.clone(), QueueModel::new()));
+            let routes = [&launch, &chosen].map(|key| (key.clone(), unused.clone()));
             let mut routes = Vec::from(routes);
-            routes.extend(default.map(|key| (key.clone(), Arc::clone(&first))));
+            routes.extend(default.map(|key| (key.clone(), first.clone())));
             let entries = ["gpt-launch", "gpt-chosen", "gpt-default"]
                 .map(|id| entry("api-key", None, None, id, true));
             ScriptedActions::new(entries.into(), routes, default.cloned())
         };
         let open = |actions: Arc<ScriptedActions>| {
-            headless_with_actions_init(&fx, QueueModel::new(), actions, Some(init.clone()))
+            headless_with_actions_init(&fx, unused.clone(), actions, Some(init.clone()))
         };
 
         // Two sessions with history: one has a choice of its own.
@@ -655,15 +657,15 @@ async fn real_terminal_default_selection_and_unavailable_row() {
             entry("api-key", None, None, "gpt-off", false),
         ],
         vec![
-            (key_a.clone(), a),
-            (key_b.clone(), b),
-            (key_off.clone(), off),
+            (key_a.clone(), a.clone()),
+            (key_b.clone(), b.clone()),
+            (key_off.clone(), off.clone()),
         ],
         None,
     );
     let hl = headless_with_actions(
         &fx,
-        launch,
+        launch.clone(),
         Arc::clone(&actions) as Arc<dyn ProviderActions>,
     );
     within(hl.create("s1")).await.unwrap();
@@ -763,7 +765,7 @@ async fn real_terminal_direct_and_cycle_selections_save_default() {
     actions.set_preferred(vec![key_a.clone(), key_b.clone()]);
     let hl = headless_with_actions(
         &fx,
-        launch,
+        launch.clone(),
         Arc::clone(&actions) as Arc<dyn ProviderActions>,
     );
     within(hl.create("s1")).await.unwrap();
@@ -828,17 +830,18 @@ async fn real_terminal_refresh_reordering_keeps_highlighted_key() {
         entry("chatgpt", None, None, "gpt-b", true),
         entry("chatgpt", None, None, "gpt-c", true),
     ];
+    let no_model = QueueModel::new();
     let actions = ScriptedActions::with_hold_refresh(
         entries.clone(),
         vec![
-            (key_a.clone(), QueueModel::new()),
-            (key_b.clone(), QueueModel::new()),
-            (key_c.clone(), QueueModel::new()),
+            (key_a.clone(), no_model.clone()),
+            (key_b.clone(), no_model.clone()),
+            (key_c.clone(), no_model.clone()),
         ],
     );
     let hl = headless_with_actions(
         &fx,
-        launch,
+        launch.clone(),
         Arc::clone(&actions) as Arc<dyn ProviderActions>,
     );
     within(hl.create("s1")).await.unwrap();
@@ -940,8 +943,8 @@ async fn direct_model_is_qualified_on_duplicate_ids_and_busy_switch_is_rejected(
     );
 
     // Busy session rejects a switch before persistence/prepare/swap.
-    let (gate_tx, gate_rx) = watch::channel(false);
-    mini_model.reply_gated("busy turn", gate_rx);
+    let gate = Gate::new();
+    mini_model.reply_held("busy turn", &gate);
     let hl_task = Arc::clone(&hl);
     let turn = tokio::spawn(async move { hl_task.turn("hold".to_string()).await });
     wait_for(|| mini_model.requests().len() == 1).await;
@@ -955,7 +958,7 @@ async fn direct_model_is_qualified_on_duplicate_ids_and_busy_switch_is_rejected(
     assert_eq!(actions.persisted().len(), 2);
     assert_eq!(actions.saved_defaults().len(), 2);
     assert_eq!(actions.default_model(), Some(mini.clone()));
-    gate_tx.send(true).unwrap();
+    gate.release();
     within(turn).await.unwrap().unwrap();
 
     // The programmatic API retains its explicit session-only mode.
@@ -976,7 +979,7 @@ async fn async_provider_login_keeps_input_responsive_and_preserves_later_draft_o
     actions.set_login_plan(gate_rx, Some("login failed".to_string()));
     let hl = headless_with_actions(
         &fx,
-        launch,
+        launch.clone(),
         Arc::clone(&actions) as Arc<dyn ProviderActions>,
     );
     within(hl.create("s1")).await.unwrap();
@@ -1009,7 +1012,7 @@ async fn masked_secret_entry_stays_out_of_draft_and_trace() {
     actions.set_login_secret(Some("API key".to_string()));
     let hl = headless_with_actions(
         &fx,
-        launch,
+        launch.clone(),
         Arc::clone(&actions) as Arc<dyn ProviderActions>,
     );
     within(hl.create("s1")).await.unwrap();

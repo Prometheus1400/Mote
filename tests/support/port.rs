@@ -3,8 +3,6 @@
 //! Every other call answers with an empty history or an accepted control
 //! reply, so no provider, network or session store is involved.
 
-#![allow(dead_code)]
-
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},

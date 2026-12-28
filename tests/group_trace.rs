@@ -24,6 +24,7 @@
 //!
 //! Run: `CARGO_INCREMENTAL=0 cargo test --locked --test ui group_trace:: -- --nocapture`
 
+use crate::scripted::Resolver;
 use mote::headless::PreparedRoute;
 use std::{
     path::PathBuf,
@@ -31,7 +32,7 @@ use std::{
     time::Duration,
 };
 
-use mote::contracts::{Call, Limits, Model, ModelAddress, ModelResolver, Reply, ResultOf};
+use mote::contracts::{Call, Limits, Model, ModelResolver, Reply};
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::terminal::{
     CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, TraceEntry,
@@ -41,8 +42,8 @@ use serde_json::json;
 use tempfile::TempDir;
 
 const ALPHA_MARKER: &str = "alpha-marker-content";
-const READ_ROW: &str = "▸ \u{f0219} read";
-const EDIT_ROW: &str = "edit  beta.txt";
+const READ_PATH: &str = "alpha.txt";
+const EDIT_PATH: &str = "beta.txt";
 const EDIT_REMOVED: &str = "recieve";
 const EDIT_ADDED: &str = "receive";
 const FINAL_TEXT: &str = "group-final-text";
@@ -50,24 +51,11 @@ const FINAL_TEXT: &str = "group-final-text";
 // outcomes (2) + assistant final text (1).
 const EXPECTED_THROUGH: u64 = 7;
 
-#[path = "support/wait.rs"]
-mod wait;
+use crate::wait;
 use wait::{wait_for, within};
 
-#[path = "support/scripted.rs"]
-mod scripted;
+use crate::scripted;
 use scripted::{Gate, QueueModel};
-
-struct TestResolver;
-
-impl ModelResolver for TestResolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".to_string(),
-            connection: "scripted".to_string(),
-        })
-    }
-}
 
 fn committed_lines(trace: &Arc<Mutex<Vec<TraceEntry>>>) -> Vec<String> {
     trace
@@ -150,7 +138,7 @@ impl Fixture {
         let init = plugins.join("init.lua");
         std::fs::write(
             &init,
-            "return {{name='bundled.store',opts={backend='jsonl'}}, { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets',opts={preset='quiet'}} } }, \"./noop.lua\" }\n",
+            "return {{name='bundled.store',opts={backend='jsonl'}}, \"./noop.lua\" }\n",
         )
         .unwrap();
         let mut text = String::new();
@@ -192,7 +180,7 @@ impl Fixture {
             directory: self.work.clone(),
             route: Some(PreparedRoute {
                 model: model as Arc<dyn Model>,
-                resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
                 limits: Limits {
                     window: 1_000_000,
                     reserve: 1_000,
@@ -276,8 +264,8 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
 
     wait_for(|| {
         gate.started.load(Ordering::SeqCst)
-            && latest_live_contains(&trace, READ_ROW)
-            && latest_live_contains(&trace, EDIT_ROW)
+            && latest_live_contains(&trace, READ_PATH)
+            && latest_live_contains(&trace, EDIT_PATH)
             && latest_live_contains(&trace, EDIT_REMOVED)
             && latest_live_contains(&trace, EDIT_ADDED)
     })
@@ -286,8 +274,8 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
     let committed_before_release = committed_lines(&trace);
     eprintln!(
         "[group-trace] held: read_live={} edit_live={} removed_live={} added_live={} committed_removed={} committed_added={} final_committed={}",
-        count_containing(&live_before, READ_ROW),
-        count_containing(&live_before, EDIT_ROW),
+        count_containing(&live_before, READ_PATH),
+        count_containing(&live_before, EDIT_PATH),
         count_containing(&live_before, EDIT_REMOVED),
         count_containing(&live_before, EDIT_ADDED),
         count_containing(&committed_before_release, EDIT_REMOVED),
@@ -295,12 +283,12 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
         count_containing(&committed_before_release, FINAL_TEXT),
     );
     assert_eq!(
-        count_containing(&live_before, READ_ROW),
+        count_containing(&live_before, READ_PATH),
         1,
         "one read summary in live frame: {live_before:?}"
     );
     assert_eq!(
-        count_containing(&live_before, EDIT_ROW),
+        count_containing(&live_before, EDIT_PATH),
         1,
         "one edit summary in live frame: {live_before:?}"
     );
@@ -315,11 +303,15 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
         "added edit line visible live once: {live_before:?}"
     );
     assert!(
-        live_before.iter().any(|line| line.contains(READ_ROW)),
+        live_before
+            .iter()
+            .any(|line| line.contains("read") && line.contains(READ_PATH)),
         "read identity visible live: {live_before:?}"
     );
     assert!(
-        live_before.iter().any(|line| line.contains(EDIT_ROW)),
+        live_before
+            .iter()
+            .any(|line| line.contains("edit") && line.contains(EDIT_PATH)),
         "edit identity visible live: {live_before:?}"
     );
     assert_eq!(
@@ -336,8 +328,8 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
     });
     wait_for(|| live_write_count(&trace) > lw0).await;
     wait_for(|| {
-        latest_live_contains(&trace, READ_ROW)
-            && latest_live_contains(&trace, EDIT_ROW)
+        latest_live_contains(&trace, READ_PATH)
+            && latest_live_contains(&trace, EDIT_PATH)
             && latest_live_contains(&trace, EDIT_REMOVED)
             && latest_live_contains(&trace, EDIT_ADDED)
     })
@@ -348,12 +340,12 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
         "post-resize live frame rewrapped to width 40: {live_resized:?}"
     );
     assert_eq!(
-        count_containing(&live_resized, READ_ROW),
+        count_containing(&live_resized, READ_PATH),
         1,
         "read summary survives resize exactly once: {live_resized:?}"
     );
     assert_eq!(
-        count_containing(&live_resized, EDIT_ROW),
+        count_containing(&live_resized, EDIT_PATH),
         1,
         "edit summary survives resize exactly once: {live_resized:?}"
     );
@@ -385,11 +377,7 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
             .any(|line| line.contains(FINAL_TEXT))
     })
     .await;
-    assert_eq!(
-        model.captured.lock().unwrap().len(),
-        2,
-        "exactly two attempts"
-    );
+    assert_eq!(model.attempts(), 2, "exactly two attempts");
 
     let committed = committed_lines(&trace);
     eprintln!("[group-trace] committed={committed:?}");
@@ -399,12 +387,12 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
         "final text committed exactly once: {committed:?}"
     );
     assert_eq!(
-        count_containing(&committed, READ_ROW),
+        count_containing(&committed, READ_PATH),
         1,
         "read summary committed exactly once: {committed:?}"
     );
     assert_eq!(
-        count_containing(&committed, EDIT_ROW),
+        count_containing(&committed, EDIT_PATH),
         1,
         "edit summary committed exactly once (no per-tool duplicate): {committed:?}"
     );
@@ -422,8 +410,8 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
         !committed.iter().any(|line| line.contains("\"path\"")),
         "no legacy per-call argument lines committed: {committed:?}"
     );
-    let read_at = position_of(&committed, READ_ROW).expect("read summary committed");
-    let edit_at = position_of(&committed, EDIT_ROW).expect("edit summary committed");
+    let read_at = position_of(&committed, READ_PATH).expect("read summary committed");
+    let edit_at = position_of(&committed, EDIT_PATH).expect("edit summary committed");
     let removed_at = position_of(&committed, EDIT_REMOVED).expect("removed edit line committed");
     let added_at = position_of(&committed, EDIT_ADDED).expect("added edit line committed");
     let final_at = position_of(&committed, FINAL_TEXT).expect("final text committed");
@@ -436,13 +424,11 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
         "group committed before final text: read@{read_at} edit@{edit_at} added@{added_at} final@{final_at}"
     );
 
-    let captured = model.captured.lock().unwrap();
-    let second = format!("{:?}", captured[1]);
+    let second = format!("{:?}", model.requests()[1]);
     assert!(
         second.contains("call-alpha") && second.contains("call-edit"),
         "second request carries both call identities: {second}"
     );
-    drop(captured);
 
     input.push(InputEvent::InterruptKey);
     within(async {

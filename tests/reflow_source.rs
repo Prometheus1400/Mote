@@ -3,8 +3,6 @@
 //! renders them with the current Markdown/tool presentation at the target
 //! width. The fresh incremental core is the comparison oracle.
 
-#[path = "support/presets.rs"]
-mod presets;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -56,7 +54,7 @@ async fn load_counting_host() -> Arc<Loaded> {
         counting_plugin("HOOK").to_string(),
     ));
     Arc::new(
-        presets::load(specs, Some("quiet"))
+        mote::extensions::host::load_with_home(None, specs, None)
             .await
             .expect("counting replay host loads offline"),
     )
@@ -679,8 +677,7 @@ async fn interrupted_preview_source_is_not_double_rendered() {
     assert_eq!(body.matches("already accepted").count(), 1, "{body}");
     assert_eq!(body.matches("interrupted block").count(), 1, "{body}");
     assert_eq!(body.matches("[interrupted]").count(), 1, "{body}");
-    assert_eq!(body.matches("interrupted block").count(), 1, "{body}");
-    assert!(body.contains("partial"), "transient tail missing: {body}");
+    assert_eq!(body.matches("partial").count(), 1, "transient tail: {body}");
 }
 
 #[tokio::test]
@@ -717,10 +714,12 @@ async fn repeated_retries_bound_notices_and_stream_bytes() {
     let body = joined(&replay.rows);
     assert!(body.contains("older messages hidden"));
     assert!(body.matches("discarded below").count() <= TRANSCRIPT_ROW_BUDGET);
-    assert!(
-        body.contains("000") || body.contains("attempt block"),
-        "{body}"
-    );
+    // The newest attempts stay and the first ones made room for them.
+    let has = |attempt: u64| {
+        let block = format!("attempt block {attempt}");
+        body.lines().filter(|row| row.trim() == block).count()
+    };
+    assert_eq!((has(700), has(1)), (1, 0), "{body}");
 }
 
 #[tokio::test]

@@ -5,7 +5,6 @@ use mote::headless::PreparedRoute;
 use std::{
     io::Write,
     path::PathBuf,
-    process::Command,
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -18,6 +17,9 @@ use mote::{
     headless::{PersistentConfig, PersistentHeadless},
 };
 use tempfile::TempDir;
+
+use crate::measure::millis;
+use crate::seeded_store::seed;
 
 struct ScriptedModel {
     turn_started: Mutex<Option<Instant>>,
@@ -79,7 +81,7 @@ impl ModelResolver for Resolver {
     }
 }
 
-fn fixture(root: &std::path::Path, target: usize) -> (PathBuf, PathBuf, u64, u64) {
+async fn fixture(root: &std::path::Path, target: usize) -> (PathBuf, PathBuf, u64, u64) {
     let store = root.join("store");
     std::fs::create_dir_all(&store).unwrap();
     let path = root.join("fixture.jsonl");
@@ -135,37 +137,8 @@ fn fixture(root: &std::path::Path, target: usize) -> (PathBuf, PathBuf, u64, u64
     file.sync_all().unwrap();
 
     let db = store.join("sessions.sqlite3");
-    let seed = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("experiments/06-session-resume/seed_bundled_sqlite.py");
-    let output = Command::new("python3")
-        .arg(seed)
-        .arg(&db)
-        .arg("bench")
-        .arg("/synthetic/work")
-        .arg(&path)
-        .output()
-        .expect("python3 seed process");
-    assert!(
-        output.status.success(),
-        "SQLite fixture seeding failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let index_check = Command::new("python3")
-        .arg("-c")
-        .arg("import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute(\"select count(*) from extension_keys where owner='mote.memory'\").fetchone()[0], [r[1] for r in c.execute(\"pragma index_list('extension_keys')\")])")
-        .arg(&db)
-        .output()
-        .expect("verify SQLite extension index");
-    assert!(
-        index_check.status.success(),
-        "SQLite index check failed: {}",
-        String::from_utf8_lossy(&index_check.stderr)
-    );
-    let index_info = String::from_utf8_lossy(&index_check.stdout);
-    assert!(
-        index_info.starts_with("2 ") && index_info.contains("extension_keys_lookup"),
-        "checkpoint key rows/index missing: {index_info}"
-    );
+    let work = std::path::Path::new("/synthetic/work");
+    assert_eq!(seed(&store, "bench", work, &path).await, pos);
     (store, db, pos, bytes)
 }
 
@@ -181,7 +154,7 @@ async fn benchmark_memory_resume_sizes() {
         "supported targets: 10, 100, 1000 MiB"
     );
     let temp = TempDir::new().unwrap();
-    let (store, db, confirmed, fixture_bytes) = fixture(temp.path(), mib * 1024 * 1024);
+    let (store, db, confirmed, fixture_bytes) = fixture(temp.path(), mib * 1024 * 1024).await;
     let work = temp.path().join("work");
     let home = temp.path().join("home");
     for dir in [&work, &home] {
@@ -299,8 +272,22 @@ async fn benchmark_memory_resume_sizes() {
     );
 
     let db_bytes = std::fs::metadata(&db).unwrap().len();
-    eprintln!(
-        "10B mib={mib} fixture_bytes={fixture_bytes} sqlite_bytes={db_bytes} confirmed={confirmed} resume_open_ns={resume_ns} cold_turn_to_attempt_ns={cold_to_attempt_ns} warm_turn_to_attempt_ns={warm_to_attempt_ns} search_turn_to_following_attempt_ns={search_to_following_attempt_ns} recall_turn_to_following_attempt_ns={recall_to_following_attempt_ns} bytes_read=not_instrumented checkpoint_growth=seeded_fixture_only"
+    println!(
+        "{mib} MiB: fixture {fixture_bytes} bytes, database {db_bytes} bytes, {confirmed} records"
     );
+    for (what, nanos) in [
+        ("open", resume_ns),
+        ("first request", cold_to_attempt_ns),
+        ("second request", warm_to_attempt_ns),
+        ("search, then request", search_to_following_attempt_ns),
+        ("recall, then request", recall_to_following_attempt_ns),
+    ] {
+        millis(
+            &format!("memory resume {mib} MiB: {what}"),
+            &[nanos as f64 / 1e6],
+        );
+    }
+    let requests = model.requests.lock().unwrap().len();
+    assert_eq!(requests, 6, "each turn asks once, and again after its tool");
     client.shutdown().await;
 }

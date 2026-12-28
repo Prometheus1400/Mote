@@ -1,6 +1,6 @@
 //! Phase 2E acceptance: the persistent headless lifecycle over the
 //! real Lua extension host + JSONL store. Offline and deterministic:
-//! the model is a scripted queue (an unexpected attempt panics),
+//! the model is a scripted queue (an unexpected attempt fails the test),
 //! saves are held/failed through a real Lua store plugin, and every
 //! wait is an explicit barrier with a deadlock guard — no sleeps.
 
@@ -9,7 +9,6 @@ mod support;
 
 use mote::headless::PreparedRoute;
 use std::{
-    collections::VecDeque,
     future::Future,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -19,9 +18,8 @@ use std::{
 use mote::retry::RetryPolicy;
 use mote::{
     contracts::{
-        Appender, Call, CancelToken, DirectModel, Entry, Event, Fault, Limits, Message, Model,
-        ModelAddress, ModelError, ModelResolver, Pending, Pos, Preview, Reply, Request, ResultOf,
-        Stop, TurnId,
+        Appender, DirectModel, Entry, Event, Fault, Limits, Message, Model, ModelAddress,
+        ModelResolver, Pending, Pos, Preview, Request, ResultOf, Stop, TurnId,
     },
     headless::{PersistentConfig, PersistentHeadless},
     runtime::{CallbackKind, HostServices, InjectedDirectModel, InvokeRequest},
@@ -29,7 +27,8 @@ use mote::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use support::{Gate, GateOpener, call, gate};
+use crate::scripted::{Attempt, Gate, QueueModel, reply};
+use support::call;
 
 const DEADLOCK: Duration = Duration::from_secs(15);
 const ALPHA: &str = "alpha-readme-content\n";
@@ -44,112 +43,6 @@ async fn within<F: Future>(future: F) -> F::Output {
 // ---------------------------------------------------------------------------
 // Scripted model + resolver (injected everywhere; never a real LLM).
 // ---------------------------------------------------------------------------
-
-struct QueueItem {
-    result: Result<Reply, ModelError>,
-    hold: Option<Gate>,
-    started: Option<GateOpener>,
-    previews: Vec<Preview>,
-}
-
-struct QueueModel {
-    queue: Mutex<VecDeque<QueueItem>>,
-    captured: Mutex<Vec<Request>>,
-}
-
-impl QueueModel {
-    fn new() -> Arc<QueueModel> {
-        Arc::new(QueueModel {
-            queue: Mutex::new(VecDeque::new()),
-            captured: Mutex::new(Vec::new()),
-        })
-    }
-
-    fn push(&self, item: QueueItem) {
-        self.queue.lock().unwrap().push_back(item);
-    }
-
-    fn reply(&self, text: &str, calls: Vec<Call>) {
-        self.push(QueueItem {
-            result: Ok(Reply {
-                sources: Vec::new(),
-                effort: None,
-                replay: None,
-                usage: None,
-                metadata: None,
-                text: text.to_string(),
-                calls,
-            }),
-            hold: None,
-            started: None,
-            previews: Vec::new(),
-        });
-    }
-
-    fn stop(&self, stop: Stop) {
-        self.push(QueueItem {
-            result: Err(stop.into()),
-            hold: None,
-            started: None,
-            previews: Vec::new(),
-        });
-    }
-
-    fn reply_gated(&self, text: &str, hold: Gate, started: GateOpener, previews: Vec<Preview>) {
-        self.push(QueueItem {
-            result: Ok(Reply {
-                sources: Vec::new(),
-                effort: None,
-                replay: None,
-                usage: None,
-                metadata: None,
-                text: text.to_string(),
-                calls: Vec::new(),
-            }),
-            hold: Some(hold),
-            started: Some(started),
-            previews,
-        });
-    }
-
-    fn requests(&self) -> Vec<Request> {
-        self.captured.lock().unwrap().clone()
-    }
-
-    fn check_exhausted(&self) {
-        let remaining = self.queue.lock().unwrap().len();
-        assert_eq!(remaining, 0, "{remaining} scripted attempt(s) never used");
-    }
-}
-
-impl Model for QueueModel {
-    fn attempt(
-        &self,
-        req: Arc<Request>,
-        _cancel: CancelToken,
-        emit: Arc<dyn Fn(Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, ModelError>> {
-        let item = self
-            .queue
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| panic!("unexpected model attempt: {:?}", req.input));
-        self.captured.lock().unwrap().push((*req).clone());
-        Box::pin(async move {
-            if let Some(opener) = &item.started {
-                opener.open();
-            }
-            if let Some(hold) = &item.hold {
-                hold.wait().await;
-            }
-            for preview in &item.previews {
-                emit(preview.clone());
-            }
-            item.result
-        })
-    }
-}
 
 struct TestResolver {
     aliases: Mutex<Vec<Option<String>>>,
@@ -1023,18 +916,9 @@ async fn manual_compact_appends_summary_and_adopts_warm() {
     let fx = Fixture::new();
     let model = QueueModel::new();
     model.reply("noted-alpha", vec![]);
-    model.reply_gated(
-        "SUMMARY-TEXT-42",
-        {
-            let (gate, opener) = gate();
-            opener.open();
-            gate
-        },
-        {
-            let (_gate, opener) = gate();
-            opener
-        },
-        vec![Preview::Text("direct-secret-preview".to_string())],
+    model.attempt_with(
+        Attempt::reply(reply("SUMMARY-TEXT-42", vec![]))
+            .previews([Preview::Text("direct-secret-preview".to_string())]),
     );
     model.reply("after-compact", vec![]);
 
@@ -1448,17 +1332,8 @@ async fn failed_manual_compact_save_retires_work_and_refuses_stale_edit() {
     let records = session_records(&fx.store_root, "c-s1.dat");
     assert_eq!(records.len(), 2, "summary never persisted: {records:?}");
 
-    // No stale dispatch: a further turn that would run a native
-    // edit is refused before any model attempt, and the file is
-    // untouched.
-    model.reply(
-        "",
-        vec![call(
-            "c9",
-            "edit",
-            json!({ "path": "README.md", "old": "alpha", "new": "omega" }),
-        )],
-    );
+    // No stale dispatch: a further turn is refused before any model
+    // attempt, which would be an unexpected one, and the file is untouched.
     let fault = within(hl.turn("edit it".to_string())).await.unwrap_err();
     assert!(
         matches!(fault, Fault::Invalid(_)),
@@ -1658,7 +1533,7 @@ end }"#,
     // Step 2's first attempt is dropped (transient stop) after the
     // tool result was accepted; the retry reuses the prepared
     // step-2 request verbatim.
-    model.stop(Stop::Transient);
+    model.fail(Stop::Transient);
     model.reply("recovered-answer", vec![]);
 
     let events = events_log();
@@ -1826,9 +1701,13 @@ end }"#,
 
     let model = QueueModel::new();
     model.reply("ready", vec![]);
-    let (hold_gate, hold_opener) = gate();
-    let (started_gate, started_opener) = gate();
-    model.reply_gated("idle-model-reply", hold_gate, started_opener, vec![]);
+    let gate = Gate::new();
+    // Reload drops it.
+    model.attempt_with(
+        Attempt::reply(reply("idle-model-reply", vec![]))
+            .hold(&gate)
+            .cut_off(),
+    );
     model.reply("after-reload", vec![]);
     model.reply("after-fork", vec![]);
 
@@ -1868,7 +1747,12 @@ end }"#,
     let pending = tokio::spawn(async move { host.invoke(request).await });
     // Barrier: the direct model attempt has started and the callback
     // is parked on the gate inside it.
-    within(started_gate.wait()).await;
+    within(async {
+        while model.requests().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     assert_eq!(
         *kinds.lock().unwrap(),
         vec!["before-model".to_string()],
@@ -1887,7 +1771,7 @@ end }"#,
     // Releasing the model gate afterwards produces no stale write:
     // the retired callback never resumes, so "after-model" is never
     // attempted, and nothing reaches the session either.
-    hold_opener.open();
+    gate.release();
     turn_ok(&hl, "fresh vm works").await;
     assert_eq!(
         *kinds.lock().unwrap(),
@@ -2240,7 +2124,6 @@ async fn persisted_notice_survives_resume_and_fork_and_stays_out_of_the_model() 
         };
         let model = QueueModel::new();
         model.reply("answer-1", vec![]);
-        model.reply("answer-2", vec![]);
 
         let (first, _r) = fx.headless(
             model.clone(),
@@ -2463,7 +2346,7 @@ async fn a_footer_notifier_shows_for_a_few_seconds_and_not_on_replay() {
     );
     within(headless.shutdown()).await;
 
-    let (resumed, _r) = fx.headless(model, Some(init), big_limits(), events_log());
+    let (resumed, _r) = fx.headless(model.clone(), Some(init), big_limits(), events_log());
     within(resumed.resume("s1")).await.unwrap();
     let (trace, input, handle) = start_loop(&resumed, Arc::new(ManualClock::new())).await;
     wait_trace(&trace, "the history is replayed", |entries| {
@@ -2501,7 +2384,8 @@ async fn motes_own_notice_reaches_the_notifier_with_no_owner() {
 end }"#,
     );
     let init = fx.write("plugins/init.lua", r#"return { "./notifier.lua" }"#);
-    let (headless, _r) = fx.headless(QueueModel::new(), Some(init), big_limits(), events_log());
+    let no_model = QueueModel::new();
+    let (headless, _r) = fx.headless(no_model.clone(), Some(init), big_limits(), events_log());
     within(headless.create("s1")).await.unwrap();
     let (trace, input, handle) =
         start_loop(&headless, Arc::new(mote::terminal::ManualClock::new())).await;
@@ -2565,7 +2449,7 @@ async fn committed_for_actions(
     }
     let init = fx.write("plugins/init.lua", init);
     let model = QueueModel::new();
-    let (headless, _r) = fx.headless(model, Some(init), big_limits(), events_log());
+    let (headless, _r) = fx.headless(model.clone(), Some(init), big_limits(), events_log());
     within(headless.create("s1")).await.unwrap();
     let clock = Arc::new(mote::terminal::ManualClock::new());
     let (trace, input, handle) = start_loop(&headless, clock).await;
@@ -2663,55 +2547,26 @@ async fn notifier_rows_nil_false_error_and_invalid_are_handled_in_the_loop() {
     );
 }
 
-/// Override rules: a plugin notifier beats the bundled one, and the bundled
-/// codex and claude-code notifiers draw their own rows.
+/// A later plugin's notifier wins over an earlier one.
 #[tokio::test]
-async fn notifier_override_and_bundled_rows() {
+async fn the_last_notifier_draws_the_notice() {
+    let first = notifier_plugin(r#"return { lines = { "FIRST " .. notice.text } }"#);
+    let last = notifier_plugin(r#"return { lines = { "LAST " .. notice.text } }"#);
     let rows = committed_for_actions(
-        r#"return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'codex' } } } }, "./actions.lua" }"#,
-        &[("plugins/actions.lua", NOTE_ACTIONS)],
-        &["note", "fail"],
-    )
-    .await;
-    assert!(
-        rows.iter().any(|row| row.contains("• hello")),
-        "codex info row: {rows:?}"
-    );
-    assert!(
-        rows.iter().any(|row| row.contains("■ hello")),
-        "codex error row: {rows:?}"
-    );
-
-    let notifier = notifier_plugin(r#"return { lines = { "ROW " .. notice.text } }"#);
-    let rows = committed_for_actions(
-        r#"return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'codex' } } } }, "./notifier.lua", "./actions.lua" }"#,
+        r#"return { "./first.lua", "./last.lua", "./actions.lua" }"#,
         &[
-            ("plugins/notifier.lua", notifier.as_str()),
+            ("plugins/first.lua", first.as_str()),
+            ("plugins/last.lua", last.as_str()),
             ("plugins/actions.lua", NOTE_ACTIONS),
         ],
         &["note"],
     )
     .await;
     assert!(
-        rows.iter().any(|row| row.contains("ROW hello")),
-        "plugin wins: {rows:?}"
-    );
-    assert!(
-        !rows.iter().any(|row| row.contains("• hello")),
-        "bundled loses: {rows:?}"
-    );
-
-    let rows = committed_for_actions(
-        r#"return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'claude-code' } } } }, "./actions.lua" }"#,
-        &[("plugins/actions.lua", NOTE_ACTIONS)],
-        &["note"],
-    )
-    .await;
-    assert!(
-        rows.iter()
-            .any(|row| row.contains("⎿") && row.contains("hello")),
+        rows.iter().any(|row| row.contains("LAST hello")),
         "{rows:?}"
     );
+    assert!(!rows.iter().any(|row| row.contains("FIRST")), "{rows:?}");
 }
 
 /// 512 notices saved by 64 owners all come back on resume. They reach the
@@ -2736,8 +2591,9 @@ end }}"#
     }
     list.push('}');
     let init = fx.write("plugins/init.lua", &list);
+    let no_model = QueueModel::new();
     let (first, _r) = fx.headless(
-        QueueModel::new(),
+        no_model.clone(),
         Some(init.clone()),
         big_limits(),
         events_log(),
@@ -2763,7 +2619,8 @@ end }}"#
         .count();
     assert_eq!(saved, 512, "every notice is saved");
 
-    let (resumed, _r) = fx.headless(QueueModel::new(), Some(init), big_limits(), events_log());
+    let no_model = QueueModel::new();
+    let (resumed, _r) = fx.headless(no_model.clone(), Some(init), big_limits(), events_log());
     within(resumed.resume("s1")).await.unwrap();
     let rows = loop_until_committed(&resumed, vec![], "saved 63.8;").await;
     let notices: Vec<&String> = rows.iter().filter(|row| row.contains("saved ")).collect();
@@ -2788,7 +2645,8 @@ async fn a_failing_view_warns_once_in_the_transcript() {
 end }"#,
     );
     let init = fx.write("plugins/init.lua", r#"return { "./broken.lua" }"#);
-    let (headless, _r) = fx.headless(QueueModel::new(), Some(init), big_limits(), events_log());
+    let no_model = QueueModel::new();
+    let (headless, _r) = fx.headless(no_model.clone(), Some(init), big_limits(), events_log());
     within(headless.create("s1")).await.unwrap();
     let (trace, input, handle) =
         start_loop(&headless, Arc::new(mote::terminal::ManualClock::new())).await;
@@ -2811,72 +2669,6 @@ end }"#,
         .filter(|row| row.contains("failed to render"))
         .count();
     assert_eq!(warnings, 1, "{rows:?}");
-}
-
-/// Time of one replay (what a resize, Ctrl+O or theme change redraws) with 512
-/// saved notices: native look, a trivial notifier and the codex preset's.
-/// Method and results are recorded in decision 0089.
-#[tokio::test]
-#[ignore = "benchmark: run with --release --ignored --nocapture"]
-async fn notice_replay_cost() {
-    use mote::terminal::{SessionPort, TerminalCore};
-    const NOTICES: usize = 512;
-    const RUNS: usize = 21;
-    let trivial = r#"return { setup = function()
-        mote.ui.register_notice(function(notice) return { lines = { notice.text } } end)
-    end }"#;
-    for (name, init) in [
-        ("native", "return {}"),
-        ("trivial notifier", r#"return { "./trivial.lua" }"#),
-        (
-            "codex notifier",
-            r#"return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'codex' } } } } }"#,
-        ),
-    ] {
-        let fx = Fixture::new();
-        fx.write("plugins/trivial.lua", trivial);
-        let init = fx.write("plugins/init.lua", init);
-        let (writer, _r) = fx.headless(
-            QueueModel::new(),
-            Some(init.clone()),
-            big_limits(),
-            events_log(),
-        );
-        within(writer.create("s1")).await.unwrap();
-        for i in 0..NOTICES {
-            let text = format!("saved notice number {i}: the effort level is now high");
-            within(writer.save_notice(json!({"text": text, "level": "info", "owner": "bench"})))
-                .await
-                .unwrap();
-        }
-        // Flush everything, then read it back as a resume does.
-        within(writer.shutdown()).await;
-        let (headless, _r) = fx.headless(QueueModel::new(), Some(init), big_limits(), events_log());
-        within(headless.resume("s1")).await.unwrap();
-        let attached = within(headless.attach()).await.unwrap();
-        let mut core = TerminalCore::new(80, 24);
-        let _ = core.on_attached_replaying(attached.snapshot);
-        let mut millis = Vec::new();
-        let mut rows = 0;
-        for _ in 0..RUNS {
-            let replay = core.prepare_replay(Arc::clone(&headless), headless.ui_host());
-            let replay = within(replay).await.unwrap();
-            millis.push(replay.stats.elapsed_nanos as f64 / 1e6);
-            rows = replay
-                .rows
-                .iter()
-                .filter(|row| row.plain_text().contains("saved notice number"))
-                .count();
-        }
-        millis.sort_by(f64::total_cmp);
-        eprintln!(
-            "{name}: {rows} notice rows, median {:.2} ms, min {:.2} ms, max {:.2} ms over {RUNS} runs",
-            millis[RUNS / 2],
-            millis[0],
-            millis[RUNS - 1]
-        );
-        within(headless.shutdown()).await;
-    }
 }
 
 /// What `tool_result_accepted` tells: one name for each fact, a position that
@@ -2937,11 +2729,10 @@ end }"#,
     );
     let init = fx.write("plugins/init.lua", r#"return { "./timers.lua" }"#);
     let model = QueueModel::new();
-    let (hold, release) = gate();
-    let (started, starting) = gate();
-    model.reply_gated("done", hold, starting, vec![]);
+    let gate = Gate::new();
+    model.reply_held("done", &gate);
     model.reply("again", vec![]);
-    let (headless, _r) = fx.headless(model, Some(init), big_limits(), events_log());
+    let (headless, _r) = fx.headless(model.clone(), Some(init), big_limits(), events_log());
     let headless = Arc::new(headless);
     within(headless.create("s1")).await.unwrap();
     let notice = async |host: &mote::extensions::host::Loaded| {
@@ -2965,13 +2756,18 @@ end }"#,
         let headless = Arc::clone(&headless);
         async move { headless.turn("go".into()).await }
     });
-    within(started.wait()).await;
+    within(async {
+        while model.requests().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     let host = headless.ui_host().unwrap();
     assert_eq!(notice(&host).await, "armed");
     skip(Duration::from_secs(31)).await;
     assert_eq!(notice(&host).await, "history reaches 1");
     assert!(!turn.is_finished(), "the turn still waits for the model");
-    release.open();
+    gate.release();
     within(turn).await.unwrap().unwrap();
 
     turn_ok(&headless, "again").await;
@@ -3010,7 +2806,8 @@ async fn after_callbacks_debounce_report_errors_and_stop_at_reload_and_shutdown(
 end }"#,
     );
     let init = fx.write("plugins/init.lua", r#"return { "./timers.lua" }"#);
-    let (headless, _r) = fx.headless(QueueModel::new(), Some(init), big_limits(), events_log());
+    let no_model = QueueModel::new();
+    let (headless, _r) = fx.headless(no_model.clone(), Some(init), big_limits(), events_log());
     within(headless.create("s1")).await.unwrap();
     let clock = Arc::new(ManualClock::new());
     let (trace, input, handle) = start_loop(&headless, clock.clone()).await;

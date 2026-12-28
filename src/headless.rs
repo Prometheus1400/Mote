@@ -1959,11 +1959,15 @@ impl HeadlessCore {
         // record of the turn.
         let assistant_tools = tools.clone();
         let assistant_session = Arc::clone(&session);
+        let assistant_loaded = Arc::clone(&loaded);
         let after_assistant: crate::agent_loop::AssistantHook = Arc::new(move |_pos| {
             let assistant_tools = assistant_tools.clone();
             let assistant_session = Arc::clone(&assistant_session);
+            let assistant_loaded = Arc::clone(&assistant_loaded);
             Box::pin(async move {
                 assistant_tools.set_history(Some(assistant_session.live_view()));
+                // Plugins hear of the turn and the reply before its calls run.
+                assistant_loaded.events_heard().await;
                 Ok(())
             })
         });
@@ -1993,6 +1997,7 @@ impl HeadlessCore {
                 if listeners.is_empty() {
                     return Ok(());
                 }
+                listener_loaded.events_heard().await;
                 let generation = listener_loaded.host.generation();
                 let cancel = listener_loaded.host.cancel_token();
                 let mut services =

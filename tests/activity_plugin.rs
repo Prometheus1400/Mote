@@ -1,62 +1,20 @@
 //! `mote.activity` and the turn events it is built on, through a real session
 //! with a scripted model.
 
-use std::collections::VecDeque;
+use crate::scripted::{Attempt, Gate, QueueModel, Resolver, Scripted};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use mote::contracts::{
-    Call, CancelToken, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending, Preview,
-    Reply, Request, ResultOf, Stop, Usage,
-};
+use mote::contracts::{Call, Limits, ModelError, Reply, Stop, Usage};
 use mote::extensions::host::Loaded;
 use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute};
 use mote::retry::RetryPolicy;
 use mote::terminal::SessionPort;
 use mote::terminal::frontend::views::parse_ui_lines;
 use serde_json::{Value, json};
-use tokio::sync::Notify;
 
-#[path = "support/jsonl.rs"]
-mod jsonl;
-
-type Attempt = (Option<Arc<Notify>>, Result<Reply, ModelError>);
-
-struct Script(Mutex<VecDeque<Attempt>>);
-
-impl Model for Script {
-    fn attempt(
-        &self,
-        _req: Arc<Request>,
-        _cancel: CancelToken,
-        _emit: Arc<dyn Fn(Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, ModelError>> {
-        let (gate, reply) = self
-            .0
-            .lock()
-            .unwrap()
-            .pop_front()
-            .expect("a scripted reply");
-        Box::pin(async move {
-            if let Some(gate) = gate {
-                gate.notified().await;
-            }
-            reply
-        })
-    }
-}
-
-struct Resolver;
-
-impl ModelResolver for Resolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".into(),
-            connection: "scripted".into(),
-        })
-    }
-}
+use crate::jsonl;
 
 fn reply(text: &str, calls: Vec<Call>, tokens: Option<(u64, u64, u64)>) -> Reply {
     Reply {
@@ -93,11 +51,16 @@ end }"#;
 
 struct Session {
     _root: tempfile::TempDir,
+    _model: Scripted,
     headless: Arc<PersistentHeadless>,
 }
 
 impl Session {
     async fn open(opts: &str, script: Vec<Attempt>) -> Session {
+        let model = QueueModel::new();
+        for attempt in script {
+            model.attempt_with(attempt);
+        }
         let root = tempfile::tempdir().unwrap();
         let path = |name: &str| -> PathBuf { root.path().join(name) };
         for dir in ["work", "store", "home"] {
@@ -119,7 +82,7 @@ impl Session {
             store_root: path("store"),
             directory: path("work"),
             route: Some(PreparedRoute {
-                model: Arc::new(Script(Mutex::new(script.into()))),
+                model: model.clone(),
                 resolver: Arc::new(Resolver),
                 limits: Limits {
                     window: 100_000,
@@ -133,6 +96,7 @@ impl Session {
         headless.create("s1").await.unwrap();
         let session = Session {
             _root: root,
+            _model: model,
             headless,
         };
         let problems = session.host().live_diagnostics();
@@ -207,7 +171,7 @@ fn events<'a>(probe: &'a Value, name: &str) -> Vec<&'a Value> {
 
 #[tokio::test]
 async fn a_turn_is_shown_while_it_runs_and_summed_up_after() {
-    let gate = Arc::new(Notify::new());
+    let gate = Gate::new();
     let read = Call {
         id: "c1".into(),
         name: "read".into(),
@@ -216,11 +180,8 @@ async fn a_turn_is_shown_while_it_runs_and_summed_up_after() {
     let session = Session::open(
         "{}",
         vec![
-            (None, Ok(reply("", vec![read], Some((10_000, 5_000, 200))))),
-            (
-                Some(Arc::clone(&gate)),
-                Ok(reply("done", vec![], Some((12_000, 11_500, 1_060)))),
-            ),
+            Attempt::reply(reply("", vec![read], Some((10_000, 5_000, 200)))),
+            Attempt::reply(reply("done", vec![], Some((12_000, 11_500, 1_060)))).hold(&gate),
         ],
     )
     .await;
@@ -237,7 +198,7 @@ async fn a_turn_is_shown_while_it_runs_and_summed_up_after() {
         "⠸ working · 1m 02s · 200 out"
     );
 
-    gate.notify_one();
+    gate.release();
     turn.await.unwrap().unwrap();
     let probe = session
         .until(|probe| probe["turn"]["status"] == "completed")
@@ -275,7 +236,7 @@ async fn a_turn_is_shown_while_it_runs_and_summed_up_after() {
 /// and keeps the last call until the next reply.
 #[tokio::test]
 async fn the_running_call_is_shown_with_its_own_time() {
-    let gates: [Arc<Notify>; 2] = Default::default();
+    let gates = [Gate::new(), Gate::new()];
     let call = |id: &str, name: &str, args: Value| Call {
         id: id.into(),
         name: name.into(),
@@ -285,26 +246,21 @@ async fn the_running_call_is_shown_with_its_own_time() {
     let session = Session::open(
         "{ working = { call = { icons = { shell = '$', read = 'R' } } } }",
         vec![
-            (
+            Attempt::reply(reply(
+                "",
+                vec![
+                    call("c1", "shell", json!({ "command": wait })),
+                    call("c2", "read", json!({ "path": "missing.txt" })),
+                ],
                 None,
-                Ok(reply(
-                    "",
-                    vec![
-                        call("c1", "shell", json!({ "command": wait })),
-                        call("c2", "read", json!({ "path": "missing.txt" })),
-                    ],
-                    None,
-                )),
-            ),
-            (
-                Some(Arc::clone(&gates[0])),
-                Ok(reply(
-                    "",
-                    vec![call("c3", "read", json!({ "path": "label.txt" }))],
-                    None,
-                )),
-            ),
-            (Some(Arc::clone(&gates[1])), Ok(reply("done", vec![], None))),
+            )),
+            Attempt::reply(reply(
+                "",
+                vec![call("c3", "read", json!({ "path": "label.txt" }))],
+                None,
+            ))
+            .hold(&gates[0]),
+            Attempt::reply(reply("done", vec![], None)).hold(&gates[1]),
         ],
     )
     .await;
@@ -337,13 +293,13 @@ async fn the_running_call_is_shown_with_its_own_time() {
     assert_eq!(session.row(9_000, 80).await, "⠋ 8s · R missing.txt");
 
     // What another plugin says comes before the call.
-    gates[0].notify_one();
+    gates[0].release();
     session
         .until(|probe| probe["turn"]["call"]["id"] == "c3")
         .await;
     assert_eq!(session.row(9_000, 80).await, "⠋ waiting · 8s");
 
-    gates[1].notify_one();
+    gates[1].release();
     turn.await.unwrap().unwrap();
     let probe = session
         .until(|probe| probe["turn"]["status"] == "completed")
@@ -352,34 +308,12 @@ async fn the_running_call_is_shown_with_its_own_time() {
 }
 
 #[tokio::test]
-async fn failures_and_the_users_own_drawing() {
-    let session = Session::open(
-        r#"{ separator = " | ", working = false, summary = {
-            parts = { "status", "elapsed" },
-            render = function(turn, ctx, default)
-                return { spans = { { text = "[" .. turn.status .. "] " }, default.spans[1] } }
-            end,
-        } }"#,
-        vec![(None, Err(ModelError::from(Stop::AuthDenied)))],
-    )
-    .await;
-    assert!(session.headless.turn("go".into()).await.is_err());
-    let probe = session
-        .until(|probe| probe["turn"]["status"] == "failed")
-        .await;
-    assert!(probe["turn"]["error"].is_string());
-    assert!(probe["turn"]["usage"]["input_tokens"].is_null());
-    let row = session.row(0, 80).await;
-    assert!(row.starts_with("[failed] failed | "), "{row}");
-}
-
-#[tokio::test]
 async fn a_wait_before_another_request_says_why_and_counts_down() {
     let busy = ModelError::new(Stop::Transient)
         .with_http_status(429)
         .with_provider("openai");
     let opts = "{ working = { parts = { 'retry', 'elapsed' } } }";
-    let session = Session::open(opts, vec![(None, Err(busy))]).await;
+    let session = Session::open(opts, vec![Attempt::fail(busy)]).await;
     session.headless.set_retry_policy(RetryPolicy {
         base: Duration::from_secs(20),
         jitter: 0.0,

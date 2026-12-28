@@ -3,8 +3,8 @@
 //! accepted session through the terminal frontend at narrow and wide
 //! widths. No live models, network services or ambient preferences.
 
-#[path = "support/jsonl.rs"]
-mod jsonl;
+use crate::jsonl;
+use crate::scripted::Resolver;
 
 use mote::headless::PreparedRoute;
 use std::{
@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use mote::contracts::{Call, Event, Limits, Model, ModelAddress, ModelResolver, ResultOf, TurnId};
+use mote::contracts::{Call, Event, Limits, Model, ModelResolver, TurnId};
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::terminal::frontend::theme::ColorCapability;
 use mote::terminal::{
@@ -28,23 +28,23 @@ const WIDE: u16 = 100;
 const PROSE_ONE: &str = "QUIET_PROSE_ALPHA kept intact.";
 const PROSE_TWO: &str = "QUIET_PROSE_BETA also intact.";
 
-#[path = "support/wait.rs"]
-mod wait;
+use crate::wait;
 use wait::{wait_for, within};
 
-#[path = "support/scripted.rs"]
-mod scripted;
+use crate::scripted;
 use scripted::{Gate, QueueModel};
 
-struct TestResolver;
-
-impl ModelResolver for TestResolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".to_string(),
-            connection: "scripted".to_string(),
-        })
-    }
+/// The `quiet` look with the plugins that draw its footer and tool calls, and a
+/// working and a queue row, before the plugins of `init`.
+fn init_quiet(store_root: &Path, init: Option<PathBuf>) -> PathBuf {
+    let import = init
+        .map(|path| format!("{{ import = {path:?} }}"))
+        .unwrap_or_default();
+    let path = store_root.join("quiet-init.lua");
+    let look = "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.line', 'mote.tools', \
+                { 'mote.ui.presets', opts = { preset = 'quiet' } } } }";
+    std::fs::write(&path, format!("return {{ {look}, {import} }}")).unwrap();
+    jsonl::init_with(store_root, Some(path), &["activity_views"])
 }
 
 struct Fixture {
@@ -91,13 +91,13 @@ impl Fixture {
             }) as mote::contracts::Observe
         };
         Arc::new(PersistentHeadless::new(PersistentConfig {
-            init: Some(jsonl::init_quiet(&self.store_root, init)),
+            init: Some(init_quiet(&self.store_root, init)),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),
             route: Some(PreparedRoute {
                 model: model as Arc<dyn Model>,
-                resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
                 limits: Limits {
                     window: 100_000,
                     reserve: 1_000,

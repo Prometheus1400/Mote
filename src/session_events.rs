@@ -1,7 +1,7 @@
 //! Turn events for Lua (`mote.on`): what the session announces to its live
-//! subscribers, as small payloads. Listeners run later and never hold up the
-//! session. `tool_result_accepted` is separate, because the turn waits for it
-//! (`src/headless.rs`).
+//! subscribers, as small payloads. Listeners run later, but hear of a reply
+//! before its calls run (`Loaded::events_heard`). `tool_result_accepted` is
+//! separate, because the turn waits for its listeners (`src/headless.rs`).
 
 use std::sync::{Arc, Mutex};
 use std::time::Instant;

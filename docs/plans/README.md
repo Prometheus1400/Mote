@@ -6,9 +6,11 @@ One plan runs separately from the terminal work: [plugin manager and first-party
 
 These plans close the serious gaps that remain. A small foundation, F1, comes first because several plans need it. Work then runs in waves, limited mainly by who owns `src/frontend/core.rs`.
 
+The [testing and GitHub CI plan](testing.md) covers core and plugin tests, build costs and end-to-end checks. It can proceed independently of these waves.
+
 ## Order
 
-All open plans.
+Open terminal plans.
 
 | Wave | Plan | Needs | Main files |
 | --- | --- | --- | --- |

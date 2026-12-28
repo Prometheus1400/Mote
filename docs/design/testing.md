@@ -1,0 +1,108 @@
+# Testing
+
+Code: `tests/`, `plugins/*/tests/` · Model rule: [0080](../decisions/0080-offline-model-tests.md)
+
+`cargo test --locked` runs every correctness test. No test calls a real model.
+
+## What goes where
+
+| You changed | Test it in | Run it with |
+| --- | --- | --- |
+| One module of the core | The module's own `tests` | `cargo test --locked --lib retry::` |
+| The core across modules, or the API that plugins get | `tests/*.rs`, suite `agent` (sessions, tools, providers, storage) or `ui` (terminal) | `cargo test --locked --test ui themes::` |
+| What a plugin does | `plugins/NAME/tests/*.lua` | `MOTE_LUA_TESTS=todo/ cargo test --locked --test plugins plugin_tests` |
+| How plugins, looks and Mote work together | `tests/*.rs`, suite `plugins` | `cargo test --locked --test plugins looks::` |
+| The program from the outside: keys, the real screen, what is left after exit | `tests/program_terminal.rs`, or a Lua test with `launch` | `cargo test --locked --test agent program_terminal::` |
+| Speed | `tests/*.rs`, suite `bench`, ignored | [Performance](../performance.md) |
+
+`agent` and `ui` never load anything from `plugins/`, and `suite_layout` checks that. A plugin can change how it looks without breaking them. When a change to Mote breaks a plugin, `plugins` fails.
+
+Each suite is one binary, so few binaries are linked. Each `tests/*.rs` file belongs to one file in `tests/suites/`.
+
+## The scripted model
+
+[`scripted.rs`](../../tests/support/scripted.rs) has a queue of replies. A request without a queued reply fails the test, and so does a reply that is never used or an attempt that is dropped unexpectedly. The check runs when the test ends, so an error that a background turn swallows still counts.
+
+## Lua tests
+
+A plugin's tests are the files in its `tests/` folder. Every plugin needs at least one. They are read when the tests run, so changing Lua compiles nothing.
+
+```lua
+local list = require("../list.lua")
+
+test("a rule of a module", function()
+	eq(list.count({}), 0)
+end)
+
+test("the plugin in a session", function()
+	local s = open({ plugins = "'mote.todo'" })
+	local text, status = s:call("todo", { add = { "Read it" } })
+	eq(status, "succeeded")
+	has(text, "0 of 1 done")
+end)
+```
+
+Each case gets a Lua state of its own. `open` starts a real session, in which the plugins run in Mote's own host with the `mote` that every plugin gets. The test drives it from outside, so a test can't use anything a plugin couldn't, and there is no second version of the API to keep up to date. A diagnostic that the case didn't expect fails it.
+
+`MOTE_LUA_TESTS` selects cases whose `plugin/file: name` contains the text. Add `-- --nocapture` to list them. A selection without cases is an error.
+
+| `open` option | Meaning |
+| --- | --- |
+| `plugins` | Entries of this repository, as Lua source |
+| `init`, `entries`, `after` | Lua that `init.lua` runs first, and the user's own plugins before and after those |
+| `store` | `"sqlite"` or `"jsonl"`. Left out, it is SQLite, or what `MOTE_TEST_STORE` says |
+| `files` | Files in the work folder, by name |
+| `inside` | The name of a plugin to run code as, with `s:inside(code, ...)`. For modules that need `mote` |
+
+[`lua_driver.rs`](../../tests/support/lua_driver.rs) lists the methods of a session and its terminal.
+
+## The built program
+
+A few scenarios run the built `mote` in a pseudo terminal, with a home, store and work folder of its own and a model on loopback. They cover what no other test sees: key decoding, the terminal's modes, the exit status and the saved session of a real process. Test everything else in a session, which is faster and says more when it fails.
+
+[`program.rs`](../../tests/support/program.rs) starts the program and drives it. The terminal is normally the pseudo terminal in [`pty.rs`](../../tests/support/pty.rs), which keeps a screen. The screen breaks and joins lines when its size changes, as most terminals do, because Mote counts on that. A sequence it doesn't know fails the test. [`fixture_provider.rs`](../../tests/support/fixture_provider.rs) has a queue of replies, which can call a tool or stop halfway until the test releases them.
+
+In Lua, `launch` uses the same driver:
+
+```lua
+test("in the built program", function()
+	local p = launch({ plugins = "'mote.queue'", width = 80, height = 24 })
+	local reply = p:reply_held("The start.\n\n", "The rest.")
+	p:send("begin")
+	p:shows("The start.")
+	reply:release()
+	p:shows("The rest.")
+	eq(p:asked(), { "begin" })
+	p:quit()
+end)
+```
+
+An answer is on screen a little before its turn ends, and until then Ctrl+C and Enter mean something else. The driver adds a small plugin that shows a row `[idle]` once no turn runs, and `idle` waits for it. `quit` does that first, then checks the exit status and that every terminal mode is off again. A case that doesn't quit fails. [`lua_program.rs`](../../tests/support/lua_program.rs) lists the methods. Use `launch` too when a test needs Lua to be busy: in a session, Lua shares the test's thread and the test would wait with it.
+
+### In Rex
+
+The same scenarios run in [Rex](../../tests/support/rex.rs), which has its own ideas about keys, line breaks and scrollback:
+
+```sh
+MOTE_TEST_TERMINAL=rex cargo test --locked --test agent program_terminal::
+MOTE_TEST_TERMINAL=rex MOTE_LUA_TESTS=queue/program cargo test --locked --test plugins plugin_tests
+```
+
+This needs the `rex` command and a Rex server that it can reach or start, and fails without them. Each program gets a session called `mote-test`, which is ended with it. Other sessions aren't touched. Run it by hand after changing how Mote draws, resizes or reads keys. No CI job does: a Rex server is a person's own, and code from a pull request must not run there.
+
+## On GitHub
+
+[`rust.yml`](../../.github/workflows/rust.yml) checks the format and runs `cargo test --locked --no-fail-fast` in a container without a network, on each push and pull request. Every suite runs after one has failed. The job's summary lists each target with its time, and each failed test or Lua case with the command that runs it alone. The whole output of a failed run is kept as an artifact.
+
+Each night it also repeats the tests that depend on timing, and runs the Lua tests and the spacing matrix on both stores. The same here:
+
+```sh
+.github/repeat_tests.sh 20 ui running_tool_rows::
+MOTE_TEST_STORE=jsonl cargo test --locked --test plugins
+```
+
+Benchmarks have a [workflow of their own](../performance.md#on-github).
+
+## Waiting
+
+Wait for the event itself: a request, a frame, a file, the end of the turn. Hold a turn with a command that waits for a file, and use `terminal_with_clock` or `ManualClock` for time. Don't sleep, and don't assume that a number of yields is enough. Plugins hear of events a moment after the session goes on. The helpers that run a turn wait for that, and `heard` does it at any other time.

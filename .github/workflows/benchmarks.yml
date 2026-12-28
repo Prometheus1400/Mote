@@ -1,0 +1,97 @@
+name: Benchmarks
+
+# How long something takes never fails this. A crash, a wrong result, a missing
+# result or a workload that never ends does.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "47 3 * * *"
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: Workloads, as in experiments/run_benchmarks.py
+        type: choice
+        options: [pr, nightly, stress]
+        default: nightly
+      only:
+        description: Only workloads whose name has this text
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  # For the results of earlier runs.
+  actions: read
+
+concurrency:
+  group: benchmarks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  TIER: ${{ inputs.tier || (github.event_name == 'schedule' && 'nightly' || 'pr') }}
+  ONLY: ${{ inputs.only }}
+
+# This shell fails when any part of a pipe does.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.tier == 'stress' && 350 || (inputs.tier == 'nightly' || github.event_name == 'schedule') && 180 || 45 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare
+        id: prepare
+        uses: ./.github/actions/offline-rust
+        with:
+          cache: bench
+
+      - name: Build and run, one at a time
+        id: run
+        run: |
+          .github/offline.sh '
+            python3 -B experiments/run_benchmarks.py run "$TIER" --only "$ONLY" --out benchmark-results
+          ' -e TIER -e ONLY
+
+      # Only runs of `main` count, never one of a pull request.
+      - name: Find an earlier run to compare with
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs=$(gh run list --workflow benchmarks.yml --branch main --status success --limit 40 \
+            --json databaseId,event --jq '.[] | select(.event != "pull_request") | .databaseId')
+          for run in $runs; do
+            if gh run download "$run" --name "benchmarks-$TIER" --dir baseline 2>/dev/null; then
+              echo "comparing with run $run"
+              break
+            fi
+          done
+
+      - name: Summarize
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          python3 -B experiments/run_benchmarks.py report benchmark-results --baseline baseline \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the results
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          # Part of a list is no baseline.
+          name: benchmarks-${{ env.TIER }}${{ env.ONLY != '' && '-part' || '' }}
+          path: benchmark-results
+          retention-days: 90
+
+      - name: Drop Mote's own build output before saving the cache
+        if: ${{ steps.prepare.outputs.cache-hit != 'true' }}
+        run: |
+          .github/offline.sh 'cargo clean --locked --release -p mote'
+          du -sh target

@@ -2,22 +2,18 @@
 //! runs, in the same header the finished row uses (visual language, "Calls").
 //! Scripted model and shell commands that wait on files; offline only.
 
-#[path = "support/jsonl.rs"]
-mod jsonl;
+use crate::jsonl;
+use crate::scripted::{QueueModel, Resolver, Scripted};
 
 use mote::headless::PreparedRoute;
 use std::{
-    collections::VecDeque,
     future::Future,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use mote::contracts::{
-    Call, CancelToken, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending, Preview,
-    Reply, Request, ResultOf,
-};
+use mote::contracts::{Call, Limits, Model, ModelResolver, ResultOf};
 use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::terminal::frontend::composer::KeyStroke;
 use mote::terminal::frontend::styled::StyledLine;
@@ -31,56 +27,9 @@ use tempfile::TempDir;
 
 const DEADLOCK: Duration = Duration::from_secs(20);
 
-#[derive(Default)]
-struct QueueModel {
-    queue: Mutex<VecDeque<Reply>>,
-}
-
-impl QueueModel {
-    fn push(&self, text: &str, calls: Vec<Call>) {
-        self.queue.lock().unwrap().push_back(Reply {
-            sources: Vec::new(),
-            effort: None,
-            replay: None,
-            usage: None,
-            metadata: None,
-            text: text.to_string(),
-            calls,
-        });
-    }
-}
-
-impl Model for QueueModel {
-    fn attempt(
-        &self,
-        req: Arc<Request>,
-        _cancel: CancelToken,
-        _emit: Arc<dyn Fn(Preview) + Send + Sync>,
-    ) -> Pending<'_, Result<Reply, ModelError>> {
-        let next = self
-            .queue
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| panic!("unexpected model attempt: {:?}", req.input));
-        Box::pin(async move { Ok(next) })
-    }
-}
-
-struct TestResolver;
-
-impl ModelResolver for TestResolver {
-    fn resolve(&self, _alias: Option<&str>) -> ResultOf<ModelAddress> {
-        Ok(ModelAddress {
-            model: "scripted".to_string(),
-            connection: "scripted".to_string(),
-        })
-    }
-}
-
 struct Fixture {
     root: TempDir,
-    model: Arc<QueueModel>,
+    model: Scripted,
 }
 
 impl Fixture {
@@ -91,7 +40,7 @@ impl Fixture {
         }
         Fixture {
             root,
-            model: Arc::new(QueueModel::default()),
+            model: QueueModel::new(),
         }
     }
 
@@ -100,7 +49,7 @@ impl Fixture {
     }
 
     /// A headless session. `plugin` is an init entry list such as
-    /// `{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'quiet' } } } }`.
+    /// `{ name = '/path/to/plugin.lua' }`.
     async fn open(&self, plugin: Option<&str>) -> Arc<PersistentHeadless> {
         let store_root = self.path("store");
         let init = plugin.map(|entry| {
@@ -117,7 +66,7 @@ impl Fixture {
             directory: self.path("work"),
             route: Some(PreparedRoute {
                 model: Arc::clone(&self.model) as Arc<dyn Model>,
-                resolver: Arc::new(TestResolver) as Arc<dyn ModelResolver>,
+                resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
                 limits: Limits {
                     window: 100_000,
                     reserve: 1_000,
@@ -268,8 +217,8 @@ async fn a_running_native_call_shows_its_row_before_it_finishes() {
     let hl = fixture.open(None).await;
     fixture
         .model
-        .push("", vec![shell("s1", &waits_for("SOLO", "go"))]);
-    fixture.model.push("AFTERTOOL", vec![]);
+        .reply("", vec![shell("s1", &waits_for("SOLO", "go"))]);
+    fixture.model.reply("AFTERTOOL", vec![]);
     let terminal = Terminal::start(&hl);
     let running = turn(&hl, "run it");
     let during = terminal
@@ -293,8 +242,8 @@ async fn a_long_running_command_is_one_truncated_row() {
     let padding = "word ".repeat(80);
     let command =
         format!("echo OUT\"\"PUT_LONG; while [ ! -f go ]; do sleep 0.02; done # {padding}");
-    fixture.model.push("", vec![shell("s1", &command)]);
-    fixture.model.push("AFTERTOOL", vec![]);
+    fixture.model.reply("", vec![shell("s1", &command)]);
+    fixture.model.reply("AFTERTOOL", vec![]);
     let terminal = Terminal::start(&hl);
     let running = turn(&hl, "run long");
     let during = terminal
@@ -320,8 +269,8 @@ async fn ctrl_o_mid_call_keeps_one_running_row_and_expands_the_result() {
     let hl = fixture.open(None).await;
     fixture
         .model
-        .push("", vec![shell("s1", &waits_for("EXPAND", "go"))]);
-    fixture.model.push("AFTERTOOL", vec![]);
+        .reply("", vec![shell("s1", &waits_for("EXPAND", "go"))]);
+    fixture.model.reply("AFTERTOOL", vec![]);
     let terminal = Terminal::start(&hl);
     let running = turn(&hl, "expand");
     terminal
@@ -348,7 +297,7 @@ async fn escape_mid_call_shows_the_call_cancelled_once() {
     let hl = fixture.open(None).await;
     fixture
         .model
-        .push("", vec![shell("s1", &waits_for("STOPPED", "never"))]);
+        .reply("", vec![shell("s1", &waits_for("STOPPED", "never"))]);
     let terminal = Terminal::start(&hl);
     let running = turn(&hl, "stop it");
     terminal
@@ -367,17 +316,17 @@ async fn escape_mid_call_shows_the_call_cancelled_once() {
 }
 
 #[tokio::test]
-async fn a_preset_that_draws_its_own_groups_shows_one_row() {
+async fn a_look_that_draws_its_own_groups_shows_one_row() {
     let fixture = Fixture::new();
     let hl = fixture
         .open(Some(
-            "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'quiet' } } } }",
+            "{ name = os.getenv('CARGO_MANIFEST_DIR') .. '/tests/fixtures/look.lua' }",
         ))
         .await;
     fixture
         .model
-        .push("", vec![shell("s1", &waits_for("PRESET", "go"))]);
-    fixture.model.push("AFTERTOOL", vec![]);
+        .reply("", vec![shell("s1", &waits_for("PRESET", "go"))]);
+    fixture.model.reply("AFTERTOOL", vec![]);
     let terminal = Terminal::start(&hl);
     let running = turn(&hl, "preset");
     let during = terminal
@@ -387,8 +336,7 @@ async fn a_preset_that_draws_its_own_groups_shows_one_row() {
     std::fs::write(fixture.path("work/go"), "").unwrap();
     within(running).await.unwrap().unwrap();
     let after = terminal.shows("AFTERTOOL").await;
-    assert_eq!(count(&after, "▸ \u{e795} shell"), 1, "{after}");
-    assert_eq!(count(&after, "PRESET"), 0, "{after}");
+    assert_eq!(count(&after, "OUTPUT_PRESET"), 1, "{after}");
     terminal.stop().await;
     hl.shutdown().await;
 }
@@ -397,14 +345,14 @@ async fn a_preset_that_draws_its_own_groups_shows_one_row() {
 async fn two_calls_in_one_reply_both_show_rows_and_run_in_order() {
     let fixture = Fixture::new();
     let hl = fixture.open(None).await;
-    fixture.model.push(
+    fixture.model.reply(
         "",
         vec![
             shell("a", &waits_for("ALPHA", "go_a")),
             shell("b", "echo OUT\"\"PUT_BRAVO"),
         ],
     );
-    fixture.model.push("AFTERTOOL", vec![]);
+    fixture.model.reply("AFTERTOOL", vec![]);
     let terminal = Terminal::start(&hl);
     let running = turn(&hl, "run both");
     let both = terminal
@@ -432,8 +380,8 @@ async fn a_resize_mid_call_redraws_the_same_running_row() {
     let hl = fixture.open(None).await;
     fixture
         .model
-        .push("", vec![shell("s1", &waits_for("RESIZED", "go"))]);
-    fixture.model.push("AFTERTOOL", vec![]);
+        .reply("", vec![shell("s1", &waits_for("RESIZED", "go"))]);
+    fixture.model.reply("AFTERTOOL", vec![]);
     let terminal = Terminal::start(&hl);
     let running = turn(&hl, "resize");
     terminal
@@ -458,38 +406,39 @@ async fn a_resize_mid_call_redraws_the_same_running_row() {
 }
 
 #[tokio::test]
-async fn a_preset_switch_mid_call_keeps_one_row() {
+async fn a_look_switch_mid_call_keeps_one_row() {
     let fixture = Fixture::new();
     let hl = fixture
         .open(Some(
-            "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets' } } }",
+            "{ name = os.getenv('CARGO_MANIFEST_DIR') .. '/tests/fixtures/look.lua' }",
         ))
         .await;
     fixture
         .model
-        .push("", vec![shell("s1", &waits_for("SWITCHED", "go"))]);
-    fixture.model.push("AFTERTOOL", vec![]);
+        .reply("", vec![shell("s1", &waits_for("SWITCHED", "go"))]);
+    fixture.model.reply("AFTERTOOL", vec![]);
     let terminal = Terminal::start(&hl);
     let running = turn(&hl, "switch");
     terminal
-        .wait("the running row", |s| s.contains("· $ "))
+        .wait("the look's running row", |s| {
+            s.contains("look shell running")
+        })
         .await;
-    for character in "/preset quiet".chars() {
+    for character in "/look".chars() {
         terminal.input.push(InputEvent::Char(character));
     }
     terminal.input.push(InputEvent::Enter);
     terminal.input.push(InputEvent::Enter);
     let during = terminal
-        .wait("the quiet look drawing the running call", |s| {
-            s.contains("preset: quiet") && s.contains("SWITCHED")
+        .wait("the native look drawing the running call", |s| {
+            s.contains("· $ ") && !s.contains("look shell")
         })
         .await;
     assert_eq!(count(&during, "SWITCHED"), 1, "{during}");
     std::fs::write(fixture.path("work/go"), "").unwrap();
     within(running).await.unwrap().unwrap();
     let after = terminal.shows("AFTERTOOL").await;
-    assert_eq!(count(&after, "▸ \u{e795} shell"), 1, "{after}");
-    assert_eq!(count(&after, "SWITCHED"), 0, "{after}");
+    assert_eq!(count(&after, "OUTPUT_SWITCHED"), 1, "{after}");
     terminal.stop().await;
     hl.shutdown().await;
 }

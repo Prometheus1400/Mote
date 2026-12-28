@@ -6,6 +6,10 @@ publish = false
 # Test files are grouped into the suites below, so few binaries are linked.
 autotests = false
 
+[features]
+# Builds the benchmarks in `tests/suites/bench.rs`. Mote itself is the same.
+bench = []
+
 [dependencies]
 base64 = "=0.22.1"
 image = { version = "=0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
@@ -47,8 +51,14 @@ name = "ui"
 path = "tests/suites/ui.rs"
 
 [[test]]
+name = "plugins"
+path = "tests/suites/plugins.rs"
+
+[[test]]
 name = "bench"
 path = "tests/suites/bench.rs"
+# So that `cargo test` doesn't build it.
+required-features = ["bench"]
 
 # Most tests open a Lua VM, and unoptimised Lua dominates their run time.
 [profile.dev.package.mlua-sys]

@@ -2042,15 +2042,8 @@ mod tests {
             for path in [&store_root, &directory, &home] {
                 std::fs::create_dir_all(path).unwrap();
             }
-            // The opt-in quiet look is the chat UI these tests drive.
-            let init = tmp.path().join("init.lua");
-            std::fs::write(
-                &init,
-                "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'quiet' } } } } }",
-            )
-            .unwrap();
             let headless = Arc::new(PersistentHeadless::new(PersistentConfig {
-                init: Some(init),
+                init: None,
                 home: Some(home),
                 store_root,
                 directory,

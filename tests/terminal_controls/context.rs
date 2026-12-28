@@ -9,7 +9,7 @@ use super::picker::{
     finish_terminal, latest_live_contains, prompt_events, start_terminal, trace_contains,
     typed_events, wait_for,
 };
-use super::{Fixture, QueueModel, within};
+use super::{Fixture, QueueModel, reply_using, within};
 
 const NOTICE: &str = "% full (";
 
@@ -29,9 +29,9 @@ fn notices(trace: &Arc<Mutex<Vec<TraceEntry>>>) -> Vec<String> {
 async fn a_full_context_is_announced_once_and_again_after_a_resume() {
     let fx = Fixture::new();
     let model = QueueModel::new();
-    model.reply_using("first answer", 40_000);
-    model.reply_using("second answer", 82_000);
-    model.reply_using("third answer", 84_000);
+    model.push(reply_using("first answer", 40_000));
+    model.push(reply_using("second answer", 82_000));
+    model.push(reply_using("third answer", 84_000));
     let hl = fx.headless(model.clone(), None);
     within(hl.create("a")).await.unwrap();
     let (input, trace, handle) = start_terminal(&hl);
@@ -69,25 +69,26 @@ async fn a_full_context_is_announced_once_and_again_after_a_resume() {
 }
 
 #[tokio::test]
-async fn a_look_with_a_footer_shows_the_number_and_posts_no_notice() {
+async fn a_look_with_a_footer_posts_no_notice() {
     let fx = Fixture::new();
-    let init = fx.write(
-        "init.lua",
-        concat!(
-            "return { { dir = '",
-            env!("CARGO_MANIFEST_DIR"),
-            "', plugins = { 'mote.line', { 'mote.ui.presets', opts = { preset = 'mote' } } } } }"
-        ),
-    );
+    let look = include_str!("../fixtures/look.lua");
+    let init = fx.write("init.lua", "return { './look.lua' }");
+    fx.write("look.lua", look);
     let model = QueueModel::new();
-    model.reply_using("first answer", 92_000);
+    model.push(reply_using("first answer", 92_000));
     let hl = fx.headless(model.clone(), Some(init));
     within(hl.create("a")).await.unwrap();
     let (input, trace, handle) = start_terminal(&hl);
     for event in prompt_events("one") {
         input.push(event);
     }
-    wait_for(|| latest_live_contains(&trace, "92% context · /compact")).await;
+    wait_for(|| hl.confirmed_through() == 2).await;
+    // A frame after the turn ended, so a notice would be out.
+    typed_events("later")
+        .into_iter()
+        .for_each(|event| input.push(event));
+    wait_for(|| latest_live_contains(&trace, "later")).await;
+    wait_for(|| latest_live_contains(&trace, "look footer")).await;
     assert_eq!(notices(&trace), Vec::<String>::new());
     finish_terminal(input, handle).await.unwrap();
     within(hl.shutdown()).await;

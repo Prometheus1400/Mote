@@ -483,20 +483,34 @@ impl Loaded {
         }
         let services = services.map(Arc::new);
         let (generation, cancel) = self.shared.event_stamp(&services);
-        self.shared
-            .events
-            .lock()
-            .unwrap()
-            .queue
-            .push_back(QueuedEvent {
-                targets,
-                payload,
-                services,
-                generation,
-                cancel,
-                gate: None,
-            });
+        self.shared.events.lock().unwrap().push(QueuedEvent {
+            targets,
+            payload,
+            services,
+            generation,
+            cancel,
+            gate: None,
+        });
         maybe_spawn_drain(&self.shared);
+    }
+
+    /// Wait until listeners have heard the events queued so far, so that what
+    /// the caller does next comes after them. A listener that waits for
+    /// something itself ends this: it may take long, or wait for the caller.
+    pub async fn events_heard(&self) {
+        maybe_spawn_drain(&self.shared);
+        let last = self.shared.events.lock().unwrap().queued;
+        loop {
+            let mut moved = std::pin::pin!(self.shared.events_moved.notified());
+            moved.as_mut().enable();
+            {
+                let events = self.shared.events.lock().unwrap();
+                if events.done >= last || events.waiting || !events.draining {
+                    return;
+                }
+            }
+            moved.await;
+        }
     }
 
     /// Deliver a lifecycle event (e.g. `tool_result_accepted`) to
@@ -1676,6 +1690,20 @@ struct QueuedEvent {
 struct EventQueue {
     queue: VecDeque<QueuedEvent>,
     draining: bool,
+    /// Events queued so far, and how many of them are done with.
+    queued: u64,
+    done: u64,
+    /// The listener that has an event now.
+    current: Option<(String, String)>,
+    /// Whether that listener waits for something, such as a model.
+    waiting: bool,
+}
+
+impl EventQueue {
+    fn push(&mut self, event: QueuedEvent) {
+        self.queued += 1;
+        self.queue.push_back(event);
+    }
 }
 
 /// Builds the services for one invocation that does not supply its own
@@ -1779,6 +1807,8 @@ struct Shared {
     /// (`Notified::enable`), so a push racing the check is never
     /// missed.
     refresh_notify: tokio::sync::Notify,
+    /// An event is done with, or its listener waits.
+    events_moved: tokio::sync::Notify,
     /// Set when autocomplete suggestions already given are out of date.
     suggestions: suggestions::Suggestions,
     files: files::SessionFiles,
@@ -1845,6 +1875,7 @@ impl Shared {
             notices: Mutex::new(Vec::new()),
             notify_windows: Mutex::new(HashMap::new()),
             refresh_notify: tokio::sync::Notify::new(),
+            events_moved: tokio::sync::Notify::new(),
             suggestions: Default::default(),
             files: files::SessionFiles::default(),
             view_revisions: Mutex::new(BTreeMap::new()),
@@ -3188,12 +3219,10 @@ async fn drain_events(handle: Arc<HostHandle>, shared: Arc<Shared>) {
                 }
             }
         };
-        if let Some(gate) = &event.gate {
-            if !gate.is_committed() {
-                continue;
-            }
-        }
-        for (owner, export) in event.targets {
+        let dropped = event.gate.as_ref().is_some_and(|gate| !gate.is_committed());
+        let targets = if dropped { Vec::new() } else { event.targets };
+        for (owner, export) in targets {
+            shared.events.lock().unwrap().current = Some((owner.clone(), export.clone()));
             let generation = event.generation;
             let cancel = event.cancel.clone();
             let services = event
@@ -3217,7 +3246,12 @@ async fn drain_events(handle: Arc<HostHandle>, shared: Arc<Shared>) {
                     shared.diagnostic(Some(&owner), format!("event listener failed: {fault:?}"));
                 }
             }
+            let mut events = shared.events.lock().unwrap();
+            events.current = None;
+            events.waiting = false;
         }
+        shared.events.lock().unwrap().done += 1;
+        shared.events_moved.notify_waiters();
     }
 }
 
@@ -3357,19 +3391,14 @@ fn make_mote_table(
                     .collect();
                 if !targets.is_empty() {
                     let (generation, cancel) = c.shared.event_stamp(&services);
-                    c.shared
-                        .events
-                        .lock()
-                        .unwrap()
-                        .queue
-                        .push_back(QueuedEvent {
-                            targets,
-                            payload: json,
-                            services,
-                            generation,
-                            cancel,
-                            gate: Some(c.clone()),
-                        });
+                    c.shared.events.lock().unwrap().push(QueuedEvent {
+                        targets,
+                        payload: json,
+                        services,
+                        generation,
+                        cancel,
+                        gate: Some(c.clone()),
+                    });
                     let shared = c.shared.clone();
                     maybe_spawn_drain(&shared);
                 }
@@ -4949,7 +4978,21 @@ impl VmOwner for LuaHostOwner {
                 );
             }
             let services = Arc::new(req.services.clone());
-            let result = call_lua_services(&lua, &shared, services, &func, args).await;
+            let queued = kind == CallbackKind::Event && {
+                let events = shared.events.lock().unwrap();
+                let current = events.current.as_ref();
+                current.is_some_and(|(name, listener)| *name == owner && *listener == export)
+            };
+            let mut call = std::pin::pin!(call_lua_services(&lua, &shared, services, &func, args));
+            let result = std::future::poll_fn(|cx| {
+                let polled = call.as_mut().poll(cx);
+                if queued && polled.is_pending() {
+                    shared.events.lock().unwrap().waiting = true;
+                    shared.events_moved.notify_waiters();
+                }
+                polled
+            })
+            .await;
             let value = result.map_err(|message| Fault::extension(owner.clone(), message))?;
             let mut json =
                 lua_to_json(&value).map_err(|err| Fault::extension(owner.clone(), err))?;

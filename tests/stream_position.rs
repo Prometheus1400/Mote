@@ -3,8 +3,6 @@
 //! bundled Lua UI, scripted session events, and an in-memory terminal writer;
 //! no provider or model is involved.
 
-#[path = "support/presets.rs"]
-mod presets;
 use std::{sync::Arc, time::Duration};
 
 use mote::contracts::{Call, Entry, LiveEvent, Outcome, Pos, Preview, Record, Reply, Status};
@@ -12,11 +10,9 @@ use mote::extensions::assets::BundledSources;
 use mote::terminal::{LoopConfig, ManualClock, QueueInput, RatatuiSink, run_terminal};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-#[path = "support/port.rs"]
-mod port;
+use crate::port;
+use crate::writer;
 use port::ScriptPort;
-#[path = "support/writer.rs"]
-mod writer;
 use writer::SharedWriter;
 
 const UI_OWNERS: [&str; 3] = [
@@ -120,7 +116,7 @@ async fn wait_for(writer: &SharedWriter, needle: &str) -> Vec<u8> {
 
 async fn promote_after_preview(prior_pairs: usize) -> (Vec<u8>, Vec<u8>) {
     let loaded = Arc::new(
-        presets::load(bundled_ui(), Some("quiet"))
+        mote::extensions::host::load_with_home(None, bundled_ui(), None)
             .await
             .expect("bundled Lua UI loads offline"),
     );

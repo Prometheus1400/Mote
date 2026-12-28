@@ -21,8 +21,9 @@ use std::{
 
 use mote::commands::CommandDefinition;
 use mote::contracts::{
-    ControlReply, Entry, Fault, InvokeOutcome, LiveEvent, Page, Pending, Phase, Pos, Preview,
-    Record, Reply, ResultOf, SessionId, Snapshot, TurnId,
+    Call, CallActivity, CallState, ControlReply, Entry, Fault, InvokeOutcome, LiveEvent, Outcome,
+    Page, Pending, Phase, Pos, Preview, Record, Reply, ResultOf, SessionId, Snapshot, Status,
+    TurnId,
 };
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::{self, Loaded};
@@ -58,6 +59,8 @@ struct PortState {
     page_fail: AtomicBool,
     live_events: Mutex<VecDeque<LiveEvent>>,
     live_notify: tokio::sync::Notify,
+    /// The turn that runs when the terminal attaches, and its calls.
+    running: Mutex<Option<(TurnId, Vec<CallActivity>)>>,
 }
 
 impl PortState {
@@ -74,6 +77,7 @@ impl PortState {
             page_fail: AtomicBool::new(false),
             live_events: Mutex::new(VecDeque::new()),
             live_notify: tokio::sync::Notify::new(),
+            running: Mutex::new(None),
         })
     }
 
@@ -110,19 +114,21 @@ impl SessionPort for FakePort {
             let session = state.session.lock().unwrap().clone();
             let records = state.records.lock().unwrap().clone();
             let through = records.last().map(|record| record.pos).unwrap_or(0);
+            let running = state.running.lock().unwrap().clone();
+            let (turn, calls) = running.unzip();
             let snapshot = Snapshot {
                 ended_undelivered: None,
                 session: Some(session),
-                turn: None,
-                phase: Phase::Idle,
-                step: 0,
-                attempt: 0,
+                turn,
+                phase: turn.map_or(Phase::Idle, |_| Phase::Executing),
+                step: turn.map_or(0, |_| 1),
+                attempt: turn.map_or(0, |_| 1),
                 through,
                 confirmed_through: through,
                 pending_input: Vec::new(),
                 partial_reply: String::new(),
                 provisional_tool: None,
-                calls: Vec::new(),
+                calls: calls.unwrap_or_default(),
                 effort: Default::default(),
             };
             Ok(Attached {
@@ -414,6 +420,25 @@ async fn wait_until(label: &str, condition: impl Fn() -> bool) {
     .unwrap_or_else(|_| panic!("timed out waiting for {label}"));
 }
 
+/// Wait until the loop has handled everything pushed so far. It takes input in
+/// order, so this types a mark, sees it in a new frame and deletes it again.
+async fn handled(sender: &InputSender, handle: &Arc<Mutex<Vec<TraceEntry>>>) {
+    for (event, shown) in [
+        (InputEvent::Char('§'), true),
+        (InputEvent::Backspace, false),
+    ] {
+        let before = trace(handle).len();
+        sender.push(event);
+        wait_until("the mark after the last event", || {
+            let entries = trace(handle);
+            live_entries(&entries[before..])
+                .last()
+                .is_some_and(|entry| entry.lines.iter().any(|line| line.contains('§')) == shown)
+        })
+        .await;
+    }
+}
+
 fn keys(text: &str) -> Vec<InputEvent> {
     text.chars().map(InputEvent::Char).collect()
 }
@@ -465,7 +490,7 @@ async fn held_initial_read_does_not_block_input_and_resize_burst_replays_once_at
     // A burst coalesces to one read only after the full 75 ms quiet period.
     clock.advance(Duration::from_millis(70));
     sender.push(InputEvent::Tick);
-    wait_until("70 ms tick processed", || entries_have_tick(&trace_handle)).await;
+    handled(&sender, &trace_handle).await;
     assert_eq!(state.requests().len(), 1, "not due before debounce");
 
     clock.advance(TRANSCRIPT_REFLOW_DEBOUNCE - Duration::from_millis(70));
@@ -474,6 +499,8 @@ async fn held_initial_read_does_not_block_input_and_resize_burst_replays_once_at
         state.requests().len() == 2
     })
     .await;
+    handled(&sender, &trace_handle).await;
+    assert_eq!(state.requests().len(), 2, "one read for the whole burst");
 
     state.set_page_open(true);
     wait_until("initial resume commits once", || {
@@ -488,16 +515,23 @@ async fn held_initial_read_does_not_block_input_and_resize_burst_replays_once_at
     // Repeated ticks never commit history again.
     sender.push(InputEvent::Tick);
     sender.push(InputEvent::Tick);
-    wait_until("ticks drained", || sender.len() == 0).await;
-    tokio::task::yield_now().await;
+    handled(&sender, &trace_handle).await;
 
     let entries = trace(&trace_handle);
     assert_eq!(committed_count(&entries), 1, "history commits once");
     assert_eq!(replaced_count(&entries), 0);
-    let resizes = resize_widths(&entries);
-    assert!(resizes.contains(&(50, 20)));
-    assert!(resizes.contains(&(60, 20)));
-    assert!(resizes.contains(&(72, 20)));
+    assert_eq!(
+        resize_widths(&entries),
+        [(50, 20), (60, 20), (72, 20)],
+        "the one commit is for the last of these"
+    );
+    let resized = entries
+        .iter()
+        .rposition(|entry| matches!(entry.kind, WriteKind::Resize { .. }));
+    let committed = entries
+        .iter()
+        .position(|entry| entry.kind == WriteKind::Committed);
+    assert!(resized < committed, "{resized:?} {committed:?}");
     let final_rows = transcript(&trace_handle);
     assert!(final_rows.iter().any(|row| row.contains("first history")));
     assert!(final_rows.iter().any(|row| row.contains("second history")));
@@ -515,16 +549,6 @@ async fn held_initial_read_does_not_block_input_and_resize_burst_replays_once_at
     sender.close();
     let result = within(run).await.expect("loop task joins");
     assert!(result.is_ok(), "loop completes: {result:?}");
-}
-
-fn entries_have_tick(handle: &Arc<Mutex<Vec<TraceEntry>>>) -> bool {
-    // A manual Tick produces a live redraw; require at least one live frame.
-    live_entries(&trace(handle)).iter().any(|entry| {
-        entry
-            .lines
-            .iter()
-            .any(|line| line.contains('d') || line.contains("Write a message"))
-    })
 }
 
 #[tokio::test]
@@ -584,8 +608,7 @@ async fn stale_inflight_replacement_is_discarded_and_latest_resize_replaces_once
 
     clock.advance(Duration::from_millis(70));
     sender.push(InputEvent::Tick);
-    wait_until("partial quiet tick drained", || sender.len() == 0).await;
-    tokio::task::yield_now().await;
+    handled(&sender, &trace_handle).await;
     assert_eq!(state.requests().len(), 2, "coalesces behind in-flight read");
 
     clock.advance(Duration::from_millis(5));
@@ -607,8 +630,7 @@ async fn stale_inflight_replacement_is_discarded_and_latest_resize_replaces_once
     for _ in 0..3 {
         sender.push(InputEvent::Tick);
     }
-    wait_until("ticks drained after replacement", || sender.len() == 0).await;
-    tokio::task::yield_now().await;
+    handled(&sender, &trace_handle).await;
 
     let entries = trace(&trace_handle);
     assert_eq!(
@@ -749,7 +771,7 @@ async fn failed_reload_keeps_history_then_successful_reload_replaces_once() {
         !state.invoke_names.lock().unwrap().is_empty()
     })
     .await;
-    tokio::task::yield_now().await;
+    handled(&sender, &trace_handle).await;
     let after_failure = trace(&trace_handle);
     assert_eq!(
         state.attach_count.load(Ordering::SeqCst),
@@ -1018,11 +1040,7 @@ async fn page_faults_keep_display_and_draft_and_retry_on_resize() {
     // A failed initial page is not retried in a loop; resize explicitly retries.
     clock.advance(TRANSCRIPT_REFLOW_DEBOUNCE + Duration::from_millis(1));
     sender.push(InputEvent::Tick);
-    wait_until("failed initial read idle tick drained", || {
-        sender.len() == 0
-    })
-    .await;
-    tokio::task::yield_now().await;
+    handled(&sender, &trace_handle).await;
     assert_eq!(state.requests().len(), 1, "failure does not spin retries");
 
     state.page_fail.store(false, Ordering::SeqCst);
@@ -1036,8 +1054,7 @@ async fn page_faults_keep_display_and_draft_and_retry_on_resize() {
     .await;
     clock.advance(TRANSCRIPT_REFLOW_DEBOUNCE - Duration::from_millis(1));
     sender.push(InputEvent::Tick);
-    wait_until("initial retry debounce tick drained", || sender.len() == 0).await;
-    tokio::task::yield_now().await;
+    handled(&sender, &trace_handle).await;
     assert_eq!(state.requests().len(), 1, "resize retry waits for quiet");
 
     clock.advance(Duration::from_millis(1));
@@ -1356,11 +1373,7 @@ async fn streaming_acceptance_during_held_replacement_commits_once_and_replays_l
     for _ in 0..3 {
         sender.push(InputEvent::Tick);
     }
-    wait_until("ticks after streaming replacement drained", || {
-        sender.len() == 0
-    })
-    .await;
-    tokio::task::yield_now().await;
+    handled(&sender, &trace_handle).await;
     assert_eq!(committed_count(&trace(&trace_handle)), 2);
     wait_until("draft survives streaming replacement", || {
         live_contains(&trace_handle, "q")
@@ -1370,4 +1383,191 @@ async fn streaming_acceptance_during_held_replacement_commits_once_and_replays_l
     sender.close();
     let result = within(run).await.expect("loop task joins");
     assert!(result.is_ok(), "loop completes: {result:?}");
+}
+
+/// When the call and its result of a running turn reach a terminal that has
+/// just attached.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Arrival {
+    /// Both after the first history page: the ordinary case.
+    AfterReplay,
+    /// The call is in history. Its result comes while the page is read.
+    ResultDuringReplay,
+    /// Both come while the page is read.
+    BothDuringReplay,
+    /// Both, and the end of the turn as well.
+    TurnDuringReplay,
+}
+
+/// The transcript of a turn with one call, for one order of events. A `result`
+/// that is held back is released after the first page.
+async fn attach_to_a_running_call(arrival: Arrival) -> Vec<String> {
+    const TURN: TurnId = 7;
+    let call = Call {
+        id: "c1".into(),
+        name: "probe".into(),
+        args: r#"{"path":"some/file"}"#.into(),
+    };
+    let activity = |outcome: Option<Outcome>| CallActivity {
+        id: call.id.clone(),
+        name: call.name.clone(),
+        parent: None,
+        state: match outcome {
+            Some(_) => CallState::Settled,
+            None => CallState::Accepted,
+        },
+        preview: None,
+        outcome,
+    };
+    let outcome = Outcome::new("c1", Status::Succeeded, "FOUND-IT");
+    let asking = Record {
+        pos: 2,
+        entry: Entry::Assistant(Reply {
+            sources: Vec::new(),
+            effort: None,
+            replay: None,
+            text: String::new(),
+            calls: vec![call.clone()],
+            usage: None,
+            metadata: None,
+        }),
+    };
+    let result = Record {
+        pos: 3,
+        entry: Entry::Tool(outcome.clone()),
+    };
+    let accepted = |record: Record| LiveEvent::Accepted { turn: TURN, record };
+
+    let in_history = matches!(arrival, Arrival::AfterReplay | Arrival::ResultDuringReplay);
+    let mut history = vec![record(1, "look for it")];
+    let mut calls = Vec::new();
+    if in_history {
+        history.push(asking.clone());
+        calls.push(activity(None));
+    }
+    let state = PortState::new("s1", history);
+    *state.running.lock().unwrap() = Some((TURN, calls));
+    state.set_page_open(false);
+    let port = FakePort {
+        state: Arc::clone(&state),
+        host: Some(load_theme_host().await),
+    };
+    let clock = Arc::new(ManualClock::new());
+    let sink = CaptureSink::new(clock.clone());
+    let trace_handle = sink.trace_handle();
+    let (sender, input) = InputSender::new();
+    let run = tokio::spawn(run_terminal(
+        Arc::new(port),
+        input,
+        sink,
+        clock.clone(),
+        config(80, 24),
+    ));
+    wait_until("initial page requested", || state.requests().len() == 1).await;
+
+    if arrival == Arrival::AfterReplay {
+        state.set_page_open(true);
+        wait_until("history committed", || {
+            committed_count(&trace(&trace_handle)) == 1
+        })
+        .await;
+    }
+    if !in_history {
+        state.push_live(accepted(asking.clone()));
+        state.push_live(LiveEvent::Call {
+            turn: TURN,
+            step: 1,
+            attempt: 1,
+            call: activity(None),
+        });
+    }
+    state.push_live(LiveEvent::Call {
+        turn: TURN,
+        step: 1,
+        attempt: 1,
+        call: activity(Some(outcome)),
+    });
+    state.push_live(accepted(result.clone()));
+    let answer = [
+        accepted(assistant(4, "ANSWER")),
+        LiveEvent::Completed {
+            turn: TURN,
+            through: 4,
+        },
+    ];
+    if arrival == Arrival::TurnDuringReplay {
+        answer.into_iter().for_each(|event| state.push_live(event));
+    } else {
+        // The loop has buffered the result before the page arrives.
+        let taken = || state.live_events.lock().unwrap().is_empty();
+        wait_until("events taken", taken).await;
+        handled(&sender, &trace_handle).await;
+        state.set_page_open(true);
+        wait_until("history committed", || {
+            committed_count(&trace(&trace_handle)) >= 1
+        })
+        .await;
+        handled(&sender, &trace_handle).await;
+        answer.into_iter().for_each(|event| state.push_live(event));
+    }
+    wait_until("events taken", || {
+        state.live_events.lock().unwrap().is_empty()
+    })
+    .await;
+    handled(&sender, &trace_handle).await;
+    state.set_page_open(true);
+    wait_until("the answer", || {
+        transcript(&trace_handle)
+            .iter()
+            .any(|row| row.contains("ANSWER"))
+    })
+    .await;
+    handled(&sender, &trace_handle).await;
+    let shown = transcript(&trace_handle);
+
+    // A resize draws it all again from history.
+    *state.records.lock().unwrap() = vec![
+        record(1, "look for it"),
+        asking,
+        result,
+        assistant(4, "ANSWER"),
+    ];
+    sender.push(InputEvent::Resize {
+        width: 80,
+        height: 30,
+    });
+    handled(&sender, &trace_handle).await;
+    clock.advance(TRANSCRIPT_REFLOW_DEBOUNCE);
+    sender.push(InputEvent::Tick);
+    wait_until("the resize replaced the transcript", || {
+        replaced_count(&trace(&trace_handle)) == 1
+    })
+    .await;
+    assert_eq!(
+        transcript(&trace_handle),
+        shown,
+        "{arrival:?}: drawn again from history"
+    );
+
+    sender.close();
+    within(run).await.expect("loop task joins").unwrap();
+    shown
+}
+
+/// A result that arrives while the first page is read belongs to its call. It
+/// used to be a second row, labelled `tool`.
+#[tokio::test]
+async fn a_result_that_arrives_during_the_first_replay_joins_its_call() {
+    let ordinary = attach_to_a_running_call(Arrival::AfterReplay).await;
+    let rows = |text: &str| ordinary.iter().filter(|row| row.contains(text)).count();
+    assert_eq!((rows("probe"), rows("tool")), (1, 0), "{ordinary:#?}");
+    assert_eq!(rows("some/file"), 1, "with its argument: {ordinary:#?}");
+    for arrival in [
+        Arrival::ResultDuringReplay,
+        Arrival::BothDuringReplay,
+        Arrival::TurnDuringReplay,
+    ] {
+        let shown = attach_to_a_running_call(arrival).await;
+        assert_eq!(shown, ordinary, "{arrival:?}");
+    }
 }

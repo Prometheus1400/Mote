@@ -351,7 +351,7 @@ async fn composer_precedence_covers_escape_interrupt_view_menu_and_ties() {
 }
 
 #[test]
-fn escape_never_interrupts_and_picker_cancel_is_not_quit() {
+fn a_line_feed_adds_a_row_and_leaving_a_picker_never_quits() {
     let mut core = TerminalCore::new(40, 10);
     for ch in "draft".chars() {
         let _ = core.on_input(InputEvent::Char(ch));
@@ -364,14 +364,6 @@ fn escape_never_interrupts_and_picker_cancel_is_not_quit() {
         core.draft(),
         "draft\nnext",
         "an LF inserts a newline in the draft"
-    );
-    let effects = core.on_input(InputEvent::Escape);
-    assert!(core.draft().is_empty());
-    assert!(!effects.contains(&Effect::Quit));
-    assert!(
-        !effects
-            .iter()
-            .any(|effect| matches!(effect, Effect::Interrupt(_)))
     );
 
     core.open_theme_picker(

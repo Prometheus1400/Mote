@@ -22,16 +22,9 @@
 //! plugin plus the bundled `mote` look (spinner +
 //! queue views) must be unaffected.
 
-#[allow(dead_code)]
-#[path = "support/anthropic.rs"]
-mod anthropic_support;
-#[path = "support/jsonl.rs"]
-mod jsonl;
-#[path = "support/presets.rs"]
-mod presets;
-#[allow(dead_code)]
-#[path = "support/transport.rs"]
-mod transport_support;
+use crate::anthropic as anthropic_support;
+use crate::jsonl;
+use crate::transport as transport_support;
 
 use mote::headless::PreparedRoute;
 use std::collections::VecDeque;
@@ -50,7 +43,6 @@ use mote::contracts::{
 };
 use mote::extensions::assets::BundledSources;
 use mote::headless::{PersistentConfig, PersistentHeadless};
-use mote::plugins::{MANIFEST, Repo};
 use mote::providers::openai::{OpenAiDecoder, RESPONSES_ROUTE};
 use mote::providers::shared_crate::{AnthropicStreamTranslator, to_genai_chat_request};
 use mote::providers::{
@@ -63,10 +55,7 @@ use mote::terminal::{
     run_terminal,
 };
 
-use anthropic_support::{
-    anthropic_resolved, expected_tool_reply, neutral_request, text_complete_events,
-    tool_exchange_events,
-};
+use anthropic_support::{anthropic_resolved, text_complete_events, tool_exchange_events};
 use transport_support::{Expect, ScriptedResponse, StrictTransport};
 
 const DEADLOCK: Duration = Duration::from_secs(20);
@@ -165,7 +154,7 @@ impl Fx {
         fx.write("plugins/lookup-plugin.lua", LOOKUP_PLUGIN);
         fx.init = fx.write(
             "plugins/init.lua",
-            r#"return { { dir = os.getenv("CARGO_MANIFEST_DIR"), plugins = { "mote.queue", "mote.activity", "mote.tools", { "mote.ui.presets", opts = { preset = "mote" } } } }, "./broken.lua", "./lookup-plugin.lua" }"#,
+            r#"return { { name = os.getenv("CARGO_MANIFEST_DIR") .. "/tests/fixtures/activity_views.lua" }, "./broken.lua", "./lookup-plugin.lua" }"#,
         );
         fx
     }
@@ -226,14 +215,14 @@ impl Fx {
 // Shared assertions.
 // ---------------------------------------------------------------------------
 
-fn assert_bundled_status_and_plugin(hl: &PersistentHeadless) {
+fn assert_views_of_each_plugin(hl: &PersistentHeadless) {
     let host = hl.ui_host().expect("VM opened by create");
     let views = host.view_registrations();
-    for (owner, id) in [("mote.activity", "activity"), ("mote.queue", "queue")] {
+    for id in ["spinner", "queue"] {
         let view = views
             .iter()
-            .find(|v| v.owner == owner && v.view_id == id)
-            .unwrap_or_else(|| panic!("mote view '{id}' registered: {views:?}"));
+            .find(|v| v.view_id == id)
+            .unwrap_or_else(|| panic!("view '{id}' registered: {views:?}"));
         assert_eq!(view.area, "above-composer", "{view:?}");
     }
     let widget = views
@@ -569,49 +558,6 @@ fn assert_anthropic_converted(model: &SyntheticAnthropic) {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Pure Anthropic seams (same neutral request as the OpenAI tests).
-// ---------------------------------------------------------------------------
-
-#[test]
-fn anthropic_conversion_and_translation_are_exact() {
-    let resolved = anthropic_resolved();
-    let (chat_req, _opts) =
-        to_genai_chat_request(&resolved, &neutral_request()).expect("conversion succeeds");
-    let debug = format!("{chat_req:?}");
-    for needle in [
-        "Be terse.",
-        "Weather in Paris?",
-        "Let me look that up. One moment.",
-        "toolu_01",
-        "lookup",
-        "sunny, 21C",
-    ] {
-        assert!(
-            debug.contains(needle),
-            "converted request contains {needle:?}: {debug}"
-        );
-    }
-
-    let mut translator = AnthropicStreamTranslator::new(resolved);
-    let mut update = SessionUpdate::Pending;
-    for event in tool_exchange_events() {
-        update = translator.push(event, &|_| {});
-    }
-    let reply = match update {
-        SessionUpdate::Completed(reply) => reply,
-        other => panic!("tool exchange must complete, got {other:?}"),
-    };
-    let expected = expected_tool_reply();
-    assert_eq!(reply.text, expected.text);
-    assert_eq!(reply.calls, expected.calls, "exact call identity/args");
-    assert_eq!(reply.usage, expected.usage, "exact usage");
-    let metadata = reply.metadata.expect("metadata stamped");
-    assert_eq!(metadata.provider, "anthropic");
-    assert_eq!(metadata.model, "claude-fake");
-    assert_eq!(metadata.response_id.as_deref(), Some("msg_ant_1"));
-}
-
 /// Braille spinner glyphs shared by the core and the bundled
 /// status widget: any of these in a live frame means a turn is
 /// still active there.
@@ -695,7 +641,7 @@ async fn openai_headless_same_plugin_tool_and_widget() {
         openai_resolver(),
     );
     within(hl.create("s1")).await.unwrap();
-    assert_bundled_status_and_plugin(&hl);
+    assert_views_of_each_plugin(&hl);
     assert_broken_setup_diagnostic(&hl);
 
     assert_plugin_widget_renders(&hl).await;
@@ -712,7 +658,7 @@ async fn anthropic_headless_same_plugin_tool_and_widget() {
     let model = SyntheticAnthropic::new(vec![tool_exchange_events(), text_complete_events()]);
     let hl = fx.headless(model.clone() as Arc<dyn Model>, anthropic_resolver());
     within(hl.create("s1")).await.unwrap();
-    assert_bundled_status_and_plugin(&hl);
+    assert_views_of_each_plugin(&hl);
     assert_broken_setup_diagnostic(&hl);
 
     assert_plugin_widget_renders(&hl).await;
@@ -739,7 +685,7 @@ async fn terminal_leg(
 ) {
     let hl = fx.headless(model, resolver);
     within(hl.create("s1")).await.unwrap();
-    assert_bundled_status_and_plugin(&hl);
+    assert_views_of_each_plugin(&hl);
     assert_broken_setup_diagnostic(&hl);
 
     let clock = Arc::new(ManualClock::new());
@@ -935,51 +881,6 @@ async fn unexpected_fixture_request_fails_strictly() {
 // `cfg!(debug_assertions)` of the actual build (disk in debug,
 // embedded in release).
 // ---------------------------------------------------------------------------
-
-/// Every folder in `plugins/` is in the manifest, and every plugin there sets
-/// up from this checkout without a diagnostic.
-#[tokio::test]
-async fn every_first_party_plugin_loads_from_the_manifest() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let manifest = Repo::local("mote", root.to_path_buf()).manifest().unwrap();
-    let mut folders = Vec::new();
-    for entry in std::fs::read_dir(root.join("plugins")).unwrap() {
-        let path = entry.unwrap().path();
-        if path.join("init.lua").is_file() {
-            let relative = path.strip_prefix(root).unwrap();
-            folders.push(relative.to_string_lossy().into_owned());
-        }
-    }
-    folders.sort();
-    let mut listed: Vec<String> = manifest
-        .plugins
-        .values()
-        .map(|plugin| plugin.path.clone())
-        .collect();
-    listed.sort();
-    assert_eq!(folders, listed, "{MANIFEST} lists every plugin folder");
-
-    let dir = TempDir::new().unwrap();
-    let init = dir.path().join("init.lua");
-    for (name, plugin) in &manifest.plugins {
-        assert!(!plugin.description.is_empty(), "{name} has a description");
-        std::fs::write(
-            &init,
-            format!("return {{ {{ dir = {root:?}, plugins = {{ {name:?} }} }} }}"),
-        )
-        .unwrap();
-        let sources = BundledSources::embedded_only().specs();
-        let loaded = mote::extensions::host::load_with_home(Some(&init), sources, None)
-            .await
-            .unwrap();
-        assert!(
-            loaded.diagnostics.is_empty(),
-            "{name}: {:?}",
-            loaded.diagnostics
-        );
-        assert!(loaded.owners().contains(name), "{name} was set up");
-    }
-}
 
 #[tokio::test]
 async fn bundled_disk_edit_vs_embedded_copy() {

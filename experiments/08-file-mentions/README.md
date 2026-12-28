@@ -9,7 +9,7 @@
 ## Typing in a large tree
 
 ```sh
-MOTE_BENCH_FILES=200000 cargo test --release --locked --test bench file_mentions_bench:: -- --ignored --nocapture
+MOTE_BENCH_FILES=200000 cargo test --release --locked --features bench --test bench file_mentions_bench:: -- --ignored --nocapture
 ```
 
 The [benchmark](../../tests/file_mentions_bench.rs) generates empty files across up to 10,240 nested directories under a temporary directory, and removes them afterwards. A key's time runs from the key to a ready menu, through the composer, the Lua plugin, the search and the ranking.
