@@ -1,0 +1,13 @@
+[book]
+title = "Mote"
+description = "A coding agent for the terminal"
+language = "en"
+# `.github/book/build.py` copies the pages beside this file and builds there.
+src = "src"
+
+[output.html]
+default-theme = "rust"
+git-repository-url = "https://github.com/Prometheus1400/Mote"
+
+[output.html.search]
+enable = true

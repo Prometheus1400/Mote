@@ -27,7 +27,7 @@ A **connection** is an account or key for one provider. A **route** is a connect
 
 ## Configured endpoints
 
-[`endpoints.rs`](../../src/providers/endpoints.rs) reads `connections.json` once at startup. The [README](../../README.md#your-own-endpoint) lists its fields. The user [owns the file](../decisions/0099-configured-endpoints.md) and Mote never writes it. An invalid file stops the launch with the connection's name and the problem.
+[`endpoints.rs`](../../src/providers/endpoints.rs) reads `connections.json` once at startup. The [manual](../book/providers.md#your-own-endpoint) lists its fields. The user [owns the file](../decisions/0099-configured-endpoints.md) and Mote never writes it. An invalid file stops the launch with the connection's name and the problem.
 
 - **Identity.** The entry's name is both the connection and the provider, so replies, saved reasoning and keys are never confused with those of the real service. An entry with a built-in name can only [set model sizes](#context-windows).
 - **Destination.** The transport sends a connection's requests only to its own URL, and follows no redirect. Plain `http` is allowed, because local servers use it.
