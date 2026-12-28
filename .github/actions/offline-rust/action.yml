@@ -1,0 +1,49 @@
+name: Offline Rust
+description: >
+  Prepare a container with Rust, the locked dependencies and what the tests
+  need, for `.github/offline.sh`, which runs it without a network.
+
+inputs:
+  cache:
+    description: First part of the cache's name. One for each kind of build.
+    required: true
+
+outputs:
+  cache-hit:
+    description: Whether the compiled dependencies were found.
+    value: ${{ steps.cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Prepare toolchain and fetch locked dependencies
+      shell: bash
+      run: |
+        docker volume create mote-rustup
+        docker volume create mote-cargo-registry
+        docker run --name mote-prepare --network bridge \
+          -v "$GITHUB_WORKSPACE:/work" \
+          -w /work \
+          -v mote-rustup:/usr/local/rustup \
+          -v mote-cargo-registry:/usr/local/cargo/registry \
+          rust:1-bookworm \
+          sh -eu -c '
+            apt-get update
+            apt-get install -y --no-install-recommends libsqlite3-dev procps python3 sqlite3
+            apt-get clean
+            rm -rf /var/lib/apt/lists/*
+            rustup component add rustfmt
+            cargo fetch --locked
+          '
+        docker commit mote-prepare mote-rust-sqlite:bookworm
+        docker rm mote-prepare
+        rustc=$(docker run --rm -v mote-rustup:/usr/local/rustup mote-rust-sqlite:bookworm rustc -V)
+        echo "RUST_CACHE_KEY=$(echo "$rustc" | tr -c 'a-zA-Z0-9.\n' '-')" >> "$GITHUB_ENV"
+
+    # Holds compiled dependencies only. Mote and its tests always rebuild.
+    - name: Cache compiled dependencies
+      id: cache
+      uses: actions/cache@v4
+      with:
+        path: target
+        key: ${{ inputs.cache }}-${{ env.RUST_CACHE_KEY }}-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}

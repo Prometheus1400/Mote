@@ -6,6 +6,7 @@
 //! process and resumed by a fresh headless instance. To put another look under
 //! the whole matrix, add it to `PRESETS` with its two tests.
 
+use crate::plugin_session::Store;
 use crate::scripted::Resolver;
 
 use mote::headless::PreparedRoute;
@@ -355,6 +356,10 @@ impl Fixture {
     fn headless(&self, model: Arc<QueueModel>, init: Option<PathBuf>) -> Arc<PersistentHeadless> {
         let observe = Arc::new(|_turn: mote::contracts::TurnId, _event: mote::contracts::Event| {})
             as mote::contracts::Observe;
+        let init = match Store::usual() {
+            Store::Sqlite => init,
+            Store::Jsonl => Some(crate::jsonl::init(&self.store_root, init)),
+        };
         let headless = PersistentHeadless::new(PersistentConfig {
             init,
             home: Some(self.home.clone()),

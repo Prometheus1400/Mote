@@ -20,6 +20,18 @@ pub enum Store {
     Jsonl,
 }
 
+impl Store {
+    /// The store of a test that does not choose one: Mote's own, or that of
+    /// `MOTE_TEST_STORE`, with which GitHub runs the tests again each night.
+    pub fn usual() -> Store {
+        match std::env::var("MOTE_TEST_STORE").as_deref() {
+            Err(_) | Ok("sqlite") => Store::Sqlite,
+            Ok("jsonl") => Store::Jsonl,
+            Ok(other) => panic!("MOTE_TEST_STORE is {other:?}, not \"sqlite\" or \"jsonl\""),
+        }
+    }
+}
+
 pub struct Session {
     _root: tempfile::TempDir,
     store: Store,
@@ -46,7 +58,7 @@ impl Session {
         plugins: &str,
         finish: impl FnOnce(&Path, PersistentHeadless) -> PersistentHeadless,
     ) -> Session {
-        Self::open_on(Store::Sqlite, before, "", plugins, "", finish).await
+        Self::open_on(Store::usual(), before, "", plugins, "", finish).await
     }
 
     /// The same on a chosen store. `entries` go before those of this repository,

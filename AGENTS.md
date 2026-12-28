@@ -20,6 +20,7 @@ Mote is a terminal coding agent: a Rust core with Lua 5.4 extensions. Read the [
 | `types/mote.lua` | The public Lua API. Update it with every API change |
 | `tests/` | Integration tests, grouped by `tests/suites/` |
 | `experiments/` | Prototypes and benchmarks, with their results |
+| `.github/` | CI: the offline test and benchmark workflows, and their scripts |
 
 ## Commands
 

@@ -123,7 +123,7 @@ struct Options {
     after: String,
     /// A plugin of this repository to run code as, with `inside`.
     inside: Option<String>,
-    /// "sqlite", which is Mote's own choice, or "jsonl".
+    /// "sqlite" or "jsonl". Left out, it is `Store::usual`.
     store: Option<String>,
     /// Files to have in the work folder, by name.
     #[serde(default)]
@@ -141,7 +141,8 @@ struct LuaSession {
 impl LuaSession {
     async fn open(options: Options) -> mlua::Result<LuaSession> {
         let store = match options.store.as_deref() {
-            None | Some("sqlite") => Store::Sqlite,
+            None => Store::usual(),
+            Some("sqlite") => Store::Sqlite,
             Some("jsonl") => Store::Jsonl,
             Some(other) => return Err(Error::runtime(format!("no store {other:?}"))),
         };

@@ -145,3 +145,40 @@ fn core_suites_do_not_use_first_party_plugins() {
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
+
+/// A measurement that nothing runs says nothing, so each ignored test has a
+/// place in the list for GitHub, if only as one that a person runs.
+#[test]
+fn every_ignored_test_is_known_to_the_benchmark_runner() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let runner = fs::read_to_string(root.join("experiments/run_benchmarks.py")).unwrap();
+    let mut folders = vec![root.join("tests")];
+    let (mut found, mut unknown) = (0, Vec::new());
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|extension| extension != "rs") {
+                continue;
+            }
+            let source = fs::read_to_string(&path).unwrap();
+            for after in source.split("\n#[ignore").skip(1) {
+                let name = after.split("fn ").nth(1).unwrap();
+                let name = name.split('(').next().unwrap();
+                found += 1;
+                if !runner.contains(name) {
+                    unknown.push(format!("{}: {name}", path.display()));
+                }
+            }
+        }
+    }
+    assert!(found > 10, "found only {found} ignored tests");
+    assert!(
+        unknown.is_empty(),
+        "not in experiments/run_benchmarks.py:\n{}",
+        unknown.join("\n")
+    );
+}

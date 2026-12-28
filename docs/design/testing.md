@@ -50,7 +50,7 @@ Each case gets a Lua state of its own. `open` starts a real session, in which th
 | --- | --- |
 | `plugins` | Entries of this repository, as Lua source |
 | `init`, `entries`, `after` | Lua that `init.lua` runs first, and the user's own plugins before and after those |
-| `store` | `"sqlite"` (default) or `"jsonl"` |
+| `store` | `"sqlite"` or `"jsonl"`. Left out, it is SQLite, or what `MOTE_TEST_STORE` says |
 | `files` | Files in the work folder, by name |
 | `inside` | The name of a plugin to run code as, with `s:inside(code, ...)`. For modules that need `mote` |
 
@@ -89,6 +89,19 @@ MOTE_TEST_TERMINAL=rex MOTE_LUA_TESTS=queue/program cargo test --locked --test p
 ```
 
 This needs the `rex` command and a Rex server that it can reach or start, and fails without them. Each program gets a session called `mote-test`, which is ended with it. Other sessions aren't touched. Run it by hand after changing how Mote draws, resizes or reads keys. No CI job does: a Rex server is a person's own, and code from a pull request must not run there.
+
+## On GitHub
+
+[`rust.yml`](../../.github/workflows/rust.yml) checks the format and runs `cargo test --locked --no-fail-fast` in a container without a network, on each push and pull request. Every suite runs after one has failed. The job's summary lists each target with its time, and each failed test or Lua case with the command that runs it alone. The whole output of a failed run is kept as an artifact.
+
+Each night it also repeats the tests that depend on timing, and runs the Lua tests and the spacing matrix on both stores. The same here:
+
+```sh
+.github/repeat_tests.sh 20 ui running_tool_rows::
+MOTE_TEST_STORE=jsonl cargo test --locked --test plugins
+```
+
+Benchmarks have a [workflow of their own](../performance.md#on-github).
 
 ## Waiting
 

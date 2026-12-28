@@ -3,75 +3,93 @@ name: Rust
 on:
   push:
   pull_request:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# A new push to a pull request ends the run of the one before.
+concurrency:
+  group: rust-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+# This shell fails when any part of a pipe does.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 60 || 20 }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Prepare toolchain and fetch locked dependencies
-        run: |
-          docker volume create mote-rustup
-          docker volume create mote-cargo-registry
-          docker run --name mote-prepare --network bridge \
-            -v "$GITHUB_WORKSPACE:/work" \
-            -w /work \
-            -v mote-rustup:/usr/local/rustup \
-            -v mote-cargo-registry:/usr/local/cargo/registry \
-            rust:1-bookworm \
-            sh -eu -c '
-              apt-get update
-              apt-get install -y --no-install-recommends libsqlite3-dev
-              apt-get clean
-              rm -rf /var/lib/apt/lists/*
-              rustup component add rustfmt
-              cargo fetch --locked
-            '
-          docker commit mote-prepare mote-rust-sqlite:bookworm
-          docker rm mote-prepare
-          rustc=$(docker run --rm -v mote-rustup:/usr/local/rustup mote-rust-sqlite:bookworm rustc -V)
-          echo "RUST_CACHE_KEY=$(echo "$rustc" | tr -c 'a-zA-Z0-9.\n' '-')" >> "$GITHUB_ENV"
-
-      # Holds compiled dependencies only. Mote and its tests always rebuild.
-      - name: Cache compiled dependencies
-        id: cache
-        uses: actions/cache@v4
+      - name: Prepare
+        id: prepare
+        uses: ./.github/actions/offline-rust
         with:
-          path: target
-          key: deps-${{ env.RUST_CACHE_KEY }}-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
+          cache: deps
 
-      - name: Run acceptance checks offline
+      - name: Check format and the scripts for CI
         run: |
-          docker run --rm --network none \
-            --tmpfs /tmp:exec \
-            -v "$GITHUB_WORKSPACE:/work" \
-            -w /work \
-            -v mote-rustup:/usr/local/rustup \
-            -v mote-cargo-registry:/usr/local/cargo/registry \
-            -e CARGO_NET_OFFLINE=true \
-            -e CARGO_INCREMENTAL=0 \
-            mote-rust-sqlite:bookworm \
-            sh -eu -c '
-              cargo fmt --check
-              cargo test --locked --test agent readme_turn::
-              cargo test --locked
-            '
+          .github/offline.sh '
+            cargo fmt --check
+            (cd .github && python3 -B -m unittest test_test_summary)
+            (cd experiments && python3 -B -m unittest test_run_benchmarks)
+          '
+
+      - name: Build the tests
+        id: build
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          .github/offline.sh 'cargo test --locked --no-run'
+          echo "BUILD_SECONDS=$SECONDS" >> "$GITHUB_ENV"
+
+      # Every target runs, also after one has failed.
+      - name: Run the tests
+        id: tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          mkdir -p test-output
+          status=0
+          .github/offline.sh 'cargo test --locked --no-fail-fast 2>&1' --tmpfs /tmp:exec \
+            | tee test-output/tests.log || status=$?
+          echo "TEST_SECONDS=$SECONDS" >> "$GITHUB_ENV"
+          exit "$status"
+
+      - name: Summarize
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          python3 -B .github/test_summary.py test-output/tests.log \
+            "Build=${BUILD_SECONDS:-failed}" "Run=${TEST_SECONDS:-not run}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Repeat what depends on timing, on both stores
+        if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+        run: |
+          .github/offline.sh '
+            .github/repeat_tests.sh 20 ui running_tool_rows:: reflow_scheduler:: terminal_reflow::
+            .github/repeat_tests.sh 20 agent program_terminal:: background_work::
+            for store in sqlite jsonl; do
+              MOTE_TEST_STORE=$store .github/repeat_tests.sh 10 plugins plugin_tests:: transcript_spacing::
+            done
+          ' --tmpfs /tmp:exec
+
+      # A failed scenario prints its input and the whole terminal.
+      - name: Keep the output of a failed run
+        if: ${{ failure() && steps.tests.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-output
+          path: test-output
+          retention-days: 14
 
       - name: Drop Mote's own build output before saving the cache
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: ${{ steps.prepare.outputs.cache-hit != 'true' }}
         run: |
-          docker run --rm --network none \
-            -v "$GITHUB_WORKSPACE:/work" \
-            -w /work \
-            -v mote-rustup:/usr/local/rustup \
-            -v mote-cargo-registry:/usr/local/cargo/registry \
-            -e CARGO_NET_OFFLINE=true \
-            mote-rust-sqlite:bookworm \
-            cargo clean --locked -p mote
+          .github/offline.sh 'cargo clean --locked -p mote'
           du -sh target

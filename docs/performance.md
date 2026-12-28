@@ -30,6 +30,20 @@ Each report gives its commands. The benchmarks in `tests/suites/bench.rs` are bu
 cargo test --release --locked --features bench --test bench -- --list
 ```
 
+## On GitHub
+
+[`benchmarks.yml`](../.github/workflows/benchmarks.yml) runs the lists in [`run_benchmarks.py`](../experiments/run_benchmarks.py), one workload at a time, on a release build without a network. **It has not run yet**, so there are no Linux numbers.
+
+| When | List | What |
+| --- | --- | --- |
+| Pull request, push to `main` | `pr` | Mentions in 20,000 files, a large context with memory, resume of 10 MiB with memory |
+| Each night | `nightly` | Those, larger sizes, storage up to 100 MiB, resume and start in a terminal, notices, Ctrl+O, looks and saved prompts |
+| By hand | any, or `stress` | `stress` resumes 1,000 MiB. `only` picks workloads by name |
+
+The run's summary compares each median with the last good run of the same list on `main`, and says so when there is none or it ran on another machine or compiler. A change in time never fails the job. A crash, a wrong or missing result and a workload that never ends do. The samples and logs are kept as an artifact for 90 days.
+
+A new measurement prints its samples with [`measure.rs`](../tests/support/measure.rs) and gets a line in `run_benchmarks.py`. `suite_layout` fails for an ignored test that isn't there.
+
 ## Keeping it fast
 
 - Do nothing on a routine frame that grows with the transcript.
