@@ -971,10 +971,10 @@ impl HeadlessCore {
         let defs = loaded.tool_definitions().to_vec();
         let mut selected: Vec<(String, String)> = Vec::new();
         for def in &defs {
-            if !selected.iter().any(|(name, _)| name == &def.name) {
-                if let Some(owner) = loaded.selected(&format!("tool.{}", def.name)) {
-                    selected.push((def.name.clone(), owner.to_string()));
-                }
+            if !selected.iter().any(|(name, _)| name == &def.name)
+                && let Some(owner) = loaded.selected(&format!("tool.{}", def.name))
+            {
+                selected.push((def.name.clone(), owner.to_string()));
             }
         }
         CheckedTools::new_with_options(
@@ -2819,10 +2819,10 @@ impl HeadlessCore {
             .as_ref()
             .and_then(|r| r.key.clone());
         if let Some(actions) = self.provider_actions() {
-            if let Some(key) = key {
-                if let Some(choice) = actions.model_effort(&key)? {
-                    return Ok(choice);
-                }
+            if let Some(key) = key
+                && let Some(choice) = actions.model_effort(&key)?
+            {
+                return Ok(choice);
             }
             if let Some(choice) = actions.effort_default()? {
                 return Ok(choice);

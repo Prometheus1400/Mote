@@ -104,7 +104,7 @@ fn replay_round_trips_through_reply_data_and_rejects_invalid_envelopes() {
         sources: Vec::new(),
         text: "answer".into(),
         effort: None,
-        replay: Some(replay.clone()),
+        replay: Some(Box::new(replay.clone())),
         calls: vec![Call {
             id: "c".into(),
             name: "tool".into(),

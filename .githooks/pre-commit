@@ -1,0 +1,24 @@
+#!/bin/sh
+# Refuse a commit with files that are not formatted. Turn it on once per clone:
+#
+#     git config core.hooksPath .githooks
+#
+# Only formatting, so that it takes no time. CI also runs Clippy and the tests.
+set -eu
+
+staged() {
+  git diff --cached --name-only --diff-filter=ACMR -- "$1"
+}
+
+failed=
+if [ -n "$(staged '*.rs')" ]; then
+  cargo fmt --check >/dev/null || { echo "Not formatted: run \`cargo fmt\`." >&2; failed=1; }
+fi
+if [ -n "$(staged '*.lua')" ]; then
+  if command -v stylua >/dev/null; then
+    stylua --check . >/dev/null 2>&1 || { echo "Not formatted: run \`stylua .\`." >&2; failed=1; }
+  else
+    echo "stylua is not installed, so the Lua files were not checked." >&2
+  fi
+fi
+[ -z "$failed" ]

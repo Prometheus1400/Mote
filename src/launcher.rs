@@ -89,13 +89,6 @@ fn finish(
     }
 }
 
-/// Safe user-facing rendering of an auth failure: the classified code
-/// and message only — never credential material, account ids beyond
-/// what the caller chose, or transport internals.
-pub(crate) fn auth_message(failure: &AuthFailure) -> String {
-    format!("{} ({})", failure.message, failure.code)
-}
-
 /// Build the API-key route for exactly `model_id` on the canonical
 /// `api-key` connection. `key` must come from the caller, which reads
 /// `OPENAI_API_KEY` only when this route was explicitly chosen; this
@@ -202,7 +195,7 @@ fn auth_failure_error(failure: AuthFailure) -> ModelError {
         mote::providers::auth::FailureClass::Transient => Stop::Transient,
         mote::providers::auth::FailureClass::Cancelled => Stop::Cancelled,
     };
-    let message = auth_message(&failure);
+    let message = failure.to_string();
     chatgpt_error(stop, &failure.code, message)
 }
 

@@ -1637,7 +1637,7 @@ mod tests {
         )
         .with_dispatcher(dispatcher(runner.clone()));
         assert!(registry.definition("goal").is_none());
-        assert_eq!(registry.conflicts()[0].retained_builtin, false);
+        assert!(!registry.conflicts()[0].retained_builtin);
         assert_eq!(
             registry.invoke("goal", &[]).await.unwrap(),
             InvokeOutcome::Unavailable

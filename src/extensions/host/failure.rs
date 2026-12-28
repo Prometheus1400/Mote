@@ -2,27 +2,18 @@
 //! raises a [`LuaFailure`], which keeps its category and code however often it
 //! is wrapped or raised again. Its text is what `tostring` gives.
 
-use std::fmt;
-
 use mlua::{Lua, Table, Value};
 
 use crate::contracts::Fault;
 use crate::terminal::frontend::render::fault_label;
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
 pub(super) struct LuaFailure {
     category: &'static str,
     code: Option<String>,
     message: String,
 }
-
-impl fmt::Display for LuaFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for LuaFailure {}
 
 fn category(fault: &Fault) -> &'static str {
     match fault {

@@ -445,12 +445,8 @@ async fn fake_wait_release(state: &FakeState) {
     let notified = state.release_notify.notified();
     tokio::pin!(notified);
     notified.as_mut().enable();
-    loop {
-        if *state.released.lock().expect("fake released lock poisoned") {
-            return;
-        }
+    if !*state.released.lock().expect("fake released lock poisoned") {
         notified.as_mut().await;
-        return;
     }
 }
 
@@ -460,23 +456,19 @@ async fn fake_wait_cancelled(state: &FakeState, gate: &tokio::sync::Notify, id: 
     let notified = gate.notified();
     tokio::pin!(notified);
     notified.as_mut().enable();
-    loop {
-        let key = id_key(id);
-        let cancelled = state
-            .cancelled
-            .lock()
-            .expect("fake cancelled lock poisoned")
-            .iter()
-            .any(|params| {
-                params
-                    .get("requestId")
-                    .is_some_and(|rid| id_key(rid) == key)
-            });
-        if cancelled {
-            return;
-        }
+    let key = id_key(id);
+    let cancelled = state
+        .cancelled
+        .lock()
+        .expect("fake cancelled lock poisoned")
+        .iter()
+        .any(|params| {
+            params
+                .get("requestId")
+                .is_some_and(|rid| id_key(rid) == key)
+        });
+    if !cancelled {
         notified.as_mut().await;
-        return;
     }
 }
 

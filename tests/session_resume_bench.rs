@@ -80,14 +80,14 @@ fn make_records(target_bytes: usize) -> Vec<Record> {
             usage: None,
             metadata: None,
         }));
-        if round % 50 == 0 {
+        if round.is_multiple_of(50) {
             add(Entry::Extension(ExtensionEntry {
                 owner: "provider.management".into(),
                 kind: "model_selection".into(),
                 payload: json!({"connection":"api-key","account":"fixture-account","model":format!("fixture-model-{round}")}),
             }));
         }
-        if round % 24 == 0 {
+        if round.is_multiple_of(24) {
             add(Entry::Extension(ExtensionEntry {
                 owner: "bundled.context".into(),
                 kind: "summary".into(),

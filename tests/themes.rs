@@ -73,7 +73,7 @@ fn resolve_style(
 ) -> ResolvedStyle {
     let session = ThemeSession::load(definitions, Some(name.to_string()), None, capability);
     assert_eq!(session.active(), name);
-    session.palette().resolve(&Token::new(token)).clone()
+    session.palette().resolve(&Token::new(token))
 }
 
 fn bundled_markdown_colors() -> [(&'static str, Color, Color); 14] {
@@ -204,7 +204,7 @@ async fn bundled_themes_expose_distinct_tool_tokens_and_stronger_inline_diff_emp
         let resolve = |token: &str| palette.resolve(&Token::new(token));
         let tool_foregrounds: Vec<_> = tool_tokens
             .iter()
-            .map(|token| resolve(token).foreground.clone())
+            .map(|token| resolve(token).foreground)
             .collect();
         assert!(
             tool_foregrounds
@@ -370,7 +370,7 @@ async fn bundled_themes_separate_inline_code_from_neutral_fenced_code() {
         let background = palette
             .resolve(&Token::new("message.userBackground"))
             .background;
-        let ratio = contrast_ratio(inline.foreground.clone(), background);
+        let ratio = contrast_ratio(inline.foreground, background);
         if name == "catppuccin-latte" {
             assert!(
                 ratio >= 2.4,
@@ -643,8 +643,8 @@ async fn catppuccin_roles_match_pi_reference_and_source_palette_colors() {
             ColorCapability::TrueColor,
         );
         let palette = session.palette();
-        let foreground = |token: &str| palette.resolve(&Token::new(token)).foreground.clone();
-        let background = |token: &str| palette.resolve(&Token::new(token)).background.clone();
+        let foreground = |token: &str| palette.resolve(&Token::new(token)).foreground;
+        let background = |token: &str| palette.resolve(&Token::new(token)).background;
         for token in [
             tokens::TEXT_PRIMARY,
             tokens::MESSAGE_USER,
@@ -1042,7 +1042,7 @@ async fn bundled_theme_families_preserve_exact_upstream_stops_and_diff_backgroun
             session.diagnostics()
         );
         let palette = session.palette();
-        let foreground = |token: &str| palette.resolve(&Token::new(token)).foreground.clone();
+        let foreground = |token: &str| palette.resolve(&Token::new(token)).foreground;
         assert_eq!(
             foreground(tokens::TEXT_PRIMARY),
             hex_color(primary),
@@ -2118,7 +2118,7 @@ impl OutputSink for PaletteProbeSink {
         self.palettes
             .lock()
             .expect("palette probe lock poisoned")
-            .push(palette.resolve(&Token::new(tokens::ACCENT)).clone());
+            .push(palette.resolve(&Token::new(tokens::ACCENT)));
         true
     }
 }

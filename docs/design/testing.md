@@ -92,7 +92,7 @@ This needs the `rex` command and a Rex server that it can reach or start, and fa
 
 ## On GitHub
 
-[`rust.yml`](../../.github/workflows/rust.yml) checks the format and runs `cargo test --locked --no-fail-fast` in a container without a network, on each push and pull request. Every suite runs after one has failed. The job's summary lists each target with its time, and each failed test or Lua case with the command that runs it alone. The whole output of a failed run is kept as an artifact.
+[`rust.yml`](../../.github/workflows/rust.yml) checks the format of Rust and Lua, runs Clippy with every warning as an error, and runs `cargo test --locked --no-fail-fast` in a container without a network, on each push and pull request. Every suite runs after one has failed. The job's summary lists each target with its time, and each failed test or Lua case with the command that runs it alone. The whole output of a failed run is kept as an artifact.
 
 Each night it also repeats the tests that depend on timing, and runs the Lua tests and the spacing matrix on both stores. The same here:
 
@@ -100,6 +100,10 @@ Each night it also repeats the tests that depend on timing, and runs the Lua tes
 .github/repeat_tests.sh 20 ui running_tool_rows::
 MOTE_TEST_STORE=jsonl cargo test --locked --test plugins
 ```
+
+[`Cargo.toml`](../../Cargo.toml) has the lints that are off, with the reason for each. Clippy comes with the newest stable Rust there, so a new release can bring a new warning.
+
+A [hook](../../.githooks/pre-commit) refuses a commit with files that are not formatted. Turn it on once per clone with `git config core.hooksPath .githooks`. It needs [StyLua](https://github.com/JohnnyMorganz/StyLua) for the Lua files.
 
 Benchmarks have a [workflow of their own](../performance.md#on-github).
 

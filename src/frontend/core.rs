@@ -958,7 +958,7 @@ impl TerminalCore {
             .clock
             .now()
             .saturating_duration_since(self.cursor_blink_origin.get());
-        (elapsed.as_millis() / CURSOR_BLINK_HALF_PERIOD.as_millis()) % 2 == 0
+        (elapsed.as_millis() / CURSOR_BLINK_HALF_PERIOD.as_millis()).is_multiple_of(2)
     }
 
     pub fn wants_tick(&self) -> bool {
@@ -2551,12 +2551,10 @@ impl TerminalCore {
         // in full. A retained match consumes the retained prefix,
         // not the tracked live preview (which may belong to a newer
         // turn adopted from the snapshot).
-        let retained_match = match (&record.entry, &self.retained_printed) {
-            (Entry::Assistant(reply), Some(retained)) if reply.text.starts_with(&retained.text) => {
-                true
-            }
-            _ => false,
-        };
+        let retained_match = matches!(
+            (&record.entry, &self.retained_printed),
+            (Entry::Assistant(reply), Some(retained)) if reply.text.starts_with(&retained.text)
+        );
         let started_before = self.assistant_prefix_started();
         let retained_printed = if retained_match {
             self.retained_printed.take()
@@ -2983,10 +2981,11 @@ impl TerminalCore {
                 ]
             }
             InputEvent::Tick => {
-                if self.active_turn.is_some() || self.shell_running() {
-                    vec![self.live()]
-                } else if self.cursor_blink_active()
-                    && self.last_cursor_blink_visible.get() != Some(self.cursor_blink_visible())
+                if self.active_turn.is_some()
+                    || self.shell_running()
+                    || (self.cursor_blink_active()
+                        && self.last_cursor_blink_visible.get()
+                            != Some(self.cursor_blink_visible()))
                 {
                     vec![self.live()]
                 } else {
@@ -3173,11 +3172,11 @@ impl TerminalCore {
             .as_ref()
             .and_then(|picker| picker.selected_name())
             .map(str::to_string);
-        if let Some(name) = selected {
-            if self.theme_previewed.as_deref() != Some(name.as_str()) {
-                self.theme_previewed = Some(name.clone());
-                return vec![Effect::ThemePreview { name }, self.live()];
-            }
+        if let Some(name) = selected
+            && self.theme_previewed.as_deref() != Some(name.as_str())
+        {
+            self.theme_previewed = Some(name.clone());
+            return vec![Effect::ThemePreview { name }, self.live()];
         }
         vec![self.live()]
     }
@@ -3692,7 +3691,7 @@ impl TerminalCore {
         }
         match name.as_str() {
             "models" | "model" | "login" | "logout" | "effort" => {
-                return self.submit_provider_command(&name, args, original);
+                self.submit_provider_command(&name, args, original)
             }
             "retry" => self.submit_retry(),
             "history" => {
@@ -4162,7 +4161,6 @@ impl TerminalCore {
                 format!("completions: {}", candidates.join(", ")),
                 NoticeLevel::Warning,
             );
-        } else {
         }
         self.completion = Some(Completion {
             candidates: candidates.clone(),

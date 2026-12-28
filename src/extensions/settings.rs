@@ -24,10 +24,12 @@ const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// Characters of the owner kept in the file name, for people reading it.
 const NAME_PREFIX_CHARS: usize = 40;
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum SettingsError {
     /// The file exists but cannot be used. It is left as it is.
+    #[error("{0}")]
     Malformed(String),
+    #[error("{0}")]
     Failed(String),
 }
 

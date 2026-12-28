@@ -179,7 +179,7 @@ impl Model for ScriptedModel {
             }
 
             self.state.lock().unwrap().outstanding -= 1;
-            result.map_err(ModelError::from)
+            result
         })
     }
 }

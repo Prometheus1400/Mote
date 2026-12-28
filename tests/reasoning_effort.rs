@@ -414,13 +414,13 @@ mod loop_boundary {
                         Ok(Reply {
                             sources: Vec::new(),
                             effort: None,
-                            replay: Some(ProviderReplay {
+                            replay: Some(Box::new(ProviderReplay {
                                 version: 1,
                                 provider: "openai".into(),
                                 connection: "api-key".into(),
                                 model: "fake".into(),
                                 payload: vec![json!({"type": "reasoning", "id": "r1"})],
-                            }),
+                            })),
                             text: String::new(),
                             calls: vec![call("c1", "missing_tool", "{}")],
                             usage: None,

@@ -209,16 +209,17 @@ async fn window_latency() {
     let name = format!("window {manager} {tokens} tokens");
     millis(&format!("{name}: first request"), &gaps[..1]);
     millis(&format!("{name}: later requests"), &gaps[1..]);
-    let last = model.previous.lock().unwrap();
-    println!(
-        "PREFIX breaks={} sample={:?}",
-        *model.prefix_breaks.lock().unwrap(),
-        last.iter()
-            .rev()
-            .take(2)
-            .map(|m| format!("{m:?}").chars().take(150).collect::<String>())
-            .collect::<Vec<_>>()
-    );
-    drop(last);
+    {
+        let last = model.previous.lock().unwrap();
+        println!(
+            "PREFIX breaks={} sample={:?}",
+            *model.prefix_breaks.lock().unwrap(),
+            last.iter()
+                .rev()
+                .take(2)
+                .map(|m| format!("{m:?}").chars().take(150).collect::<String>())
+                .collect::<Vec<_>>()
+        );
+    }
     client.shutdown().await;
 }

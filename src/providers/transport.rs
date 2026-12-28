@@ -65,13 +65,16 @@ pub struct TransportResponse {
 /// transports (reqwest in 4E) map connect/DNS/TLS/timeout/abort failures
 /// onto the transient variant and request-construction failures onto
 /// the failed variant; messages must never contain header values.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum TransportError {
+    #[error("cancelled")]
     Cancelled,
+    #[error("{message}")]
     Transient {
         code: Option<String>,
         message: String,
     },
+    #[error("{message}")]
     Failed {
         code: Option<String>,
         message: String,

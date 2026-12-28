@@ -25,7 +25,9 @@ Mote is a terminal coding agent: a Rust core with Lua 5.4 extensions. Read the [
 ## Commands
 
 ```sh
-cargo fmt
+cargo fmt && stylua .                       # CI checks both; stylua.toml has the Lua style
+cargo clippy --locked --all-targets --features bench -- -D warnings   # as in CI
+git config core.hooksPath .githooks         # once per clone: check the format before a commit
 cargo test --locked --lib                   # unit tests, fastest while iterating
 cargo test --locked --test ui themes::      # one file of one suite
 MOTE_LUA_TESTS=todo/ cargo test --locked --test plugins plugin_tests   # one plugin's Lua tests

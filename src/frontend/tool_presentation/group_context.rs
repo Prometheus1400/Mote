@@ -359,7 +359,7 @@ fn truncate_field(text: &str, max_bytes: usize) -> String {
 }
 
 fn file_extension(path: &str) -> Option<&str> {
-    let name = path.rsplit(|ch| ch == '/' || ch == '\\').next()?;
+    let name = path.rsplit(['/', '\\']).next()?;
     let (_, extension) = name.rsplit_once('.')?;
     (!extension.is_empty()).then_some(extension)
 }
@@ -458,8 +458,8 @@ fn mark_inline_changes(rows: &[DiffRow], texts: &[String], changed: &mut [Vec<(u
         }
         let mut removals = Vec::new();
         let mut additions = Vec::new();
-        for row_index in start..index {
-            match rows[row_index].kind {
+        for (row_index, row) in rows.iter().enumerate().take(index).skip(start) {
+            match row.kind {
                 DiffLineKind::Removal => removals.push(row_index),
                 DiffLineKind::Addition => additions.push(row_index),
                 DiffLineKind::Context => {}
@@ -827,7 +827,7 @@ mod tests {
             Some(Outcome::new(
                 "call-1",
                 Status::Succeeded,
-                &format!("{body}exit status: 0"),
+                format!("{body}exit status: 0"),
             )),
         );
         let context = group_call_context(&shell, &PresentationLimits::default());

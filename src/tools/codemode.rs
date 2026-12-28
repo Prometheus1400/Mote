@@ -438,6 +438,8 @@ async fn run_on_blocking_thread(
     // under the lock) and cancellation.
     let scripted = context
         .async_with(async move |ctx| {
+            // The script engine keeps all of this on one thread at a time, under its runtime lock.
+            #[allow(clippy::arc_with_non_send_sync)]
             let resolvers: Arc<Mutex<HashMap<u64, (Function<'_>, Function<'_>)>>> =
                 Arc::new(Mutex::new(HashMap::new()));
             let next_seq = Arc::new(AtomicU64::new(1));
@@ -684,10 +686,10 @@ fn record_output_value<'js>(
     ctx: Ctx<'js>,
     args: Opt<JsValue<'js>>,
 ) {
-    if let Some(value) = &args.0 {
-        if let Some(text) = value_to_output_text(&ctx, value) {
-            outputs.lock().unwrap().push(text);
-        }
+    if let Some(value) = &args.0
+        && let Some(text) = value_to_output_text(&ctx, value)
+    {
+        outputs.lock().unwrap().push(text);
     }
 }
 

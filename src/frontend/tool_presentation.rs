@@ -564,7 +564,7 @@ impl ToolPresentation {
                 };
                 let additions = diff.map_or(0, |diff| diff.additions);
                 let removals = diff.map_or(0, |diff| diff.removals);
-                let exact = diff.map_or(true, |diff| diff.exact);
+                let exact = diff.is_none_or(|diff| diff.exact);
                 let all_rows = diff.map(|diff| diff.rows.as_slice()).unwrap_or(&[]);
                 let (rows, omitted_diff_rows) = summary_diff_window(all_rows, limits.max_diff_rows);
                 ToolSummaryDetail::Edit {
@@ -1918,7 +1918,7 @@ impl ToolStyleCache {
     }
 
     pub(crate) fn source_changed(&mut self, loaded: &Loaded) -> bool {
-        let previous = self.source.clone();
+        let previous = self.source;
         self.ensure_source(loaded);
         self.source != previous
     }
@@ -1936,13 +1936,13 @@ impl ToolStyleCache {
     async fn header_lines(&mut self, loaded: &Loaded, tool: &ToolPresentation) -> Vec<StyledLine> {
         self.ensure_source(loaded);
         let context = tool.header_context();
-        if let Some(cached) = self.headers.get(&tool.call_id) {
-            if cached.context == context {
-                return cached
-                    .lines
-                    .clone()
-                    .unwrap_or_else(|_| vec![fallback_header(tool, &context)]);
-            }
+        if let Some(cached) = self.headers.get(&tool.call_id)
+            && cached.context == context
+        {
+            return cached
+                .lines
+                .clone()
+                .unwrap_or_else(|_| vec![fallback_header(tool, &context)]);
         }
         let Some(component) = self.component.clone() else {
             return vec![fallback_header(tool, &context)];
@@ -2411,6 +2411,12 @@ struct PendingCall {
     call_pos: Pos,
     outcome: Option<Outcome>,
     outcome_pos: Option<Pos>,
+}
+
+impl Default for ToolHistorySummaryState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ToolHistorySummaryState {

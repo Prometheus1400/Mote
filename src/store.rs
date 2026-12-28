@@ -147,10 +147,10 @@ impl CallTracker {
     }
 
     fn observe_tool(&mut self, id: Option<&str>) {
-        if let Some(id) = id {
-            if self.pending.remove(id) {
-                self.complete = self.pending.is_empty();
-            }
+        if let Some(id) = id
+            && self.pending.remove(id)
+        {
+            self.complete = self.pending.is_empty();
         }
     }
 
@@ -2321,7 +2321,7 @@ mote.store.register({
         let root = dir.path().join("sessions");
         let store = Arc::new(FileByteStore::new(&root).unwrap());
         let file = root.join("c.jsonl");
-        let original: Vec<String>;
+
         {
             let (_loaded, backend) = backend(store.clone()).await;
             backend.create("c", Path::new("/work")).await.unwrap();
@@ -2329,7 +2329,7 @@ mote.store.register({
             backend.append(assistant(2, "two", &[])).await.unwrap();
             backend.append(user(3, "three")).await.unwrap();
         }
-        original = std::fs::read_to_string(&file)
+        let original: Vec<String> = std::fs::read_to_string(&file)
             .unwrap()
             .lines()
             .map(str::to_string)

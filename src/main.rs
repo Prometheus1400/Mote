@@ -469,7 +469,7 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> Result<Option<Cli>, Str
 fn siwc_backend(data_root: &Path) -> Result<Arc<SiwcBackend>, String> {
     SiwcBackend::private_files("mote", data_root)
         .map(Arc::new)
-        .map_err(|failure| launcher::auth_message(&failure))
+        .map_err(|failure| failure.to_string())
 }
 
 fn production_deps(endpoints: Arc<Endpoints>) -> Result<launcher::ClientDeps, String> {
@@ -517,23 +517,23 @@ async fn run_login(account: Option<&str>, paths: &AppPaths) -> Result<String, St
         None => backend
             .selected_account(cancel.clone())
             .await
-            .map_err(|failure| launcher::auth_message(&failure))?
+            .map_err(|failure| failure.to_string())?
             .map(|record| record.account_id),
     };
     let attempt = backend
         .begin_login(begin_id.as_deref())
-        .map_err(|failure| launcher::auth_message(&failure))?;
+        .map_err(|failure| failure.to_string())?;
     attempt
         .open_browser()
         .map_err(|failure| browser_open_error(&failure))?;
     let record = attempt
         .finish(cancel.clone(), std::time::Duration::from_secs(300))
         .await
-        .map_err(|failure| launcher::auth_message(&failure))?;
+        .map_err(|failure| failure.to_string())?;
     backend
         .select_account(Some(&record.account_id), cancel)
         .await
-        .map_err(|failure| launcher::auth_message(&failure))?;
+        .map_err(|failure| failure.to_string())?;
     eprintln!(
         "mote: signed in to ChatGPT (account {}); pass --account {} to pin this account",
         record.account_id, record.account_id

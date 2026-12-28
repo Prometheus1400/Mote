@@ -153,20 +153,20 @@ impl Terminal {
                     if chars.peek() == Some(&'[') {
                         chars.next();
                         let mut seq = String::new();
-                        while let Some(next) = chars.next() {
+                        for next in chars.by_ref() {
                             if ('@'..='~').contains(&next) {
                                 self.csi(&seq, next);
                                 break;
                             }
                             seq.push(next);
                         }
-                    } else if let Some(next) = chars.next() {
-                        if next == ']' {
-                            // OSC: ignore until BEL or ST.
-                            for osc in chars.by_ref() {
-                                if osc == '\x07' {
-                                    break;
-                                }
+                    } else if let Some(next) = chars.next()
+                        && next == ']'
+                    {
+                        // OSC: ignore until BEL or ST.
+                        for osc in chars.by_ref() {
+                            if osc == '\x07' {
+                                break;
                             }
                         }
                     }
@@ -347,7 +347,7 @@ impl Terminal {
                 }
             }
             'G' => {
-                let column = params.first().copied().unwrap_or(1).max(1) as usize - 1;
+                let column = params.first().copied().unwrap_or(1).max(1) - 1;
                 let screen = self.active_mut();
                 screen.x = column.min(screen.cols.saturating_sub(1));
             }
@@ -574,13 +574,12 @@ fn resize_screen(
                 let Some(row) = pending_restore.pop() else {
                     break;
                 };
-                if let Some(scrollback) = scrollback.as_deref_mut() {
-                    if let Some(index) = scrollback
+                if let Some(scrollback) = scrollback.as_deref_mut()
+                    && let Some(index) = scrollback
                         .iter()
                         .rposition(|saved| *saved == row_trim(&row))
-                    {
-                        scrollback.remove(index);
-                    }
+                {
+                    scrollback.remove(index);
                 }
                 screen.grid.insert(0, row);
                 shift += 1;
@@ -1618,11 +1617,12 @@ impl FailOnSequenceWriter {
 impl Write for FailOnSequenceWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let mut needle = self.needle.lock().unwrap();
-        if let Some(pattern) = needle.as_ref() {
-            if !pattern.is_empty() && buf.windows(pattern.len()).any(|window| window == pattern) {
-                *needle = None;
-                return Err(io::Error::other("scripted terminal write failure"));
-            }
+        if let Some(pattern) = needle.as_ref()
+            && !pattern.is_empty()
+            && buf.windows(pattern.len()).any(|window| window == pattern)
+        {
+            *needle = None;
+            return Err(io::Error::other("scripted terminal write failure"));
         }
         drop(needle);
         self.shared.write(buf)

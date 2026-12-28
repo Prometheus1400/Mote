@@ -376,7 +376,7 @@ pub(super) async fn finish_terminal(
     while !handle.is_finished() {
         tokio::task::yield_now().await;
         presses += 1;
-        if presses % 1_000 == 0 {
+        if presses.is_multiple_of(1_000) {
             input.push(InputEvent::InterruptKey);
         }
     }

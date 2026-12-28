@@ -31,6 +31,7 @@ reqwest = { version = "=0.13.5", default-features = false, features = ["rustls",
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 siwc = { version = "=0.1.0", features = ["https"] }
+thiserror = "=2.0.21"
 tokio = { version = "=1.54.2", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "process", "io-util", "signal"] }
 unicode-segmentation = "=1.14.0"
 unicode-width = "=0.2.3"
@@ -41,6 +42,16 @@ syntect = { version = "=5.2.0", default-features = false, features = ["default-s
 [dev-dependencies]
 tempfile = "=3.20.0"
 tokio = { version = "=1.54.2", features = ["test-util"] }
+
+# CI fails on every warning that is left: `cargo clippy --all-targets
+# --features bench -- -D warnings`.
+[lints.clippy]
+# Matters of taste that would only move the same code around.
+field_reassign_with_default = "allow"
+too_many_arguments = "allow"
+type_complexity = "allow"
+# Test suites share files with `#[path]`.
+duplicate_mod = "allow"
 
 [[test]]
 name = "agent"

@@ -1995,6 +1995,7 @@ dependencies = [
  "siwc",
  "syntect",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "unicode-segmentation",
  "unicode-width",

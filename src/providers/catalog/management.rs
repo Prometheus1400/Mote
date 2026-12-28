@@ -16,7 +16,6 @@
 //! invalidation discards any stale result from an older generation.
 
 use std::collections::HashMap;
-use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -95,26 +94,17 @@ pub struct LogoutOutcome {
 }
 
 /// Settings/key failure without credential material or provider text.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum SettingsError {
+    #[error("{0}")]
     Io(String),
+    #[error("{0}")]
     InvalidInput(String),
+    #[error("{0}")]
     Store(String),
+    #[error("{0}")]
     Auth(AuthFailure),
 }
-
-impl fmt::Display for SettingsError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            SettingsError::Io(message)
-            | SettingsError::InvalidInput(message)
-            | SettingsError::Store(message) => f.write_str(message),
-            SettingsError::Auth(failure) => write!(f, "{} ({})", failure.message, failure.code),
-        }
-    }
-}
-
-impl std::error::Error for SettingsError {}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -250,7 +240,6 @@ impl ProviderSettings {
 
     /// Open production roots with injected account, discovery, sign-out,
     /// endpoint and environment seams.
-    #[allow(clippy::too_many_arguments)]
     pub fn open_with_roots(
         config_root: PathBuf,
         data_root: PathBuf,
@@ -295,7 +284,6 @@ impl ProviderSettings {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn open_inner(
         config_root: PathBuf,
         data_root: PathBuf,
@@ -478,10 +466,10 @@ impl ProviderSettings {
         let from_env = self
             .key_env_var(connection_id)
             .and_then(|name| (self.inner.env)(name));
-        if let Some(value) = from_env {
-            if !value.trim().is_empty() {
-                return Ok(Some(value));
-            }
+        if let Some(value) = from_env
+            && !value.trim().is_empty()
+        {
+            return Ok(Some(value));
         }
         self.inner
             .credentials
@@ -1955,7 +1943,9 @@ mod tests {
         let key_a = ModelKey::new(CHATGPT_CONNECTION_ID, None, "model-a");
         let key_b = ModelKey::new(CHATGPT_CONNECTION_ID, None, "model-b");
         settings.save_default(Some(&key_a)).unwrap();
-        settings.save_preferred(&[key_a.clone()]).unwrap();
+        settings
+            .save_preferred(std::slice::from_ref(&key_a))
+            .unwrap();
         // Make the settings target unusable so each persistence fails.
         fs::remove_file(root.join(SETTINGS_FILE)).unwrap();
         fs::create_dir(root.join(SETTINGS_FILE)).unwrap();
@@ -1972,7 +1962,7 @@ mod tests {
         assert_eq!(settings.default_model(), Some(key_a.clone()));
 
         assert!(matches!(
-            settings.save_preferred(&[key_b.clone()]),
+            settings.save_preferred(std::slice::from_ref(&key_b)),
             Err(SettingsError::Io(_))
         ));
         assert_eq!(settings.preferred(), vec![key_a.clone()]);

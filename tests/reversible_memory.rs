@@ -217,59 +217,60 @@ async fn selected_memory_tools_are_opt_in() {
         let hl = fx.headless(&script, fx.init(selected, "jsonl"));
         hl.create("s1").await.unwrap();
         hl.turn("inspect".into()).await.unwrap();
-        let reqs = script.requests.lock().unwrap();
-        for name in [
-            "memory_compress",
-            "memory_recall",
-            "memory_search",
-            "memory_status",
-            "memory_cache",
-        ] {
-            assert_eq!(
-                reqs[0].tools.iter().any(|t| t.name == name),
-                expected,
-                "{name} registration selected={selected}; diagnostics={:?}",
-                hl.diagnostics()
-            );
-        }
-        if selected {
-            let status_schema: Value = serde_json::from_str(
-                &reqs[0]
-                    .tools
-                    .iter()
-                    .find(|t| t.name == "memory_status")
-                    .unwrap()
-                    .schema,
-            )
-            .unwrap();
-            for field in ["scope", "view", "first", "limit"] {
-                assert!(
-                    status_schema["properties"].get(field).is_some(),
-                    "memory_status schema missing {field}"
+        {
+            let reqs = script.requests.lock().unwrap();
+            for name in [
+                "memory_compress",
+                "memory_recall",
+                "memory_search",
+                "memory_status",
+                "memory_cache",
+            ] {
+                assert_eq!(
+                    reqs[0].tools.iter().any(|t| t.name == name),
+                    expected,
+                    "{name} registration selected={selected}; diagnostics={:?}",
+                    hl.diagnostics()
                 );
             }
-            let cache_schema: Value = serde_json::from_str(
-                &reqs[0]
-                    .tools
-                    .iter()
-                    .find(|t| t.name == "memory_cache")
-                    .unwrap()
-                    .schema,
-            )
-            .unwrap();
-            for field in ["detail", "first", "limit"] {
+            if selected {
+                let status_schema: Value = serde_json::from_str(
+                    &reqs[0]
+                        .tools
+                        .iter()
+                        .find(|t| t.name == "memory_status")
+                        .unwrap()
+                        .schema,
+                )
+                .unwrap();
+                for field in ["scope", "view", "first", "limit"] {
+                    assert!(
+                        status_schema["properties"].get(field).is_some(),
+                        "memory_status schema missing {field}"
+                    );
+                }
+                let cache_schema: Value = serde_json::from_str(
+                    &reqs[0]
+                        .tools
+                        .iter()
+                        .find(|t| t.name == "memory_cache")
+                        .unwrap()
+                        .schema,
+                )
+                .unwrap();
+                for field in ["detail", "first", "limit"] {
+                    assert!(
+                        cache_schema["properties"].get(field).is_some(),
+                        "memory_cache schema missing {field}"
+                    );
+                }
                 assert!(
-                    cache_schema["properties"].get(field).is_some(),
-                    "memory_cache schema missing {field}"
+                    hl.command_definition("memory").is_some(),
+                    "memory command registered with cache support"
                 );
             }
-            assert!(
-                hl.command_definition("memory").is_some(),
-                "memory command registered with cache support"
-            );
+            assert_eq!(script.remaining(), 0);
         }
-        assert_eq!(script.remaining(), 0);
-        drop(reqs);
         hl.shutdown().await;
     }
 }
@@ -558,22 +559,23 @@ async fn three_rejected_folds_count_once_then_successful_savings_reset_failures(
             Some(&0),
             "accepted fold saving >=500 resets failures ({backend}): {failures:?}"
         );
-        let requests = script.requests.lock().unwrap();
-        let failed = tool_outcomes(&requests[3]);
-        assert_eq!(
-            failed
-                .iter()
-                .filter(|outcome| outcome.starts_with("Compression failed:"))
-                .count(),
-            3
-        );
-        assert!(
-            tool_outcomes(&requests[6])
-                .iter()
-                .any(|outcome| outcome.contains("Compressed blocks:"))
-        );
-        assert_eq!(script.remaining(), 0);
-        drop(requests);
+        {
+            let requests = script.requests.lock().unwrap();
+            let failed = tool_outcomes(&requests[3]);
+            assert_eq!(
+                failed
+                    .iter()
+                    .filter(|outcome| outcome.starts_with("Compression failed:"))
+                    .count(),
+                3
+            );
+            assert!(
+                tool_outcomes(&requests[6])
+                    .iter()
+                    .any(|outcome| outcome.contains("Compressed blocks:"))
+            );
+            assert_eq!(script.remaining(), 0);
+        }
         hl.shutdown().await;
     }
 }

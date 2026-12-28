@@ -466,7 +466,7 @@ pub enum StatusStyle {
 }
 
 fn format_elapsed(elapsed_millis: u64) -> String {
-    let millis = elapsed_millis.max(0);
+    let millis = elapsed_millis;
     if millis < 60_000 {
         format!("{}.{}s", millis / 1000, (millis % 1000) / 100)
     } else {
@@ -999,7 +999,7 @@ impl UiBridge {
         let footer = [below.as_slice(), &self.style_rows].concat();
         // Reserve room for the footer and the active input line; oversized
         // upper output drops first, preserving the composer and footer.
-        let max_above = height.saturating_sub(footer.len()).max(0);
+        let max_above = height.saturating_sub(footer.len());
         if frame.len() > max_above {
             let remove = frame.len() - max_above;
             frame.drain(..remove);
@@ -2050,6 +2050,8 @@ impl UiBridge {
         match result.get("focus").and_then(serde_json::Value::as_str) {
             None => {}
             Some("composer") => self.views.set_focus_composer(),
+            // A guard should not move the focus.
+            #[allow(clippy::collapsible_match)]
             Some(view) => {
                 if !self.views.set_focus_view(ViewKey::new(owner, view)) {
                     return warn(core, format!("no focusable view {view}"));

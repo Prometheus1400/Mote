@@ -41,7 +41,7 @@ use mote::providers::{
 };
 use mote::terminal::frontend::picker::{LoginChoice, ProviderActionReply};
 
-use super::{ClientDeps, auth_message, finish};
+use super::{ClientDeps, finish};
 
 /// Browser sign-in seam. Production adapts the siwc flow; tests inject
 /// an offline fake. Returns the local account id, never a token.
@@ -437,7 +437,7 @@ impl RuntimeState {
                 Fault::Model(ModelError::with_code(
                     stop,
                     &failure.code,
-                    auth_message(&failure),
+                    failure.to_string(),
                 ))
             }
             error => Fault::Model(ModelError::with_code(
@@ -1379,7 +1379,7 @@ impl Runtime {
                 .map_err(|failure| {
                     let stop = auth_failure_stop(&failure);
                     RuntimeState::model_fault(
-                        ModelError::with_code(stop, &failure.code, auth_message(&failure))
+                        ModelError::with_code(stop, &failure.code, failure.to_string())
                             .with_provider(OPENAI_PROVIDER)
                             .with_connection(CHATGPT_CONNECTION_ID),
                     )

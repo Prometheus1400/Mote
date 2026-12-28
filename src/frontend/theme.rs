@@ -6,10 +6,10 @@
 //! - codex-rs/tui/src/terminal_palette.rs (`best_color_for_color_level`,
 //!   skipping the terminal-dependent first 16 xterm indices)
 //! - codex-rs/tui/src/diff_render.rs (`quantize_rgb_to_ansi256`)
-//! Copyright OpenAI; Apache License 2.0; see third_party/codex/{LICENSE,NOTICE}.
-//! Changes for Mote: driven by an explicit [`ColorCapability`] instead of
-//! process-global terminal probing, adds a basic-ANSI nearest-color mapping
-//! and a no-color mode, and returns Mote's own [`Color`] type.
+//!   Copyright OpenAI; Apache License 2.0; see third_party/codex/{LICENSE,NOTICE}.
+//!   Changes for Mote: driven by an explicit [`ColorCapability`] instead of
+//!   process-global terminal probing, adds a basic-ANSI nearest-color mapping
+//!   and a no-color mode, and returns Mote's own [`Color`] type.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};

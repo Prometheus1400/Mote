@@ -130,15 +130,17 @@ pub const READ_TIMEOUT_CODE: &str = "read_timeout";
 /// Codes/messages are sanitized at construction (safe charset, bounded
 /// length, no control characters) so a provider payload can never smuggle
 /// secrets or terminal escapes into faults, DTOs, or logs. Equality is
-/// structural over every field.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// structural over every field. It is part of [`Fault`], so its size is that
+/// of the error in most results.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, thiserror::Error)]
+#[error("{}", .message.as_deref().or(.code.as_deref()).unwrap_or("the model request failed"))]
 pub struct ModelError {
     pub stop: Stop,
     pub code: Option<String>,
     pub message: Option<String>,
     pub http_status: Option<u16>,
-    pub provider: Option<String>,
-    pub connection: Option<String>,
+    pub provider: Option<Box<str>>,
+    pub connection: Option<Box<str>>,
     /// How long the provider asked to wait before the next request.
     pub retry_after: Option<Duration>,
     /// Requests sent before the failure was reported.
@@ -188,12 +190,12 @@ impl ModelError {
     }
 
     pub fn with_provider(mut self, provider: impl Into<String>) -> ModelError {
-        self.provider = sanitize_message(&provider.into());
+        self.provider = sanitize_message(&provider.into()).map(Into::into);
         self
     }
 
     pub fn with_connection(mut self, connection: impl Into<String>) -> ModelError {
-        self.connection = sanitize_message(&connection.into());
+        self.connection = sanitize_message(&connection.into()).map(Into::into);
         self
     }
 
@@ -389,10 +391,13 @@ pub struct ProviderReplay {
     pub payload: Vec<JsonValue>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ReplayValidationError {
+    #[error("replay version {0} is not supported")]
     UnsupportedVersion(u32),
+    #[error("the replay is empty")]
     EmptyPayload,
+    #[error("the replay is from another model")]
     OriginMismatch,
 }
 
@@ -450,14 +455,14 @@ pub struct Reply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<ResolvedEffort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replay: Option<ProviderReplay>,
+    pub replay: Option<Box<ProviderReplay>>,
     pub calls: Vec<Call>,
     /// Absent in rows recorded before provider accounting existed;
     /// `#[serde(default)]` keeps old JSONL readable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<ProviderMetadata>,
+    pub metadata: Option<Box<ProviderMetadata>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -743,13 +748,13 @@ pub struct ReplyData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<ResolvedEffort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replay: Option<ProviderReplay>,
+    pub replay: Option<Box<ProviderReplay>>,
     #[serde(default)]
     pub calls: Vec<CallData>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<ProviderMetadata>,
+    pub metadata: Option<Box<ProviderMetadata>>,
 }
 
 impl From<&Reply> for ReplyData {
@@ -2629,12 +2634,12 @@ mod tests {
                 reasoning_tokens: None,
                 cached_tokens: Some(3),
             }),
-            metadata: Some(ProviderMetadata {
+            metadata: Some(Box::new(ProviderMetadata {
                 provider: "openai".into(),
                 model: "gpt-x".into(),
                 connection: "conn-1".into(),
                 response_id: Some("resp_1".into()),
-            }),
+            })),
         };
         let data: ReplyData = (&reply).into();
         let back: ReplyData = serde_json::from_value(serde_json::to_value(&data).unwrap()).unwrap();

@@ -162,12 +162,11 @@ impl NativeTools {
         let path = string_arg(args, "path")?;
         let content = string_arg(args, "content")?;
         let full = self.resolve(path)?;
-        if let Some(parent) = full.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).map_err(|err| {
-                    format!("failed to create parent directory for {path}: {err}")
-                })?;
-            }
+        if let Some(parent) = full.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| format!("failed to create parent directory for {path}: {err}"))?;
         }
         replace_file(&full, path, content.as_bytes())?;
         Ok(format!("Wrote {path}."))
@@ -590,26 +589,19 @@ fn replace_file(full: &Path, path: &str, bytes: &[u8]) -> Result<(), String> {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
 enum ReplaceError {
     /// No temporary file could be created beside the target.
+    #[error(transparent)]
     NoTempFile(std::io::Error),
     /// The temporary file would take a different owner or group from the
     /// target (a new file takes its directory's group), so renaming it over
     /// the target would change the target's ownership.
+    #[error("the temporary file would change the file's owner or group")]
     Unsuitable,
     /// The temporary file could not be written, flushed or renamed.
+    #[error(transparent)]
     Failed(std::io::Error),
-}
-
-impl std::fmt::Display for ReplaceError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ReplaceError::NoTempFile(err) | ReplaceError::Failed(err) => err.fmt(f),
-            ReplaceError::Unsuitable => {
-                f.write_str("the temporary file would change the file's owner or group")
-            }
-        }
-    }
 }
 
 fn replace_by_rename(
@@ -692,8 +684,6 @@ fn copy_mode(file: &File, meta: &Metadata) -> std::io::Result<()> {
     file.set_permissions(meta.permissions())
 }
 
-/// Whether a rename would lose something a plain in-place write keeps.
-#[cfg(unix)]
 /// Whether a rename would lose something the target has: a read-only
 /// mode or other names for the same inode. Owner and group are checked on
 /// the temporary file (see `same_owner_and_group`).

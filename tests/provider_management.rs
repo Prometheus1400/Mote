@@ -34,14 +34,10 @@ use launcher::runtime::{BrowserLogin, Runtime, RuntimeDeps};
 const CHATGPT: &str = "chatgpt";
 const API_KEY: &str = "api-key";
 
-fn within<F: std::future::Future>(
-    future: F,
-) -> impl std::future::Future<Output = Result<F::Output, ()>> {
-    async move {
-        tokio::time::timeout(Duration::from_secs(15), future)
-            .await
-            .map_err(|_| ())
-    }
+async fn within<F: std::future::Future>(future: F) -> Result<F::Output, ()> {
+    tokio::time::timeout(Duration::from_secs(15), future)
+        .await
+        .map_err(|_| ())
 }
 
 fn openai_sse(text: &str) -> String {
@@ -1339,7 +1335,7 @@ mod terminal_management {
         while !handle.is_finished() {
             tokio::task::yield_now().await;
             presses += 1;
-            if presses % 1000 == 0 {
+            if presses.is_multiple_of(1000) {
                 input.push(InputEvent::InterruptKey);
             }
         }

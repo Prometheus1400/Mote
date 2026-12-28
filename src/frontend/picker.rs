@@ -508,6 +508,8 @@ impl Default for PickerPresentation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+// There is one at a time, so its size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum PickerStyle {
     Structured(PickerPresentation),
     Legacy(Vec<StyledLine>),

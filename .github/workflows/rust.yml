@@ -39,6 +39,7 @@ jobs:
         run: |
           .github/offline.sh '
             cargo fmt --check
+            stylua --check .
             (cd .github && python3 -B -m unittest test_test_summary)
             (cd experiments && python3 -B -m unittest test_run_benchmarks)
           '
@@ -49,6 +50,10 @@ jobs:
         run: |
           .github/offline.sh 'cargo test --locked --no-run'
           echo "BUILD_SECONDS=$SECONDS" >> "$GITHUB_ENV"
+
+      - name: Run Clippy
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: .github/offline.sh 'cargo clippy --locked --all-targets --features bench -- -D warnings'
 
       # Every target runs, also after one has failed.
       - name: Run the tests

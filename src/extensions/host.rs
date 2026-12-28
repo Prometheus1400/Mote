@@ -357,10 +357,7 @@ impl Loaded {
     pub fn tool_display(&self, name: &str) -> Option<ToolDisplay> {
         let selected_owner = self.selected(&format!("tool.{name}"));
         let applies = |explicit: bool, owner: &str| {
-            explicit
-                || selected_owner
-                    .as_deref()
-                    .is_none_or(|selected| selected == owner)
+            explicit || selected_owner.is_none_or(|selected| selected == owner)
         };
         let mut best = self
             .shared
@@ -545,13 +542,13 @@ impl Loaded {
             )
             .with_services(services.clone());
             let result = self.host.invoke(req).await;
-            if let Err(fault) = &result {
-                if !matches!(fault, Fault::Cancelled) {
-                    self.shared.diagnostic(
-                        Some(&listener.owner),
-                        format!("event listener for '{event}' failed: {fault:?}"),
-                    );
-                }
+            if let Err(fault) = &result
+                && !matches!(fault, Fault::Cancelled)
+            {
+                self.shared.diagnostic(
+                    Some(&listener.owner),
+                    format!("event listener for '{event}' failed: {fault:?}"),
+                );
             }
             results.push(result);
         }
@@ -2174,14 +2171,13 @@ impl Shared {
             if !replace {
                 continue;
             }
-            if let Some(callback) = registration.callback {
-                if let UiComponent::Callback {
+            if let Some(callback) = registration.callback
+                && let UiComponent::Callback {
                     owner: callback_owner,
                     export,
                 } = &registration.component
-                {
-                    self.insert_callback(callback_owner, export, callback);
-                }
+            {
+                self.insert_callback(callback_owner, export, callback);
             }
             let order = self.ui_revision.fetch_add(1, Ordering::SeqCst) + 1;
             ui.insert(
@@ -2932,10 +2928,10 @@ struct ServicesGuard {
 impl Drop for ServicesGuard {
     fn drop(&mut self) {
         let mut map = self.shared.services.lock().unwrap();
-        if let Some(existing) = map.get(&self.key) {
-            if Arc::ptr_eq(existing, &self.services) {
-                map.remove(&self.key);
-            }
+        if let Some(existing) = map.get(&self.key)
+            && Arc::ptr_eq(existing, &self.services)
+        {
+            map.remove(&self.key);
         }
     }
 }
@@ -3241,10 +3237,10 @@ async fn drain_events(handle: Arc<HostHandle>, shared: Arc<Shared>) {
                 vec![event.payload.clone()],
             )
             .with_services(services);
-            if let Err(fault) = handle.invoke(req).await {
-                if !matches!(fault, Fault::Cancelled) {
-                    shared.diagnostic(Some(&owner), format!("event listener failed: {fault:?}"));
-                }
+            if let Err(fault) = handle.invoke(req).await
+                && !matches!(fault, Fault::Cancelled)
+            {
+                shared.diagnostic(Some(&owner), format!("event listener failed: {fault:?}"));
             }
             let mut events = shared.events.lock().unwrap();
             events.current = None;
@@ -3461,7 +3457,7 @@ fn make_mote_table(
                     data.into_iter().map(Into::into).collect();
                 let bounds = crate::store::history_boundaries(&records);
                 json_to_lua(
-                    &lua,
+                    lua,
                     &serde_json::to_value(bounds).unwrap_or(JsonValue::Array(vec![])),
                 )
             })?,
@@ -4333,25 +4329,22 @@ fn merged(lua: &Lua, before: &Value, after: &Value) -> mlua::Result<Value> {
 /// env itself is never mutated by inline setups.
 fn inline_env_for(lua: &Lua, func: &Function, init_env: &Table) -> Table {
     let copy = lua.create_table();
-    match copy {
-        Ok(copy) => {
-            let copied = (|| -> mlua::Result<()> {
-                for pair in init_env.pairs::<Value, Value>() {
-                    let (key, value) = pair?;
-                    copy.raw_set(key, value)?;
-                }
-                if let Some(meta) = init_env.metatable() {
-                    copy.set_metatable(Some(meta))?;
-                }
-                copy.raw_set("_G", copy.clone())?;
-                Ok(())
-            })();
-            if copied.is_ok() {
-                let _ = func.set_environment(copy.clone());
-                return copy;
+    if let Ok(copy) = copy {
+        let copied = (|| -> mlua::Result<()> {
+            for pair in init_env.pairs::<Value, Value>() {
+                let (key, value) = pair?;
+                copy.raw_set(key, value)?;
             }
+            if let Some(meta) = init_env.metatable() {
+                copy.set_metatable(Some(meta))?;
+            }
+            copy.raw_set("_G", copy.clone())?;
+            Ok(())
+        })();
+        if copied.is_ok() {
+            let _ = func.set_environment(copy.clone());
+            return copy;
         }
-        Err(_) => {}
     }
     init_env.clone()
 }
@@ -4369,7 +4362,6 @@ fn fresh_inline_owner(specs: &[Spec]) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn process_spec_value(
     lua: &Lua,
     value: &Value,
@@ -4427,7 +4419,6 @@ fn process_spec_value(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn process_spec_entry(
     lua: &Lua,
     entry: Value,
@@ -4775,7 +4766,6 @@ fn order_by_needs(specs: Vec<Spec>, shared: &Shared) -> Vec<Spec> {
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn process_import(
     lua: &Lua,
     import: &str,
@@ -5751,10 +5741,10 @@ mote.extensions.export("api_probe", {
             let entered = self.entered.clone();
             let release = self.release.clone();
             Box::pin(async move {
-                if let Some(entered) = entered {
-                    if let Some(sender) = entered.lock().unwrap().take() {
-                        let _ = sender.send(());
-                    }
+                if let Some(entered) = entered
+                    && let Some(sender) = entered.lock().unwrap().take()
+                {
+                    let _ = sender.send(());
                 }
                 if let Some(barrier) = barrier {
                     barrier.wait().await;

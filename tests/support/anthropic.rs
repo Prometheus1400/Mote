@@ -118,12 +118,12 @@ pub fn expected_tool_reply() -> Reply {
             reasoning_tokens: None,
             cached_tokens: Some(10),
         }),
-        metadata: Some(ProviderMetadata {
+        metadata: Some(Box::new(ProviderMetadata {
             provider: ANTHROPIC_PROVIDER.to_string(),
             model: "claude-fake".to_string(),
             connection: "anthropic-1".to_string(),
             response_id: Some("msg_ant_1".to_string()),
-        }),
+        })),
     }
 }
 

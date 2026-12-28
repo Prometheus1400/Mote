@@ -335,6 +335,8 @@ async fn invoke_ui_callback(
         })
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
 struct UiHookFailure {
     owner: Option<String>,
     message: String,
@@ -623,7 +625,6 @@ async fn finish_editor(editor_job: &mut Option<EditorJob>, sink: &mut impl Outpu
 
 /// [`run_terminal_with_theme`] with an explicit external editor, so tests
 /// can run a scripted one without changing the environment.
-#[allow(clippy::too_many_arguments)]
 pub async fn run_terminal_with_editor<P, I, S>(
     port: Arc<P>,
     mut input: I,
@@ -1394,7 +1395,7 @@ where
                     Effect::Notice(order) => {
                         // Draw through the notice hook, then commit. The hook's
                         // own diagnostics and nested notices are native.
-                        let width = core.width() as usize;
+                        let width = core.width();
                         let render = match (bridge.host().is_some(), core.recorded_notice(order)) {
                             (true, Some(record)) => {
                                 Some(bridge.render_notice(&record, width, false).await)
@@ -3426,8 +3427,8 @@ mod tests {
         )
         .await
         .unwrap();
-        let calls = capture_calls.lock().unwrap().clone();
-        calls
+
+        capture_calls.lock().unwrap().clone()
     }
 
     /// While the mouse is captured the terminal does not scroll.

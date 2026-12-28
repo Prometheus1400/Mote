@@ -177,6 +177,7 @@ impl Drop for Scripted {
 
 impl QueueModel {
     /// Answers each queued reply in order and never blocks.
+    #[allow(clippy::new_ret_no_self)]
     pub fn new() -> Scripted {
         Self::with_hold(Hold::None)
     }

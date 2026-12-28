@@ -540,10 +540,10 @@ impl OpenGroup {
     }
 
     fn observe_live_start(&mut self, id: &str, now: Option<Instant>) {
-        if self.seen_calls.insert(id.to_string()) {
-            if let Some(now) = now {
-                self.starts.insert(id.to_string(), now);
-            }
+        if self.seen_calls.insert(id.to_string())
+            && let Some(now) = now
+        {
+            self.starts.insert(id.to_string(), now);
         }
     }
 
@@ -1542,11 +1542,11 @@ fn collect_style_lines(value: &JsonValue, out: &mut Vec<StyledLine>) -> Result<(
             }
             if let Some(label) = object_str(object, &["text", "label", "title", "heading"]) {
                 let mut text = label.to_string();
-                if let Some(status) = object_str(object, &["status"]) {
-                    if !text.contains(status) {
-                        text.push_str("  ");
-                        text.push_str(status);
-                    }
+                if let Some(status) = object_str(object, &["status"])
+                    && !text.contains(status)
+                {
+                    text.push_str("  ");
+                    text.push_str(status);
                 }
                 let styled = styled_label(object, &text);
                 for part in text.split('\n') {
@@ -1639,11 +1639,11 @@ fn walk(
             }
             if let Some(label) = object_str(object, &["text", "label", "title", "heading"]) {
                 let mut line = label.to_string();
-                if let Some(status) = object_str(object, &["status"]) {
-                    if !line.contains(status) {
-                        line.push_str("  ");
-                        line.push_str(status);
-                    }
+                if let Some(status) = object_str(object, &["status"])
+                    && !line.contains(status)
+                {
+                    line.push_str("  ");
+                    line.push_str(status);
                 }
                 let label_style = styled_label(object, &line);
                 for part in label.split('\n') {
@@ -1676,32 +1676,32 @@ fn walk(
                     _ => {}
                 }
             }
-            if out.lines.len() == start {
-                if let Some(field_value) = object.get("value") {
-                    let text = match field_value {
-                        JsonValue::String(text) => Some(text.clone()),
-                        JsonValue::Number(number) => Some(number.to_string()),
-                        _ => None,
-                    };
-                    if let Some(text) = text {
-                        out.lines.push(LogicalLine {
-                            text,
-                            styled: None,
-                            targets: Vec::new(),
-                        });
-                    }
-                }
-            }
-            if let Some(id) = own_id {
-                if out.lines.len() > start {
-                    let label = out.lines[start].text.clone();
-                    out.lines[start].targets.push(RawTarget {
-                        target_id: id,
-                        action: own_action.or(action_ctx),
-                        label,
-                        parent_id: parent_id.map(str::to_string),
+            if out.lines.len() == start
+                && let Some(field_value) = object.get("value")
+            {
+                let text = match field_value {
+                    JsonValue::String(text) => Some(text.clone()),
+                    JsonValue::Number(number) => Some(number.to_string()),
+                    _ => None,
+                };
+                if let Some(text) = text {
+                    out.lines.push(LogicalLine {
+                        text,
+                        styled: None,
+                        targets: Vec::new(),
                     });
                 }
+            }
+            if let Some(id) = own_id
+                && out.lines.len() > start
+            {
+                let label = out.lines[start].text.clone();
+                out.lines[start].targets.push(RawTarget {
+                    target_id: id,
+                    action: own_action.or(action_ctx),
+                    label,
+                    parent_id: parent_id.map(str::to_string),
+                });
             }
         }
     }
@@ -1741,10 +1741,10 @@ fn lay_out(
             }
         };
         for (index, (wrapped, styled)) in wrapped.into_iter().zip(styled).enumerate() {
-            if let Some(cap) = max_height {
-                if rows.len() >= cap {
-                    break;
-                }
+            if let Some(cap) = max_height
+                && rows.len() >= cap
+            {
+                break;
             }
             if index == 0 {
                 for target in &line.targets {
@@ -2272,9 +2272,7 @@ impl ViewManager {
                     Err(problem) => frame.warnings.push(format!("view {key}: {problem}")),
                 }
             }
-            let gap = if rows.is_empty() {
-                0
-            } else if first && place != Place::Above {
+            let gap = if rows.is_empty() || (first && place != Place::Above) {
                 0
             } else if first {
                 let blank = rows.iter().take_while(|row| row.is_empty()).count();

@@ -39,7 +39,7 @@ fn apply_command_options(table: &Table, call: &mut CommandCall) -> mlua::Result<
         Some(Value::Table(items)) => {
             let mut completions = Vec::new();
             for item in items.sequence_values::<String>() {
-                completions.push(item.map_err(|err| err)?);
+                completions.push(item?);
             }
             call.completions = completions;
         }

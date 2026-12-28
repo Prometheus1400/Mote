@@ -430,8 +430,8 @@ async fn failed_plugin_setup_discards_its_ui_hooks_and_reports_owner() {
         loaded.ui_component("status").unwrap().owner(),
         Some("./good.lua")
     );
-    assert!(loaded.theme_definitions().get("transient-theme").is_none());
-    assert!(loaded.theme_definitions().get("good-theme").is_some());
+    assert!(!loaded.theme_definitions().contains_key("transient-theme"));
+    assert!(loaded.theme_definitions().contains_key("good-theme"));
     let diagnostics = diagnostics_text(&loaded);
     assert!(diagnostics.contains("./rollback.lua"), "{diagnostics}");
     assert!(diagnostics.contains("boom"), "{diagnostics}");

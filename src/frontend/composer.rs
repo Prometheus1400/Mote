@@ -1213,12 +1213,10 @@ impl Composer {
             }
             Some(MenuAction::Next) => self.menu_next(),
             Some(MenuAction::Previous) => self.menu_previous(),
-            Some(MenuAction::Open) => {
-                if !self.menu.suggestions.is_empty() {
-                    self.menu.open = true;
-                }
+            Some(MenuAction::Open) if !self.menu.suggestions.is_empty() => {
+                self.menu.open = true;
             }
-            None => {}
+            Some(MenuAction::Open) | None => {}
         }
     }
 
@@ -2334,6 +2332,8 @@ pub struct ComposerCursor {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+// There is one at a time, so its size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum ComposerStyle {
     Structured(ComposerPresentation),
     Legacy(Vec<StyledLine>),
@@ -2899,7 +2899,7 @@ impl Composer {
         let prompt_width = crate::terminal::frontend::styled::display_width(&prompt_prefix);
         let prefix_text = if prompt_prefix.is_empty() {
             String::new()
-        } else if prompt_width + 1 <= max_prefix {
+        } else if prompt_width < max_prefix {
             format!("{prompt_prefix} ")
         } else {
             prompt_prefix
@@ -3691,13 +3691,13 @@ mod tests {
             "ctrl+c"
         );
         assert_eq!(KeyStroke::from_input_event(&InputEvent::Tick), None);
-        assert!(matches!(
+        assert!(
             KeyStroke::from_input_event(&InputEvent::Resize {
                 width: 1,
                 height: 1
-            }),
-            None
-        ));
+            })
+            .is_none()
+        );
     }
 
     #[test]

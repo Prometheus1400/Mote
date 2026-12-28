@@ -189,10 +189,10 @@ pub fn install_api_with_home(
 }
 
 fn directory_or_current(explicit: Option<&str>) -> PathBuf {
-    if let Some(root) = explicit {
-        if !root.is_empty() {
-            return PathBuf::from(root);
-        }
+    if let Some(root) = explicit
+        && !root.is_empty()
+    {
+        return PathBuf::from(root);
     }
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
@@ -1273,12 +1273,11 @@ mod tests {
         assert_eq!(recorded[0].1["summary"], "scripted summary");
         drop(recorded);
 
-        assert_eq!(
+        assert!(
             items[1]["message"]["text"]
                 .as_str()
                 .unwrap()
-                .contains("scripted summary"),
-            true
+                .contains("scripted summary")
         );
         assert_eq!(items.as_array().unwrap().len(), 4);
         assert_eq!(items[2]["message"]["entry"]["kind"], "assistant");

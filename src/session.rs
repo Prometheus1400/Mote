@@ -236,7 +236,6 @@ pub fn start_backend(
     session
 }
 
-#[allow(clippy::too_many_arguments)]
 fn start_inner(
     store: Arc<dyn Store>,
     observe: Observe,

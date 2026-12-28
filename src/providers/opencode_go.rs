@@ -1408,7 +1408,7 @@ mod tests {
             sources: Vec::new(),
             text: text.to_string(),
             effort: None,
-            replay,
+            replay: replay.map(Box::new),
             calls,
             usage: None,
             metadata: None,
@@ -1466,7 +1466,9 @@ mod tests {
         assert_eq!(reply.calls.len(), 1);
         assert_eq!(
             reply.replay,
-            Some(reasoning_replay("Need to read. Use the read tool."))
+            Some(Box::new(reasoning_replay(
+                "Need to read. Use the read tool."
+            )))
         );
         assert!(
             previews
@@ -1482,7 +1484,7 @@ mod tests {
         let mut session = decoder.session(&resolved(ConnectionKind::ApiKey));
         let reply = completed(feed(&mut session, &text_bytes, 64).0);
         assert_eq!(reply.text, "Done.");
-        assert_eq!(reply.replay, Some(reasoning_replay("Plain.")));
+        assert_eq!(reply.replay, Some(Box::new(reasoning_replay("Plain."))));
 
         let plain_bytes = sse_chunks(&[
             json!({"model":MODEL_ID,"choices":[{"index":0,"delta":{"content":"Hi."},"finish_reason":"stop"}]}),
@@ -1689,7 +1691,9 @@ mod tests {
         assert_eq!(reply.calls.len(), 1);
         assert_eq!(
             reply.replay,
-            Some(reasoning_replay("Need to read. Use the read tool."))
+            Some(Box::new(reasoning_replay(
+                "Need to read. Use the read tool."
+            )))
         );
 
         // Step 2: saved turns, including a text-only turn with its own replay.

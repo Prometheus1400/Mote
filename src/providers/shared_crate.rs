@@ -783,7 +783,7 @@ impl AnthropicStreamTranslator {
 
         let final_calls = match self.final_calls(end) {
             Ok(calls) => calls,
-            Err(update) => return update,
+            Err(error) => return stopped(error),
         };
         if !expects_calls && !final_calls.is_empty() {
             // end_turn/stop_sequence evidence with tool calls in
@@ -811,23 +811,23 @@ impl AnthropicStreamTranslator {
             // Added by `attempt`, which sees the citations.
             sources: Vec::new(),
             effort: None,
-            replay,
+            replay: replay.map(Box::new),
             text: self.text.clone(),
             calls: final_calls,
             usage: end.captured_usage.as_ref().map(core_usage),
-            metadata: Some(ProviderMetadata {
+            metadata: Some(Box::new(ProviderMetadata {
                 provider: self.resolved.provider.clone(),
                 model: self.resolved.model_id.clone(),
                 connection: self.resolved.connection_id.clone(),
                 response_id: end.captured_response_id.clone(),
-            }),
+            })),
         })
     }
 
     /// The dispatchable calls for an `End`, cross-checking the
     /// captured final content against the streamed fragments when
-    /// genai captured it. `Err` carries the stopping update.
-    fn final_calls(&self, end: &StreamEnd) -> Result<Vec<Call>, SessionUpdate> {
+    /// genai captured it.
+    fn final_calls(&self, end: &StreamEnd) -> Result<Vec<Call>, ModelError> {
         let Some(content) = &end.captured_content else {
             // No capture: fragments are final authority; their
             // arguments must be whole JSON (empty means `{}`).
@@ -839,11 +839,11 @@ impl AnthropicStreamTranslator {
                     fragment.args.clone()
                 };
                 if serde_json::from_str::<Value>(&args).is_err() {
-                    return Err(stopped(ModelError::with_code(
+                    return Err(ModelError::with_code(
                         Stop::Failed,
                         "malformed_call_arguments",
                         "streamed tool call arguments are not valid JSON",
-                    )));
+                    ));
                 }
                 calls.push(Call {
                     id: fragment.call_id.clone(),
@@ -856,28 +856,28 @@ impl AnthropicStreamTranslator {
 
         let captured_text: String = content.texts().join("");
         if captured_text != self.text {
-            return Err(stopped(ModelError::with_code(
+            return Err(ModelError::with_code(
                 Stop::Failed,
                 "inconsistent_text",
                 "captured final text disagrees with the streamed text",
-            )));
+            ));
         }
         let captured = content.tool_calls();
         let mut seen: Vec<&str> = Vec::with_capacity(captured.len());
         for call in &captured {
             if call.call_id.trim().is_empty() || call.fn_name.trim().is_empty() {
-                return Err(stopped(ModelError::with_code(
+                return Err(ModelError::with_code(
                     Stop::Failed,
                     "malformed_tool_call",
                     "captured tool call is missing its id or name",
-                )));
+                ));
             }
             if seen.contains(&call.call_id.as_str()) {
-                return Err(stopped(ModelError::with_code(
+                return Err(ModelError::with_code(
                     Stop::Failed,
                     "inconsistent_call",
                     "captured final content repeats a tool call id",
-                )));
+                ));
             }
             seen.push(&call.call_id);
         }
@@ -887,44 +887,44 @@ impl AnthropicStreamTranslator {
                 .iter()
                 .find(|fragment| fragment.call_id == call.call_id)
             else {
-                return Err(stopped(ModelError::with_code(
+                return Err(ModelError::with_code(
                     Stop::Failed,
                     "inconsistent_call",
                     "captured tool call was never streamed",
-                )));
+                ));
             };
             if fragment.fn_name != call.fn_name {
-                return Err(stopped(ModelError::with_code(
+                return Err(ModelError::with_code(
                     Stop::Failed,
                     "inconsistent_call",
                     "captured tool call changed the streamed name",
-                )));
+                ));
             }
             if !args_snapshot_equal(&call.fn_arguments, &fragment.args) {
-                return Err(stopped(ModelError::with_code(
+                return Err(ModelError::with_code(
                     Stop::Failed,
                     "inconsistent_call_arguments",
                     "captured tool call arguments disagree with the streamed arguments",
-                )));
+                ));
             }
         }
         for fragment in &self.calls {
             if !captured.iter().any(|call| call.call_id == fragment.call_id) {
-                return Err(stopped(ModelError::with_code(
+                return Err(ModelError::with_code(
                     Stop::Failed,
                     "inconsistent_call",
                     "streamed tool call is missing from the captured final content",
-                )));
+                ));
             }
         }
         let mut calls = Vec::with_capacity(captured.len());
         for call in captured {
             let args = captured_args_string(&call.fn_arguments).ok_or_else(|| {
-                stopped(ModelError::with_code(
+                ModelError::with_code(
                     Stop::Failed,
                     "malformed_call_arguments",
                     "captured tool call arguments are not valid JSON",
-                ))
+                )
             })?;
             calls.push(Call {
                 id: call.call_id.clone(),
@@ -1174,10 +1174,10 @@ fn recognized_code_error(code: Option<&str>, status: Option<u16>) -> Option<Mode
 /// known code sets so a non-JSON body still classifies. Only the
 /// code is read; provider message text is never propagated.
 fn extract_provider_code(text: &str) -> Option<String> {
-    if let Ok(value) = serde_json::from_str::<Value>(text) {
-        if let Some(code) = code_from_json_value(&value) {
-            return Some(code);
-        }
+    if let Ok(value) = serde_json::from_str::<Value>(text)
+        && let Some(code) = code_from_json_value(&value)
+    {
+        return Some(code);
     }
     let known: [&str; 31] = [
         "insufficient_quota",
@@ -3475,7 +3475,7 @@ mod tests {
         let reply = Reply {
             sources: Vec::new(),
             effort: Some(effort_for(SONNET, EffortLevel::High)),
-            replay: Some(ProviderReplay {
+            replay: Some(Box::new(ProviderReplay {
                 version: 1,
                 provider: ANTHROPIC_PROVIDER.to_string(),
                 connection: "anthropic-1".to_string(),
@@ -3484,7 +3484,7 @@ mod tests {
                     json!({"type":"thinking","thinking":"a","signature":"sig-A"}),
                     json!({"type":"redacted_thinking","data":"enc"}),
                 ],
-            }),
+            })),
             text: "Let me look.".to_string(),
             calls: Vec::new(),
             usage: None,
@@ -3500,13 +3500,13 @@ mod tests {
         let reply = Reply {
             sources: Vec::new(),
             effort: None,
-            replay: Some(ProviderReplay {
+            replay: Some(Box::new(ProviderReplay {
                 version: 1,
                 provider: ANTHROPIC_PROVIDER.to_string(),
                 connection: "anthropic-1".to_string(),
                 model: SONNET.to_string(),
                 payload: vec![json!({"type":"redacted_thinking","data":"enc"})],
-            }),
+            })),
             text: String::new(),
             calls: Vec::new(),
             usage: None,
@@ -3544,13 +3544,13 @@ mod tests {
         let reply = Reply {
             sources: Vec::new(),
             effort: None,
-            replay: Some(ProviderReplay {
+            replay: Some(Box::new(ProviderReplay {
                 version: 1,
                 provider: ANTHROPIC_PROVIDER.to_string(),
                 connection: "anthropic-1".to_string(),
                 model: SONNET.to_string(),
                 payload: vec![json!({"type":"thinking","thinking":"no signature"})],
-            }),
+            })),
             text: String::new(),
             calls: vec![Call {
                 id: "toolu_fx_1".to_string(),

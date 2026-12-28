@@ -264,24 +264,25 @@ pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
             index += 1;
             continue;
         }
-        if line.contains('|') && index + 1 < lines.len() {
-            if let Some(aligns) = delimiter_aligns(lines[index + 1]) {
-                let header = parse_cells(line);
-                if !header.is_empty() && header.len() == aligns.len() {
-                    let mut rows = vec![header];
-                    let mut next = index + 2;
-                    while next < lines.len()
-                        && !lines[next].trim().is_empty()
-                        && lines[next].contains('|')
-                        && fence_marker(lines[next]).is_none()
-                    {
-                        rows.push(parse_cells(lines[next]));
-                        next += 1;
-                    }
-                    out.extend(render_table(&rows, &aligns, width));
-                    index = next;
-                    continue;
+        if line.contains('|')
+            && index + 1 < lines.len()
+            && let Some(aligns) = delimiter_aligns(lines[index + 1])
+        {
+            let header = parse_cells(line);
+            if !header.is_empty() && header.len() == aligns.len() {
+                let mut rows = vec![header];
+                let mut next = index + 2;
+                while next < lines.len()
+                    && !lines[next].trim().is_empty()
+                    && lines[next].contains('|')
+                    && fence_marker(lines[next]).is_none()
+                {
+                    rows.push(parse_cells(lines[next]));
+                    next += 1;
                 }
+                out.extend(render_table(&rows, &aligns, width));
+                index = next;
+                continue;
             }
         }
         out.extend(wrap_line(line, width));

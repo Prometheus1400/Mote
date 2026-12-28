@@ -1310,7 +1310,7 @@ mod matrix_tests {
             r#"{"path":"src/a.rs"}"#,
             done("r9", Status::Succeeded, "alpha\nbeta"),
         );
-        let collapsed = render_tool_group(&[read.clone()], &HashMap::new(), 80, false);
+        let collapsed = render_tool_group(std::slice::from_ref(&read), &HashMap::new(), 80, false);
         assert_eq!(
             collapsed
                 .iter()
