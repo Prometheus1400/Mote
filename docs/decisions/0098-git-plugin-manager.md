@@ -1,6 +1,6 @@
 # 0098. Install plugins from git with a built-in manager
 
-Status: Accepted
+Status: Accepted; partly superseded by [0116](0116-plugins-follow-releases.md)
 Date: 2026-12-26
 Decision maker: Kaleb
 

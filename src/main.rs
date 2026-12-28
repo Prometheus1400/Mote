@@ -1066,7 +1066,7 @@ usage: mote plugins [list|check|install|update [REPO]|restore|clean] [--init PAT
   list      Show each repository in init.lua and its commit (default).
   check     Fetch and show the commits an update would bring.
   install   Clone what is missing, at the locked commit if there is one.
-  update    Move to the newest commits and rewrite plugins.lock.json.
+  update    Move to the newest versions that fit and rewrite plugins.lock.json.
   restore   Return every checkout to the commit in plugins.lock.json.
   clean     Delete checkouts that init.lua no longer names.
 ";
