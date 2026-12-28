@@ -409,9 +409,9 @@ impl Session {
     /// Request cancellation of the active turn: dispatch stops, the
     /// turn's cancel token fires (signalling pending operations), and
     /// the interruption is published only after the save barrier.
-    /// Follow-ups pause until resumed or removed. Once the final
-    /// step is saving, cancellation is ignored (an error here) and
-    /// the original outcome is published. Returns
+    /// Follow-ups pause until resumed or removed. A turn that is over is
+    /// [`Fault::StaleTurn`]. Once the final step is saving, cancellation
+    /// is ignored ([`Fault::Busy`]) and the original outcome is published. Returns
     /// [`ControlReply::Stopping`] when accepted.
     pub async fn cancel(&self, turn: TurnId) -> ResultOf<ControlReply> {
         let (reply_tx, reply_rx) = oneshot::channel();
@@ -1476,14 +1476,12 @@ impl InboxState {
             return Err(fault);
         }
         if self.active != Some(turn) {
-            return Err(Fault::Invalid(format!("unmatched turn {turn}")));
+            return Err(Fault::StaleTurn);
         }
         if self.held.is_some() {
             // Final saving has begun: the original outcome stands and the
             // token is not fired.
-            return Err(Fault::Invalid(format!(
-                "turn {turn} is already finishing; cancellation is ignored"
-            )));
+            return Err(Fault::Busy);
         }
         self.cancelling = true;
         self.phase = Phase::Cancelling;
@@ -5206,12 +5204,7 @@ mod tests {
             _ = &mut end => panic!("end step completed before save confirmation"),
             _ = turn.check_active() => {}
         }
-        match session.cancel(turn_id).await {
-            Err(Fault::Invalid(message)) => {
-                assert!(message.contains("already finishing"), "{message}");
-            }
-            other => panic!("expected ignored cancellation, got {other:?}"),
-        }
+        assert_eq!(session.cancel(turn_id).await, Err(Fault::Busy));
         match session.steer(turn_id, "one more thing".into()).await {
             Err(Fault::Invalid(message)) => {
                 assert!(message.contains("already finishing"), "{message}");
@@ -5233,6 +5226,7 @@ mod tests {
             event_rx.try_recv(),
             Err(mpsc::error::TryRecvError::Empty)
         ));
+        assert_eq!(session.cancel(turn_id).await, Err(Fault::StaleTurn));
         assert_eq!(session.shutdown().await, Ok(()));
     }
 
@@ -5711,10 +5705,7 @@ mod tests {
             Err(Fault::Invalid(message)) => assert!(message.contains("unmatched"), "{message}"),
             other => panic!("expected unmatched steer error, got {other:?}"),
         }
-        match session.cancel(99).await {
-            Err(Fault::Invalid(message)) => assert!(message.contains("unmatched"), "{message}"),
-            other => panic!("expected unmatched cancel error, got {other:?}"),
-        }
+        assert_eq!(session.cancel(99).await, Err(Fault::StaleTurn));
         assert_eq!(session.shutdown().await, Ok(()));
     }
 

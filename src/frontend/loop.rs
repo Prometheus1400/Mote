@@ -1071,8 +1071,7 @@ where
                                 }
                             }
                             Err(fault) if let Some(shown) = port.shown() => {
-                                let why = crate::terminal::frontend::render::fault_label(&fault);
-                                lost = Some(format!("{} cannot be shown: {why}", shown.title));
+                                lost = Some(shown.lost(&fault));
                                 pending_effects.push(Effect::ShowMain);
                             }
                             Err(fault) => {
@@ -1115,7 +1114,7 @@ where
                     }
                     Effect::Interrupt(turn) => {
                         let reply = port.interrupt(turn).await;
-                        pending_effects.extend(core.on_control_reply(reply));
+                        pending_effects.extend(core.on_interrupt_reply(reply));
                     }
                     Effect::RunShell(shell) => {
                         shell_cancel = CancelToken::new();
@@ -2158,6 +2157,7 @@ mod tests {
         interrupts: Vec<crate::contracts::TurnId>,
         host: Option<Arc<crate::extensions::host::Loaded>>,
         pending_input: Vec<crate::contracts::PendingInput>,
+        ended: bool,
     }
 
     struct FakePort {
@@ -2288,6 +2288,10 @@ mod tests {
             })
         }
 
+        fn ended(&self) -> bool {
+            self.state.lock().unwrap().ended
+        }
+
         fn ui_host(&self) -> Option<Arc<crate::extensions::host::Loaded>> {
             self.state.lock().unwrap().host.clone()
         }
@@ -2295,6 +2299,28 @@ mod tests {
         fn resume_followups(&self) -> Pending<'_, ResultOf<()>> {
             Box::pin(async move { Ok(()) })
         }
+    }
+
+    #[test]
+    fn a_shown_session_that_is_lost_says_why_in_plain_words() {
+        let state = Arc::new(StdMutex::new(FakeState::default()));
+        let shown = crate::terminal::frontend::shown::Shown {
+            session: Arc::new(FakePort {
+                state: Arc::clone(&state),
+                snapshot_through: 0,
+                page_records: Vec::new(),
+                live_events: Vec::new(),
+                source_never_eof: true,
+            }),
+            title: "helper".into(),
+        };
+        let fault = Fault::Invalid("it does not answer".into());
+        assert_eq!(
+            shown.lost(&fault),
+            "helper cannot be shown: it does not answer"
+        );
+        state.lock().unwrap().ended = true;
+        assert_eq!(shown.lost(&fault), "helper has ended");
     }
 
     fn typed(text: &str) -> Vec<InputEvent> {

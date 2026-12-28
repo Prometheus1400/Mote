@@ -33,7 +33,7 @@ Connecting returns [a snapshot and a live subscription together](../decisions/00
 
 `/rewind`, or Escape twice within half a second on an empty composer while idle, lists the session's prompts, newest first. Choosing one [switches to a fork from before it](context-and-session-store.md#resume-and-fork) and puts the prompt back in the composer. Nothing is sent, the original stays in `/resume`, and files on disk are not changed, which both the list and the notice say. An Escape that closes something, stops a turn or clears a draft does not count towards the two, and neither does one before any other key.
 
-A session whose directory is gone is listed but cannot be opened. When Mote quits it prints the command that resumes the session, after the terminal is restored, unless nothing was asked.
+A session whose directory is gone is listed but cannot be opened. When Mote quits it prints the command that resumes the session, after the terminal is restored, unless nothing was asked. On SIGTERM, SIGINT or SIGHUP, which a closing terminal sends, it restores the terminal, stops the turn and every command, saves, and exits with status 1.
 
 The list is [`list_picker.rs`](../../src/frontend/list_picker.rs), which knows nothing about sessions. It uses the model picker's markers, colors and row limit. `/login` uses it too, to [connect a model](providers.md#choosing-a-model).
 

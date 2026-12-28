@@ -29,6 +29,8 @@ pub trait Terminal: Send {
     /// Send text as it is, which is what typing it does.
     fn write(&self, text: &str);
     fn resize(&self, width: u16, height: u16);
+    /// Close it while the program still runs, as closing a window does.
+    fn close(&mut self);
     fn view(&self) -> View;
     /// Everything the user can scroll to, then the screen.
     fn all(&self) -> String;
@@ -182,21 +184,37 @@ impl Program {
         self.shows("[idle]");
     }
 
-    /// Ctrl+C ends an idle Mote, with success and the terminal as it was.
-    /// Returns all rows it leaves.
-    pub fn quit(mut self) -> String {
-        self.idle();
-        self.press("ctrl+c");
+    pub fn signal(&self, signal: i32) {
+        self.did(format!("signal {signal}"));
+        // SAFETY: the program has not been waited for.
+        assert_eq!(unsafe { libc::kill(self.terminal.pid(), signal) }, 0);
+    }
+
+    pub fn close_terminal(&mut self) {
+        self.did("closed".into());
+        self.terminal.close();
+    }
+
+    /// Wait until the program has ended.
+    pub fn exit(&mut self) -> ExitStatus {
         let start = Instant::now();
-        let status = loop {
+        loop {
             if let Some(status) = self.terminal.exit() {
-                break status;
+                return status;
             }
             if start.elapsed() > LIMIT {
                 self.fail("the program still runs");
             }
             std::thread::sleep(Duration::from_millis(5));
-        };
+        }
+    }
+
+    /// Ctrl+C ends an idle Mote, with success and the terminal as it was.
+    /// Returns all rows it leaves.
+    pub fn quit(mut self) -> String {
+        self.idle();
+        self.press("ctrl+c");
+        let status = self.exit();
         self.until("reset the terminal", |view| view.left_on.is_empty());
         if !status.success() {
             self.fail(&format!("ended with {status}"));

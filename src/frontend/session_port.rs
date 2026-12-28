@@ -190,6 +190,11 @@ pub trait SessionPort: Send + Sync {
             ))
         })
     }
+    /// Whether the session has ended as it should, so it cannot be attached
+    /// to again. The open session never does while the terminal runs.
+    fn ended(&self) -> bool {
+        false
+    }
     /// The session identity pages must be scoped to, if known without
     /// attaching first.
     fn session_id(&self) -> Option<SessionId> {

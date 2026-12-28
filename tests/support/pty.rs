@@ -9,7 +9,9 @@ use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 use unicode_width::UnicodeWidthChar;
 
@@ -352,8 +354,12 @@ fn complete(text: &VecDeque<char>) -> Option<usize> {
 /// A program in a pseudo terminal.
 pub struct Pty {
     child: Child,
-    terminal: File,
+    /// Gone once a test has closed it.
+    terminal: Option<File>,
     screen: Arc<Mutex<Screen>>,
+    /// Reads until the terminal is to close.
+    reader: Option<JoinHandle<()>>,
+    closing: Arc<AtomicBool>,
 }
 
 impl Pty {
@@ -376,10 +382,15 @@ impl Pty {
         drop(command);
         let screen = Arc::new(Mutex::new(Screen::new(width.into(), height.into())));
         let (shared, mut reader) = (Arc::clone(&screen), terminal.try_clone().unwrap());
-        std::thread::spawn(move || {
+        let closing = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&closing);
+        let reader = std::thread::spawn(move || {
             let mut bytes = [0; 8192];
             // Linux reports an error when the program ends, macOS an empty read.
             while let Ok(read @ 1..) = reader.read(&mut bytes) {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
                 let mut screen = shared.lock().unwrap();
                 screen.feed(&bytes[..read]);
                 let answers = std::mem::take(&mut screen.answers);
@@ -388,15 +399,21 @@ impl Pty {
         });
         Pty {
             child,
-            terminal,
+            terminal: Some(terminal),
             screen,
+            reader: Some(reader),
+            closing,
         }
+    }
+
+    fn open(&self) -> &File {
+        self.terminal.as_ref().expect("the terminal is closed")
     }
 }
 
 impl Terminal for Pty {
     fn write(&self, text: &str) {
-        (&self.terminal).write_all(text.as_bytes()).unwrap();
+        self.open().write_all(text.as_bytes()).unwrap();
     }
 
     fn press(&self, key: &str) {
@@ -427,8 +444,16 @@ impl Terminal for Pty {
             .resize(width.into(), height.into());
         let size = window(width, height);
         // SAFETY: the descriptor is open and `size` outlives the call.
-        let done = unsafe { libc::ioctl(self.terminal.as_raw_fd(), libc::TIOCSWINSZ as _, &size) };
+        let done = unsafe { libc::ioctl(self.open().as_raw_fd(), libc::TIOCSWINSZ as _, &size) };
         assert_eq!(done, 0);
+    }
+
+    fn close(&mut self) {
+        self.closing.store(true, Ordering::SeqCst);
+        // Drawing for another size wakes the reader, which has a copy.
+        self.resize(60, 20);
+        self.reader.take().unwrap().join().unwrap();
+        self.terminal = None;
     }
 
     fn view(&self) -> View {

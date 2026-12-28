@@ -1,6 +1,7 @@
 //! The built program in a real terminal: keys, screen, exit and what is saved.
 //! Everything between them has tests of its own, so few scenarios are enough.
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -136,28 +137,90 @@ fn a_scenario_that_stops_halfway_leaves_no_process_behind() {
         &["--new", "s1"],
         (80, 24),
     );
+    let pid = run_command(root.path(), &provider, &mote);
+    assert!(runs(pid));
+    drop(mote);
+    until_gone(pid);
+    provider.check_exhausted();
+}
+
+/// Let the model run a command that takes a minute. Returns its process.
+fn run_command(root: &Path, provider: &FixtureProvider, mote: &Program) -> i32 {
     let command = "echo $$ > ../pid.new; mv ../pid.new ../pid; exec sleep 60";
     provider.call("shell", json!({"command": command}));
     mote.send("run it");
-    let pid = root.path().join("pid");
+    let pid = root.join("pid");
     mote.until("ran the command", |_| pid.exists());
-    let pid: i32 = std::fs::read_to_string(pid)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let pid = std::fs::read_to_string(pid).unwrap();
+    pid.trim().parse().unwrap()
+}
+
+fn runs(pid: i32) -> bool {
     // SAFETY: signal 0 only asks whether the process exists.
-    let runs = || unsafe { libc::kill(pid, 0) } == 0;
-    assert!(runs());
-    drop(mote);
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+fn until_gone(pid: i32) {
     let start = Instant::now();
-    while runs() {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "{pid} still runs"
-        );
+    while runs(pid) {
+        if start.elapsed() > Duration::from_secs(10) {
+            // SAFETY: the command this test started, which must not outlive it.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            panic!("{pid} still runs");
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// Mote runs commands in groups of their own, so no signal to Mote reaches
+/// them.
+#[test]
+fn a_terminated_mote_stops_its_command_and_resets_the_terminal() {
+    let root = tempfile::tempdir().unwrap();
+    let provider = FixtureProvider::start();
+    let plugins = Plugins::default;
+    let mut mote = Program::launch(
+        root.path(),
+        &provider,
+        plugins(),
+        &["--new", "s1"],
+        (80, 24),
+    );
+    let pid = run_command(root.path(), &provider, &mote);
+    mote.signal(libc::SIGTERM);
+    let status = mote.exit();
+    until_gone(pid);
+    assert_eq!(status.code(), Some(1), "{status}");
+    mote.until("reset the terminal", |view| view.left_on.is_empty());
+    mote.shows("mote: stopped");
+
+    // The turn was saved as interrupted, so nothing runs after a resume.
+    let resume = ["--resume", "s1"];
+    let mote = Program::launch(root.path(), &provider, plugins(), &resume, (80, 24));
+    mote.shows("run it");
+    mote.quit();
+    provider.check_exhausted();
+}
+
+#[test]
+fn closing_the_terminal_stops_the_command() {
+    let root = tempfile::tempdir().unwrap();
+    let provider = FixtureProvider::start();
+    let mut mote = Program::launch(
+        root.path(),
+        &provider,
+        Plugins::default(),
+        &["--new", "s1"],
+        (80, 24),
+    );
+    let pid = run_command(root.path(), &provider, &mote);
+    mote.close_terminal();
+    // The shell in a terminal passes the signal on, so it comes twice.
+    mote.signal(libc::SIGHUP);
+    let status = mote.exit();
+    until_gone(pid);
+    // Not ended by the signal, which would leave the turn unsaved.
+    assert!(status.code().is_some(), "{status}");
     provider.check_exhausted();
 }
 
