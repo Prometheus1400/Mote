@@ -42,7 +42,7 @@ A client attaches by getting [the current state and a subscription together](../
 | `page` | `through`, `cursor` (1), `limit` (64, the most) | `records`, and `next` if there are more |
 | `prompt`, `follow_up` | `text` | `state`: `started`, `queued` or `queued_for_later`, with the `turn` |
 | `steer` | `turn`, `text` | The same |
-| `interrupt` | `turn` | `state`: `stopping` |
+| `interrupt` | `turn` | `state`: `stopping`. Refused with `stale_turn` if the turn is over, and `busy` if its last step is being saved |
 | `resume_follow_ups` | | `{}` |
 | `queue` | | The waiting messages: `id`, `kind` (`steering` or `follow_up`), `text`, `held` |
 | `change_queue` | `change` | The texts that a `take` removed, else `[]`. Refused as a whole if a message is no longer there. `change` is one of `{"kind": "take", "ids": [1]}`, `steer` and `send` with the same field, and `{"kind": "move", "id": 1, "to": 0}` |
@@ -52,7 +52,7 @@ A client attaches by getting [the current state and a subscription together](../
 - **Streams.** Attach with a number as `stream` for a second flow of events beside the first; each of its events carries that number. A client uses one to show the session while it goes on following it.
 - **Printing.** Startup messages and anything a plugin prints go to stderr.
 - **With `--prompt`** there are no requests: the events of one turn are written, and the exit status is 1 if it failed.
-- **Ending.** When stdin closes, Mote finishes the running turn and its follow-ups, then exits. On SIGTERM or Ctrl+C, or when nobody reads stdout any more, it interrupts the turn, saves it and exits with status 1.
+- **Ending.** When stdin closes, Mote finishes the running turn and its follow-ups, then exits. On SIGTERM, SIGHUP or Ctrl+C, or when nobody reads stdout any more, it interrupts the turn, saves it and exits with status 1.
 
 ## A step
 

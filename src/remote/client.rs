@@ -704,6 +704,10 @@ impl SessionPort for Viewer {
         Box::pin(self.0.change_queue(change))
     }
 
+    fn ended(&self) -> bool {
+        self.0.ending().is_some_and(|ending| ending.error.is_none())
+    }
+
     fn session_id(&self) -> Option<SessionId> {
         self.0.ready().and_then(|ready| ready.session)
     }

@@ -712,11 +712,10 @@ async fn run_json(
 ) -> Result<(), String> {
     use std::os::fd::AsRawFd;
     let watched = output.try_clone().map_err(|error| error.to_string())?;
-    let (mut interrupt, mut terminate, saved) = catch_signals()?;
+    let mut signals = StopSignals::catch()?;
     let stop = async {
         tokio::select! {
-            _ = interrupt.recv() => {}
-            _ = terminate.recv() => {}
+            () = signals.received() => {}
             () = reader_gone(watched.as_raw_fd()) => {}
         }
     };
@@ -739,15 +738,18 @@ async fn run_json(
     };
     let outcome = remote::serve(headless, work, output, stop).await;
     // A second Ctrl+C now ends the process at once.
-    restore_signal_actions(&saved);
+    signals.release(&STOP_SIGNALS);
     outcome.map_err(|fault| match fault {
-        Fault::Cancelled => "stopped".to_string(),
+        Fault::Cancelled => STOPPED.to_string(),
         fault => fault_line(&fault),
     })
 }
 
-/// Signals that ask Mote to stop.
-const STOP_SIGNALS: [libc::c_int; 2] = [libc::SIGINT, libc::SIGTERM];
+/// Signals that ask Mote to stop. A terminal that closes sends SIGHUP.
+const STOP_SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+
+/// Why Mote ended, after one of [`STOP_SIGNALS`].
+const STOPPED: &str = "stopped";
 
 /// The current actions for [`STOP_SIGNALS`].
 fn signal_actions() -> Vec<libc::sigaction> {
@@ -762,29 +764,61 @@ fn signal_actions() -> Vec<libc::sigaction> {
         .collect()
 }
 
-/// Put back the actions read by [`signal_actions`]. tokio keeps its
-/// handlers installed for the life of the process once a signal
-/// stream exists, so whoever caught them must hand the defaults back.
-fn restore_signal_actions(saved: &[libc::sigaction]) {
-    for (signal, action) in STOP_SIGNALS.iter().zip(saved) {
-        // SAFETY: restores an action read earlier from this process.
-        unsafe { libc::sigaction(*signal, action, std::ptr::null_mut()) };
-    }
+/// Put back the action read by [`signal_actions`] for one signal.
+fn restore_signal_action(signal: libc::c_int, action: &libc::sigaction) {
+    // SAFETY: restores an action read earlier from this process.
+    unsafe { libc::sigaction(signal, action, std::ptr::null_mut()) };
 }
 
-/// Catch [`STOP_SIGNALS`]. Returns the actions to put back afterwards.
-fn catch_signals() -> Result<(Signal, Signal, Vec<libc::sigaction>), String> {
-    static CAUGHT: std::sync::OnceLock<Vec<libc::sigaction>> = std::sync::OnceLock::new();
-    let saved = signal_actions();
-    let listen = |kind| signal(kind).map_err(|error| error.to_string());
-    let streams = (
-        listen(SignalKind::interrupt())?,
-        listen(SignalKind::terminate())?,
-    );
-    // tokio installs its handlers only the first time it is asked, so catching
-    // the signals again needs them put back.
-    restore_signal_actions(CAUGHT.get_or_init(signal_actions));
-    Ok((streams.0, streams.1, saved))
+/// [`STOP_SIGNALS`], caught instead of ending the process. tokio keeps its
+/// handlers installed for the life of the process once a signal stream exists,
+/// so whoever caught them must [release](StopSignals::release) them.
+struct StopSignals {
+    streams: Vec<Signal>,
+    /// The actions to put back afterwards.
+    saved: Vec<libc::sigaction>,
+}
+
+impl StopSignals {
+    fn catch() -> Result<StopSignals, String> {
+        static CAUGHT: std::sync::OnceLock<Vec<libc::sigaction>> = std::sync::OnceLock::new();
+        let saved = signal_actions();
+        let streams = STOP_SIGNALS
+            .iter()
+            .map(|&number| signal(SignalKind::from_raw(number)).map_err(|error| error.to_string()))
+            .collect::<Result<_, _>>()?;
+        // tokio installs its handlers only the first time it is asked, so
+        // catching the signals again needs them put back.
+        let caught = CAUGHT.get_or_init(signal_actions);
+        for ((&signal, saved), caught) in STOP_SIGNALS.iter().zip(&saved).zip(caught) {
+            // `nohup` ignores it for Mote. A shell does the same with SIGINT
+            // for any background job, which must not make it useless.
+            let ignored = signal == libc::SIGHUP && saved.sa_sigaction == libc::SIG_IGN;
+            restore_signal_action(signal, if ignored { saved } else { caught });
+        }
+        Ok(StopSignals { streams, saved })
+    }
+
+    /// Resolves at the next signal.
+    async fn received(&mut self) {
+        std::future::poll_fn(|context| {
+            let mut streams = self.streams.iter_mut();
+            match streams.any(|stream| stream.poll_recv(context).is_ready()) {
+                true => std::task::Poll::Ready(()),
+                false => std::task::Poll::Pending,
+            }
+        })
+        .await;
+    }
+
+    /// Let these signals do again what they did before.
+    fn release(&self, signals: &[libc::c_int]) {
+        for (signal, action) in STOP_SIGNALS.iter().zip(&self.saved) {
+            if signals.contains(signal) {
+                restore_signal_action(*signal, action);
+            }
+        }
+    }
 }
 
 /// One readable line for a startup fault, without a debug dump.
@@ -808,8 +842,8 @@ fn fault_line(fault: &Fault) -> String {
 /// Discover tools from the MCP servers configured with `--mcp`, all
 /// at once, keeping their configured order. A server that fails to
 /// start, exits, sends garbage or lists invalid tools is stopped and
-/// left out; its reason comes back as a line for the user. Ctrl+C or
-/// SIGTERM while discovering stops every server started so far and
+/// left out; its reason comes back as a line for the user. A signal to
+/// stop while discovering stops every server started so far and
 /// fails. Called only on the run path, never for `--help` or a
 /// login-only run.
 async fn discover_mcp_servers(
@@ -820,7 +854,7 @@ async fn discover_mcp_servers(
         .iter()
         .map(|_| Arc::new(NativeMcpClient::new().with_timeout(timeout)))
         .collect();
-    let (mut interrupt, mut terminate, saved) = catch_signals()?;
+    let mut signals = StopSignals::catch()?;
     let discovery = futures_util::future::join_all(configs.iter().zip(&clients).map(
         |(config, client)| async move {
             match client.discover(config).await {
@@ -839,12 +873,10 @@ async fn discover_mcp_servers(
     ));
     let results = tokio::select! {
         biased;
-        _ = interrupt.recv() => None,
-        _ = terminate.recv() => None,
+        () = signals.received() => None,
         results = discovery => Some(results),
     };
-    drop((interrupt, terminate));
-    restore_signal_actions(&saved);
+    signals.release(&STOP_SIGNALS);
     let Some(results) = results else {
         for client in &clients {
             client.kill_spawned();
@@ -1307,19 +1339,30 @@ async fn open_and_run(
         let invoke = cli.invoke.clone().zip(Some(cli.invoke_args.clone()));
         run_headless(headless, cli.prompt.clone(), invoke).await?;
     } else {
-        run_real_with_startup_lines_and_theme(
+        let mut signals = StopSignals::catch()?;
+        let terminal = run_real_with_startup_lines_and_theme(
             Arc::clone(headless),
             LoopConfig::default(),
             startup_lines,
             settings_root,
             ColorCapability::from_env(),
-        )
-        .await
-        .map_err(format)?;
-        // The terminal is restored by now, so this stays on screen.
+        );
+        // Ending the terminal in the middle of anything restores it. The
+        // caller then stops the turn and all that runs.
+        let ended = tokio::select! {
+            ended = terminal => ended.map_err(format),
+            () = signals.received() => Err(STOPPED.to_string()),
+        };
+        // A second one of these ends the process at once. A terminal that
+        // closes can send SIGHUP twice, by itself and from its shell, and that
+        // must not cut the shutdown short.
+        signals.release(&[libc::SIGINT, libc::SIGTERM]);
+        ended?;
+        // The terminal is restored by now, so this stays on screen. It may
+        // also be closed, which `println!` would not survive.
         if let (Ok(true), Some(command)) = (headless.has_prompt().await, headless.resume_command())
         {
-            println!("To resume this session:\n{command}");
+            let _ = writeln!(io::stdout(), "To resume this session:\n{command}");
         }
     }
     Ok(())
@@ -1330,7 +1373,8 @@ async fn main() -> ExitCode {
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("mote: {message}");
+            // The terminal may be closed, which `eprintln!` would not survive.
+            let _ = writeln!(io::stderr(), "mote: {message}");
             ExitCode::FAILURE
         }
     }

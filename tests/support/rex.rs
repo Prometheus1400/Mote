@@ -102,6 +102,13 @@ impl Terminal for Rex {
         self.call("resize", Some(json!({"columns": width, "rows": height})));
     }
 
+    /// Only what the program hears of it. Rex would end the session, and with
+    /// it all that the test reads afterwards.
+    fn close(&mut self) {
+        // SAFETY: Mote runs in the session that this owns.
+        unsafe { libc::kill(self.pid, libc::SIGHUP) };
+    }
+
     fn view(&self) -> View {
         let (width, height) = *self.size.lock().unwrap();
         let area = json!({

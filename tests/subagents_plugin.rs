@@ -855,9 +855,7 @@ async fn enter_in_the_dock_opens_an_agent_and_the_main_row_goes_back() {
     terminal
         .until("went back", |transcript, live| {
             // It ends while it is shown, or while the terminal asks it again.
-            transcript.contains("general · Look around")
-                && transcript.contains("has ended")
-                && !live.contains(BACK)
+            transcript.contains("general · Look around has ended") && !live.contains(BACK)
         })
         .await;
     assert!(!terminal.running.is_finished());

@@ -32,6 +32,21 @@ pub struct Shown {
     pub title: String,
 }
 
+impl Shown {
+    /// What to say when it left the screen because attaching to it failed.
+    pub(super) fn lost(&self, fault: &Fault) -> String {
+        let title = &self.title;
+        if self.session.ended() {
+            return format!("{title} has ended");
+        }
+        let why = match fault {
+            Fault::Invalid(message) => message.clone(),
+            fault => fault_label(fault),
+        };
+        format!("{title} cannot be shown: {why}")
+    }
+}
+
 /// The open session, and the one shown in its place. What concerns only the
 /// transcript goes to the shown one, everything else to the open one.
 pub(super) struct Stage<P> {
@@ -93,9 +108,7 @@ impl<P: SessionPort + 'static> SessionPort for Stage<P> {
         };
         Box::pin(async move {
             match tokio::time::timeout(ATTACH_LIMIT, shown.session.attach()).await {
-                Ok(attached) => {
-                    attached.map_err(|fault| Fault::Invalid(fault_label(&fault).to_string()))
-                }
+                Ok(attached) => attached,
                 Err(_) => Err(Fault::Invalid("it does not answer".to_string())),
             }
         })
@@ -130,6 +143,10 @@ impl<P: SessionPort + 'static> SessionPort for Stage<P> {
     fn interrupt(&self, turn: TurnId) -> Pending<'_, ResultOf<ControlReply>> {
         let current = self.current();
         Box::pin(async move { current.interrupt(turn).await })
+    }
+
+    fn ended(&self) -> bool {
+        self.current().ended()
     }
 
     fn retry_turn(&self) -> Pending<'_, ResultOf<ControlReply>> {

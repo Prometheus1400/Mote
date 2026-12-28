@@ -3881,6 +3881,15 @@ impl TerminalCore {
         }
     }
 
+    /// Reply to an interrupt. A turn that is over, or saving its last step,
+    /// has nothing left to stop, and its end is drawn when it comes.
+    pub fn on_interrupt_reply(&mut self, reply: ResultOf<ControlReply>) -> Vec<Effect> {
+        match reply {
+            Err(Fault::StaleTurn | Fault::Busy) => vec![self.live()],
+            reply => self.on_control_reply(reply),
+        }
+    }
+
     /// Reply to a follow-up queue management action.
     pub fn on_followup_reply(&mut self, reply: ResultOf<()>, action: &str) -> Vec<Effect> {
         match reply {
@@ -5296,6 +5305,26 @@ mod tests {
         let _ = core.on_control_reply(Err(Fault::Invalid("turn is already finishing".to_string())));
         assert_eq!(core.draft(), "fix this\nnext");
         assert_eq!(core.composer.cursor(), "fix this\n".chars().count() + 4);
+    }
+
+    /// Ctrl+C can come just as the turn ends. That is no error, and what the
+    /// user has sent or typed stays where it is.
+    #[test]
+    fn interrupting_a_turn_that_is_over_says_nothing() {
+        for fault in [Fault::StaleTurn, Fault::Busy] {
+            let mut core = TerminalCore::new(60, 12);
+            let _ = core.on_attached(idle_snapshot(0));
+            let _ = core.on_control_reply(Ok(ControlReply::Started(7)));
+            for c in "next".chars() {
+                let _ = core.on_input(InputEvent::Char(c));
+            }
+            let effects = core.on_input(InputEvent::InterruptKey);
+            assert!(effects.contains(&Effect::Interrupt(7)));
+            let effects = core.on_interrupt_reply(Err(fault));
+            assert!(matches!(effects[..], [Effect::Live(_)]), "{effects:?}");
+            assert!(core.take_notice_effects().is_empty());
+            assert_eq!(core.draft(), "next");
+        }
     }
 
     /// A save fault ends the session, so the unsent steering goes to the
