@@ -6,7 +6,7 @@ How tool calls, notices and messages from plugins look in the transcript.
 { "Prometheus1400/Mote", plugins = { "mote.tools" } }
 ```
 
-By itself it changes nothing: `layout = "native"` is Mote's own drawing. A [look](../README.md#looks) picks another layout, or you do.
+By itself it changes nothing: `layout = "native"` is Mote's own drawing. A [look](../presets/README.md) picks another layout, or you do.
 
 `blocks` gives each call a header, and what came back under it. The looks `codex` (here with `rows = 2`) and `claude-code` use it:
 

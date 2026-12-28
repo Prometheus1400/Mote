@@ -2,7 +2,7 @@
 
 **Current · 2026-12-26** · [Plugin manager](../docs/decisions/0098-git-plugin-manager.md) · [Looks and settings](../docs/decisions/0090-runtime-looks-and-plugin-settings.md) · [Terminal appearance](../docs/design/terminal-appearance.md) · [Extension host](../docs/design/extension-host.md)
 
-These are Mote's own plugins. They use the public API, so your `init.lua` can do everything they do. Mote does not contain them: you install the ones you want from this repository. The pieces a session needs (context, prompt, session store), the colour themes and the Shift+Tab effort key are in [`bundled/`](../bundled) and ship with Mote.
+These are Mote's own plugins. They use the public API, so your `init.lua` can do everything they do. To write a plugin, start with [Write an extension](../docs/writing-extensions.md). Mote does not contain them: you install the ones you want from this repository. The pieces a session needs (context, prompt, session store), the colour themes and the Shift+Tab effort key are in [`bundled/`](../bundled) and ship with Mote.
 
 ## What is here
 
@@ -14,19 +14,19 @@ These are Mote's own plugins. They use the public API, so your `init.lua` can do
 | `dock/` | `mote.dock` | Running work from any plugin below the composer, to look at or stop. See [its README](dock/README.md) |
 | `history/` | `mote.history` | Searches what you wrote before, from an empty composer. See [its README](history/README.md) |
 | `line/` | `mote.line` | The footer, with items from any plugin. See [its README](line/README.md) |
-| `infinite-context/` | `mote.infinite-context` | The model folds finished work into summaries and can read the originals back. See [infinite context](../docs/design/infinite-context.md) |
+| `infinite-context/` | `mote.infinite-context` | The model folds finished work into summaries and can read the originals back. See [its README](infinite-context/README.md) |
 | `processes/` | `mote.processes` | Background commands that tell the agent when they end. See [its README](processes/README.md) |
 | `queue/` | `mote.queue` | Queues what you send while a turn runs, to steer, edit, remove or send now. See [its README](queue/README.md) |
 | `stash/` | `mote.stash` | Puts the text in the composer aside and takes it back. See [its README](stash/README.md) |
 | `subagents/` | `mote.subagents` | Gives tasks to other agents, defined in Markdown files. See [its README](subagents/README.md) |
 | `todo/` | `mote.todo` | What is left to do, kept by the model and shown above the composer. See [its README](todo/README.md) |
 | `tools/` | `mote.tools` | How tool calls and notices look in the transcript. See [its README](tools/README.md) |
-| `presets/` | `mote.ui.presets` | Complete looks. `/preset` lists and switches them. See [below](#looks) |
+| `presets/` | `mote.ui.presets` | Complete looks. `/preset` lists and switches them. See [its README](presets/README.md) |
 | `vim/` | `mote.vim` | Vim editing for the composer. See [its README](vim/README.md) |
 | `web-search/` | `mote.web-search` | The model searches the web. See [its README](web-search/README.md) |
 | `widgets/` | `mote.widgets` | The order, gaps and heights of what plugins show above the composer. See [its README](widgets/README.md) |
 
-[`mote-plugins.json`](../mote-plugins.json) lists them for the plugin manager. A new folder needs an entry there. [More are planned](../docs/plans/plugins.md).
+[`mote-plugins.json`](../mote-plugins.json) lists them for the plugin manager. [`AGENTS.md`](AGENTS.md) has the rules for changing or adding one.
 
 ## Install
 
@@ -46,48 +46,7 @@ Then run `mote plugins install`, and `/reload` if Mote is open. `mote plugins ch
 
 ## Looks
 
-A look is one Lua file: the composer, the messages, and options for the plugins that draw the rest. `mote` is the native look. The others are [`quiet`](presets/looks/quiet.lua), [`codex`](presets/looks/codex.lua) and [`claude-code`](presets/looks/claude-code.lua).
-
-A look only styles the plugins you enable. Without `mote.line` there is no footer, without `mote.dashboard` nothing above the composer of a new session, without `mote.activity` no working row, and without `mote.tools` Mote draws tool calls its own way.
-
-`init.lua` lives in `$XDG_CONFIG_HOME/mote` (or `~/.config/mote`), or wherever `--init PATH` points. Pick a look with `opts.preset`, as above.
-
-Without `opts.preset`, the look you last chose with `/preset` is used. With neither, the plugin draws nothing and Mote shows its native look. An unknown name is reported as a warning, and Mote shows its native look.
-
-Use `/preset` to list the looks, with the current one marked, or to switch:
-
-- `/preset` lists them. The one on is marked `(current)`; with no choice made that is `mote`, the native look.
-- `/preset codex` switches and remembers the choice for the next start. If the switch fails, the previous look stays.
-- `/preset mote` returns to the native look. When it is already on, Mote says so and changes nothing.
-
-To remove the presets altogether, delete the entry, or set `enabled = false`.
-
-### Make your own
-
-Copy one of the files next to your `init.lua`, change it, and add it. It then appears in `/preset`:
-
-```lua
-{ "mote.ui.presets", opts = {
-    looks = { calm = require("./looks/calm.lua") },
-} },
-```
-
-```lua
--- looks/calm.lua
-return function(mote)
-    mote.ui.register_composer({ prompt = "» ", border = false })
-    return {
-        margin = 1,                             -- blank columns at the sides of every plugin's rows
-        tools = { layout = "blocks", blocks = { mark = "* " } },
-        line = { items = { model = { token = "accent" } } },
-        todo = { widget = { heading = "" } },
-    }
-end
-```
-
-It returns options for each plugin, under the plugin's full name, or without `mote.` for Mote's own. They are the ones in that plugin's README, and what you set in `init.lua` wins over them: `tools`, `line`, `widgets`, `queue`, `history`, `todo`, `ask`, `activity`, `dock` and `subagents`.
-
-Names are lowercase letters, digits and hyphens, starting with a letter. `mote` is reserved for the native look, and a name that is already taken is an error. Another plugin can add a look with `mote.extensions.get("mote.ui.presets", "add")(name, look)`. If that is the one saved by `/preset`, it applies as soon as it is added.
+[`mote.ui.presets`](presets/README.md) has the looks `quiet`, `codex` and `claude-code`, and `/preset` to switch. A look is one Lua file, and you can [make your own](presets/README.md#make-your-own).
 
 To switch the look yourself, without the presets plugin, use `mote.ui.set_look` and `mote.settings`. See [0090](../docs/decisions/0090-runtime-looks-and-plugin-settings.md):
 
@@ -108,13 +67,13 @@ return {
             if not looks[name] then name = nil end
             show(name)
             mote.settings.set("look", name)
-            return "Look: " .. (name or "none")
+            mote.ui.notify("Look: " .. (name or "none"))
         end, { completions = { "plain", "loud", "none" } })
     end,
 }
 ```
 
-A module loaded with `require` does not see your `mote`, so pass it in, as above. A plugin loaded by path is named by its `init.lua`, not its folder.
+A module loaded with `require` does not see your `mote`, so pass it in, as above. A plugin loaded by path has the path in `init.lua` as its name, here `./my-looks/init.lua`.
 
 ### Restyle a plugin from a look
 
@@ -187,4 +146,4 @@ Change the display of a tool you do not own with `mote.ui.register_tool_display(
 
 ## Build a look from its surfaces
 
-Each surface is independent. Registering `mote.ui.register_messages`, `mote.ui.register_tool_group` or `mote.ui.register_composer` changes only that surface, and the rest of the look stays. When two plugins set the same surface, the one listed later in `init.lua` wins, so list yours after the presets. Switching looks does not change that. To replace the presets' look completely, pick `mote` (the native look) or another look, and register your own hooks. Look at `presets/codex.lua` for a full example, and `types/mote.lua` for every hook and field.
+Each surface is independent. Registering `mote.ui.register_messages`, `mote.ui.register_tool_group` or `mote.ui.register_composer` changes only that surface, and the rest of the look stays. When two plugins set the same surface, the one listed later in `init.lua` wins, so list yours after the presets. Switching looks does not change that. To replace the presets' look completely, pick `mote` (the native look) or another look, and register your own hooks. Look at [`codex.lua`](presets/looks/codex.lua) for a full example, and `types/mote.lua` for every hook and field.

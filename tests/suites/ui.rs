@@ -101,3 +101,5 @@ mod transcript_expansion_terminal;
 mod ui_hooks;
 #[path = "../view_layout.rs"]
 mod view_layout;
+#[path = "../writing_extensions.rs"]
+mod writing_extensions;
