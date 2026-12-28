@@ -11,11 +11,13 @@ Code: `tests/`, `plugins/*/tests/` · Model rule: [0080](../decisions/0080-offli
 | One module of the core | The module's own `tests` | `cargo test --locked --lib retry::` |
 | The core across modules, or the API that plugins get | `tests/*.rs`, suite `agent` (sessions, tools, providers, storage) or `ui` (terminal) | `cargo test --locked --test ui themes::` |
 | What a plugin does | `plugins/NAME/tests/*.lua` | `MOTE_LUA_TESTS=todo/ cargo test --locked --test plugins plugin_tests` |
-| How plugins, looks and Mote work together | `tests/*.rs`, suite `plugins` | `cargo test --locked --test plugins looks::` |
+| How plugins work beside each other and in looks | `plugins/NAME/tests/*.lua`, of the one that needs it | as above |
 | The program from the outside: keys, the real screen, what is left after exit | `tests/program_terminal.rs`, or a Lua test with `launch` | `cargo test --locked --test agent program_terminal::` |
 | Speed | `tests/*.rs`, suite `bench`, ignored | [Performance](../performance.md) |
 
 `agent` and `ui` never load anything from `plugins/`, and `suite_layout` checks that. A plugin can change how it looks without breaking them. When a change to Mote breaks a plugin, `plugins` fails.
+
+The `plugins` suite runs the Lua tests. It also still has Rust tests of plugins, from before that rule; `suite_layout` lists them and fails when one is added. A change to a plugin should touch only its folder.
 
 Each suite is one binary, so few binaries are linked. Each `tests/*.rs` file belongs to one file in `tests/suites/`.
 
@@ -53,6 +55,9 @@ Each case gets a Lua state of its own. `open` starts a real session, in which th
 | `store` | `"sqlite"` or `"jsonl"`. Left out, it is SQLite, or what `MOTE_TEST_STORE` says |
 | `files` | Files in the work folder, by name |
 | `inside` | The name of a plugin to run code as, with `s:inside(code, ...)`. For modules that need `mote` |
+| `loopback` | `{}` or `{ model = ... }`. Sessions that plugins start in processes of their own run the real program, with a scripted model on loopback |
+
+A reply can be held with `s:expect({ ..., hold = true })` until the test releases it, and `s:eventually(check)` waits for what has no event to wait for. The model on loopback echoes the newest message; `HOLD` in it waits for `s:release_loopback()`, and `CALL tool {json}` makes it call that tool.
 
 [`lua_driver.rs`](../../tests/support/lua_driver.rs) lists the methods of a session and its terminal.
 

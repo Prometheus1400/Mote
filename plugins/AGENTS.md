@@ -23,6 +23,8 @@ What each plugin offers, so that it can be restyled and combined (Kaleb, 2026-12
 
 ## Test
 
+A plugin's tests are all in its `tests/` folder. A change to a plugin stays in its own folder, apart from a new plugin's two entries above and whoever uses what it offers: its rows, exports, events, or an option that a look in [`presets`](presets/looks/) sets. Never a Rust test: needing to edit one is a sign of coupling, so [move it](../tests/AGENTS.md).
+
 ```sh
 MOTE_LUA_TESTS=todo/ cargo test --locked --test plugins plugin_tests   # one plugin's Lua tests
 cargo test --locked --test plugins                                     # with the looks and each other

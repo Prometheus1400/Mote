@@ -48,7 +48,8 @@ cargo run --locked --                       # opens Mote; connect a model with /
 - **Bundled Lua gets no private API.** Anything `bundled/` or `plugins/` can do, a user's plugin can do.
 - **Rust provides capabilities and enforces invariants. Lua decides how those capabilities become features.** Rust owns execution, cancellation and the terminal. You should be able to explain a new extension API in terms of Mote even if you delete the plugin that motivated it.
 - **Errors are `anyhow::Error`, or a `thiserror` type where code tells them apart.** Do not return a `String` as an error. Print an `anyhow::Error` with `{error:#}`, because `{error}` leaves out its causes. A library error whose text already has its cause, such as one from `mlua` or `image`, goes in as text, or the cause shows twice.
-- **Rust must not name a plugin** beyond its entry in `src/extensions/assets.rs`.
+- **Rust must not name a plugin** beyond its entry in `src/extensions/assets.rs`. This holds for tests too.
+- **A change to one plugin stays in `plugins/NAME/`**, its tests included, which are Lua. Other folders follow only when something it offers them changes: rows, exports, events, or an option that a look sets. If it breaks a test elsewhere that asserts how this plugin draws or behaves, that test is coupled to it: move it, don't update its expected text. ([tests/](tests/AGENTS.md))
 - **Keep native scrollback.** Finished output leaves the live area, and routine redraws never revisit it.
 - **Imported code keeps its attribution.** Record the commit, paths and changes under `third_party/`, with the licence. Codex is the first place to look for terminal code, and Pi for extension design.
 - Raise it with Kaleb when a change conflicts with one of these rules or an accepted decision.

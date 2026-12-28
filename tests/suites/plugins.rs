@@ -19,6 +19,9 @@ mod fixture_provider;
 #[path = "../support/jsonl.rs"]
 #[allow(dead_code)]
 mod jsonl;
+#[path = "../support/loopback.rs"]
+#[allow(dead_code)]
+mod loopback;
 #[path = "../support/lua_driver.rs"]
 #[allow(dead_code)]
 mod lua_driver;
@@ -56,8 +59,6 @@ mod support;
 #[allow(dead_code)]
 mod wait;
 
-#[path = "../activity_plugin.rs"]
-mod activity_plugin;
 #[path = "../editor_plugins.rs"]
 mod editor_plugins;
 #[path = "../infinite_context.rs"]
@@ -90,11 +91,7 @@ mod plugins_together;
 mod quiet_tools;
 #[path = "../quiet_transcript.rs"]
 mod quiet_transcript;
-#[path = "../subagents_plugin.rs"]
-mod subagents_plugin;
 #[path = "../tools_in_looks.rs"]
 mod tools_in_looks;
 #[path = "../transcript_spacing.rs"]
 mod transcript_spacing;
-#[path = "../ui_presets.rs"]
-mod ui_presets;

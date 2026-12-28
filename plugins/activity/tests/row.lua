@@ -1,4 +1,4 @@
--- The row for the turn. The events it is built on are tested in Rust.
+-- The row for the turn.
 
 local function start(opts) return open({ plugins = ("{ 'mote.activity', opts = %s }"):format(opts or "{}") }) end
 

@@ -75,6 +75,8 @@ mod lua_native;
 mod mcp_startup;
 #[path = "../nested_tools.rs"]
 mod nested_tools;
+#[path = "../plugin_install.rs"]
+mod plugin_install;
 #[path = "../plugin_sessions.rs"]
 mod plugin_sessions;
 #[path = "../program_terminal.rs"]
@@ -103,5 +105,7 @@ mod suite_layout;
 mod system_prompt;
 #[path = "../tracing_spans.rs"]
 mod tracing_spans;
+#[path = "../turn_events.rs"]
+mod turn_events;
 #[path = "../xdg_paths.rs"]
 mod xdg_paths;
