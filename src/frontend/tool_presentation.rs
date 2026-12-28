@@ -1408,6 +1408,15 @@ fn bound_text(text: &str, max_bytes: usize) -> BoundedText {
     }
 }
 
+/// The argument that says what a call is about, in one line, with a secret
+/// masked. `hint` names it when the tool declared one.
+pub(crate) fn identifying_argument(call: &Call, hint: Option<&str>) -> Option<String> {
+    const MAX_BYTES: usize = 200;
+    let parsed: Option<Value> = serde_json::from_str(&call.args).ok();
+    let arguments = parsed.as_ref().and_then(Value::as_object);
+    Some(display_arguments(arguments, hint, MAX_BYTES).primary).filter(|text| !text.is_empty())
+}
+
 fn truncate_inline(text: &str, max_bytes: usize) -> String {
     let clean = crate::terminal::frontend::styled::sanitize_text(text);
     if clean.len() <= max_bytes {

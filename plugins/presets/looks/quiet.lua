@@ -58,6 +58,7 @@ return function(mote)
 	-- Options for the other plugins.
 	return {
 		tools = { layout = "summary" },
+		activity = { working = { call = true } },
 		line = { lines = { {
 			left = { "cwd", "branch", "*" },
 			right = { "provider", "model", "effort", "context", "elapsed", "queued" },

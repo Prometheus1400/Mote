@@ -36,7 +36,6 @@ The question takes the place of the composer. Whatever you type is an answer in 
 | Space | Checks an option, where several can be chosen |
 | Left | Goes back to the question before, and to the answer you gave |
 | Esc | Closes the question. The model is told, and goes on |
-| Click | Answers with that option, or checks it |
 
 With something typed, Space and the arrows edit it.
 

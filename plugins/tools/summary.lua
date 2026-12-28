@@ -1,4 +1,4 @@
--- Routine calls share one row. Edits, and a command by itself, get a preview.
+-- Routine calls share one row. Edits and writes get a preview.
 local make_rows = require('./summary/rows.lua')
 local make_previews = require('./summary/previews.lua')
 

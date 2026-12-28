@@ -26,6 +26,15 @@ const UI_OWNERS: [&str; 3] = [
     "bundled.theme.terminal",
 ];
 
+async fn load_previews() -> Arc<Loaded> {
+    let specs = BundledSources::embedded_only().specs_for(&UI_OWNERS);
+    Arc::new(
+        presets::load_with(specs, Some("quiet"), presets::COMMAND_PREVIEWS)
+            .await
+            .expect("tool background UI fixture load"),
+    )
+}
+
 async fn load_ui(plugin: Option<(&str, &str)>) -> Arc<Loaded> {
     let mut specs = BundledSources::embedded_only().specs_for(&UI_OWNERS);
     if let Some((owner, source)) = plugin {
@@ -311,12 +320,8 @@ async fn grouped_summaries_separate_calls_without_boxing_rows() {
         "two compact calls share one grouped row: {texts:?}"
     );
     assert!(
-        texts[0].starts_with("▸ ")
-            && texts[0].contains("read 2")
-            && texts[0].contains("a.rs")
-            && texts[0].contains("b.rs")
-            && texts[0].contains("1 failed"),
-        "grouped summary keeps count, basename and failure: {texts:?}"
+        texts[0].starts_with("▸ ") && texts[0].contains("read 2") && texts[0].contains("1 failed"),
+        "grouped summary keeps count and failure: {texts:?}"
     );
     assert_eq!(texts[1], "╰ two");
     assert!(
@@ -334,14 +339,6 @@ async fn grouped_summaries_separate_calls_without_boxing_rows() {
     );
     assert_eq!(rows[0].spans[0].token.as_str(), tokens::ACCENT);
     assert!(
-        rows[0].spans.iter().any(|span| {
-            (span.text.contains("a.rs") || span.text.contains("b.rs"))
-                && span.token.as_str() == tokens::TEXT_SECONDARY
-        }),
-        "read basename keeps secondary text styling: {:?}",
-        rows[0]
-    );
-    assert!(
         rows[0]
             .spans
             .iter()
@@ -355,7 +352,7 @@ async fn grouped_summaries_separate_calls_without_boxing_rows() {
 
 #[tokio::test]
 async fn default_shell_header_uses_exit_only_and_output_appears_once_as_detail() {
-    let loaded = load_ui(None).await;
+    let loaded = load_previews().await;
     let shell = call("shell-1", "shell", json!({"command": "echo checked"}));
     let result = outcome(
         "shell-1",

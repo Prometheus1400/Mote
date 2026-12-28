@@ -504,17 +504,14 @@ async fn resolve_live_frame<S: OutputSink>(
         // rows folded in. While idle and clean this is a recompute of
         // the same frame — no Lua callbacks, no spinner work.
         bridge.refresh(core).await;
-        // Gate mouse capture on interactive views: enabled only while
-        // at least one registered view is focusable.
-        let interactive = bridge
-            .views()
-            .registrations()
-            .iter()
-            .any(|registration| registration.focusable);
-        if interactive != *pointer_capture {
-            sink.set_pointer_capture(interactive)
+        // A captured mouse takes the wheel from the terminal, so capture it
+        // only while a view has the keys. A registered view is not enough:
+        // it may show nothing, and stays registered for the whole run.
+        let focused = bridge.views().focused_view().is_some();
+        if focused != *pointer_capture {
+            sink.set_pointer_capture(focused)
                 .map_err(|error| Fault::Read(error.to_string()))?;
-            *pointer_capture = interactive;
+            *pointer_capture = focused;
         }
         let _ = core.take_styled_live();
         Ok(bridge.compose_live_frame(core))
@@ -683,9 +680,9 @@ where
     // choice even after several live previews.
     let mut theme_before_picker: Option<String> = None;
     let _ = &mut input;
-    // Mouse capture is enabled only while the host has a
-    // focusable (interactive) view registered; off by default
-    // so native scrollback/selection keeps working. Tracked
+    // Mouse capture is enabled only while a view, not the
+    // composer, has focus; off by default so native
+    // scrollback/selection keeps working. Tracked
     // here so enable/disable is issued only on change, and so
     // every exit path can turn it back off.
     let mut pointer_capture = false;
@@ -3362,14 +3359,69 @@ mod tests {
                 .all(|entry| !entry.lines.iter().any(|line| line.contains("last=a"))),
             "no other row was dispatched"
         );
-        // Capture was enabled for the focusable view and turned
-        // back off on exit.
+        // The view is on screen but the composer kept the keys.
         let calls = capture_calls.lock().unwrap();
-        assert_eq!(calls.first(), Some(&true), "capture enabled: {calls:?}");
+        assert!(calls.is_empty(), "wheel stays with the terminal: {calls:?}");
+    }
+
+    /// A focusable view on screen that Down opens, Escape leaves and `x` empties.
+    const FOCUS_DOCK_SOURCE: &str = r#"return { setup = function()
+        local shown = true
+        mote.ui.register_view({ id = "dock", area = "above-composer", focusable = true,
+            render = function() return shown and { lines = { "one job" } } or nil end })
+        mote.ui.register_action("open", function() return { focus = "dock" } end,
+            { scope = "global", shortcut = "down" })
+        mote.ui.register_action("leave", function() return { focus = "composer" } end,
+            { view = "dock", shortcut = "escape" })
+        mote.ui.register_action("empty", function()
+            shown = false
+            mote.ui.request_refresh("dock")
+        end, { view = "dock", shortcut = "x" })
+    end }"#;
+
+    /// The capture changes a run makes while these keys are pressed.
+    async fn capture_changes(keys: &[&str]) -> Vec<bool> {
+        use crate::terminal::frontend::composer::KeyStroke;
+        let sink = CaptureSink::new(Arc::new(ManualClock::new()));
+        let capture_calls = sink.pointer_capture_handle();
+        let mut initial = FakeState::default();
+        initial.host = Some(load_host(&[("focus.fixture", FOCUS_DOCK_SOURCE)]).await);
+        let state = Arc::new(StdMutex::new(initial));
+        let keys: Vec<_> = keys
+            .iter()
+            .map(|key| InputEvent::Key(KeyStroke::named(*key, None)))
+            .collect();
+        run_terminal(
+            Arc::new(fake_port(&state, Vec::new())),
+            QueueInput::new(keys),
+            sink,
+            Arc::new(ManualClock::new()),
+            LoopConfig::default(),
+        )
+        .await
+        .unwrap();
+        let calls = capture_calls.lock().unwrap().clone();
+        calls
+    }
+
+    /// While the mouse is captured the terminal does not scroll.
+    #[tokio::test]
+    async fn mouse_is_captured_only_while_a_view_has_focus() {
+        assert_eq!(capture_changes(&[]).await, [] as [bool; 0], "never focused");
         assert_eq!(
-            calls.last(),
-            Some(&false),
-            "capture cleaned up on exit: {calls:?}"
+            capture_changes(&["down", "escape", "down", "escape"]).await,
+            [true, false, true, false],
+            "follows the focus"
+        );
+        assert_eq!(
+            capture_changes(&["down", "x"]).await,
+            [true, false],
+            "a view that draws nothing gives it back"
+        );
+        assert_eq!(
+            capture_changes(&["down"]).await,
+            [true, false],
+            "released on exit"
         );
     }
 }

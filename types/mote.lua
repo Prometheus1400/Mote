@@ -641,7 +641,7 @@
 
 ---@class MoteViewOpts
 ---@field area? MoteViewArea
----@field focusable? boolean
+---@field focusable? boolean can have the keys. The mouse is captured only while a view has them
 ---@field data? MoteViewDataName[]  what it gets as `ctx.data`; it is drawn again when that changes
 
 ---@class MoteViewTable
@@ -1834,7 +1834,7 @@ function mote.ui.split_span_lines(spans) end
 ---@field turn integer
 ---@field step integer  model replies in this turn so far
 ---@field pos integer
----@field calls {id: string, name: string}[]  tools the model asked for
+---@field calls {id: string, name: string, argument?: string}[]  tools the model asked for, in the order they run. `argument` is the one that says what the call is about, such as its command or path, in one line of at most 200 bytes; a secret is masked
 ---@field usage? MoteUsage  this reply, when the provider reported it
 ---@field turn_usage? MoteUsage  the turn so far
 ---@field model? string

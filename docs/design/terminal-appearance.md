@@ -16,7 +16,7 @@ The editor follows the transcript. When a picker closes or a draft shrinks, unus
 
 Visual reference: [Pi](https://github.com/earendil-works/pi), installed `@earendil-works/pi-coding-agent` 1.10.0, inspected 2026-12-22 (package revision unavailable). The layout follows a user-provided screenshot of Pi with Catppuccin Mocha. I also checked `dist/modes/interactive/theme/dark.json` and `components/{user-message,assistant-message,tool-execution}.js` under the same interactive directory. Mote expresses those choices in Lua 5.4 rather than adding Pi’s widgets or importing its renderer.
 
-The tool layout follows the user's local Pi `quiet-transcript` extension, not stock Pi. Reference: `draw.ts`, `summary.ts`, `output.ts` and `diff-blocks.ts`, inspected 2026-12-23 (revision unavailable). The preset groups routine work by kind, labels `SKILL.md` reads by skill, and hides successful `todo` calls. Edits, writes and failures stay visible. The expanded transcript shows the recorded inputs and results, including calls left out of the summary.
+The tool layout follows the user's local Pi `quiet-transcript` extension, not stock Pi. Reference: `draw.ts`, `summary.ts`, `output.ts` and `diff-blocks.ts`, inspected 2026-12-23 (revision unavailable). The preset groups routine work by kind, labels `SKILL.md` reads by skill, and hides successful `todo` calls. Commands and Code Mode join the reads around them, so a run between two replies or edits is one row. It has counts, failures and the time taken, but no file names or commands: those are in the activity row while a call runs, and in the expanded transcript. When the row does not fit, each kind gets its own. Edits, writes and failures stay visible. The expanded transcript shows the recorded inputs and results, including calls left out of the summary.
 
 ```text
  Add support for configurable retry limits.
@@ -24,7 +24,7 @@ The tool layout follows the user's local Pi `quiet-transcript` extension, not st
 
   I'll check how retries are currently handled.
 
- ▸ 󰈙 read 2
+ ▸ 󰈙 read 2 ·  shell · 0.4s
 
  󰏫 edit  src/agent_loop.rs  +1 -1
  │ 142   let retry = RetryPolicy {
@@ -32,8 +32,7 @@ The tool layout follows the user's local Pi `quiet-transcript` extension, not st
  │ 143 +     max_attempts: config.max_attempts,
  ╰ 144   };
 
-  shell  cargo test --lib                            1.2s
- ╰ 484 passed
+ ▸  shell · 1.2s
 
   Retry limits are now configurable through RetryPolicy.
   The existing default remains three attempts.
@@ -43,14 +42,12 @@ The tool layout follows the user's local Pi `quiet-transcript` extension, not st
   ~/Projects/Mote  main                  12% context · OpenCode Go
 ```
 
-During a turn, keep the draft visible. Show what is running and how long it has taken. When space runs out, drop secondary metadata before clipping the active input line.
+During a turn, keep the draft visible. Show what is running and how long it has taken: the turn first, then the call with its own time and how many wait behind it. The last call stays until the next reply, so the row does not flicker between steps. When space runs out, drop secondary metadata before clipping the active input line.
 
 ```text
- ▸ Read src/frontend/core.rs
- ▸ Read src/frontend/render.rs
- ▸ Shell cargo test --locked                         3.2s
+ ▸ 󰈙 read 2 ·  shell 2 · 2 running
 
-  ⠹ Working · step 3
+ ⠹ 12s · 1.2K out ·  cargo test --locked · 3s · +1
 
  ▏ Write a message…
 

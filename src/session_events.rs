@@ -8,10 +8,11 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
-use crate::contracts::{Entry, LiveEvent, TurnId, Usage};
+use crate::contracts::{Call, Entry, LiveEvent, TurnId, Usage};
 use crate::extensions::host::Loaded;
 use crate::session::LiveHook;
 use crate::terminal::frontend::render::report::retry_reason;
+use crate::terminal::frontend::tool_presentation::identifying_argument;
 
 pub const TURN_STARTED: &str = "turn_started";
 pub const REPLY_ACCEPTED: &str = "reply_accepted";
@@ -34,16 +35,26 @@ pub fn hook(loaded: &Arc<Loaded>) -> LiveHook {
     let loaded = Arc::downgrade(loaded);
     let current = Mutex::new(None);
     Arc::new(move |event| {
+        let Some(loaded) = loaded.upgrade() else {
+            return;
+        };
+        let argument = |call: &Call| {
+            let hint = loaded.tool_display(&call.name).and_then(|it| it.argument);
+            identifying_argument(call, hint.as_deref())
+        };
         let mut current = current.lock().expect("turn event lock poisoned");
-        if let Some((name, payload)) = translate(&mut current, event)
-            && let Some(loaded) = loaded.upgrade()
-        {
+        if let Some((name, payload)) = translate(&mut current, event, argument) {
             loaded.publish(name, payload);
         }
     })
 }
 
-fn translate(current: &mut Option<Turn>, event: &LiveEvent) -> Option<(&'static str, Value)> {
+/// `argument` gives the text that says what a call is about.
+fn translate(
+    current: &mut Option<Turn>,
+    event: &LiveEvent,
+    argument: impl Fn(&Call) -> Option<String>,
+) -> Option<(&'static str, Value)> {
     match event {
         // Turn 0 is a record added while no turn runs.
         LiveEvent::Accepted { turn, record } if *turn != 0 => match &record.entry {
@@ -79,7 +90,11 @@ fn translate(current: &mut Option<Turn>, event: &LiveEvent) -> Option<(&'static 
                 let calls: Vec<Value> = reply
                     .calls
                     .iter()
-                    .map(|call| json!({ "id": call.id, "name": call.name }))
+                    .map(|call| {
+                        let mut shown = json!({ "id": call.id, "name": call.name });
+                        set(&mut shown, "argument", &argument(call));
+                        shown
+                    })
                     .collect();
                 let mut payload = json!({
                     "turn": turn,

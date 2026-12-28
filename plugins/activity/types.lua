@@ -8,10 +8,23 @@
 ---@field attempt integer above 1 while a request is being retried
 ---@field retry? { reason: string, delay_ms: integer, max_attempts: integer } why the request is sent again, and how long Mote waits first
 ---@field running string[] names of the tools running now
+---@field call? MoteActivityCall the call that runs, or the last one until the next reply
 ---@field elapsed_ms integer
 ---@field usage MoteUsage the turn so far; a counter the provider does not report is missing
 ---@field error? string
 ---@field text table<MoteActivityPart, string> ready-made text; a part with nothing to say is missing
+
+---@class MoteActivityCall
+---@field id string
+---@field name string
+---@field argument? string what the call is about, such as its command or path
+---@field status "running"|"done"|"failed"
+---@field waiting integer calls of the same reply that run after it
+---@field elapsed_ms? integer since it was first drawn; only with `working.call`
+
+---@class MoteActivityCallStyle
+---@field icons? table<string, string> by tool name, and `other`
+---@field tokens? table<string, MoteSemanticToken> of the icons, by tool name, and `other` and `failed`
 
 ---@alias MoteActivityPart "status"|"step"|"attempt"|"retry"|"tools"|"input"|"output"|"cache"|"elapsed"|"age"
 
@@ -26,6 +39,7 @@
 ---@field bold? boolean the label
 ---@field around? string[] what comes before and after the parts
 ---@field hint? string|false after the key that interrupts, as the last part
+---@field call? boolean|MoteActivityCallStyle show what the running call does, after the parts, in place of the tool names
 ---@field parts? MoteActivityPart[]
 ---@field tokens? { icon?: MoteSemanticToken, label?: MoteSemanticToken, parts?: MoteSemanticToken }
 ---@field render? MoteActivityRender

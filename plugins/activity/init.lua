@@ -19,6 +19,7 @@ local DEFAULTS = {
 		bold = false,
 		around = { " · ", "" },
 		hint = false,
+		call = false,
 		parts = { "attempt", "elapsed", "output" },
 		tokens = { icon = "accent", label = "text.primary", parts = "text.muted" },
 	},
@@ -26,6 +27,18 @@ local DEFAULTS = {
 		prefix = "",
 		parts = { "status", "input", "output", "cache", "elapsed", "age" },
 		token = "text.muted",
+	},
+}
+
+-- What `working.call = true` stands for. The icons are those of mote.tools.
+local CALL = {
+	icons = {
+		shell = "\u{e795}", read = "\u{f0219}", edit = "\u{f03eb}", write = "\u{f0752}", codemode = "\u{f031e}",
+		other = "\u{f013}",
+	},
+	tokens = {
+		shell = "tool.shell", read = "tool.read", edit = "tool.edit", write = "tool.write", codemode = "tool.codemode",
+		other = "tool.read", failed = "tool.error",
 	},
 }
 
@@ -66,6 +79,8 @@ return {
 
 		-- The turn as other plugins see it, and this row's own clock readings.
 		local turn, calls, began, ended = nil, {}, nil, nil
+		-- When the call on the row was first drawn, and first drawn as done.
+		local timed = {}
 
 		-- `wait` is Mote's own countdown to the next request.
 		local function describe(now, wait)
@@ -106,6 +121,12 @@ return {
 		local function changed()
 			turn.running = {}
 			for _, call in ipairs(calls) do turn.running[#turn.running + 1] = call.name end
+			-- Calls run one at a time, in order. The last one stays until the
+			-- next reply.
+			local call = calls[1]
+			if call then
+				turn.call = { id = call.id, name = call.name, argument = call.argument, status = "running", waiting = #calls - 1 }
+			end
 			describe()
 			if opts.view then mote.ui.request_refresh(VIEW) end
 			mote.emit("activity.changed", copy())
@@ -120,7 +141,7 @@ return {
 		mote.on("reply_accepted", function(event)
 			if turn == nil or turn.turn ~= event.turn then return end
 			turn.step, turn.attempt, turn.usage = event.step, 1, event.turn_usage or turn.usage
-			turn.retry = nil
+			turn.retry, turn.call = nil, nil
 			calls = {}
 			for index, call in ipairs(event.calls) do calls[index] = call end
 			changed()
@@ -139,6 +160,9 @@ return {
 			for index, call in ipairs(calls) do
 				if call.id == event.outcome.id then
 					table.remove(calls, index)
+					if turn.call and turn.call.id == call.id then
+						turn.call.status = event.outcome.status == "succeeded" and "done" or "failed"
+					end
 					return changed()
 				end
 			end
@@ -147,6 +171,7 @@ return {
 		mote.on("turn_ended", function(event)
 			if turn == nil or turn.turn ~= event.turn then return end
 			turn.status, turn.step, turn.error, turn.retry = event.status, event.steps, event.error, nil
+			turn.call = nil
 			turn.elapsed_ms, turn.usage = event.elapsed_ms, event.usage or turn.usage
 			calls = {}
 			changed()
@@ -166,6 +191,28 @@ return {
 			end
 		end
 
+		-- The icon, what the call is about, its own time and how many wait.
+		local function call_spans(ctx, call, room)
+			local style = restyle.merge(CALL, type(opts.working.call) == "table" and opts.working.call or nil)
+			if timed.id ~= call.id then timed = { id = call.id, began = ctx.now_ms } end
+			if call.status ~= "running" then timed.ended = timed.ended or ctx.now_ms end
+			call.elapsed_ms = (timed.ended or ctx.now_ms) - timed.began
+			local known = style.icons[call.name] ~= nil
+			local icon = (known and style.icons[call.name] or style.icons.other) .. " "
+			local token = call.status == "failed" and style.tokens.failed or style.tokens[call.name] or style.tokens.other
+			local text = call.argument or call.name
+			if not known and call.argument then text = call.name .. " " .. text end
+			local tail = ""
+			if call.elapsed_ms >= 1000 then tail = opts.separator .. duration(call.elapsed_ms) end
+			if call.waiting > 0 then tail = tail .. opts.separator .. "+" .. call.waiting end
+			room = math.max(8, room - mote.ui.display_width(icon .. tail))
+			return {
+				{ text = icon, token = token },
+				{ text = mote.ui.truncate_text(text, room, true), token = opts.working.tokens.label },
+				{ text = tail, token = opts.working.tokens.parts },
+			}
+		end
+
 		local function working(ctx, turn)
 			local style = opts.working
 			local frames, interval = style.frames, style.interval_ms
@@ -174,13 +221,22 @@ return {
 			local frame = frames[ctx.now_ms // interval % math.max(#frames, 1) + 1]
 			local spans = {}
 			if frame then spans[1] = { text = frame .. " ", token = style.tokens.icon } end
-			local label = not ctx.shown and label_of_others() or turn.text.tools or style.label
-			spans[#spans + 1] = { text = label .. style.suffix, token = style.tokens.label, bold = style.bold or nil }
 			local rest = join(turn, style.parts)
 			if style.hint then
 				local hint = (ctx.shown and "ctrl+c " or "esc ") .. style.hint
 				rest = rest == "" and hint or rest .. opts.separator .. hint
 			end
+			local label = not ctx.shown and label_of_others()
+			if style.call and turn.call and not label then
+				-- What the turn took comes first, so that a long command is what gets cut.
+				if rest ~= "" then spans[#spans + 1] = { text = rest .. opts.separator, token = style.tokens.parts } end
+				for _, span in ipairs(call_spans(ctx, turn.call, ctx.width - mote.ui.spans_width(spans))) do
+					spans[#spans + 1] = span
+				end
+				return { spans = spans }
+			end
+			label = label or turn.text.tools or style.label
+			spans[#spans + 1] = { text = label .. style.suffix, token = style.tokens.label, bold = style.bold or nil }
 			if rest ~= "" then
 				spans[#spans + 1] = { text = style.around[1] .. rest .. style.around[2], token = style.tokens.parts }
 			end

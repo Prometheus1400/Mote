@@ -40,11 +40,6 @@ return function(mote, options, helpers)
         if counts ~= false and group.children > 0 then spans[#spans + 1] = helpers.sp(" → " .. group.children .. (group.children == 1 and " child" or " children"), "text.muted", helpers.dim) end
         return spans
     end
-    local function basename(path)
-        path = tostring(path or "")
-        path = path:gsub("\\", "/"):gsub("/+$", "")
-        return path:match("([^/]+)$") or path
-    end
     local function path_details(kind, calls)
         if kind ~= "read" and kind ~= "ls" and kind ~= "edit" and kind ~= "write" then return nil end
         local details, seen, files = {}, {}, {}
@@ -160,6 +155,8 @@ return function(mote, options, helpers)
             local needed = prefix_width + (marker_text and mote.ui.display_width(marker_text) + (shown > 0 and sep_width or 0) or 0)
             if needed <= room then best, marker = shown, marker_text end
         end
+        -- The only detail is cut rather than counted: `+1` says nothing.
+        if best == 0 and #details == 1 then return helpers.clip_spans(details[1], room, true) end
         if best == 0 and marker == nil then return nil end
         local out = {}
         for i = 1, best do
@@ -254,23 +251,28 @@ return function(mote, options, helpers)
                 local rest = helpers.one_line(only.arguments or "")
                 if rest ~= "" then part[#part + 1] = helpers.sp((helpers.verb(only) and " · " or " ") .. rest, "text.muted", helpers.dim) end
             end
-            if group.kind == "read" then
-                local names, seen = {}, {}
-                for _, call in ipairs(group.calls) do
-                    local name = basename(call.path or call.argument or "")
-                    if name ~= "" and name ~= "." and not seen[name] then seen[name] = true; names[#names + 1] = name end
-                end
-                if #names > 0 then part[#part + 1] = helpers.sp(" · " .. table.concat(names, ", "), "text.secondary") end
-            end
             parts[#parts + 1] = part
         end
         if summary.failures > 0 then parts[#parts + 1] = { helpers.sp(helpers.fail_icon .. " " .. summary.failures .. " failed", "error") } end
         if summary.child_failures > 0 then parts[#parts + 1] = { helpers.sp(helpers.fail_icon .. " " .. summary.child_failures .. " nested failed", "error") } end
-        for _, state in ipairs(helpers.status_breakdown(calls)) do parts[#parts + 1] = { helpers.sp(state.count .. " " .. state.label, "warning") } end
+        local running
+        for _, state in ipairs(helpers.status_breakdown(calls)) do
+            local part = { helpers.sp(state.count .. " " .. state.label, "warning") }
+            if state.label == "running" then running = part else parts[#parts + 1] = part end
+        end
         local spans = { helpers.sp("▸ ", "accent") }
         for i, part in ipairs(parts) do
             if i > 1 then spans[#spans + 1] = helpers.sp(" · ", "text.muted") end
             helpers.append_spans(spans, part)
+        end
+        -- What still runs is told only where it fits. A row that opened up for
+        -- it would close again when the call ends. The icon shows it as well.
+        if running then
+            local told = {}
+            helpers.append_spans(told, spans)
+            told[#told + 1] = helpers.sp(" · ", "text.muted")
+            helpers.append_spans(told, running)
+            if helpers.spans_width(told) <= width then spans = told end
         end
         if summary.has_elapsed and options.duration then
             local duration = helpers.format_duration(summary.elapsed)

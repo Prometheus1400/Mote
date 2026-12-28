@@ -329,14 +329,16 @@ const FIELDS: [Field; 8] = [
     Field::AssistantText,
 ];
 
-/// Check every case in every field, drawn with the hooks of `loaded`.
-pub async fn check_every_field(look: &str, loaded: &Loaded) {
+/// Check every case in every field, drawn with the hooks of `loaded`. The
+/// collapsed row of the look leaves out `summarised`: what it is about is
+/// checked for residue and control bytes, but may not be shown.
+pub async fn check_every_field(look: &str, loaded: &Loaded, summarised: &[Field]) {
     for field in FIELDS {
-        run_matrix(look, loaded, field).await;
+        run_matrix(look, loaded, field, summarised).await;
     }
 }
 
-async fn run_matrix(look: &str, loaded: &Loaded, field: Field) {
+async fn run_matrix(look: &str, loaded: &Loaded, field: Field, summarised: &[Field]) {
     // Message bodies have no collapsed or expanded form, and a collapsed
     // tool row does not show its output body.
     let modes: &[bool] = match field {
@@ -353,9 +355,9 @@ async fn run_matrix(look: &str, loaded: &Loaded, field: Field) {
                 "look={look} field={field:?} expanded={expanded} case={}",
                 case.name
             );
-            // A collapsed child is summarised, so its name may not be shown;
-            // the residue and control-byte checks still apply to it.
-            let require_visible = !(field == Field::ChildName && !expanded);
+            // A collapsed child is always summarised.
+            let summarised = field == Field::ChildName || summarised.contains(&field);
+            let require_visible = expanded || !summarised;
             check(&label, case, &bytes, require_visible);
         }
     }

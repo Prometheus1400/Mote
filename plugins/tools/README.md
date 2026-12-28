@@ -19,10 +19,10 @@ By itself it changes nothing: `layout = "native"` is Mote's own drawing. A [look
     20
 ```
 
-`summary` gives routine calls one row, and a preview to edits and to a command by itself. The look `quiet` uses it, with icons from a [Nerd Font](https://www.nerdfonts.com):
+`summary` gives a run of routine calls one row, and edits and writes a preview. The row says how many calls there were of each kind. What they were about is in the row for each kind that it opens into when it does not fit, and in full with Ctrl+O. The look `quiet` uses it, with icons from a [Nerd Font](https://www.nerdfonts.com):
 
 ```text
-▸ 󰈙 read 2 · lib.rs, main.rs
+▸ 󰈙 read 2 ·  shell · 2.2s
 󰏫 edit  src/x.rs  +1 -1
 │ 3 - let a = 1;
 ╰ 3 + let a = 2;
@@ -49,7 +49,8 @@ An example. Give only what you want to change. Your options win over those of a 
     },
     summary = {
         icons = { shell = "$" },
-        layouts = { shell = "one" }, -- "one", "one_if_alone" or "shared"
+        -- "shared", "one" for a preview, or "one_if_alone" in the group.
+        layouts = { shell = "one" },
         diff_rows = 8,
         duration = true,
     },

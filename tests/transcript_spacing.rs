@@ -112,6 +112,15 @@ fn marker(kind: Kind, index: usize) -> String {
     }
 }
 
+/// What to look for in the rows of a block. The one row of quiet says that a
+/// call read something, not what.
+fn shown(preset: &Preset, expanded: bool, kind: Kind, index: usize) -> String {
+    match (preset.name, kind) {
+        ("quiet", Kind::ToolOk) if !expanded => "\u{f0219} read".to_string(),
+        _ => marker(kind, index),
+    }
+}
+
 fn scripted_call(id: &str, name: &str, args: serde_json::Value) -> Call {
     Call {
         id: id.to_string(),
@@ -521,9 +530,10 @@ fn group_blank_rows(
             let prompt = rows
                 .iter()
                 .position(|row| row.plain_text().contains("PROMPT"))?;
+            // Its band has a blank row of its own.
             let gap = rows[prompt + 1..]
                 .iter()
-                .take_while(|row| is_unpainted_blank(row))
+                .take_while(|row| row.plain_text().trim().is_empty())
                 .count();
             Some(prompt + 1 + gap)
         });
@@ -733,9 +743,9 @@ async fn check_all_pairs(preset: &Preset, width: u16, expanded: bool) -> Vec<Fai
             let second_marker = match (first, second) {
                 // It starts a turn, so the prompt follows the first prose.
                 (Kind::Prose, Kind::Prose) => "PROMPT".to_string(),
-                _ => marker(second, 2),
+                _ => shown(preset, expanded, second, 2),
             };
-            let markers = [marker(first, 1), second_marker];
+            let markers = [shown(preset, expanded, first, 1), second_marker];
             let blanks = rows.iter().filter(|row| is_unpainted_blank(row)).count()
                 - group_blank_rows(&rows, first, second, &markers);
             let expected = expected_blocks(first, second) - 1;
@@ -770,7 +780,7 @@ async fn run_matrix(name: &str, expanded: bool) {
     for last in [Kind::User, Kind::ToolOk, Kind::ToolFail, Kind::ToolUnknown] {
         let fx = Fixture::new();
         let init = fx.preset_init(preset);
-        let markers = [marker(Kind::Prose, 1), marker(last, 2)];
+        let markers = [marker(Kind::Prose, 1), shown(preset, expanded, last, 2)];
         let paths = three_paths(&fx, init, 100, Kind::Prose, last, &markers[1], expanded).await;
         for (path, rows) in ["live", "replay", "resume"].iter().zip(&paths) {
             let case = format!("[{name}] expanded={expanded} ends with {last:?} ({path})");
@@ -1325,6 +1335,12 @@ async fn live_rows_are_spaced_like_the_transcript_on_every_look() {
             let hl = Arc::clone(&hl);
             tokio::spawn(async move { hl.turn("SCENARIO".to_string()).await })
         };
+        // The row of quiet leaves the path to the working row.
+        let read = if preset.name == "quiet" {
+            " read"
+        } else {
+            "README1"
+        };
         for (gate, mark) in [
             (0, "INTROMARK"),
             (0, "README1"),
@@ -1362,8 +1378,8 @@ async fn live_rows_are_spaced_like_the_transcript_on_every_look() {
             let mut problems = Vec::new();
             for (above, below) in [
                 ("SCENARIO", "INTROMARK"),
-                ("INTROMARK", "README1"),
-                ("README1", "STAGEONE"),
+                ("INTROMARK", read),
+                (read, "STAGEONE"),
                 ("STAGEONE", "STAGETWO"),
             ] {
                 if let Some(count) = blanks_between(&rows, above, below)

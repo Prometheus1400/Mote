@@ -9,7 +9,7 @@ use mote::terminal::frontend::tool_presentation::ToolPresentation;
 #[tokio::test]
 async fn the_native_look_cannot_be_used_to_control_the_terminal() {
     let loaded = host::load_with_home(None, Vec::new(), None).await.unwrap();
-    check_every_field("native", &loaded).await;
+    check_every_field("native", &loaded, &[]).await;
 }
 
 #[tokio::test]
@@ -19,7 +19,7 @@ async fn the_hooks_of_a_look_cannot_be_used_to_control_the_terminal() {
         .await
         .unwrap();
     assert!(loaded.ui_component("tool_group").is_some());
-    check_every_field("fixture", &loaded).await;
+    check_every_field("fixture", &loaded, &[]).await;
 }
 
 #[test]
