@@ -100,9 +100,11 @@ jobs:
           .github/offline.sh 'cargo clean --locked -p mote'
           du -sh target
 
-  # No container here, so the script blocks the network itself. `ci` does not
-  # wait for this: GitHub sometimes has no Mac to run it on.
+  # Every night, or when started by hand: GitHub often has no Mac, and a run
+  # without one counts as failed. The release workflow has its own Mac job.
+  # No container here, so the script blocks the network itself.
   macos:
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
