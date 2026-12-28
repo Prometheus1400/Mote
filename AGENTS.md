@@ -62,7 +62,7 @@ Keep the main checkout (`~/Projects/Mote`) on `main`. Work in a separate worktre
 Every change reaches `main` through a pull request that is squashed into one commit. Never push to `main` or merge into it locally.
 
 1. Push the branch and open the pull request with `gh pr create`.
-2. Wait for the `ci` and `title` checks: `gh pr checks`. Fix what fails. Never weaken a test or a check to get past it. `macos` is optional, so don't wait for it, but look into a test that fails there.
+2. Wait for the `ci` and `title` checks: `gh pr checks`. Fix what fails. Never weaken a test or a check to get past it. The tests run on macOS only every night and for a release. For a change that depends on the system, run them on a Mac first, or start them with `gh workflow run rust.yml --ref BRANCH`.
 3. Merge only when Kaleb asks: `gh pr merge --squash`. Then update the main checkout with `git pull --ff-only`, and remove the worktree and the branch. Git does not see a squashed branch as merged, so this takes `git branch -D`; first check that the pull request is merged and the branch has nothing newer.
 
 **The title becomes the commit on `main`, and release notes will be made from those.** Write `type: What changed`, or `type(scope): What changed`, for someone who uses Mote:
