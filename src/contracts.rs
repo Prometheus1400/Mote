@@ -105,6 +105,22 @@ impl Fault {
             message: format!("{message:#}"),
         }
     }
+
+    /// Stable metadata category for tracing, never the fault's text.
+    pub fn category(&self) -> &'static str {
+        match self {
+            Fault::Busy => "busy",
+            Fault::StaleTurn => "stale_turn",
+            Fault::Cancelled => "cancelled",
+            Fault::Invalid(_) => "invalid",
+            Fault::Extension { .. } => "extension",
+            Fault::Read(_) => "read",
+            Fault::Save(_) => "save",
+            Fault::Model(_) => "model",
+            Fault::Budget => "budget",
+            Fault::NoModel(_) => "no_model",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -120,6 +136,21 @@ pub enum Stop {
     Limit,
     /// Provider rejected the credential. Never retried.
     AuthDenied,
+}
+
+impl Stop {
+    /// Stable metadata category for tracing, never an error message.
+    pub fn category(&self) -> &'static str {
+        match self {
+            Stop::Transient => "transient",
+            Stop::Failed => "failed",
+            Stop::Truncated => "truncated",
+            Stop::ContextOverflow => "context_overflow",
+            Stop::Cancelled => "cancelled",
+            Stop::Limit => "limit",
+            Stop::AuthDenied => "auth_denied",
+        }
+    }
 }
 
 /// [`ModelError::code`] of a request that ended because the server sent nothing
@@ -1593,6 +1624,13 @@ pub trait ActiveTurn: Send + Sync {
     /// is a fresh, never-cancelled token.
     fn cancel_token(&self) -> CancelToken {
         CancelToken::new()
+    }
+
+    /// Parent span for runtime tracing (the session-owned turn span,
+    /// carrying session/turn identity). Default: no span (standalone
+    /// loop tests and embedders).
+    fn trace_span(&self) -> tracing::Span {
+        tracing::Span::none()
     }
 
     /// Report the loop's current sub-phase (`Preparing`, `Executing`,

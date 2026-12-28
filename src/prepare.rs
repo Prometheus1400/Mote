@@ -81,6 +81,14 @@ impl StepBuilder {
         self.limits.window.checked_sub(fixed).ok_or(Fault::Budget)
     }
 
+    #[tracing::instrument(
+        name = "request.prepare", level = "debug", skip_all,
+        fields(connection = %self.connection, model = %self.model, through,
+            window_tokens = self.limits.window, framing_tokens = self.limits.framing,
+            reserve_tokens = self.limits.reserve.max(effort.output_reserve),
+            tool_count = tools.len(), input_budget = tracing::field::Empty,
+            input_count = tracing::field::Empty, outcome = "incomplete")
+    )]
     async fn prepare_with<M: Manager>(
         &self,
         manager: &mut M,
@@ -92,11 +100,14 @@ impl StepBuilder {
         self.preparations.fetch_add(1, Ordering::Relaxed);
         let estimator = Estimator;
         let budget = self.remaining_budget(&tools, &estimator, &effort)?;
+        tracing::Span::current().record("input_budget", budget);
         let items = manager.select(budget, FIXED_GUIDANCE, &estimator, through)?;
         let input = resolve_items(items, view.as_ref(), budget, &|message| {
             estimator.message(message)
         })
         .await?;
+        tracing::Span::current().record("input_count", input.len());
+        tracing::Span::current().record("outcome", "succeeded");
         Ok(Request {
             web_search: false,
             effort,
@@ -799,6 +810,12 @@ impl ContextAdapter {
             .await
     }
 
+    #[tracing::instrument(
+        name = "context.compact", level = "debug", skip_all,
+        fields(session_id = %self.session_id, connection = %self.connection,
+            model = %self.model, through, tool_count = tools.len(),
+            input_budget = tracing::field::Empty)
+    )]
     pub async fn compact_idle_with_tools(
         &self,
         view: Arc<dyn HistoryView>,
@@ -816,6 +833,7 @@ impl ContextAdapter {
         };
         let effort = self.resolve_for(EffortChoice::ProviderDefault)?;
         let budget = self.remaining_budget(&tools, &effort)?;
+        tracing::Span::current().record("input_budget", budget);
         let (generation, cancel) = self.generation_cancel();
         let append = self
             .idle_appender
@@ -879,6 +897,16 @@ fn frozen_choice(resolved: &ResolvedEffort) -> EffortChoice {
 impl ContextAdapter {
     /// One step's preparation with its frozen effort settings. The budget
     /// reserves the effort's output room before any history is selected.
+    #[tracing::instrument(
+        name = "request.prepare", level = "debug", skip_all,
+        fields(session_id = %self.session_id, connection = %self.connection,
+            model = %self.model, through, window_tokens = self.limits.window,
+            framing_tokens = self.limits.framing,
+            reserve_tokens = self.limits.reserve.max(effort.output_reserve),
+            tool_count = tools.len(), overflow = rejected_tokens.is_some(),
+            effort = ?effort.effective, input_budget = tracing::field::Empty,
+            input_count = tracing::field::Empty, outcome = "incomplete")
+    )]
     async fn build_frozen(
         &self,
         view: Arc<dyn HistoryView>,
@@ -900,6 +928,7 @@ impl ContextAdapter {
             // clearly smaller request instead of one that barely shrinks.
             budget = budget.min(rejected.saturating_mul(3) / 4);
         }
+        tracing::Span::current().record("input_budget", budget);
         let guidance = self.collect_guidance(view.clone(), through, &tools).await?;
         let items = match &self.manager {
             Some(manager) => {
@@ -940,6 +969,8 @@ impl ContextAdapter {
             self.estimator.message(message)
         })
         .await?;
+        tracing::Span::current().record("input_count", input.len());
+        tracing::Span::current().record("outcome", "succeeded");
         Ok(Request {
             web_search: false,
             effort,
@@ -1311,6 +1342,79 @@ mod tests {
                 .unwrap();
             assert_eq!(*manager.budgets.lock().unwrap(), [expected]);
         }
+    }
+
+    #[tokio::test]
+    async fn preparation_spans_report_effective_budget_without_content() {
+        use std::io::Write;
+        use tracing::instrument::WithSubscriber;
+        use tracing_subscriber::fmt::format::FmtSpan;
+
+        #[derive(Clone)]
+        struct Capture(Arc<Mutex<Vec<u8>>>);
+        impl Write for Capture {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let capture = Capture(bytes.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || capture.clone())
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_span_events(FmtSpan::CLOSE)
+            .finish();
+        async {
+            let manager = Arc::new(FakeManager::new("bundled.context"));
+            let prepare = adapter(manager, None, None, Vec::new());
+            let view = StaticView::with(vec![record(
+                1,
+                Entry::User("PRIVATE-PROMPT-SENTINEL".into()),
+            )]);
+            let effort = ResolvedEffort {
+                output_reserve: 300,
+                ..ResolvedEffort::default()
+            };
+            prepare
+                .build_frozen(view.clone(), 1, fixture_definitions(), effort.clone(), None)
+                .await
+                .unwrap();
+            prepare
+                .build_frozen(view, 1, fixture_definitions(), effort, Some(600))
+                .await
+                .unwrap();
+        }
+        .with_subscriber(subscriber)
+        .await;
+        let text = String::from_utf8(bytes.lock().unwrap().clone()).unwrap();
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        for line in &lines {
+            for field in [
+                "request.prepare",
+                "session_id=s1",
+                "window_tokens=1000",
+                "framing_tokens=20",
+                "reserve_tokens=300",
+                "tool_count=2",
+                "input_count=2",
+                "succeeded",
+            ] {
+                assert!(line.contains(field), "missing {field}: {line}");
+            }
+        }
+        assert!(lines[0].contains("input_budget=600"), "{text}");
+        assert!(lines[0].contains("overflow=false"), "{text}");
+        assert!(lines[1].contains("input_budget=450"), "{text}");
+        assert!(lines[1].contains("overflow=true"), "{text}");
+        assert!(!text.contains("PRIVATE-PROMPT-SENTINEL"));
+        assert!(!text.contains("\"path\""));
     }
 
     #[tokio::test]

@@ -178,6 +178,8 @@ pub enum NativeEffort {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedEffort {
     pub requested: EffortChoice,
+    /// Unset for the provider default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective: Option<EffortLevel>,
     pub native: NativeEffort,
     pub output_reserve: usize,
@@ -426,6 +428,17 @@ pub fn capability(provider: &str, protocol: &str, model: &str) -> EffortSupport 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Lua gets JSON null as `mote.null`, which is truthy, so a plugin would take
+    // it for a level.
+    #[test]
+    fn the_provider_default_leaves_the_effective_level_out() {
+        let value = serde_json::to_value(ResolvedEffort::default()).unwrap();
+        assert_eq!(value.get("effective"), None);
+        let read: ResolvedEffort = serde_json::from_value(value).unwrap();
+        assert_eq!(read, ResolvedEffort::default());
+    }
+
     #[test]
     fn route_resolution_assigns_native_budget_and_output_room() {
         let resolved = resolve_for_route(

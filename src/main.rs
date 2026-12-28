@@ -1086,6 +1086,7 @@ async fn run_plugins(mut args: Vec<String>) -> anyhow::Result<()> {
         return Err(usage());
     }
     let app = AppPaths::resolve()?;
+    let _logging = mote::logging::init(&app);
     let paths = app.plugins(explicit.as_deref());
     let init = app
         .resolve_init(explicit.as_deref())
@@ -1117,6 +1118,7 @@ async fn run() -> anyhow::Result<()> {
         None => return Ok(()),
     };
     let paths = AppPaths::resolve()?;
+    let _logging = mote::logging::init(&paths);
     // `--login chatgpt` runs before listing or any session work; with
     // a chatgpt connection it also pins this run.
     let login_account = if cli.login.is_some() {

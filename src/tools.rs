@@ -1,7 +1,10 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use serde_json::{Value, json};
+use tracing::Instrument;
+use tracing::field::Empty;
 
 use crate::contracts::{
     Appender, Availability, Call, CallReport, CancelToken, Definition, DirectModel, Fault,
@@ -94,6 +97,107 @@ impl ToolSourceKind {
             ToolSourceKind::Mcp => "mcp",
             ToolSourceKind::CodeMode => "code_mode",
         }
+    }
+}
+
+fn status_label(status: &Status) -> &'static str {
+    match status {
+        Status::Succeeded => "succeeded",
+        Status::Rejected => "rejected",
+        Status::Failed => "failed",
+        Status::Cancelled => "cancelled",
+        Status::Unresolved => "unresolved",
+    }
+}
+
+/// Metadata-only span/outcome for one tool dispatch. Dropping the dispatch
+/// future before it settles records `unresolved` when its cancellation token
+/// fired, else `cancelled`.
+struct ToolTrace {
+    span: tracing::Span,
+    call_id: String,
+    parent_call_id: String,
+    tool: String,
+    cancel: CancelToken,
+    dispatched: Arc<AtomicBool>,
+    started: Instant,
+    done: bool,
+}
+
+impl ToolTrace {
+    fn begin(call: &Call, ctx: &ToolContext, dispatched: Arc<AtomicBool>) -> ToolTrace {
+        let parent_call_id = ctx.parent.clone().unwrap_or_default();
+        let scope = if ctx.scope.inside_code_mode() {
+            "inside_code_mode"
+        } else {
+            "outside_code_mode"
+        };
+        let span = tracing::debug_span!(
+            target: "mote::tools",
+            "tool",
+            call_id = %call.id,
+            parent_call_id = %parent_call_id,
+            tool = %call.name,
+            source = Empty,
+            scope = scope,
+            dispatched = false,
+            outcome = Empty,
+            elapsed_ms = Empty
+        );
+        ToolTrace {
+            span,
+            call_id: call.id.clone(),
+            parent_call_id,
+            tool: call.name.clone(),
+            cancel: ctx.cancel.clone(),
+            dispatched,
+            started: Instant::now(),
+            done: false,
+        }
+    }
+
+    fn finish(&mut self, status: &Status) {
+        if self.done {
+            return;
+        }
+        let label = status_label(status);
+        self.emit(label);
+    }
+
+    fn emit(&mut self, label: &'static str) {
+        self.done = true;
+        let elapsed_ms = self.started.elapsed().as_millis() as u64;
+        self.span.record("outcome", label);
+        self.span.record("elapsed_ms", elapsed_ms);
+        tracing::event!(
+            name: "tool.finished",
+            target: "mote::tools",
+            parent: &self.span,
+            tracing::Level::DEBUG,
+            call_id = %self.call_id,
+            parent_call_id = %self.parent_call_id,
+            tool = %self.tool,
+            outcome = label,
+            elapsed_ms = elapsed_ms
+        );
+    }
+}
+
+impl Drop for ToolTrace {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let label = if self.dispatched.load(Ordering::SeqCst) {
+            // An implementation may already have taken effect; never
+            // downgrade a dropped dispatched call to a plain cancellation.
+            "unresolved"
+        } else if self.cancel.is_cancelled() {
+            "cancelled"
+        } else {
+            "incomplete"
+        };
+        self.emit(label);
     }
 }
 
@@ -602,45 +706,82 @@ impl Tools for CheckedTools {
             shared: Arc::clone(&self.shared),
         };
         let ctx = ctx.clone();
-        Box::pin(async move {
-            if this.retired(ctx.generation, &ctx.cancel) {
-                return Vec::new();
-            }
-            // Listing is a pure read with respect to tools: it
-            // must never invoke ordinary action checks (they may
-            // prompt, edit, or validate arguments). Dynamic
-            // exposure filters are the separate read-only
-            // mechanism: each runs fail-closed per definition,
-            // with no tool-invocation authority, and a denied or
-            // failed verdict omits the definition.
-            if ctx.cancel.is_cancelled() {
-                return Vec::new();
-            }
-            let mut listed = Vec::new();
-            for entry in this.resolved_tools() {
-                if entry.name == codemode::CODEMODE_TOOL_NAME && ctx.scope.inside_code_mode() {
-                    continue;
+        let scope = if ctx.scope.inside_code_mode() {
+            "inside_code_mode"
+        } else {
+            "outside_code_mode"
+        };
+        let started = Instant::now();
+        let span = tracing::debug_span!(
+            target: "mote::tools",
+            "tool.list",
+            scope = scope,
+            count = Empty,
+            elapsed_ms = Empty
+        );
+        let span_for_future = span.clone();
+        Box::pin(
+            async move {
+                let listed = async {
+                    if this.retired(ctx.generation, &ctx.cancel) {
+                        return Vec::new();
+                    }
+                    // Listing is a pure read with respect to tools: it
+                    // must never invoke ordinary action checks (they may
+                    // prompt, edit, or validate arguments). Dynamic
+                    // exposure filters are the separate read-only
+                    // mechanism: each runs fail-closed per definition,
+                    // with no tool-invocation authority, and a denied or
+                    // failed verdict omits the definition.
+                    if ctx.cancel.is_cancelled() {
+                        return Vec::new();
+                    }
+                    let mut listed = Vec::new();
+                    for entry in this.resolved_tools() {
+                        if entry.name == codemode::CODEMODE_TOOL_NAME
+                            && ctx.scope.inside_code_mode()
+                        {
+                            continue;
+                        }
+                        let Some(availability) =
+                            this.effective_availability(entry.availability, &entry.name)
+                        else {
+                            continue;
+                        };
+                        if !availability.allows(ctx.scope) {
+                            continue;
+                        }
+                        if !this.filters_allow(&entry, &ctx).await {
+                            continue;
+                        }
+                        listed.push(Definition {
+                            availability,
+                            name: entry.name,
+                            description: entry.description,
+                            schema: entry.schema,
+                        });
+                    }
+                    listed
                 }
-                let Some(availability) =
-                    this.effective_availability(entry.availability, &entry.name)
-                else {
-                    continue;
-                };
-                if !availability.allows(ctx.scope) {
-                    continue;
-                }
-                if !this.filters_allow(&entry, &ctx).await {
-                    continue;
-                }
-                listed.push(Definition {
-                    availability,
-                    name: entry.name,
-                    description: entry.description,
-                    schema: entry.schema,
-                });
+                .instrument(span_for_future.clone())
+                .await;
+                let count = listed.len();
+                let elapsed_ms = started.elapsed().as_millis() as u64;
+                span_for_future.record("count", count);
+                span_for_future.record("elapsed_ms", elapsed_ms);
+                tracing::event!(
+                    name: "tool.list.finished",
+                    target: "mote::tools",
+                    parent: &span_for_future,
+                    tracing::Level::DEBUG,
+                    scope = scope,
+                    count = count,
+                    elapsed_ms = elapsed_ms
+                );
+                listed
             }
-            listed
-        })
+            .instrument(span),
+        )
     }
 
     fn invoke_child(
@@ -694,27 +835,37 @@ impl Tools for CheckedTools {
                 sink(report);
             }
         };
-        Box::pin(async move {
-            // Nested calls report provisional then settled activity
-            // to the active turn; top-level calls are already named
-            // by the accepted assistant entry, so only their settled
-            // outcome is reported.
-            let parent = ctx.parent.clone();
-            if parent.is_some() {
-                report(CallReport::Provisional {
-                    id: call.id.clone(),
-                    name: call.name.clone(),
-                    parent: parent.clone(),
-                    preview: String::new(),
+        let dispatched = Arc::new(AtomicBool::new(false));
+        let mut trace = ToolTrace::begin(&call, &ctx, Arc::clone(&dispatched));
+        let span = trace.span.clone();
+        Box::pin(
+            async move {
+                // Nested calls report provisional then settled activity
+                // to the active turn; top-level calls are already named
+                // by the accepted assistant entry, so only their settled
+                // outcome is reported.
+                let parent = ctx.parent.clone();
+                if parent.is_some() {
+                    report(CallReport::Provisional {
+                        id: call.id.clone(),
+                        name: call.name.clone(),
+                        parent: parent.clone(),
+                        preview: String::new(),
+                    });
+                }
+                let dispatch_span = trace.span.clone();
+                let outcome = this
+                    .dispatch_checked(call, ctx, &dispatch_span, &dispatched)
+                    .await;
+                trace.finish(&outcome.status);
+                report(CallReport::Settled {
+                    outcome: outcome.clone(),
+                    parent,
                 });
+                outcome
             }
-            let outcome = this.dispatch_checked(call, ctx).await;
-            report(CallReport::Settled {
-                outcome: outcome.clone(),
-                parent,
-            });
-            outcome
-        })
+            .instrument(span),
+        )
     }
 
     fn context_for(&self, call_id: &str, cancel: CancelToken) -> ToolContext {
@@ -741,7 +892,13 @@ impl Tools for CheckedTools {
 }
 
 impl CheckedTools {
-    async fn dispatch_checked(&self, mut call: Call, mut ctx: ToolContext) -> Outcome {
+    async fn dispatch_checked(
+        &self,
+        mut call: Call,
+        mut ctx: ToolContext,
+        span: &tracing::Span,
+        dispatched: &AtomicBool,
+    ) -> Outcome {
         // A retired generation (top-level stale handle or a nested
         // call from a stale callback) refuses before any check runs
         // and before native or plugin dispatch.
@@ -763,6 +920,7 @@ impl CheckedTools {
         {
             Some(entry) => entry,
             None => {
+                span.record("source", "unknown");
                 return Outcome {
                     children: Vec::new(),
                     images: Vec::new(),
@@ -772,6 +930,7 @@ impl CheckedTools {
                 };
             }
         };
+        span.record("source", resolved.kind.as_str());
         // Hard rule: codemode never available inside Code Mode, any source.
         if call.name == codemode::CODEMODE_TOOL_NAME && ctx.scope.inside_code_mode() {
             return Outcome {
@@ -882,6 +1041,10 @@ impl CheckedTools {
                 content: "cancelled".to_string(),
             };
         }
+        // From here the selected implementation may take effect. A dropped
+        // future beyond this point is unresolved, never simply cancelled.
+        dispatched.store(true, Ordering::SeqCst);
+        span.record("dispatched", true);
         // Route by the structurally resolved source.
         match resolved.kind {
             ToolSourceKind::Lua => {

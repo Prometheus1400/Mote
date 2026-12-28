@@ -15,6 +15,10 @@
 
 use anyhow::Context as _;
 use std::sync::Arc;
+use std::time::Instant;
+
+use tracing::Instrument;
+use tracing::field::Empty;
 
 use mote::contracts::{
     CancelToken, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending, Preview, Reply,
@@ -28,6 +32,9 @@ use mote::providers::catalog::{
 };
 use mote::providers::endpoints::Endpoints;
 use mote::providers::model_sizes::UNLISTED_LIMITS;
+use mote::providers::opencode_go::{
+    CONNECTION_ID as OPENCODE_GO_CONNECTION_ID, PROVIDER as OPENCODE_GO_PROVIDER,
+};
 use mote::providers::shared_crate::{ANTHROPIC_PROVIDER, AnthropicGenaiModel};
 use mote::providers::{
     ANTHROPIC_CONNECTION_ID, AliasResolver, ConnectionKind, CredentialSource, ProviderClient,
@@ -59,6 +66,129 @@ pub struct BuiltLauncher {
 pub struct ClientDeps {
     pub transport: Arc<dyn Transport>,
     pub decoder: Arc<dyn ProviderDecoder>,
+}
+
+/// Metadata-only route lifecycle trace used by the launcher and runtime
+/// guards. It carries route identity, outcome category and elapsed time;
+/// never credentials, endpoints, prompts, replies or error messages.
+pub(super) struct RouteTrace {
+    pub(super) span: tracing::Span,
+    started: Instant,
+    kind: &'static str,
+    provider: String,
+    connection: String,
+    model: String,
+    outcome: &'static str,
+    category: &'static str,
+    stop: &'static str,
+    http_status: Option<u16>,
+}
+
+impl RouteTrace {
+    pub(super) fn begin(
+        kind: &'static str,
+        provider: &str,
+        connection: &str,
+        model: &str,
+    ) -> RouteTrace {
+        let span = tracing::debug_span!(
+            target: "mote::launcher",
+            "route",
+            kind = kind,
+            provider = %provider,
+            connection = %connection,
+            model = %model,
+            outcome = Empty,
+            category = Empty,
+            stop = Empty,
+            http_status = Empty,
+            elapsed_ms = Empty
+        );
+        RouteTrace {
+            span,
+            started: Instant::now(),
+            kind,
+            provider: provider.to_string(),
+            connection: connection.to_string(),
+            model: model.to_string(),
+            outcome: "incomplete",
+            category: "",
+            stop: "",
+            http_status: None,
+        }
+    }
+
+    pub(super) fn succeed(&mut self) {
+        self.outcome = "ok";
+        self.category = "";
+        self.stop = "";
+        self.http_status = None;
+    }
+
+    pub(super) fn fail(&mut self, error: &ModelError) {
+        self.outcome = if error.is_cancelled() {
+            "cancelled"
+        } else {
+            "error"
+        };
+        self.category = "model";
+        self.stop = error.stop.category();
+        self.http_status = error.http_status;
+    }
+
+    pub(super) fn fail_fault(&mut self, fault: &mote::contracts::Fault) {
+        self.outcome = if matches!(fault, mote::contracts::Fault::Cancelled) {
+            "cancelled"
+        } else {
+            "error"
+        };
+        self.category = fault.category();
+        match fault {
+            mote::contracts::Fault::Model(error) => {
+                self.stop = error.stop.category();
+                self.http_status = error.http_status;
+            }
+            _ => {
+                self.stop = "";
+                self.http_status = None;
+            }
+        }
+    }
+}
+
+impl Drop for RouteTrace {
+    fn drop(&mut self) {
+        let elapsed_ms = self.started.elapsed().as_millis() as u64;
+        self.span.record("outcome", self.outcome);
+        self.span.record("category", self.category);
+        self.span.record("stop", self.stop);
+        self.span.record("http_status", self.http_status);
+        self.span.record("elapsed_ms", elapsed_ms);
+        tracing::event!(
+            name: "route.finished",
+            target: "mote::launcher",
+            parent: &self.span,
+            tracing::Level::DEBUG,
+            kind = self.kind,
+            provider = %self.provider,
+            connection = %self.connection,
+            model = %self.model,
+            outcome = self.outcome,
+            category = self.category,
+            stop = self.stop,
+            http_status = self.http_status,
+            elapsed_ms = elapsed_ms
+        );
+    }
+}
+
+fn provider_for_connection(connection: &str) -> &str {
+    match connection {
+        CHATGPT_CONNECTION_ID | API_KEY_CONNECTION_ID => OPENAI_PROVIDER,
+        ANTHROPIC_CONNECTION_ID => ANTHROPIC_PROVIDER,
+        OPENCODE_GO_CONNECTION_ID => OPENCODE_GO_PROVIDER,
+        other => other,
+    }
 }
 
 fn finish(
@@ -364,24 +494,40 @@ impl Model for ReadinessModel {
         emit: Arc<dyn Fn(Preview) + Send + Sync>,
     ) -> Pending<'_, Result<Reply, ModelError>> {
         let mut state = self.state.clone();
+        let mut trace = RouteTrace::begin(
+            "wait",
+            provider_for_connection(&req.connection),
+            &req.connection,
+            &req.model,
+        );
         Box::pin(async move {
-            if cancel.is_cancelled() {
-                return Err(cancelled_launch());
+            let span = trace.span.clone();
+            let result = async {
+                if cancel.is_cancelled() {
+                    return Err(cancelled_launch());
+                }
+                let ready = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(cancelled_launch()),
+                    state = wait_until_ready(&mut state) => state,
+                };
+                match ready {
+                    ReadinessState::Ready { model, .. } => model.attempt(req, cancel, emit).await,
+                    ReadinessState::Failed(error) => Err(error),
+                    ReadinessState::Pending => Err(chatgpt_error(
+                        Stop::Failed,
+                        "launcher_task_ended",
+                        "provider readiness ended before becoming ready",
+                    )),
+                }
             }
-            let ready = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(cancelled_launch()),
-                state = wait_until_ready(&mut state) => state,
-            };
-            match ready {
-                ReadinessState::Ready { model, .. } => model.attempt(req, cancel, emit).await,
-                ReadinessState::Failed(error) => Err(error),
-                ReadinessState::Pending => Err(chatgpt_error(
-                    Stop::Failed,
-                    "launcher_task_ended",
-                    "provider readiness ended before becoming ready",
-                )),
+            .instrument(span)
+            .await;
+            match &result {
+                Ok(_) => trace.succeed(),
+                Err(error) => trace.fail(error),
             }
+            result
         })
     }
 }
@@ -521,31 +667,48 @@ where
     let account = account.map(str::to_string);
     let cancel = CancelToken::new();
     let task_cancel = cancel.clone();
-    let handle = tokio::spawn(async move {
-        let work_cancel = task_cancel.clone();
-        let ready = tokio::select! {
-            biased;
-            _ = task_cancel.cancelled() => Err(cancelled_launch()),
-            result = prepare_chatgpt_launcher(
-                &model_id,
-                account.as_deref(),
-                &*accounts,
-                &*discovery,
-                make_credentials,
-                deps,
-                &endpoints,
-                work_cancel,
-            ) => result,
-        };
-        let state = match ready {
-            Ok(built) => ReadinessState::Ready {
-                model: built.model,
-                resolver: built.resolver,
-            },
-            Err(error) => ReadinessState::Failed(error),
-        };
-        tx.send_replace(state);
-    });
+    let mut trace = RouteTrace::begin(
+        "background",
+        provider_for_connection(CHATGPT_CONNECTION_ID),
+        CHATGPT_CONNECTION_ID,
+        &model_id,
+    );
+    let trace_span = trace.span.clone();
+    let handle = tokio::spawn(
+        async move {
+            let work_cancel = task_cancel.clone();
+            let ready = tokio::select! {
+                biased;
+                _ = task_cancel.cancelled() => Err(cancelled_launch()),
+                result = prepare_chatgpt_launcher(
+                    &model_id,
+                    account.as_deref(),
+                    &*accounts,
+                    &*discovery,
+                    make_credentials,
+                    deps,
+                    &endpoints,
+                    work_cancel,
+                ) => result,
+            };
+            let state = match ready {
+                Ok(built) => {
+                    trace.succeed();
+                    ReadinessState::Ready {
+                        model: built.model,
+                        resolver: built.resolver,
+                    }
+                }
+                Err(error) => {
+                    trace.fail(&error);
+                    ReadinessState::Failed(error)
+                }
+            };
+            tx.send_replace(state);
+            drop(trace);
+        }
+        .instrument(trace_span),
+    );
     Ok(BackgroundLauncher {
         route,
         task: LauncherTask {

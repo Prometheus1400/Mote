@@ -101,5 +101,7 @@ mod sqlite_store;
 mod suite_layout;
 #[path = "../system_prompt.rs"]
 mod system_prompt;
+#[path = "../tracing_spans.rs"]
+mod tracing_spans;
 #[path = "../xdg_paths.rs"]
 mod xdg_paths;
