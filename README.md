@@ -94,7 +94,7 @@ Start a message with `!` to [run a shell command](docs/design/frontend.md#shell-
 | Ctrl+O | Expand or collapse tool output |
 | Shift+Tab | Change reasoning effort |
 
-`/help` lists every command and key. The main commands are `/models`, `/effort`, `/theme`, `/compact`, `/session`, `/resume`, `/rewind`, `/retry`, `/new`, `/name`, `/fork`, `/reload` and `/history`.
+`/help` lists every command and key. The main commands are `/models`, `/effort`, `/theme`, `/compact`, `/session`, `/resume`, `/rewind`, `/retry`, `/new`, `/name`, `/fork`, `/reload`, `/prompt` and `/history`.
 
 Without a footer, Mote tells you once when the context passes 80% full. `/session` shows the number and the session's token counts at any time.
 

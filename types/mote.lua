@@ -313,6 +313,7 @@
 ---@field session_id string
 ---@field generation number
 ---@field through number
+---@field identity string|nil  who the agent is, if whoever started the session said so
 ---@field directory string|nil
 ---@field home string|nil
 ---@field tools MoteDefinition[]
@@ -320,6 +321,7 @@
 
 ---@class MotePromptContribution
 ---@field owner string
+---@field section string|nil
 ---@field text string
 
 ---@class MotePromptBuildContext : MotePromptContext
@@ -1270,6 +1272,10 @@ function mote.env.home() end
 ---@return string
 function mote.env.cwd() end
 
+---The operating system, such as `macos` or `linux`.
+---@return string
+function mote.env.platform() end
+
 ---@class MoteFsApi
 mote.fs = {}
 
@@ -1346,8 +1352,14 @@ function mote.history.latest(owner, key) end
 ---@class MoteToolsApi
 mote.tools = {}
 
+---Every tool, also those that a filter hides from the model.
 ---@return MoteDefinition[]
 function mote.tools.definitions() end
+
+---Whether the model is offered this tool now.
+---@param name string
+---@return boolean
+function mote.tools.offered(name) end
 
 ---@param name string
 ---@param args? MoteJsonValue
@@ -1502,6 +1514,7 @@ function mote.process.spawn(spec) end
 ---@field connection? string  needs `model`; default the current one
 ---@field model? string
 ---@field effort? string  a level or `default`; with a `model` and no `effort`, that model's own default
+---@field identity? string  who its agent is, in place of the opening lines of the system prompt. Not saved: give it again to continue the session
 ---@field env? table<string, string>  added to Mote's environment
 ---@field on_event? fun(event: MoteSessionEvent)  one event at a time, in order; `exit` comes once, last. An error ends the deliveries, except `exit`
 
@@ -2035,10 +2048,16 @@ function mote.store.register(spec) end
 ---@return nil
 function mote.prompt.register_builder(callback) end
 
----Only during setup; raises later.
+---@class MotePromptContributorOptions
+---@field section? string  the part of the prompt it belongs to. Mote's builder makes this a heading, and joins texts with the same one. "Project instructions" and "Skills" come first
+---@field tool? string  ask only in a step that offers the model this tool
+
+---Add a text to the system prompt. The callback runs once per agent step.
+---Return nil to add nothing. Only during setup; raises later.
 ---@param callback MotePromptCallback
+---@param options? MotePromptContributorOptions
 ---@return nil
-function mote.prompt.register_contributor(callback) end
+function mote.prompt.register_contributor(callback, options) end
 
 ---@param id string
 ---@param render MoteViewRenderer

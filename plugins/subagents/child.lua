@@ -18,7 +18,7 @@ end
 local M = { VARIABLE = VARIABLE, matches = matches }
 
 ---The run this Mote is for, or nil in a session of the user's.
----@return { agent: string, depth: integer, prompt: string, tools: string[]?, hide: string[]? }?
+---@return { agent: string, depth: integer, tools: string[]?, hide: string[]? }?
 function M.run(mote)
 	local text = os.getenv(VARIABLE)
 	return text and text ~= "" and mote.json.decode(text) or nil
@@ -35,7 +35,6 @@ end
 ---@param run table
 ---@param hide string[] tools no agent gets
 function M.setup(mote, run, hide)
-	mote.prompt.register_contributor(function() return run.prompt end)
 	mote.tools.register_filter(function(info) return M.allows(run, hide, info.name) end)
 end
 

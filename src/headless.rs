@@ -473,6 +473,8 @@ struct State {
     /// Launch-only effort (`--effort`): applied once, at the initial
     /// activation, with no history record.
     launch_effort: Option<EffortChoice>,
+    /// Who the agent is (`--identity`), for every session of this run.
+    identity: Option<String>,
     /// Selection carried across a reload of the same session.
     effort_carry: Option<EffortChoice>,
     /// Model carried into the next session entered, over what its history says.
@@ -537,6 +539,7 @@ impl PersistentHeadless {
                 retired_confirmed: 0,
                 shutting_down: false,
                 launch_effort: None,
+                identity: None,
                 effort_carry: None,
                 model_carry: None,
                 unrecorded_choices: None,
@@ -585,6 +588,12 @@ impl PersistentHeadless {
     /// `program`. Its options are those that hold for every session.
     pub fn with_program(self, program: Program) -> PersistentHeadless {
         self.core.state.lock().unwrap().program = Some(program);
+        self
+    }
+
+    /// Who the agent is, in place of what the prompt builder says.
+    pub fn with_identity(self, identity: String) -> PersistentHeadless {
+        self.core.state.lock().unwrap().identity = Some(identity);
         self
     }
 
@@ -824,12 +833,57 @@ impl HeadlessCore {
                 Ok(InvokeOutcome::Handled)
             })
         });
+        let prompt_weak = self.weak_self();
+        let prompt: LifecycleFn = Arc::new(move |_args: Vec<String>| {
+            let weak = prompt_weak.clone();
+            Box::pin(async move {
+                let Some(core) = upgrade(&weak) else {
+                    return Ok(InvokeOutcome::Unavailable);
+                };
+                let text = core.system_prompt().await?;
+                let loaded = core.state.lock().unwrap().loaded.clone();
+                if let Some(loaded) = loaded {
+                    loaded.notice(text, "info");
+                }
+                Ok(InvokeOutcome::Handled)
+            })
+        });
         BuiltinHandlers {
             fork: Some(fork),
             compact: Some(compact),
             reload: Some(reload),
             plugins: Some(plugins),
+            prompt: Some(prompt),
         }
+    }
+
+    /// `/prompt`: the system prompt as the next step would get it.
+    pub async fn system_prompt(&self) -> ResultOf<String> {
+        let missing = |what: &str| Fault::Invalid(format!("{what} is open"));
+        let (loaded, session, tools) = {
+            let state = self.state.lock().unwrap();
+            (
+                state.loaded.clone().ok_or_else(|| missing("no VM"))?,
+                state.session.clone().ok_or_else(|| missing("no session"))?,
+                state.tools.clone().ok_or_else(|| missing("no VM"))?,
+            )
+        };
+        self.require_model().await?;
+        let adapter = self
+            .build_adapter(
+                &loaded,
+                &session,
+                self.session_epoch(),
+                self.idle_appender(self.session_epoch(), None),
+                &self.current_route()?,
+            )
+            .with_report(self.failure_report(&loaded));
+        let through = session.confirmed_through();
+        let listing = tools.context_for("prompt", CancelToken::new());
+        let definitions = tools.definitions_scoped(&listing).await;
+        adapter
+            .system_prompt(session.view(through), through, &definitions)
+            .await
     }
 
     /// `/plugins`: the same work as `mote plugins`, reported as a notice. It
@@ -1808,7 +1862,7 @@ impl HeadlessCore {
             loaded.host.clone(),
             loaded.selected(ROLE_CONTEXT_MANAGER).map(str::to_string),
             loaded.selected(ROLE_PROMPT_BUILDER).map(str::to_string),
-            loaded.contribution_exports().to_vec(),
+            loaded.contributors().to_vec(),
             state.session_id.clone().unwrap_or_default(),
             route.address.model.clone(),
             route.address.connection.clone(),
@@ -1824,6 +1878,7 @@ impl HeadlessCore {
         }
         let session_for_check = Arc::clone(session);
         adapter
+            .with_identity(state.identity.clone())
             .with_directory(state.directory.clone())
             .with_idle_appender(self.idle_appender(epoch, None))
             .with_idle_check(Arc::new(move || !session_for_check.is_busy()))
@@ -2458,6 +2513,12 @@ impl HeadlessCore {
         }
         if let Some(effort) = effort {
             add("--effort", effort.to_string());
+        }
+        if let Some(identity) = run.identity {
+            if identity.trim().is_empty() {
+                return Err(invalid("`identity` must not be empty"));
+            }
+            add("--identity", identity);
         }
         program
             .args

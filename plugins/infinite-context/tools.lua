@@ -244,7 +244,10 @@ function M.setup(mote, opts, blocks, runtime)
 	mote.tools.register({
 		name = "infinite_context_compress",
 		display = { label = "infinite-context", describe = describe.compress },
-		description = "Fold completed history ranges into reversible context blocks. Batch several ranges in one call.",
+		description = "Fold completed history into reversible context blocks, for example "
+			.. "{ranges=[{first=12, last=28, topic='investigation', summary='...'}]}. Batch ranges in one call. A call must "
+			.. "cover enough text to be worthwhile. Each summary must keep the key information of its range: exact "
+			.. "identifiers, decisions, constraints and the evidence needed to verify it.",
 		schema = compression_schema,
 		execute = function(call)
 			local ok, result, err = pcall(blocks.compress, call.args or {})
@@ -257,7 +260,9 @@ function M.setup(mote, opts, blocks, runtime)
 	mote.tools.register({
 		name = "infinite_context_recall",
 		display = { label = "infinite-context", describe = describe.recall },
-		description = "Recall exact evidence in bounded pages. Default includes immediate child summaries; full returns original parent evidence once.",
+		description = "Read the original evidence of a block, in bounded pages. Narrow first and last when you can. This does "
+			.. "not remove the block. By default it includes the summaries directly inside the block; full returns the "
+			.. "original evidence once.",
 		schema = object({
 			block_id = { type = "string" },
 			full = { type = "boolean" },
@@ -271,7 +276,8 @@ function M.setup(mote, opts, blocks, runtime)
 	mote.tools.register({
 		name = "infinite_context_search",
 		display = { label = "infinite-context", describe = describe.search },
-		description = "Search nested summaries and folded originals with bounded reads and excerpts.",
+		description = "Search summaries and folded originals, and get excerpts. Search first, then recall only the exact "
+			.. "evidence you still need.",
 		schema = object(
 			{ query = { type = "string" }, limit = { type = "integer" }, first = { type = "integer" } },
 			{ "query" }
@@ -286,7 +292,7 @@ function M.setup(mote, opts, blocks, runtime)
 	mote.tools.register({
 		name = "infinite_context_status",
 		display = { label = "infinite-context", describe = describe.status },
-		description = "Inspect current infinite-context ranges, messages, and the latest bounded decision snapshot.",
+		description = "Inspect the infinite-context blocks, ranges and messages, and the context budget.",
 		schema = object({
 			scope = { type = "string", enum = { "uncompressed", "compressed" } },
 			view = { type = "string", enum = { "ranges", "messages" } },

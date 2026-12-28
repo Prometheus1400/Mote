@@ -18,7 +18,7 @@ Both stores keep readable provider thinking in the reply's `thinking` field. Res
 
 The session calls the prompt builder, then the context manager.
 
-1. **Guidance.** The [prompt builder](../decisions/0059-independent-prompt-builder.md) combines instructions from extensions. Two bundled ones supply `AGENTS.md` files and the list of skills in `.agents/skills`. Each chooses [its own files and their order](../decisions/0061-project-guidance.md) in Lua: the home directory first, then from the project root down. Instructions add up, at most 32 files of 64 KiB. Of two skills with one name, the nearer counts. Rust only walks to the project root, reads a bounded file and parses a skill's metadata, so another plugin can keep skills elsewhere without touching the instructions. Both are read [once per session](../decisions/0062-guidance-defaults.md) and again on `/reload`. The model opens a skill with `read`.
+1. **Guidance.** The [prompt builder](../decisions/0059-independent-prompt-builder.md) writes the [system prompt](#the-system-prompt).
 2. **Budget.** Rust [calculates it](../decisions/0078-request-budget.md) and supplies a token estimator.
 3. **Selection.** The manager returns an ordered [mix of history references and new messages](../decisions/0077-context-input.md):
 
@@ -32,6 +32,33 @@ The session calls the prompt builder, then the context manager.
    Rust resolves the references, keeps each call with its result, and checks that the whole request fits. New messages belong to that request only.
 
 A replacement manager runs directly. Mote does not build a transcript or a summary for it first, so it can use its own index and read only what it needs. It must respect the reader's last position: material from after a fork point must not leak into the fork.
+
+## The system prompt
+
+[Mote's builder](../../bundled/context/prompt.lua) joins these parts once per step. All but the first have a heading.
+
+| Part | Contents | From |
+| --- | --- | --- |
+| Who the agent is | "You are Mote, …", and how to treat the user | Whoever starts the session, else the options, else Mote |
+| Rules | Read first, change little, keep the changes of others, run the checks | The options, else Mote |
+| Project instructions | Each `AGENTS.md` with its path | A bundled plugin |
+| Skills | Name, description and path of each | A bundled plugin, if the model is offered `read` |
+| Parts of plugins | Whatever they add, in the order in which they registered it | Any plugin |
+| Environment | Directory, platform, date and model | Mote |
+
+```lua
+mote.prompt.register_contributor(function(ctx)
+    return "Deploys go through `make ship`."    -- nil adds nothing
+end, { section = "Deploys", tool = "shell" })
+```
+
+- **`section`** is the heading. Texts with the same one are joined. Without it, a text goes under "Other instructions".
+- **`tool`** ties a text to a tool: a step that does not offer it to the model does not ask for the text. How to use one tool belongs in [its description](tool-system.md#what-the-model-is-told).
+- **Who the agent is** comes from one place. `--identity` and `identity` in [`mote.session.start`](extension-host.md#sessions-of-a-plugin) go before `{ name = "bundled.prompt", opts = { identity = "…" } }` in `init.lua`. So a [subagent](../../plugins/subagents/README.md#what-an-agent-is-told) is told that it is one, whatever the user chose for their own sessions. `rules` in the same options replaces the rules.
+
+`/prompt` shows the prompt as the next step would get it, and `mote --headless --invoke prompt` prints it. The context manager can still change what is sent.
+
+The two bundled plugins each choose [their own files and order](../decisions/0061-project-guidance.md) in Lua: the home directory first, then from the project root down. Instructions add up, at most 32 files of 64 KiB. Of two skills with one name, the nearer counts. Rust only walks to the project root, reads a bounded file and parses a skill's metadata, so another plugin can keep skills elsewhere without touching the instructions. Both are read [once per session](../decisions/0062-guidance-defaults.md) and again on `/reload`. The model opens a skill with `read`.
 
 ## The bundled manager
 

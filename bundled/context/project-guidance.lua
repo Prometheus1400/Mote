@@ -10,6 +10,7 @@
 local NAME = "AGENTS.md"
 local MAX_FILES = 32
 local MAX_BYTES = 64 * 1024
+local INTRODUCTION = "Follow these files. Where two disagree, the later one counts."
 
 ---@class BundledProjectGuidanceContext
 ---@field directory string?
@@ -26,7 +27,9 @@ local function texts(directory)
 		local text = found < MAX_FILES and not seen[path] and mote.fs.read_text(path, MAX_BYTES)
 		if text then
 			seen[path], found = true, found + 1
-			if text ~= "" then out[#out + 1] = text end
+			if text ~= "" then
+				out[#out + 1] = ('<file path="%s">\n%s\n</file>'):format(path, (text:gsub("%s+$", "")))
+			end
 		end
 	end
 	return out
@@ -43,9 +46,9 @@ return {
 			local key = directory or ""
 			if cache[key] == nil then
 				local found = texts(directory)
-				cache[key] = #found > 0 and "Project instructions:\n\n" .. table.concat(found, "\n\n")
+				cache[key] = #found > 0 and INTRODUCTION .. "\n\n" .. table.concat(found, "\n\n")
 			end
 			return cache[key] or nil
-		end)
+		end, { section = "Project instructions" })
 	end,
 }

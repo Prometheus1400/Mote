@@ -290,10 +290,22 @@ async fn readme_via_terminal(fx: &Fixture, init: Option<PathBuf>, filename: &str
 
     TerminalRun {
         records: session_records(&fx.store_root, filename),
-        requests: model.requests(),
+        requests: requests_in(fx, &model),
         committed: committed_lines(&trace),
         headless: hl,
     }
+}
+
+/// The requests, with one name for the working directory of every fixture.
+fn requests_in(fx: &Fixture, model: &QueueModel) -> Vec<Request> {
+    let directory = format!("- Working directory: {}\n", fx.work.display());
+    let mut requests = model.requests();
+    for message in requests.iter_mut().flat_map(|request| &mut request.input) {
+        if let Message::Instruction(text) = message {
+            *text = text.replace(&directory, "- Working directory: here\n");
+        }
+    }
+    requests
 }
 
 /// The same scenario through the headless client alone.
@@ -306,7 +318,7 @@ async fn readme_via_headless(fx: &Fixture, init: Option<PathBuf>, filename: &str
     within(hl.shutdown()).await;
     TerminalRun {
         records: session_records(&fx.store_root, filename),
-        requests: model.requests(),
+        requests: requests_in(fx, &model),
         committed: Vec::new(),
         headless: hl,
     }

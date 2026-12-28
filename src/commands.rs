@@ -210,6 +210,7 @@ pub const COMMAND_HELP: &str = "help";
 pub const COMMAND_EFFORT: &str = "effort";
 pub const COMMAND_HISTORY: &str = "history";
 pub const COMMAND_PLUGINS: &str = "plugins";
+pub const COMMAND_PROMPT: &str = "prompt";
 pub const COMMAND_RESUME: &str = "resume";
 pub const COMMAND_REWIND: &str = "rewind";
 pub const COMMAND_NEW: &str = "new";
@@ -473,6 +474,12 @@ pub fn builtin_definitions() -> Vec<CommandDefinition> {
         builtin(COMMAND_QUIT, "Leave Mote", CommandTarget::Frontend, 0),
         builtin(COMMAND_EXIT, "Leave Mote", CommandTarget::Frontend, 0),
     ];
+    definitions.push(builtin(
+        COMMAND_PROMPT,
+        "Show the system prompt that the model gets",
+        CommandTarget::Session,
+        0,
+    ));
     let mut plugins = builtin(
         COMMAND_PLUGINS,
         "Plugin repositories: /plugins [list|check|install|update [REPO]|restore|clean]",
@@ -910,6 +917,7 @@ pub struct BuiltinHandlers {
     pub compact: Option<LifecycleFn>,
     pub reload: Option<LifecycleFn>,
     pub plugins: Option<LifecycleFn>,
+    pub prompt: Option<LifecycleFn>,
 }
 
 impl BuiltinHandlers {
@@ -919,6 +927,7 @@ impl BuiltinHandlers {
             COMMAND_COMPACT => self.compact.as_ref(),
             COMMAND_RELOAD => self.reload.as_ref(),
             COMMAND_PLUGINS => self.plugins.as_ref(),
+            COMMAND_PROMPT => self.prompt.as_ref(),
             _ => None,
         }
     }
@@ -1496,8 +1505,8 @@ mod tests {
             names(&registry),
             [
                 "compact", "effort", "exit", "fork", "help", "history", "login", "logout", "model",
-                "models", "name", "new", "plugins", "quit", "reload", "resume", "retry", "rewind",
-                "session", "theme"
+                "models", "name", "new", "plugins", "prompt", "quit", "reload", "resume", "retry",
+                "rewind", "session", "theme"
             ]
         );
         let fork = registry.definition("/fork").expect("fork defined");

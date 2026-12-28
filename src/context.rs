@@ -5,8 +5,8 @@
 //! Lua contract: `mote.context.register({select, compact})` (role
 //! `context.manager`, exports `context.select`/`context.compact`),
 //! `mote.prompt.register_builder(fn)` (role `prompt.builder`, export
-//! `prompt.build`), `mote.prompt.register_contributor(fn)` (export
-//! `prompt.contribute`), host services
+//! `prompt.build`), `mote.prompt.register_contributor(fn, options)`
+//! (export `prompt.contribute`), host services
 //! `mote.history.bound/read/latest/boundaries/record_extension`,
 //! `mote.tokens.estimate/estimate_message`, `mote.model.request({model?, input})`,
 //! `mote.json.encode/decode/array`, and `mote.discovery`/`mote.env`/`mote.fs`
@@ -180,6 +180,11 @@ pub fn install_api_with_home(
                 .map(|path| path.display().to_string())
                 .unwrap_or_default())
         })?,
+    )?;
+
+    env.set(
+        "platform",
+        lua.create_function(|_lua, (): ()| Ok(std::env::consts::OS))?,
     )?;
 
     mote.set("discovery", discovery)?;
@@ -1735,6 +1740,14 @@ mod tests {
         contribute.call(h.lua.to_value(&ctx).unwrap()).unwrap()
     }
 
+    fn project_files(files: &[(&Path, &str)]) -> String {
+        let mut text = "Follow these files. Where two disagree, the later one counts.".to_string();
+        for (path, rules) in files {
+            text += &format!("\n\n<file path=\"{}\">\n{rules}\n</file>", path.display());
+        }
+        text
+    }
+
     #[test]
     fn project_guidance_goes_from_home_through_the_root_to_the_directory() {
         let h = harness(vec![], vec![]);
@@ -1750,7 +1763,11 @@ mod tests {
         write_file(&root, "a/b/AGENTS.md", "near rules");
         assert_eq!(
             guidance(&h, BUNDLED_PROJECT_GUIDANCE_OWNER, &root.join("a/b")).unwrap(),
-            "Project instructions:\n\nhome rules\n\nroot rules\n\nnear rules"
+            project_files(&[
+                (&home.join("AGENTS.md"), "home rules"),
+                (&root.join("AGENTS.md"), "root rules"),
+                (&root.join("a/b/AGENTS.md"), "near rules")
+            ])
         );
         // Without a repository, only the directory itself counts.
         let plain = outer.path().join("plain/sub");
@@ -1758,12 +1775,15 @@ mod tests {
         write_file(outer.path(), "plain/AGENTS.md", "not this");
         assert_eq!(
             guidance(&h, BUNDLED_PROJECT_GUIDANCE_OWNER, &plain).unwrap(),
-            "Project instructions:\n\nhome rules\n\nplain rules"
+            project_files(&[
+                (&home.join("AGENTS.md"), "home rules"),
+                (&plain.join("AGENTS.md"), "plain rules")
+            ])
         );
         // The home directory's file is read once when it is also the project.
         assert_eq!(
             guidance(&h, BUNDLED_PROJECT_GUIDANCE_OWNER, home).unwrap(),
-            "Project instructions:\n\nhome rules"
+            project_files(&[(&home.join("AGENTS.md"), "home rules")])
         );
     }
 
@@ -1847,12 +1867,12 @@ mod tests {
             .await
             .unwrap();
         let mut said = Vec::new();
-        for (owner, export) in loaded.contribution_exports() {
+        for contributor in loaded.contributors() {
             let request = InvokeRequest::new(
                 loaded.host.generation(),
                 loaded.host.cancel_token(),
-                owner,
-                export,
+                &contributor.owner,
+                &contributor.export,
                 CallbackKind::PromptContribution,
                 vec![json!({ "directory": dir.path().join("work") })],
             );
@@ -1862,7 +1882,10 @@ mod tests {
         assert_eq!(
             said,
             [
-                json!("Project instructions:\n\nproject rules"),
+                json!(project_files(&[(
+                    &dir.path().join("work/AGENTS.md"),
+                    "project rules"
+                )])),
                 json!("deploy=Ship")
             ]
         );
@@ -1909,7 +1932,6 @@ mod tests {
         let text = guidance.as_str().unwrap();
         assert!(text.contains("Always run cargo fmt."), "{text}");
         assert!(text.contains("fmt: Format Rust code"), "{text}");
-        assert!(text.contains("Tool guidance:"), "{text}");
         assert!(!text.contains("- read:"), "{text}");
         assert!(!text.contains("\"path\":\"string\""), "{text}");
     }

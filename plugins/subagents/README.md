@@ -65,7 +65,7 @@ Files are read from `~/.agents/agents`, then from `.agents/agents` in each folde
 An agent loads your `init.lua`, with all its plugins. Hiding a plugin's tools leaves its checks and prompts in place. To leave out the whole plugin, look at `MOTE_SUBAGENT`, which is set only in an agent:
 
 ```lua
-{ "mote.todo", enabled = os.getenv("MOTE_SUBAGENT") == nil },
+{ "mote.infinite-context", enabled = os.getenv("MOTE_SUBAGENT") == nil },
 ```
 
 It holds JSON, in which `agent` is the agent's name and `depth` is 1 for an agent of the main one and 2 for an agent of that. To choose by name, read it at the top of `init.lua`:
@@ -76,10 +76,10 @@ local agent = text and mote.json.decode(text).agent -- nil in your own session
 ```
 
 ```lua
-{ "mote.todo", enabled = agent ~= "reviewer" },
+{ "mote.infinite-context", enabled = agent ~= "reviewer" },
 ```
 
-Leave `mote.subagents` on: it gives the agent its prompt and hides its tools.
+Leave `mote.subagents` on: it hides the tools the agent does not get.
 
 ## Choose its model
 
@@ -107,7 +107,16 @@ models = { "gpt-6-luna", { name = "deep", connection = "anthropic", model = "cla
 
 A name without a `connection` is a model of the current one. The `effort` here is for when the agent chooses this model and gives none. A model that does not have the effort asked for refuses to start; `default` leaves it to the provider.
 
-Every agent is first told to stay within its task, to end with an answer that stands on its own, to end with a question if it needs a decision, and to do the work itself instead of starting more agents.
+## What an agent is told
+
+Its system prompt starts with who it is, in place of the lines about Mote and the user: a subagent, its name, and that your main agent gave it the task and sees only its last message. Then come rules for that:
+
+- Later messages are corrections or answers, from the main agent or from you.
+- Do what the task asks and no more. Report something destructive instead of doing it.
+- If it needs a decision, end the turn with one question. The answer comes as a new message, and it still knows everything.
+- The last message stands on its own: the result with paths and lines, how it was checked, and what is still open.
+
+The text of its file follows, then [what every agent gets](../../docs/design/context-and-session-store.md#the-system-prompt): the general rules, your `AGENTS.md` files and skills, and what plugins add. `prompt` in the options changes the part about being a subagent.
 
 ## Options
 
@@ -121,7 +130,7 @@ These are the defaults. Give only what you want to change.
         effort = nil,
     },
     models = {},                 -- models the agent may choose from; empty means all of /model
-    hide = { "process", "ask" }, -- tools no agent gets
+    hide = { "process", "ask", "todo" }, -- tools no agent gets
     background = true,           -- false: `start` waits for the answer unless the call says otherwise
     max_running = 4,
     max_depth = 2,               -- 1: agents cannot start agents; 2: they can, but those cannot

@@ -19,7 +19,7 @@ local DEFAULTS = {
 	dirs = { "~/.agents/agents", ".agents/agents" },
 	general = { model = nil, effort = nil },
 	models = {},
-	hide = { "process", "ask" },
+	hide = { "process", "ask", "todo" },
 	background = true,
 	max_running = 4,
 	max_depth = 2,
@@ -65,12 +65,16 @@ local DEFAULTS = {
 	},
 }
 
-local RULES = "Another agent gave you one task. Stay within it. Your last message is all the other agent gets, so it must "
-	.. "stand on its own: the result, with file paths and line numbers where they matter. If you cannot go on without a "
-	.. "decision, end with that question. The answer comes as a new message, and you still know everything. Commands you "
-	.. "leave running stop when you answer."
-local NESTING = " Do the work yourself. Start another agent only if the task asks for it or splits into large parts that do "
-	.. "not depend on each other."
+-- What an agent is told first, before the text of its file.
+local IDENTITY = [[
+You are `%s`, a subagent in Mote. The agent that started you, your supervisor, gave you this task and uses your last message to go on with its own work. It sees nothing else that you write.
+
+- Messages: The first message is your task. Later ones are corrections or answers from your supervisor, or from the user, who can open this conversation.
+- Scope: Do what the task asks and no more. If it says read-only, change nothing. If it would take something destructive that the task does not ask for, do not do it. Say so in your last message.
+- Questions: If you need a decision that you cannot work out yourself, end your turn with one specific question and what you have so far. The answer comes as a new message, and you still know everything. Make small choices that are easy to undo yourself, and mention them.
+- Last message: Make it stand on its own. Say what you found or changed, with file paths and line numbers, how you checked it, and what is still open. Commands you leave running stop when you send it.]]
+local NESTING = "\n- Other agents: Do the work yourself. Start another agent only if the task asks for it, or splits into large "
+	.. "parts that do not depend on each other."
 
 -- Mote takes messages of up to 32 KiB. This leaves room for a first line.
 local MAX_ANSWER = 30 * 1024
@@ -189,13 +193,8 @@ return {
 			return out
 		end
 
-		mote.prompt.register_contributor(function(ctx)
-			local offered = false
-			for _, tool in ipairs(ctx.tools or {}) do
-				offered = offered or tool.name == "agent"
-			end
-			if not offered then return nil end
-			local lines = { "Agents you can start with the `agent` tool:" }
+		mote.prompt.register_contributor(function()
+			local lines = { "You can start these with the `agent` tool:" }
 			for _, name in ipairs(visible_names()) do
 				local agent = agents().by_name[name]
 				lines[#lines + 1] = ("- %s (%s): %s"):format(
@@ -210,7 +209,7 @@ return {
 			local names = models.names()
 			if names ~= "" then lines[#lines + 1] = "Models an agent can have: " .. names end
 			return table.concat(lines, "\n")
-		end)
+		end, { section = "Agents", tool = "agent" })
 
 		-- ---------------------------------------------------------------
 		-- Runs
@@ -533,11 +532,11 @@ return {
 				connection = run.connection,
 				model = run.model,
 				effort = run.effort,
+				identity = run.prompt ~= "" and run.prompt or nil,
 				env = {
 					[child.VARIABLE] = mote.json.encode({
 						agent = run.agent,
 						depth = depth + 1,
-						prompt = run.prompt,
 						tools = run.tools,
 						hide = run.hide,
 					}),
@@ -707,9 +706,9 @@ return {
 				run = changed_run
 			end
 			local nests = depth + 1 < opts.max_depth and child.allows(run, opts.hide, "agent")
-			local rules = RULES .. (nests and NESTING or "")
-			if opts.prompt then rules = opts.prompt(rules, run) end
-			run.prompt = run.prompt ~= "" and rules .. "\n\n" .. run.prompt or rules
+			local identity = IDENTITY:format(run.agent) .. (nests and NESTING or "")
+			if opts.prompt then identity = opts.prompt(identity, run) end
+			run.prompt = run.prompt ~= "" and identity .. "\n\n" .. run.prompt or identity
 			run.status, run.calls, run.log, run.held, run.runs = "waiting", 0, {}, 0, {}
 			return run
 		end

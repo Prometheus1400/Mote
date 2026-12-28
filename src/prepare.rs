@@ -17,6 +17,7 @@ use crate::contracts::{
     Call, EffortBoundary, Outcome, Pending, Pos, Prepare, Reply, Request, ResultOf, Status,
 };
 use crate::effort::{EffortChoice, ResolveMode, ResolvedEffort, resolve_for_route};
+use crate::extensions::host::prompt::PromptContributor;
 use crate::extensions::host::{ReportFailure, callback_error};
 use crate::providers::EffortRoute;
 use crate::user_shell::ShellRecord;
@@ -436,7 +437,8 @@ pub struct ContextAdapter {
     host: Option<HostHandle>,
     manager: Option<Arc<dyn ContextManager>>,
     prompt_owner: Option<String>,
-    contribution_exports: Vec<(String, String)>,
+    contributors: Vec<PromptContributor>,
+    identity: Option<String>,
     home: Option<PathBuf>,
     session_id: SessionId,
     direct_model: Arc<dyn DirectModel>,
@@ -475,7 +477,7 @@ impl ContextAdapter {
         host: HostHandle,
         manager_owner: Option<String>,
         prompt_owner: Option<String>,
-        contribution_exports: Vec<(String, String)>,
+        contributors: Vec<PromptContributor>,
         session_id: SessionId,
         model: String,
         connection: String,
@@ -496,7 +498,7 @@ impl ContextAdapter {
             manager,
             Some(host),
             prompt_owner,
-            contribution_exports,
+            contributors,
             direct_model,
             appender,
         )
@@ -511,7 +513,7 @@ impl ContextAdapter {
         manager: Option<Arc<dyn ContextManager>>,
         host: Option<HostHandle>,
         prompt_owner: Option<String>,
-        contribution_exports: Vec<(String, String)>,
+        contributors: Vec<PromptContributor>,
         direct_model: Arc<dyn DirectModel>,
         appender: Arc<dyn Appender>,
     ) -> ContextAdapter {
@@ -522,7 +524,8 @@ impl ContextAdapter {
             host,
             manager,
             prompt_owner,
-            contribution_exports,
+            contributors,
+            identity: None,
             home: None,
             session_id,
             direct_model,
@@ -590,11 +593,9 @@ impl ContextAdapter {
         .map_err(|_| Fault::Invalid("effort resolution failed".into()))
     }
 
-    /// `(owner, export)` contribution pairs (e.g. from
-    /// `Loaded::contribution_exports`): an owner with several
-    /// contributions contributes one pair per export.
-    pub fn with_contribution_exports(mut self, exports: Vec<(String, String)>) -> ContextAdapter {
-        self.contribution_exports = exports;
+    /// Who the agent of this session is, as whoever started it said.
+    pub fn with_identity(mut self, identity: Option<String>) -> ContextAdapter {
+        self.identity = identity;
         self
     }
 
@@ -664,15 +665,36 @@ impl ContextAdapter {
     }
 
     fn base_ctx(&self, through: Pos, tools: &[Definition], generation: Generation) -> JsonValue {
-        json!({
+        let mut ctx = json!({
             "session_id": self.session_id,
             "generation": generation,
             "through": through,
-            "directory": self.directory.as_ref().map(|d| d.display().to_string()),
-            "home": self.home.as_ref().map(|d| d.display().to_string()),
             "tools": tools,
             "model": self.model_info().json(),
-        })
+        });
+        // Left out if there is none: a JSON null is not a Lua nil.
+        let path = |path: &Option<PathBuf>| path.as_ref().map(|path| path.display().to_string());
+        for (field, value) in [
+            ("identity", self.identity.clone()),
+            ("directory", path(&self.directory)),
+            ("home", path(&self.home)),
+        ] {
+            if let Some(value) = value {
+                ctx[field] = json!(value);
+            }
+        }
+        ctx
+    }
+
+    /// The system prompt the next step would get from the builder. The context
+    /// manager may still change it.
+    pub async fn system_prompt(
+        &self,
+        view: Arc<dyn HistoryView>,
+        through: Pos,
+        tools: &[Definition],
+    ) -> ResultOf<String> {
+        self.collect_guidance(view, through, tools).await
     }
 
     async fn collect_guidance(
@@ -695,12 +717,18 @@ impl ContextAdapter {
         services.appender = Some(self.appender.clone());
 
         let mut texts: Vec<JsonValue> = Vec::new();
-        for (owner, export) in &self.contribution_exports {
+        for contributor in &self.contributors {
+            let owner = &contributor.owner;
+            if let Some(needed) = &contributor.tool
+                && !tools.iter().any(|tool| tool.name == *needed)
+            {
+                continue;
+            }
             let req = InvokeRequest::new(
                 generation,
                 cancel.clone(),
                 owner.clone(),
-                export.clone(),
+                contributor.export.clone(),
                 CallbackKind::PromptContribution,
                 vec![base.clone()],
             )
@@ -708,7 +736,11 @@ impl ContextAdapter {
             match host.invoke(req).await {
                 Ok(value) => {
                     if let Some(text) = contribution_text(&value) {
-                        texts.push(json!({ "owner": owner, "text": text }));
+                        let mut contribution = json!({ "owner": owner, "text": text });
+                        if let Some(section) = &contributor.section {
+                            contribution["section"] = json!(section);
+                        }
+                        texts.push(contribution);
                     }
                 }
                 Err(fault) => {
@@ -1213,7 +1245,7 @@ mod tests {
         manager: Arc<FakeManager>,
         host: Option<crate::runtime::HostHandle>,
         prompt_owner: Option<String>,
-        contributors: Vec<(String, String)>,
+        contributors: Vec<PromptContributor>,
     ) -> ContextAdapter {
         let entries = Arc::new(Mutex::new(Vec::new()));
         ContextAdapter::with_manager(
@@ -1345,16 +1377,10 @@ mod tests {
             Some(host),
             Some("bundled.prompt".into()),
             vec![
-                (
-                    "bundled.project-guidance".into(),
-                    "prompt.contribute".into(),
-                ),
+                PromptContributor::new("bundled.project-guidance", "prompt.contribute"),
                 // An owner with several contributions contributes one
                 // pair per export; the second is named prompt.contribute#2.
-                (
-                    "bundled.skill-guidance".into(),
-                    "prompt.contribute#2".into(),
-                ),
+                PromptContributor::new("bundled.skill-guidance", "prompt.contribute#2"),
             ],
         );
         let view = StaticView::with(vec![record(1, Entry::User("hello".into()))]);
@@ -1410,8 +1436,8 @@ mod tests {
             Some(host),
             Some("bundled.prompt".into()),
             vec![
-                ("bad-guidance".into(), "prompt.contribute".into()),
-                ("good-guidance".into(), "prompt.contribute".into()),
+                PromptContributor::new("bad-guidance", "prompt.contribute"),
+                PromptContributor::new("good-guidance", "prompt.contribute"),
             ],
         )
         .with_report(Arc::new(move |owner, message| {
@@ -1640,7 +1666,10 @@ return {
             Some(manager.clone() as Arc<dyn ContextManager>),
             Some(loaded.host.clone()),
             None,
-            vec![("test.promptmodel".into(), "prompt.contribute".into())],
+            vec![PromptContributor::new(
+                "test.promptmodel",
+                "prompt.contribute",
+            )],
             direct.clone() as Arc<dyn DirectModel>,
             recording_appender(&entries),
         )
