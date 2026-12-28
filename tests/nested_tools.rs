@@ -691,7 +691,8 @@ async fn mcp_options(
             config: server_config,
             client: Arc::new(client),
             tools,
-        }],
+        }]
+        .into(),
         ..ToolOptions::default()
     };
     (options, handle, task)

@@ -71,6 +71,7 @@ use crate::session_list::{
 use crate::store::{FileByteStore, LuaSessionBackend, UnsavedSession};
 use crate::terminal::frontend::picker::{ProviderActionReply, ProviderOverview, model_label};
 use crate::terminal::frontend::render::fault_label;
+use crate::tools::mcp::hub::{McpHub, Reply as McpReply};
 use crate::tools::{CheckedTools, NativeTools, ToolOptions};
 use crate::user_shell::{ShellCommand, ShellDone, ShellOutputSink, ShellRecord};
 
@@ -514,6 +515,7 @@ impl PersistentHeadless {
         let core = Arc::new(HeadlessCore {
             cfg,
             tool_options,
+            mcp: Mutex::new(None),
             state: Mutex::new(State {
                 loaded: None,
                 backend: None,
@@ -574,6 +576,13 @@ impl PersistentHeadless {
     /// with the caller's settings/auth implementation.
     pub fn with_provider_actions(self, actions: Arc<dyn ProviderActions>) -> PersistentHeadless {
         self.core.set_provider_actions(actions);
+        self
+    }
+
+    /// Manage the MCP servers with `/mcp`, `/reload` and session switches.
+    /// The hub's [`McpHub::servers`] belong in the [`ToolOptions`].
+    pub fn with_mcp(self, hub: Arc<McpHub>) -> PersistentHeadless {
+        *self.core.mcp.lock().unwrap() = Some(hub);
         self
     }
 
@@ -654,6 +663,8 @@ pub struct HeadlessCore {
     /// Embedder tool configuration (availability/hidden/MCP/
     /// codemode engine) applied at every `build_tools`.
     tool_options: ToolOptions,
+    /// Owns the connections behind `tool_options.mcp_servers`.
+    mcp: Mutex<Option<Arc<McpHub>>>,
     state: Mutex<State>,
     provider_actions: Mutex<Option<Arc<dyn ProviderActions>>>,
     launch_model: Mutex<Option<ModelKey>>,
@@ -706,6 +717,10 @@ impl HeadlessCore {
     fn require_provider_actions(&self) -> ResultOf<Arc<dyn ProviderActions>> {
         self.provider_actions()
             .ok_or_else(|| Fault::Invalid("provider management is not configured".to_string()))
+    }
+
+    fn mcp_hub(&self) -> Option<Arc<McpHub>> {
+        self.mcp.lock().unwrap().clone()
     }
 
     fn weak_self(&self) -> Option<Weak<HeadlessCore>> {
@@ -848,13 +863,53 @@ impl HeadlessCore {
                 Ok(InvokeOutcome::Handled)
             })
         });
+        let mcp_weak = self.weak_self();
+        let mcp: LifecycleFn = Arc::new(move |args: Vec<String>| {
+            let weak = mcp_weak.clone();
+            Box::pin(async move {
+                let Some(core) = upgrade(&weak) else {
+                    return Ok(InvokeOutcome::Unavailable);
+                };
+                let reply = core.mcp_command(&args).await?;
+                core.notice(reply.text);
+                // A sign-in ends later, perhaps after a reload.
+                if let Some(later) = reply.later {
+                    let weak = weak.clone();
+                    tokio::spawn(async move {
+                        let text = later.await;
+                        if let Some(core) = upgrade(&weak) {
+                            core.notice(text);
+                        }
+                    });
+                }
+                Ok(InvokeOutcome::Handled)
+            })
+        });
         BuiltinHandlers {
+            mcp: Some(mcp),
             fork: Some(fork),
             compact: Some(compact),
             reload: Some(reload),
             plugins: Some(plugins),
             prompt: Some(prompt),
         }
+    }
+
+    fn notice(&self, text: String) {
+        let loaded = self.state.lock().unwrap().loaded.clone();
+        if let Some(loaded) = loaded {
+            loaded.notice(text, "info");
+        }
+    }
+
+    /// `/mcp`: what to show for its arguments.
+    pub async fn mcp_command(&self, arguments: &[String]) -> ResultOf<McpReply> {
+        let hub = self
+            .mcp_hub()
+            .ok_or_else(|| Fault::Invalid("MCP servers are not managed here".into()))?;
+        hub.command(arguments)
+            .await
+            .map_err(|error| Fault::Invalid(format!("{error:#}")))
     }
 
     /// `/prompt`: the system prompt as the next step would get it.
@@ -1312,6 +1367,12 @@ impl HeadlessCore {
             }
         };
         loaded.set_session_directory(descriptor.directory.clone());
+        // A session of another directory has other project servers.
+        if let Some(hub) = self.mcp_hub() {
+            for note in hub.sync(&descriptor.directory, false).await {
+                loaded.notice(note, "warning");
+            }
+        }
         let tools = self.build_tools(&loaded, descriptor.directory.clone(), direct_model);
         tools.set_history(Some(session.live_view()));
         let epoch = {
@@ -1748,6 +1809,16 @@ impl HeadlessCore {
             None => None,
         };
         self.state.lock().unwrap().effort_carry = carried;
+        // Read the files again, and try the servers that failed.
+        if let Some(hub) = self.mcp_hub() {
+            let loaded = self.state.lock().unwrap().loaded.clone();
+            let notes = hub.sync(&self.directory(), true).await;
+            if let Some(loaded) = loaded {
+                for note in notes {
+                    loaded.notice(note, "warning");
+                }
+            }
+        }
         let result = self.enter_again(&open).await;
         self.state.lock().unwrap().effort_carry = None;
         result?;

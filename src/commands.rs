@@ -219,6 +219,7 @@ pub const COMMAND_SESSION: &str = "session";
 pub const COMMAND_QUIT: &str = "quit";
 pub const COMMAND_EXIT: &str = "exit";
 pub const COMMAND_RETRY: &str = "retry";
+pub const COMMAND_MCP: &str = "mcp";
 
 /// Exclusive-role name for one command, e.g. `command.fork`. Explicit
 /// choices are configured with `mote.extensions.use("command.fork", "<owner>")`.
@@ -488,6 +489,23 @@ pub fn builtin_definitions() -> Vec<CommandDefinition> {
     );
     plugins.completions = crate::plugins::ACTIONS.map(str::to_string).to_vec();
     definitions.push(plugins);
+    let mut mcp = builtin(
+        COMMAND_MCP,
+        "MCP servers: /mcp [approve|enable|disable|reconnect|login|logout NAME]",
+        CommandTarget::Session,
+        0,
+    );
+    mcp.completions = [
+        "approve",
+        "enable",
+        "disable",
+        "reconnect",
+        "login",
+        "logout",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    definitions.push(mcp);
     definitions.sort_by(|a, b| a.name.cmp(&b.name));
     definitions
 }
@@ -911,6 +929,7 @@ pub struct BuiltinHandlers {
     pub reload: Option<LifecycleFn>,
     pub plugins: Option<LifecycleFn>,
     pub prompt: Option<LifecycleFn>,
+    pub mcp: Option<LifecycleFn>,
 }
 
 impl BuiltinHandlers {
@@ -921,6 +940,7 @@ impl BuiltinHandlers {
             COMMAND_RELOAD => self.reload.as_ref(),
             COMMAND_PLUGINS => self.plugins.as_ref(),
             COMMAND_PROMPT => self.prompt.as_ref(),
+            COMMAND_MCP => self.mcp.as_ref(),
             _ => None,
         }
     }
@@ -1497,9 +1517,9 @@ mod tests {
         assert_eq!(
             names(&registry),
             [
-                "compact", "effort", "exit", "fork", "help", "history", "login", "logout", "model",
-                "models", "name", "new", "plugins", "prompt", "quit", "reload", "resume", "retry",
-                "rewind", "session", "theme"
+                "compact", "effort", "exit", "fork", "help", "history", "login", "logout", "mcp",
+                "model", "models", "name", "new", "plugins", "prompt", "quit", "reload", "resume",
+                "retry", "rewind", "session", "theme"
             ]
         );
         let fork = registry.definition("/fork").expect("fork defined");

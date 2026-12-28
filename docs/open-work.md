@@ -44,7 +44,7 @@ Agreed with Kaleb on 2026-12-28. Mote and its plugins get one version, one tag a
 - `/fork` still needs a history position that nothing shows. `/rewind` covers going back to a prompt, but no command copies the whole conversation.
 - OpenAI returns reusable reasoning only when an effort is set explicitly.
 - Terminal bell, notifications and window title: Lua cannot send these yet.
-- MCP over HTTP, and showing MCP images. Only local servers and text work today.
+- MCP: showing images, and a list to choose from in `/mcp`. Only text results work today.
 - [Large pastes](design/frontend.md#composer): the transcript shows a sent paste in full, not its first lines. A prompt recalled from an earlier session is not collapsed. The thresholds cannot be set.
 - [Images](design/tool-system.md#images): Ctrl+V does not take an image from the clipboard, as it does in Pi, so the terminal has to turn it into a path. The terminal does not say when the current model is not sent images. Nothing deletes old image files.
 - A draft cleared with Esc or Ctrl+C is not among the [earlier prompts](design/frontend.md#earlier-prompts). Record it there if undoing the clear turns out not to be enough.
