@@ -191,3 +191,64 @@ test("messages already sent change with the look", function()
 		t:printed(case[2])
 	end
 end)
+
+test("without the plugin there is no `/preset` command", function()
+	local s = open({ plugins = "'mote.tools'" })
+	fails("Unavailable", function() s:command("preset") end)
+	eq(drawn(s), nil)
+end)
+
+-- Nothing in it depends on where the plugin is.
+test("a copy of the plugin beside init.lua switches the same way", function()
+	local files = {}
+	for _, name in ipairs({ "init.lua", "looks/quiet.lua", "looks/codex.lua", "looks/claude-code.lua" }) do
+		local file = assert(io.open("plugins/presets/" .. name))
+		files["copy/" .. name] = file:read("a")
+		file:close()
+	end
+	local s = open({
+		plugins = "'mote.tools'",
+		after = "{ name = './work/copy/init.lua', opts = { preset = 'codex' } },",
+		files = files,
+	})
+	eq(drawn(s), look("codex"))
+	preset(s, "info", "preset: quiet", "quiet")
+	eq(drawn(s), look("quiet"))
+end)
+
+test("a look of the user's own, a changed copy of one, is listed and switched to", function()
+	local file = assert(io.open("plugins/presets/looks/codex.lua"))
+	local source = file:read("a")
+	file:close()
+	local changed, count =
+		source:gsub('layout = "blocks",', 'layout = "blocks", blocks = { mark = "* ", explored = false },')
+	eq(count, 1)
+	local s = open({
+		plugins = "'mote.tools', { 'mote.ui.presets', opts = { looks = { calm = require('./work/calm.lua') } } }",
+		files = { ["calm.lua"] = changed },
+	})
+	has(preset(s, "info", "presets"), "calm")
+	preset(s, "info", "preset: calm", "calm")
+	eq(drawn(s)[1]:sub(1, 2), "* ")
+end)
+
+test("a look restyles somebody else's plugin until the next switch", function()
+	local s = open({
+		plugins = [[{ 'mote.ui.presets', opts = { looks = {
+			fancy = function() return { margin = 3, ['you.clock'] = { mark = 'fancy' }, clock = { mark = 'no' } } end,
+		} } }]],
+		entries = [[{ name = "you.clock", setup = function()
+			local restyle = require("bundled.look")
+			mote.ui.register_view({ id = "clock", area = "above-composer", render = function(ctx)
+				local opts = restyle.options(mote, "you.clock", { mark = "plain" })
+				return restyle.in_margin(mote, nil, ctx, function() return { lines = { opts.mark } } end)
+			end })
+		end },]],
+	})
+	local function clock() return (s:view("clock", { width = 80, height = 24, now_ms = 0 }))[1] end
+	eq(clock(), "plain")
+	preset(s, "info", "preset: fancy", "fancy")
+	eq(clock(), "   fancy")
+	preset(s, "info", "preset: mote", "mote")
+	eq(clock(), "plain")
+end)

@@ -146,6 +146,89 @@ fn core_suites_do_not_use_first_party_plugins() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+/// Rust in the `plugins` suite that names no plugin: it runs what the plugins
+/// bring, whatever that is.
+const HARNESS: &[&str] = &["plugin_manifest", "plugin_tests"];
+
+/// Rust tests of first-party plugins that are still to move to Lua or into the
+/// core, each with its number of tests. A plugin's own tests are in
+/// `plugins/NAME/tests/`, so that changing it touches nothing else. **Nothing is
+/// added here and no number goes up.** Lower them as tests move.
+const STILL_IN_RUST: &[(&str, usize)] = &[
+    ("editor_plugins", 1),
+    ("infinite_context", 10),
+    ("infinite_context_wire", 1),
+    ("look_blocks", 4),
+    ("look_composer", 4),
+    ("look_escapes", 1),
+    ("look_groups", 2),
+    ("look_matrix", 4),
+    ("look_options", 4),
+    ("looks", 9),
+    ("plugin_saves", 3),
+    ("plugins_together", 5),
+    ("quiet_tools", 11),
+    ("quiet_transcript", 5),
+    ("tools_in_looks", 10),
+    ("transcript_spacing", 16),
+];
+
+#[test]
+fn no_new_rust_tests_of_first_party_plugins() {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let found: BTreeMap<String, usize> = includes(&tests.join("suites/plugins.rs"))
+        .iter()
+        .filter(|file| {
+            file.parent()
+                .is_some_and(|folder| folder.ends_with("suites/.."))
+        })
+        .map(|file| {
+            let source = fs::read_to_string(file).unwrap();
+            let count = source
+                .lines()
+                .filter(|line| {
+                    let line = line.trim_start();
+                    line.starts_with("#[test") || line.starts_with("#[tokio::test")
+                })
+                .count();
+            let name = file.file_stem().unwrap().to_str().unwrap();
+            (name.to_owned(), count)
+        })
+        .filter(|(name, _)| !HARNESS.contains(&name.as_str()))
+        .collect();
+    let listed: BTreeMap<String, usize> = STILL_IN_RUST
+        .iter()
+        .map(|(name, count)| (name.to_string(), *count))
+        .collect();
+    assert_eq!(
+        found, listed,
+        "test a plugin in Lua, in plugins/NAME/tests/ (tests/AGENTS.md). \
+         STILL_IN_RUST only gets shorter"
+    );
+}
+
+/// No Rust source outside test modules names a preset. The plugin is data that
+/// Rust only embeds; its names live in `plugins/presets`.
+#[test]
+fn no_rust_source_names_a_preset() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found = Vec::new();
+    for path in rust_files(&src) {
+        let source = fs::read_to_string(&path).unwrap();
+        // Test modules sit at the end of each file.
+        let production = source.split("#[cfg(test)]").next().unwrap();
+        for name in ["quiet", "codex", "claude-code"] {
+            for quote in ['"', '\''] {
+                let literal = format!("{quote}{name}{quote}");
+                if production.contains(&literal) {
+                    found.push(format!("{}: {literal}", path.display()));
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "preset names in Rust source: {found:?}");
+}
+
 /// A measurement that nothing runs says nothing, so each ignored test has a
 /// place in the list for GitHub, if only as one that a person runs.
 #[test]

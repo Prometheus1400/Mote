@@ -11,19 +11,22 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::FutureExt as _;
 use mlua::{
-    Error, FromLua, Lua, LuaSerdeExt as _, Table, UserData, UserDataMethods, Value, Variadic,
+    Error, FromLua, Function, Lua, LuaSerdeExt as _, Table, UserData, UserDataMethods, Value,
+    Variadic,
 };
 use mote::contracts::{Entry, InvokeOutcome, Message, ModelError, Reply, Request, Source, Stop};
 use mote::extensions::host::{Diagnostic, Loaded};
+use mote::retry::RetryPolicy;
 use mote::terminal::frontend::composer::KeyStroke;
 use mote::terminal::frontend::views::parse_ui_lines;
-use mote::terminal::{InputEvent, ManualClock, StyledLine};
+use mote::terminal::{InputEvent, ManualClock, SessionPort, StyledLine};
 use serde::Deserialize;
 
+use super::loopback::{self, Endpoint};
 use super::lua_program::{self, LuaProgram};
 use super::plugin_session::{Session, Store};
 use super::plugin_terminal::Terminal;
-use crate::scripted::{Attempt, reply};
+use crate::scripted::{Attempt, Gate, reply};
 
 const PRELUDE: &str = r#"
 local function show(value)
@@ -128,10 +131,55 @@ struct Options {
     /// Files to have in the work folder, by name.
     #[serde(default)]
     files: std::collections::BTreeMap<String, String>,
+    /// For the sessions that plugins start in processes of their own: they run
+    /// the real program with a scripted model on loopback, of connection `box`
+    /// with the models `m` and `small`.
+    loopback: Option<Loopback>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Loopback {
+    /// The model they are started with. Left out, only what a plugin names.
+    model: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Passing {
+    status: u16,
+    provider: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answer {
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    thinking: String,
+    #[serde(default)]
+    calls: Vec<(String, serde_json::Value)>,
+    #[serde(default)]
+    usage: Option<mote::contracts::Usage>,
+    #[serde(default)]
+    hold: bool,
+}
+
+struct LuaGate(Arc<Gate>);
+
+impl UserData for LuaGate {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("release", |_, this, ()| {
+            this.0.release();
+            Ok(())
+        });
+    }
 }
 
 struct LuaSession {
     session: Session,
+    endpoint: Option<Arc<Endpoint>>,
     /// Diagnostics the test said would come.
     expected: Vec<String>,
     /// Those of the hosts that a reload, a switch or a restart has replaced.
@@ -157,6 +205,15 @@ impl LuaSession {
                 .replace("FOLDER", folder.to_str().unwrap())
                 .replace("PRELUDE", PRELUDE);
         }
+        let endpoint = options
+            .loopback
+            .as_ref()
+            .map(|_| Arc::new(Endpoint::start()));
+        let args = match options.loopback.and_then(|loopback| loopback.model) {
+            Some(model) => format!("--connection box --model {model}"),
+            None => String::new(),
+        };
+        let served = endpoint.clone();
         let session = caught(Session::open_on(
             store,
             &options.init,
@@ -167,16 +224,48 @@ impl LuaSession {
                 for (name, text) in files {
                     write(&root.join("work").join(name), &text);
                 }
-                headless
+                match &served {
+                    Some(endpoint) => {
+                        headless.with_program(loopback::program(root, endpoint, &args))
+                    }
+                    None => headless,
+                }
             },
         ))
         .await?;
         session.model.check_by_hand();
         Ok(LuaSession {
             session,
+            endpoint,
             expected: Vec::new(),
             reported: Mutex::default(),
         })
+    }
+
+    fn endpoint(&self) -> mlua::Result<&Endpoint> {
+        let endpoint = self.endpoint.as_deref();
+        endpoint.ok_or_else(|| Error::runtime("open it with `loopback`"))
+    }
+
+    /// The requests of the loopback model whose newest message has `part`, each
+    /// with its `model`, the names of its `tools`, the `newest` text, the first
+    /// message as `prompt` and all of them as `messages`.
+    fn asked(&self, part: &str) -> mlua::Result<Vec<serde_json::Value>> {
+        let text = |value: &serde_json::Value| match value.as_str() {
+            Some(text) => text.to_string(),
+            None => value.to_string(),
+        };
+        let asked = self.endpoint()?.asked(part).into_iter().map(|body| {
+            let tools = body["tools"].as_array().into_iter().flatten();
+            serde_json::json!({
+                "model": body["model"],
+                "tools": tools.map(|tool| tool["function"]["name"].clone()).collect::<Vec<_>>(),
+                "newest": loopback::newest(&body).1,
+                "prompt": text(&body["messages"][0]["content"]),
+                "messages": body["messages"].to_string(),
+            })
+        });
+        Ok(asked.collect())
     }
 
     fn host(&self) -> mlua::Result<Arc<Loaded>> {
@@ -212,15 +301,76 @@ impl LuaSession {
 impl UserData for LuaSession {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         // The model. Every request needs a reply queued before it comes.
+        methods.add_method("asked_loopback", |lua, this, part: String| {
+            lua.to_value(&this.asked(&part)?)
+        });
+        // The newest of those, once there is one.
+        methods.add_async_method("until_loopback", |lua, this, part: String| async move {
+            until(&format!("asked {part:?}"), || {
+                this.asked(&part).is_ok_and(|asked| !asked.is_empty())
+            })
+            .await?;
+            lua.to_value(&this.asked(&part)?.pop())
+        });
+        // Let the loopback model answer what has `HOLD` in it.
+        methods.add_method("release_loopback", |_, this, ()| {
+            this.endpoint()?.release();
+            Ok(())
+        });
+        // Let time pass, for a check that something does not happen.
+        methods.add_async_method("linger", |_, _, ms: u64| async move {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            Ok(())
+        });
+        // How often the model of the session has been asked.
+        methods.add_method("attempts", |_, this, ()| Ok(this.session.model.attempts()));
         methods.add_method("expect_answers", |_, this, count: usize| {
             this.session.expect_answers(count);
             Ok(())
         });
-        // The next request is refused, which ends its turn.
-        methods.add_method("expect_failure", |_, this, ()| {
-            let refused = ModelError::from(Stop::AuthDenied);
-            this.session.model.attempt_with(Attempt::fail(refused));
+        // The next request is refused, which ends its turn. With `{ status,
+        // provider }` it fails in a way that Mote tries again.
+        methods.add_method("expect_failure", |lua, this, passing: Option<Value>| {
+            let error = match passing {
+                None => ModelError::from(Stop::AuthDenied),
+                Some(passing) => {
+                    let passing: Passing = lua.from_value(passing)?;
+                    ModelError::new(Stop::Transient)
+                        .with_http_status(passing.status)
+                        .with_provider(&passing.provider)
+                }
+            };
+            this.session.model.attempt_with(Attempt::fail(error));
             Ok(())
+        });
+        // How long Mote waits before it tries a failed request again.
+        methods.add_method("retry_after", |_, this, seconds: u64| {
+            this.session.headless.set_retry_policy(RetryPolicy {
+                base: std::time::Duration::from_secs(seconds),
+                jitter: 0.0,
+                ..RetryPolicy::DEFAULT
+            });
+            Ok(())
+        });
+        // A reply with any of `text`, `thinking`, `calls` as `{ name, args }`
+        // and `usage`. With `hold`, it comes when the returned gate is released.
+        methods.add_method("expect", |lua, this, answer: Value| {
+            let answer: Answer = lua.from_value(answer)?;
+            let calls = answer
+                .calls
+                .into_iter()
+                .map(|(name, args)| this.session.new_call(&name, args));
+            let attempt = Attempt::reply(Reply {
+                thinking: answer.thinking,
+                usage: answer.usage,
+                ..reply(&answer.text, calls.collect())
+            });
+            let gate = answer.hold.then(Gate::new);
+            this.session.model.attempt_with(match &gate {
+                Some(gate) => attempt.hold(gate),
+                None => attempt,
+            });
+            Ok(gate.map(LuaGate))
         });
         // `usage` is what the provider counted: input, cached and output tokens.
         methods.add_method(
@@ -293,6 +443,33 @@ impl UserData for LuaSession {
         );
         methods.add_async_method("turn", |_, this, text: String| async move {
             caught(this.session.turn(&text)).await
+        });
+        // The same without waiting for its end, for a test that looks while it
+        // runs.
+        methods.add_method("start", |_, this, text: String| {
+            let headless = Arc::clone(&this.session.headless);
+            tokio::spawn(async move { headless.turn(text).await });
+            Ok(())
+        });
+        methods.add_async_method("interrupt", |_, this, turn: u64| async move {
+            this.session
+                .headless
+                .interrupt(turn)
+                .await
+                .map_err(problem)?;
+            Ok(())
+        });
+        // Run `check` until it no longer fails.
+        methods.add_async_method("eventually", |_, _, check: Function| async move {
+            let mut last = None;
+            for _ in 0..2000 {
+                match check.call_async::<()>(()).await {
+                    Ok(()) => return Ok(()),
+                    Err(error) => last = Some(error),
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            Err(last.expect("it was run"))
         });
         // A turn whose replies the test queued itself.
         methods.add_async_method("run", |_, this, text: String| async move {
@@ -547,6 +724,9 @@ fn rows(lua: &Lua, value: &serde_json::Value) -> mlua::Result<(Rows, Option<Tabl
             one.set("text", span.text.as_str())?;
             one.set("token", span.token.as_str())?;
             row.push(one)?;
+        }
+        if line.background.is_some() {
+            row.set("shaded", true)?;
         }
         spans.push(row)?;
     }

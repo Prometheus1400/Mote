@@ -1,4 +1,4 @@
--- Agents from Markdown files, without starting one. Runs are tested in Rust.
+-- Agents from Markdown files, without starting one. See runs.lua for those.
 
 local function read(files)
 	local s = open({ plugins = "", inside = "mote.subagents", files = files })
