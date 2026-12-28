@@ -4131,7 +4131,7 @@ end }
     async fn a_late_answer_fills_the_menu_unless_the_user_moved_on() {
         const LATE: &str = r#"
 local words, token = {}, nil
-mote.register_autocomplete_contributor("late", function(ctx)
+mote.autocomplete.register_contributor("late", function(ctx)
     token = ctx.refresh
     return words
 end)

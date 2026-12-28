@@ -251,7 +251,7 @@ async fn escape_keeps_the_menu_closed_for_that_word() {
 /// its walk runs.
 const GROWING: &str = r#"return { setup = function()
     local calls = 0
-    mote.register_autocomplete_contributor("growing", function(ctx)
+    mote.autocomplete.register_contributor("growing", function(ctx)
         calls = calls + 1
         local out = {}
         for index = calls, 1, -1 do out[#out + 1] = "row" .. index end

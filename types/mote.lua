@@ -2048,16 +2048,16 @@ function mote.register_editor(editor) end
 ---@param callback MoteAutocompleteContributor
 ---@param options? MoteAutocompleteContributorOptions
 ---@return nil
-function mote.register_autocomplete_contributor(source, callback, options) end
+function mote.autocomplete.register_contributor(source, callback, options) end
 
 ---@param callback MoteAutocompleteFilter
 ---@return nil
-function mote.register_autocomplete_filter(callback) end
+function mote.autocomplete.register_filter(callback) end
 
 ---Only during setup; raises later.
 ---@param callback MoteAutocompleteFilter
 ---@return nil
-function mote.register_autocomplete_ranker(callback) end
+function mote.autocomplete.register_ranker(callback) end
 
 --- Ask the frontend to redraw a view. `"<status>"` redraws the footer.
 --- With `delay_ms`, the redraw happens after that many milliseconds on the

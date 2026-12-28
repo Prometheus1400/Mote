@@ -1164,8 +1164,8 @@ const REGISTRATIONS: [(&str, &str, When); 20] = [
     ("", "on", When::Any),
     ("extensions", "export", When::Any),
     ("", "register_action", When::Any),
-    ("", "register_autocomplete_contributor", When::Any),
-    ("", "register_autocomplete_filter", When::Any),
+    ("autocomplete", "register_contributor", When::Any),
+    ("autocomplete", "register_filter", When::Any),
     ("agent", "register_check", When::Setup),
     ("tools", "register_check", When::Setup),
     ("tools", "register_filter", When::Setup),
@@ -1177,7 +1177,7 @@ const REGISTRATIONS: [(&str, &str, When); 20] = [
     ("prompt", "register_builder", When::Setup),
     ("prompt", "register_contributor", When::Setup),
     ("", "register_editor", When::Setup),
-    ("", "register_autocomplete_ranker", When::Setup),
+    ("autocomplete", "register_ranker", When::Setup),
     ("", "register_theme", When::Setup),
     ("ui", "set_theme", When::Setup),
     ("extensions", "use", When::Setup),
@@ -3974,51 +3974,6 @@ fn make_mote_table(
     }
     {
         let c = ctx.clone();
-        let make_contributor = |c: Arc<PluginCtx>| {
-            move |_lua: &Lua, (source, func, opts): (String, Function, Option<Table>)| {
-                let trigger = match opts {
-                    Some(opts) => opts.get::<Option<String>>("trigger")?,
-                    None => None,
-                };
-                let contributor = (source, Value::Function(func), trigger);
-                c.register(|regs| regs.autocomplete_contributors.push(contributor));
-                Ok(())
-            }
-        };
-        mote.raw_set(
-            "register_autocomplete_contributor",
-            lua.create_function(make_contributor(c.clone()))?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        let make_filter = |c: Arc<PluginCtx>| {
-            move |_lua: &Lua, func: Function| {
-                c.register(|regs| regs.autocomplete_filters.push(Value::Function(func)));
-                Ok(())
-            }
-        };
-        mote.raw_set(
-            "register_autocomplete_filter",
-            lua.create_function(make_filter(c.clone()))?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        let make_ranker = |c: Arc<PluginCtx>| {
-            move |_lua: &Lua, func: Function| {
-                c.add_candidate(ROLE_AUTOCOMPLETE_RANKER.to_string());
-                c.register(|regs| regs.autocomplete_rankers.push(Value::Function(func)));
-                Ok(())
-            }
-        };
-        mote.raw_set(
-            "register_autocomplete_ranker",
-            lua.create_function(make_ranker(c.clone()))?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
         ui.raw_set(
             "notify",
             lua.create_function(move |_lua, (text, options): (Value, Option<mlua::Table>)| {
@@ -6330,9 +6285,9 @@ mote.extensions.export("api_probe", {
            and has(mote.register_ui_markdown) and has(mote.register_ui_transcript)
            and has(mote.agent.register_check) and has(mote.tools.register_check)
            and has(mote.commands.register) and has(mote.register_editor)
-           and has(mote.register_autocomplete_contributor)
-           and has(mote.register_autocomplete_filter)
-           and has(mote.register_autocomplete_ranker)
+           and has(mote.autocomplete.register_contributor)
+           and has(mote.autocomplete.register_filter)
+           and has(mote.autocomplete.register_ranker)
            and has(mote.tools.register_filter) and has(mote.agent.register_reply_filter)
            and has(mote.prompt.register_contributor)
            and has(mote.prompt.register_builder)
@@ -6799,8 +6754,8 @@ mote.extensions.export("probe", {
         mote.on("ping", function() heard = heard + 1 end)
         mote.register_view("late", function() return "view" end)
         mote.register_action("late", function() return "action" end)
-        mote.register_autocomplete_contributor("late", function() return { "one" } end)
-        mote.register_autocomplete_filter(function(items) return items end)
+        mote.autocomplete.register_contributor("late", function() return { "one" } end)
+        mote.autocomplete.register_filter(function(items) return items end)
         mote.extensions.export("late", function() return "export" end)
         mote.register_tool_display("late", { label = "Late" })
         mote.register_ui_status(function() return { "status" } end)
@@ -11400,9 +11355,9 @@ mote.extensions.export("probe", {
                 "solo",
                 r#"return { setup = function()
                     mote.register_editor(function(key) return { handled = true, key = key } end)
-                    mote.register_autocomplete_contributor("words", function() return { "alpha" } end)
-                    mote.register_autocomplete_filter(function(items) return items end)
-                    mote.register_autocomplete_ranker(function(items) return items end)
+                    mote.autocomplete.register_contributor("words", function() return { "alpha" } end)
+                    mote.autocomplete.register_filter(function(items) return items end)
+                    mote.autocomplete.register_ranker(function(items) return items end)
                 end }"#,
             )]),
         )
@@ -11454,8 +11409,8 @@ mote.extensions.export("probe", {
             bundled(&[
                 ("ed-a", r#"return { setup = function() mote.register_editor(function() return "a" end) end }"#),
                 ("ed-b", r#"return { setup = function() mote.register_editor(function() return "b" end) end }"#),
-                ("rk-a", r#"return { setup = function() mote.register_autocomplete_ranker(function(x) return x end) end }"#),
-                ("rk-b", r#"return { setup = function() mote.register_autocomplete_ranker(function(x) return x end) end }"#),
+                ("rk-a", r#"return { setup = function() mote.autocomplete.register_ranker(function(x) return x end) end }"#),
+                ("rk-b", r#"return { setup = function() mote.autocomplete.register_ranker(function(x) return x end) end }"#),
             ]),
         )
         .await

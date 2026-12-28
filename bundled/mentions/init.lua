@@ -126,7 +126,7 @@ end
 
 return {
 	setup = function()
-		mote.register_autocomplete_contributor("files", suggest, { trigger = "@" })
+		mote.autocomplete.register_contributor("files", suggest, { trigger = "@" })
 		mote.prompt.register_contributor(function()
 			return GUIDANCE
 		end)

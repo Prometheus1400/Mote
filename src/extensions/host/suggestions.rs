@@ -1,4 +1,5 @@
-//! Which autocomplete answers may still change. Each contributor call gets a
+//! `mote.autocomplete`: who suggests, sorts and leaves out completions, and
+//! which answers may still change. Each contributor call gets a
 //! token of its own, `ctx.refresh`. While its request is the newest one,
 //! `mote.autocomplete.refresh` and a file search given the token can ask for
 //! the suggestions again.
@@ -6,10 +7,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use mlua::{Lua, Table};
+use mlua::{Function, Lua, Table, Value};
 use serde_json::{Value as JsonValue, json};
 
-use super::{Loaded, PluginCtx, Shared};
+use super::{Loaded, PluginCtx, ROLE_AUTOCOMPLETE_RANKER, Shared, domain};
 
 #[derive(Default)]
 pub(super) struct Suggestions(Mutex<State>);
@@ -74,7 +75,7 @@ impl Loaded {
 }
 
 pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Result<()> {
-    let table = lua.create_table()?;
+    let table = domain(lua, mote, "autocomplete")?;
     let c = ctx.clone();
     table.raw_set(
         "refresh",
@@ -88,7 +89,52 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
             Ok(())
         })?,
     )?;
-    mote.raw_set("autocomplete", table)
+    {
+        let c = ctx.clone();
+        let make_contributor = |c: Arc<PluginCtx>| {
+            move |_lua: &Lua, (source, func, opts): (String, Function, Option<Table>)| {
+                let trigger = match opts {
+                    Some(opts) => opts.get::<Option<String>>("trigger")?,
+                    None => None,
+                };
+                let contributor = (source, Value::Function(func), trigger);
+                c.register(|regs| regs.autocomplete_contributors.push(contributor));
+                Ok(())
+            }
+        };
+        table.raw_set(
+            "register_contributor",
+            lua.create_function(make_contributor(c.clone()))?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        let make_filter = |c: Arc<PluginCtx>| {
+            move |_lua: &Lua, func: Function| {
+                c.register(|regs| regs.autocomplete_filters.push(Value::Function(func)));
+                Ok(())
+            }
+        };
+        table.raw_set(
+            "register_filter",
+            lua.create_function(make_filter(c.clone()))?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        let make_ranker = |c: Arc<PluginCtx>| {
+            move |_lua: &Lua, func: Function| {
+                c.add_candidate(ROLE_AUTOCOMPLETE_RANKER.to_string());
+                c.register(|regs| regs.autocomplete_rankers.push(Value::Function(func)));
+                Ok(())
+            }
+        };
+        table.raw_set(
+            "register_ranker",
+            lua.create_function(make_ranker(c.clone()))?,
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -100,7 +146,7 @@ mod tests {
 
     const CONTRIBUTOR: &str = r#"
 local tokens = {}
-mote.register_autocomplete_contributor("words", function(ctx)
+mote.autocomplete.register_contributor("words", function(ctx)
     tokens[#tokens + 1] = ctx.refresh
     if ctx.search == "watched" then mote.fs.search("", { refresh = ctx.refresh }) end
     if ctx.search == "plain" then mote.fs.search("") end
