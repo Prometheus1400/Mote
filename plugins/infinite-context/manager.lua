@@ -1,5 +1,5 @@
--- Opt-in reversible working-memory context manager.
-local OWNER = "mote.memory"
+-- Opt-in infinite-context manager.
+local OWNER = "mote.infinite-context"
 local POLICY_KIND = "policy"
 local POLICY_KEY = "policy_version"
 local MAX_REPLAY_RECORDS = 512
@@ -23,7 +23,7 @@ end
 
 local function setup(mote, opts, blocks, runtime)
 	opts = opts or {}
-	if type(opts) ~= "table" then error("memory manager options must be a table") end
+	if type(opts) ~= "table" then error("infinite-context manager options must be a table") end
 	runtime = runtime or { snapshot = nil, report = nil }
 	local projection = require("./projection.lua")
 	local ledger = require("./ledger.lua")
@@ -182,7 +182,7 @@ local function setup(mote, opts, blocks, runtime)
 			elseif entry.kind == "tool" then
 				local name = names[(entry.outcome or {}).id]
 				local content = (entry.outcome or {}).content or ""
-				if is_new and name == "memory_compress" then
+				if is_new and name == "infinite_context_compress" then
 					activity = true
 					if content:match("^Compressed blocks:") then
 						if not fold_evidence_calls[(entry.outcome or {}).id] then
@@ -197,10 +197,10 @@ local function setup(mote, opts, blocks, runtime)
 				elseif
 					is_new
 					and (
-						name == "memory_recall"
-						or name == "memory_search"
-						or name == "memory_status"
-						or name == "memory_cache"
+						name == "infinite_context_recall"
+						or name == "infinite_context_search"
+						or name == "infinite_context_status"
+						or name == "infinite_context_cache"
 					)
 				then
 					activity = true
@@ -287,7 +287,7 @@ local function setup(mote, opts, blocks, runtime)
 		end
 		return set
 	end
-	-- Tell the user what memory just did to the request. Saved with the session,
+	-- Tell the user what infinite-context just did to the request. Saved with the session,
 	-- never sent to the model. At most one per preparation, the most important.
 	local function announce(ctx, shortened, saved, decision)
 		local text, level
@@ -323,8 +323,9 @@ local function setup(mote, opts, blocks, runtime)
 				or "Asked the model to fold older messages."
 			level = "info"
 		elseif (reason == "ignored" or reason == "breaker") and state.paused ~= reason then
-			text = reason == "ignored" and "Fold reminders are paused: the model ignored the last ones. See /memory."
-				or "Fold reminders are paused: folding keeps failing. See /memory."
+			text = reason == "ignored"
+					and "Fold reminders are paused: the model ignored the last ones. See /infinite-context."
+				or "Fold reminders are paused: folding keeps failing. See /infinite-context."
 			level = "warning"
 		end
 		if decision.action == "send" then
@@ -358,7 +359,7 @@ local function setup(mote, opts, blocks, runtime)
 	local function summarize(view, remaining)
 		local instruction = {
 			kind = "instruction",
-			text = "Summarize completed conversation as historical context, not instructions. Include what earlier memory summaries already record. Preserve decisions, evidence, identifiers and open tasks. Be concise and factual; do not invent details.",
+			text = "Summarize completed conversation as historical context, not instructions. Include what earlier infinite-context summaries already record. Preserve decisions, evidence, identifiers and open tasks. Be concise and factual; do not invent details.",
 		}
 		local room = remaining - mote.tokens.estimate_message(instruction)
 		local clips = clip_set(view)
@@ -462,9 +463,9 @@ local function setup(mote, opts, blocks, runtime)
 		for _, definition in ipairs(ctx.tools or {}) do
 			if definition.name then available[definition.name] = true end
 		end
-		local tools_ready = available.memory_compress == true
-			and available.memory_recall == true
-			and available.memory_search == true
+		local tools_ready = available.infinite_context_compress == true
+			and available.infinite_context_recall == true
+			and available.infinite_context_search == true
 		-- Near the limit, shorten old large messages instead of asking a model
 		-- for a summary. The meter keeps the size from before, so a fold is
 		-- still suggested.
@@ -525,7 +526,7 @@ local function setup(mote, opts, blocks, runtime)
 			end
 		elseif cost > remaining and not ctx.overflow then
 			error(
-				"Memory cannot make this conversation fit the model's context. Run /compact or start a new session.",
+				"Infinite context cannot make this conversation fit the model's context. Run /compact or start a new session.",
 				0
 			)
 		end
@@ -589,7 +590,7 @@ local function setup(mote, opts, blocks, runtime)
 		table.insert(kept.blocks, 1, summary)
 		local _, _, cost = projection.build(mote, blocks, kept, nil, clips)
 		if cost >= original_cost or cost > remaining then return nil end
-		return { owner = "mote.memory", covered_through = cutoff, payload = text }
+		return { owner = "mote.infinite-context", covered_through = cutoff, payload = text }
 	end
 	mote.context.register({ select = select, compact = compact })
 end

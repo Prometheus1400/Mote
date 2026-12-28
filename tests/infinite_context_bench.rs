@@ -1,5 +1,5 @@
-//! Offline phase 10B probe for the real opt-in bundled memory manager.
-//! See experiments/06-session-resume/memory.md. Run one size at a time.
+//! Offline phase 10B probe for the real opt-in infinite-context manager.
+//! See experiments/06-session-resume/infinite-context.md. Run one size at a time.
 
 use mote::headless::PreparedRoute;
 use std::{
@@ -47,12 +47,12 @@ impl Model for ScriptedModel {
         let calls = match index {
             3 => vec![Call {
                 id: "search-1".into(),
-                name: "memory_search".into(),
+                name: "infinite_context_search".into(),
                 args: r#"{"query":"refresh_token","limit":1}"#.into(),
             }],
             5 => vec![Call {
                 id: "recall-1".into(),
-                name: "memory_recall".into(),
+                name: "infinite_context_recall".into(),
                 args: r#"{"block_id":"b1","first":1,"last":1,"page_size":1}"#.into(),
             }],
             _ => vec![],
@@ -75,7 +75,7 @@ struct Resolver;
 impl ModelResolver for Resolver {
     fn resolve(&self, _: Option<&str>) -> ResultOf<ModelAddress> {
         Ok(ModelAddress {
-            model: "memory-bench-script".into(),
+            model: "infinite-context-bench-script".into(),
             connection: "offline".into(),
         })
     }
@@ -116,7 +116,7 @@ async fn fixture(root: &std::path::Path, target: usize) -> (PathBuf, PathBuf, u6
     let checkpoint = Record {
         pos,
         entry: Entry::Extension(ExtensionEntry {
-            owner: "mote.memory".into(),
+            owner: "mote.infinite-context".into(),
             kind: "checkpoint".into(),
             payload: serde_json::json!({"version":1,"blocks":[{"id":"b1","first":1,"last":pos-1,"topic":"synthetic history","summary":"A bounded fixture summary.","children":[]}]}),
         }),
@@ -143,9 +143,9 @@ async fn fixture(root: &std::path::Path, target: usize) -> (PathBuf, PathBuf, u6
 }
 
 #[tokio::test]
-#[ignore = "offline 10/100/1000 MiB probe; set MOTE_MEMORY_BENCH_MIB and run one size at a time"]
-async fn benchmark_memory_resume_sizes() {
-    let mib: usize = std::env::var("MOTE_MEMORY_BENCH_MIB")
+#[ignore = "offline 10/100/1000 MiB probe; set MOTE_INFINITE_CONTEXT_BENCH_MIB and run one size at a time"]
+async fn benchmark_infinite_context_resume_sizes() {
+    let mib: usize = std::env::var("MOTE_INFINITE_CONTEXT_BENCH_MIB")
         .unwrap_or_else(|_| "10".into())
         .parse()
         .expect("integer MiB");
@@ -161,7 +161,7 @@ async fn benchmark_memory_resume_sizes() {
         std::fs::create_dir_all(dir).unwrap();
     }
     let init = work.join("init.lua");
-    std::fs::write(&init, "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.memory', opts = {preserve_recent_messages=0,preserve_recent_tokens=0,min_range_chars=0,min_summary_chars=0} } } }, { name = 'bundled.store', opts = { backend = 'sqlite' } } }\n").unwrap();
+    std::fs::write(&init, "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.infinite-context', opts = {preserve_recent_messages=0,preserve_recent_tokens=0,min_range_chars=0,min_summary_chars=0} } } }, { name = 'bundled.store', opts = { backend = 'sqlite' } } }\n").unwrap();
     let model = Arc::new(ScriptedModel {
         turn_started: Mutex::new(None),
         attempt_ns: Mutex::new(vec![]),
@@ -283,7 +283,7 @@ async fn benchmark_memory_resume_sizes() {
         ("recall, then request", recall_to_following_attempt_ns),
     ] {
         millis(
-            &format!("memory resume {mib} MiB: {what}"),
+            &format!("infinite-context resume {mib} MiB: {what}"),
             &[nanos as f64 / 1e6],
         );
     }

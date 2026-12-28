@@ -4,7 +4,7 @@ Status: Accepted
 Date: 2026-12-26
 Decision maker: Kaleb
 
-Partly superseded by [0098](0098-git-plugin-manager.md): `plugins/` is installed from git instead of embedded, the OptIn policy is gone, and `bundled.memory` is now `mote.memory`.
+Partly superseded by [0098](0098-git-plugin-manager.md): `plugins/` is installed from git instead of embedded, the OptIn policy is gone, and `bundled.memory` is now `mote.infinite-context`.
 
 ## Context
 

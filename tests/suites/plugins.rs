@@ -57,6 +57,10 @@ mod wait;
 mod activity_plugin;
 #[path = "../editor_plugins.rs"]
 mod editor_plugins;
+#[path = "../infinite_context.rs"]
+mod infinite_context;
+#[path = "../infinite_context_wire.rs"]
+mod infinite_context_wire;
 #[path = "../look_blocks.rs"]
 mod look_blocks;
 #[path = "../look_composer.rs"]
@@ -71,8 +75,6 @@ mod look_matrix;
 mod look_options;
 #[path = "../looks.rs"]
 mod looks;
-#[path = "../memory_wire.rs"]
-mod memory_wire;
 #[path = "../plugin_manifest.rs"]
 mod plugin_manifest;
 #[path = "../plugin_saves.rs"]
@@ -85,8 +87,6 @@ mod plugins_together;
 mod quiet_tools;
 #[path = "../quiet_transcript.rs"]
 mod quiet_transcript;
-#[path = "../reversible_memory.rs"]
-mod reversible_memory;
 #[path = "../subagents_plugin.rs"]
 mod subagents_plugin;
 #[path = "../tools_in_looks.rs"]

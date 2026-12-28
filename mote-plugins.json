@@ -21,8 +21,8 @@
       "path": "plugins/line",
       "description": "The footer, with items from any plugin, in the rows and order you choose"
     },
-    "mote.memory": {
-      "path": "plugins/memory",
+    "mote.infinite-context": {
+      "path": "plugins/infinite-context",
       "description": "The model folds finished work into summaries and can read the originals back"
     },
     "mote.processes": {

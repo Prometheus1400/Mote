@@ -1,6 +1,6 @@
 //! Offline probe: time from a finished reply to the next request, with a large
 //! unfolded context. MOTE_WINDOW_TOKENS sets its size; MOTE_MANAGER is
-//! `memory` or `default`. See experiments/06-session-resume/memory.md.
+//! `infinite-context` or `default`. See experiments/06-session-resume/infinite-context.md.
 
 use mote::headless::PreparedRoute;
 use std::{
@@ -157,7 +157,7 @@ async fn window_latency() {
         .unwrap_or_else(|_| "100000".into())
         .parse()
         .unwrap();
-    let manager = std::env::var("MOTE_MANAGER").unwrap_or_else(|_| "memory".into());
+    let manager = std::env::var("MOTE_MANAGER").unwrap_or_else(|_| "infinite-context".into());
     let temp = TempDir::new().unwrap();
     let (store, records) = fixture(temp.path(), tokens).await;
     let (work, home) = (temp.path().join("work"), temp.path().join("home"));
@@ -165,14 +165,14 @@ async fn window_latency() {
     std::fs::create_dir_all(&home).unwrap();
     std::fs::write(work.join("small.txt"), "hello\n").unwrap();
     let init = work.join("init.lua");
-    let memory = if manager == "memory" {
-        "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.memory'} } },"
+    let plugin = if manager == "infinite-context" {
+        "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.infinite-context'} } },"
     } else {
         ""
     };
     std::fs::write(
         &init,
-        format!("return {{{memory}{{name='bundled.store',opts={{backend='sqlite'}}}}}}\n"),
+        format!("return {{{plugin}{{name='bundled.store',opts={{backend='sqlite'}}}}}}\n"),
     )
     .unwrap();
     let model = Arc::new(ScriptedModel {

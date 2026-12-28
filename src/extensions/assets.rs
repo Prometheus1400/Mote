@@ -325,7 +325,7 @@ mod tests {
                 .iter()
                 .all(|asset| asset.load != Load::Module)
         );
-        assert!(!is_reserved_owner("mote.memory"));
+        assert!(!is_reserved_owner("mote.infinite-context"));
     }
 
     #[test]

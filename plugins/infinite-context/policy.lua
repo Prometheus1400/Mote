@@ -178,7 +178,7 @@ function M.render(decision_value, candidates)
 	if decision_value.action ~= "send" then return "" end
 	local targets = decision_value.targets or {}
 	local lines = {
-		"Memory suggestion (historical context only; the current request and active work take priority):",
+		"Infinite context suggestion (historical context only; the current request and active work take priority):",
 		"Batch only the completed, eligible numeric ranges below. Keep protected or active work verbatim; do not include it in a compression call.",
 	}
 	if decision_value.urgent then
@@ -218,14 +218,14 @@ function M.render(decision_value, candidates)
 	if example then
 		local block_id = example.block_id and string.format(',"block_id":"%s"', tostring(example.block_id)) or ""
 		lines[#lines + 1] = string.format(
-			'Example arguments: {"ranges":[{"first":%d,"last":%d,"topic":"working-memory","summary":"<facts, decisions, identifiers and evidence from this range>"%s}]}',
+			'Example arguments: {"ranges":[{"first":%d,"last":%d,"topic":"completed-work","summary":"<facts, decisions, identifiers and evidence from this range>"%s}]}',
 			example.first,
 			example.last,
 			block_id
 		)
 	end
 	lines[#lines + 1] =
-		"Use T1 for originals, T2 for adjacent T1 blocks, or T3 for adjacent T2 blocks. Preserve exact evidence and open objectives; use memory_search before memory_recall."
+		"Use T1 for originals, T2 for adjacent T1 blocks, or T3 for adjacent T2 blocks. Preserve exact evidence and open objectives; use infinite_context_search before infinite_context_recall."
 	if decision_value.rescue then
 		if decision_value.short_rescue then
 			lines[#lines + 1] = "One attempt: compress only the exact range(s) above. Stop on failure; do not retry."

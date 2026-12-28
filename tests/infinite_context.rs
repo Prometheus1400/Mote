@@ -1,4 +1,4 @@
-//! Phase 10A–C reversible-memory acceptance. Scripted model only; no live providers.
+//! Phase 10A–C Infinite-context acceptance. Scripted model only; no live providers.
 
 #[allow(dead_code, unused_imports)]
 mod support;
@@ -89,9 +89,9 @@ fn call(id: &str, name: &str, args: Value) -> Call {
         args: args.to_string(),
     }
 }
-fn memory_call(name: &str, args: Value) -> Vec<Reply> {
+fn infinite_context_call(name: &str, args: Value) -> Vec<Reply> {
     vec![
-        reply("", vec![call("memory-call", name, args)]),
+        reply("", vec![call("infinite-context-call", name, args)]),
         reply("continued", vec![]),
     ]
 }
@@ -119,9 +119,9 @@ impl Fixture {
             home,
         }
     }
-    fn init(&self, memory: bool, backend: &str) -> PathBuf {
-        let plugin = if memory {
-            "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.memory',opts={preserve_recent_messages=0,preserve_recent_tokens=0,min_range_chars=0,min_summary_chars=0}} } },"
+    fn init(&self, infinite_context: bool, backend: &str) -> PathBuf {
+        let plugin = if infinite_context {
+            "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { { 'mote.infinite-context',opts={preserve_recent_messages=0,preserve_recent_tokens=0,min_range_chars=0,min_summary_chars=0}} } },"
         } else {
             ""
         };
@@ -133,11 +133,11 @@ impl Fixture {
         .unwrap();
         path
     }
-    fn init_memory_default(&self) -> PathBuf {
-        let path = self.work.join("memory-default-init.lua");
+    fn init_infinite_context_default(&self) -> PathBuf {
+        let path = self.work.join("infinite-context-default-init.lua");
         std::fs::write(
             &path,
-            "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.memory' } }, { name = 'bundled.store', opts = { backend = 'jsonl' } } }",
+            "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.infinite-context' } }, { name = 'bundled.store', opts = { backend = 'jsonl' } } }",
         )
         .unwrap();
         path
@@ -187,7 +187,8 @@ fn durable_policy_failures(store: &std::path::Path, backend: &str) -> Vec<u64> {
         .into_iter()
         .filter_map(|encoded| serde_json::from_str::<Value>(&encoded).ok())
         .filter(|record| {
-            record["entry"]["owner"] == "mote.memory" && record["entry"]["entry_kind"] == "policy"
+            record["entry"]["owner"] == "mote.infinite-context"
+                && record["entry"]["entry_kind"] == "policy"
         })
         .filter_map(|record| record["entry"]["payload"]["state"]["failures"].as_u64())
         .collect()
@@ -198,7 +199,7 @@ fn tool_outcomes(req: &Request) -> Vec<&str> {
         .iter()
         .filter_map(|m| match m {
             mote::contracts::Message::Conversation(mote::contracts::Entry::Tool(o)) => {
-                // Drop the position tag that memory puts on its own line.
+                // Drop the position tag that infinite-context puts on its own line.
                 Some(match o.content.split_once('\n') {
                     Some((tag, content)) if tag.starts_with("<mem ") => content,
                     _ => o.content.as_str(),
@@ -210,7 +211,7 @@ fn tool_outcomes(req: &Request) -> Vec<&str> {
 }
 
 #[tokio::test]
-async fn selected_memory_tools_are_opt_in() {
+async fn selected_infinite_context_tools_are_opt_in() {
     for (selected, expected) in [(true, true), (false, false)] {
         let fx = Fixture::new();
         let script = Script::new(vec![reply("done", vec![])]);
@@ -220,11 +221,11 @@ async fn selected_memory_tools_are_opt_in() {
         {
             let reqs = script.requests.lock().unwrap();
             for name in [
-                "memory_compress",
-                "memory_recall",
-                "memory_search",
-                "memory_status",
-                "memory_cache",
+                "infinite_context_compress",
+                "infinite_context_recall",
+                "infinite_context_search",
+                "infinite_context_status",
+                "infinite_context_cache",
             ] {
                 assert_eq!(
                     reqs[0].tools.iter().any(|t| t.name == name),
@@ -238,7 +239,7 @@ async fn selected_memory_tools_are_opt_in() {
                     &reqs[0]
                         .tools
                         .iter()
-                        .find(|t| t.name == "memory_status")
+                        .find(|t| t.name == "infinite_context_status")
                         .unwrap()
                         .schema,
                 )
@@ -246,14 +247,14 @@ async fn selected_memory_tools_are_opt_in() {
                 for field in ["scope", "view", "first", "limit"] {
                     assert!(
                         status_schema["properties"].get(field).is_some(),
-                        "memory_status schema missing {field}"
+                        "infinite_context_status schema missing {field}"
                     );
                 }
                 let cache_schema: Value = serde_json::from_str(
                     &reqs[0]
                         .tools
                         .iter()
-                        .find(|t| t.name == "memory_cache")
+                        .find(|t| t.name == "infinite_context_cache")
                         .unwrap()
                         .schema,
                 )
@@ -261,12 +262,12 @@ async fn selected_memory_tools_are_opt_in() {
                 for field in ["detail", "first", "limit"] {
                     assert!(
                         cache_schema["properties"].get(field).is_some(),
-                        "memory_cache schema missing {field}"
+                        "infinite_context_cache schema missing {field}"
                     );
                 }
                 assert!(
-                    hl.command_definition("memory").is_some(),
-                    "memory command registered with cache support"
+                    hl.command_definition("infinite-context").is_some(),
+                    "infinite-context command registered with cache support"
                 );
             }
             assert_eq!(script.remaining(), 0);
@@ -276,7 +277,7 @@ async fn selected_memory_tools_are_opt_in() {
 }
 
 #[tokio::test]
-async fn reversible_memory_is_searchable_recallable_and_fork_scoped_on_jsonl_and_sqlite() {
+async fn infinite_context_is_searchable_recallable_and_fork_scoped_on_jsonl_and_sqlite() {
     for backend in ["jsonl", "sqlite"] {
         let fx = Fixture::new();
         let evidence = format!(
@@ -296,21 +297,29 @@ async fn reversible_memory_is_searchable_recallable_and_fork_scoped_on_jsonl_and
             reply("investigation complete", vec![]),
         ];
         replies.push(reply("child before fold", vec![]));
-        replies.extend(memory_call("memory_compress", json!({"ranges":[{"first":3,"last":4,"topic":"authentication","summary":"Refresh flow rejected an authentication request."}]})));
+        replies.extend(infinite_context_call("infinite_context_compress", json!({"ranges":[{"first":3,"last":4,"topic":"authentication","summary":"Refresh flow rejected an authentication request."}]})));
         replies.push(reply("child after fold", vec![]));
-        replies.extend(memory_call(
-            "memory_search",
+        replies.extend(infinite_context_call(
+            "infinite_context_search",
             json!({"query":"refresh_token","limit":5}),
         ));
-        replies.extend(memory_call(
-            "memory_recall",
+        replies.extend(infinite_context_call(
+            "infinite_context_recall",
             json!({"block_id":"b1","page_size":1,"offset":1}),
         ));
         replies.push(reply(
             "",
             vec![
-                call("memory-status", "memory_status", json!({})),
-                call("memory-cache", "memory_cache", json!({"detail":"full"})),
+                call(
+                    "infinite-context-status",
+                    "infinite_context_status",
+                    json!({}),
+                ),
+                call(
+                    "infinite-context-cache",
+                    "infinite_context_cache",
+                    json!({"detail":"full"}),
+                ),
             ],
         ));
         replies.push(reply("continued after inspection", vec![]));
@@ -318,7 +327,7 @@ async fn reversible_memory_is_searchable_recallable_and_fork_scoped_on_jsonl_and
             "",
             vec![call(
                 "restored-cache",
-                "memory_cache",
+                "infinite_context_cache",
                 json!({"detail":"full"}),
             )],
         ));
@@ -340,25 +349,25 @@ async fn reversible_memory_is_searchable_recallable_and_fork_scoped_on_jsonl_and
             .await
             .unwrap();
         assert!(
-            hl.command_definition("memory").is_some(),
-            "/memory registered"
+            hl.command_definition("infinite-context").is_some(),
+            "/infinite-context registered"
         );
         assert!(
             matches!(
-                hl.invoke_command("memory", vec![]).await.unwrap(),
+                hl.invoke_command("infinite-context", vec![]).await.unwrap(),
                 mote::contracts::InvokeOutcome::Handled
             ),
-            "/memory command executes"
+            "/infinite-context command executes"
         );
         let before_inspection = hl.confirmed_through();
         assert!(
             matches!(
-                hl.invoke_command("memory", vec!["cache".into(), "full".into()])
+                hl.invoke_command("infinite-context", vec!["cache".into(), "full".into()])
                     .await
                     .unwrap(),
                 mote::contracts::InvokeOutcome::Handled
             ),
-            "/memory cache full executes"
+            "/infinite-context cache full executes"
         );
         assert_eq!(
             hl.confirmed_through(),
@@ -379,7 +388,7 @@ async fn reversible_memory_is_searchable_recallable_and_fork_scoped_on_jsonl_and
         hl.turn("Search old evidence".into()).await.unwrap();
         hl.turn("Recall b1".into()).await.unwrap();
         let before_inspection = script.requests.lock().unwrap().len();
-        hl.turn("Inspect memory".into()).await.unwrap();
+        hl.turn("Inspect context".into()).await.unwrap();
         assert_eq!(
             script.requests.lock().unwrap().len() - before_inspection,
             2,
@@ -470,7 +479,7 @@ async fn reversible_memory_is_searchable_recallable_and_fork_scoped_on_jsonl_and
         );
         if backend == "jsonl" {
             let text = std::fs::read_to_string(fx.store.join("s1.jsonl")).unwrap();
-            assert!(text.contains("mote.memory") && text.contains("checkpoint"));
+            assert!(text.contains("mote.infinite-context") && text.contains("checkpoint"));
             assert!(
                 text.contains(r#""entry_kind":"policy""#) && text.contains("fold_evidence"),
                 "policy and measured fold evidence persist for bounded replay"
@@ -501,7 +510,7 @@ async fn three_rejected_folds_count_once_then_successful_savings_reset_failures(
         let invalid = |id| {
             call(
                 id,
-                "memory_compress",
+                "infinite_context_compress",
                 json!({"ranges":[{"first":99,"last":100,"topic":"stale","summary":"not applicable"}]}),
             )
         };
@@ -529,7 +538,7 @@ async fn three_rejected_folds_count_once_then_successful_savings_reset_failures(
                 "",
                 vec![call(
                     "good-fold",
-                    "memory_compress",
+                    "infinite_context_compress",
                     json!({"ranges":[{"first":3,"last":4,"topic":"evidence","summary":"Large evidence was read and retained as a concise verified finding."}]}),
                 )],
             ),
@@ -623,9 +632,9 @@ async fn manual_compact_uses_the_scripted_offline_model() {
     for index in 0..8 {
         hl.turn(format!("Investigate trace {index}")).await.unwrap();
     }
-    assert!(hl.command_definition("memory").is_some());
+    assert!(hl.command_definition("infinite-context").is_some());
     assert!(matches!(
-        hl.invoke_command("memory", vec![]).await.unwrap(),
+        hl.invoke_command("infinite-context", vec![]).await.unwrap(),
         mote::contracts::InvokeOutcome::Handled
     ));
     let before = script.requests.lock().unwrap().len();
@@ -691,7 +700,7 @@ async fn oversized_evidence_is_shortened_without_a_model_call_and_stays_shortene
         reply("read it", vec![]),
         reply("still here", vec![]),
     ]);
-    let hl = small_window(&fx, &script, fx.init_memory_default());
+    let hl = small_window(&fx, &script, fx.init_infinite_context_default());
     hl.create("emergency").await.unwrap();
     hl.turn("earlier".into()).await.unwrap();
     hl.turn("Read the evidence file".into()).await.unwrap();
@@ -741,7 +750,7 @@ async fn provider_overflow_retries_once_with_a_smaller_request() {
     ]);
     // The estimate fits the window, but the provider disagrees.
     script.overflow_on_attempt(1);
-    let hl = small_window(&fx, &script, fx.init_memory_default());
+    let hl = small_window(&fx, &script, fx.init_infinite_context_default());
     hl.create("overflow").await.unwrap();
     hl.turn("Read the evidence file".into()).await.unwrap();
     let requests = script.requests.lock().unwrap().clone();
@@ -759,7 +768,7 @@ async fn provider_overflow_retries_once_with_a_smaller_request() {
     // A conversation with nothing to shorten keeps the provider's error.
     let script = Script::new(vec![]);
     script.overflow_on_attempt(0);
-    let hl = small_window(&fx, &script, fx.init_memory_default());
+    let hl = small_window(&fx, &script, fx.init_infinite_context_default());
     hl.create("stuck").await.unwrap();
     let result = hl.turn("hello".into()).await;
     assert!(
@@ -785,7 +794,7 @@ async fn copied_tags_never_reach_the_display_or_history() {
     let previews = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&previews);
     let hl = Arc::new(PersistentHeadless::new(PersistentConfig {
-        init: Some(fx.init_memory_default()),
+        init: Some(fx.init_infinite_context_default()),
         home: Some(fx.home.clone()),
         store_root: fx.store.clone(),
         directory: fx.work.clone(),
@@ -847,8 +856,8 @@ async fn manual_compact_summarizes_earlier_folds_and_old_fold_calls_are_clipped(
     let summary = format!("BLOCK FACT: port 4177. {}THE END", "detail ".repeat(60));
     let mut replies = read("r1");
     // Position 4 is the tool result. Its untagged call is folded with it.
-    replies.extend(memory_call(
-        "memory_compress",
+    replies.extend(infinite_context_call(
+        "infinite_context_compress",
         json!({"ranges":[{"first":4,"last":4,"topic":"ports","summary":summary}]}),
     ));
     for id in ["r2", "r3", "r4"] {
@@ -917,10 +926,10 @@ async fn default_manager_summarizes_after_a_provider_overflow() {
 }
 
 #[tokio::test]
-async fn a_shell_run_is_conversation_to_the_memory_manager() {
+async fn a_shell_run_is_conversation_to_the_infinite_context_manager() {
     let fx = Fixture::new();
     let script = Script::new(vec![reply("noted", vec![])]);
-    let hl = fx.headless(&script, fx.init_memory_default());
+    let hl = fx.headless(&script, fx.init_infinite_context_default());
     hl.create("s1").await.unwrap();
     for draft in ["!printf %s-%s kept here", "!!printf %s-%s hid den"] {
         let shell = mote::user_shell::ShellCommand::parse(draft).unwrap();
@@ -930,7 +939,10 @@ async fn a_shell_run_is_conversation_to_the_memory_manager() {
     }
     hl.turn("read that".into()).await.unwrap();
     let sent = format!("{:?}", script.requests.lock().unwrap());
-    assert!(sent.contains("memory_search"), "the memory manager ran");
+    assert!(
+        sent.contains("infinite_context_search"),
+        "the infinite-context manager ran"
+    );
     assert!(sent.contains("kept-here"), "{sent}");
     assert!(!sent.contains("hid"), "{sent}");
     hl.shutdown().await;

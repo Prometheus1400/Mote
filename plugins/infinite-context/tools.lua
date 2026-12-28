@@ -47,7 +47,7 @@ function M.setup(mote, opts, blocks, runtime)
 		end
 		local spans = candidates and candidates.spans or {}
 		if #spans == 0 then
-			out[#out + 1] = "Current alternatives: none; inspect with memory_status."
+			out[#out + 1] = "Current alternatives: none; inspect with infinite_context_status."
 		else
 			local count = math.min(3, #spans)
 			for index = 1, count do
@@ -61,8 +61,10 @@ function M.setup(mote, opts, blocks, runtime)
 				)
 			end
 			if #spans > count then
-				out[#out + 1] =
-					string.format("INCOMPLETE: %d more alternatives; inspect with memory_status.", #spans - count)
+				out[#out + 1] = string.format(
+					"INCOMPLETE: %d more alternatives; inspect with infinite_context_status.",
+					#spans - count
+				)
 			end
 		end
 		return table.concat(out, "\n")
@@ -95,7 +97,7 @@ function M.setup(mote, opts, blocks, runtime)
 	local function recall(args)
 		args = args or {}
 		local data, err = blocks.load()
-		if not data then return "Memory unavailable: " .. tostring(err) end
+		if not data then return "Infinite context unavailable: " .. tostring(err) end
 		local selected = find_block(args.block_id, data.blocks)
 		if not selected then return "Unknown block_id" end
 
@@ -138,7 +140,7 @@ function M.setup(mote, opts, blocks, runtime)
 		local offset = math.max(0, math.floor(tonumber(args.offset) or 0))
 		local byte_cap = math.max(512, math.min(16000, tonumber(opts.recall_max_bytes) or 12000))
 		local s, status_err = status()
-		if not s then return "Memory unavailable: " .. tostring(status_err) end
+		if not s then return "Infinite context unavailable: " .. tostring(status_err) end
 		local token_cap = tonumber(s.available_tokens)
 		if token_cap and token_cap > 0 then
 			token_cap = math.max(1, token_cap - 64)
@@ -187,7 +189,7 @@ function M.setup(mote, opts, blocks, runtime)
 						or (token_cap and tokens + (cost or 0) > token_cap)
 					then
 						if emitted == 0 then
-							return "Evidence item exceeds the recall output budget; request a narrower range. For a large tool result, memory_search can return a bounded matching excerpt."
+							return "Evidence item exceeds the recall output budget; request a narrower range. For a large tool result, infinite_context_search can return a bounded matching excerpt."
 						end
 						page_stopped = true
 						break
@@ -215,7 +217,7 @@ function M.setup(mote, opts, blocks, runtime)
 
 	local function inspect(args, session_id)
 		local s, err = status()
-		if not s then return "Memory status unavailable: " .. tostring(err) end
+		if not s then return "Infinite context status unavailable: " .. tostring(err) end
 		return presentation.status(current_snapshot(session_id), s, args or {})
 	end
 
@@ -240,9 +242,9 @@ function M.setup(mote, opts, blocks, runtime)
 	}, { "ranges" })
 
 	mote.tools.register({
-		name = "memory_compress",
-		display = { label = "memory", describe = describe.compress },
-		description = "Fold completed history ranges into reversible memory blocks. Batch several ranges in one call.",
+		name = "infinite_context_compress",
+		display = { label = "infinite-context", describe = describe.compress },
+		description = "Fold completed history ranges into reversible context blocks. Batch several ranges in one call.",
 		schema = compression_schema,
 		execute = function(call)
 			local ok, result, err = pcall(blocks.compress, call.args or {})
@@ -253,8 +255,8 @@ function M.setup(mote, opts, blocks, runtime)
 		end,
 	})
 	mote.tools.register({
-		name = "memory_recall",
-		display = { label = "memory", describe = describe.recall },
+		name = "infinite_context_recall",
+		display = { label = "infinite-context", describe = describe.recall },
 		description = "Recall exact evidence in bounded pages. Default includes immediate child summaries; full returns original parent evidence once.",
 		schema = object({
 			block_id = { type = "string" },
@@ -267,8 +269,8 @@ function M.setup(mote, opts, blocks, runtime)
 		execute = function(call) return recall(call.args or {}) end,
 	})
 	mote.tools.register({
-		name = "memory_search",
-		display = { label = "memory", describe = describe.search },
+		name = "infinite_context_search",
+		display = { label = "infinite-context", describe = describe.search },
 		description = "Search nested summaries and folded originals with bounded reads and excerpts.",
 		schema = object(
 			{ query = { type = "string" }, limit = { type = "integer" }, first = { type = "integer" } },
@@ -282,9 +284,9 @@ function M.setup(mote, opts, blocks, runtime)
 		end,
 	})
 	mote.tools.register({
-		name = "memory_status",
-		display = { label = "memory", describe = describe.status },
-		description = "Inspect current memory ranges, messages, and the latest bounded decision snapshot.",
+		name = "infinite_context_status",
+		display = { label = "infinite-context", describe = describe.status },
+		description = "Inspect current infinite-context ranges, messages, and the latest bounded decision snapshot.",
 		schema = object({
 			scope = { type = "string", enum = { "uncompressed", "compressed" } },
 			view = { type = "string", enum = { "ranges", "messages" } },
@@ -299,8 +301,8 @@ function M.setup(mote, opts, blocks, runtime)
 		end,
 	})
 	mote.tools.register({
-		name = "memory_cache",
-		display = { label = "memory", describe = describe.cache },
+		name = "infinite_context_cache",
+		display = { label = "infinite-context", describe = describe.cache },
 		description = "Inspect the bounded cache and fold economics report.",
 		schema = object({
 			detail = { type = "string", enum = { "summary", "full" } },
@@ -329,9 +331,11 @@ function M.setup(mote, opts, blocks, runtime)
 		return inspect({}, session_id)
 	end
 	mote.commands.register(
-		"memory",
+		"infinite-context",
 		function(ctx) mote.ui.notify(answer(ctx.args or "", ctx.session_id)) end,
-		{ description = "Inspect memory; /memory cache [full], /memory recall <id> [first] [last] [offset]." }
+		{
+			description = "Inspect infinite-context; /infinite-context cache [full], /infinite-context recall <id> [first] [last] [offset].",
+		}
 	)
 	return true
 end

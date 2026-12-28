@@ -18,7 +18,7 @@ First-party plugins are compiled into the binary, and any other plugin is a file
 6. **Dependencies are allowed; deferred loading is not.** A plugin may name others it needs. They must be enabled, and they are set up first. Everything loads at startup.
 7. **Options reach a plugin as Lua values.** They may contain functions, so a user can replace how a plugin draws. Before, they were converted to JSON.
 8. **The effort key moves to `bundled/effort`**, so Shift+Tab still works on a fresh install.
-9. **`bundled.memory` becomes `mote.memory`.** Old sessions keep their full history, but folds saved under the old name are ignored.
+9. **`bundled.memory` becomes `mote.infinite-context`.** Old sessions keep their full history, but folds saved under the old name are ignored.
 
 ## Consequences
 

@@ -19,7 +19,7 @@
 | First frame, resize and terminal compatibility | [Release and resize measurements](../experiments/03-inline-terminal-rendering/release-reflow.md) |
 | SQLite against JSONL as sessions grow | [Session storage](../experiments/06-session-resume/README.md) |
 | Resume, as seen in the terminal | [Interactive resume](../experiments/06-session-resume/interactive/README.md) |
-| Memory search, recall and resume | [Memory probe](../experiments/06-session-resume/memory.md) |
+| Infinite-context search, recall and resume | [Infinite-context probe](../experiments/06-session-resume/infinite-context.md) |
 | Agents as processes: start and memory | [Agent processes](../experiments/09-agent-processes/README.md) |
 | Cost of a key press with the Vim plugin | [Vim editor contract](../experiments/07-vim-editor-contract/README.md) |
 | Indexing and typing in a large tree | [File mentions](../experiments/08-file-mentions/README.md) |
@@ -36,7 +36,7 @@ cargo test --release --locked --features bench --test bench -- --list
 
 | When | List | What |
 | --- | --- | --- |
-| Pull request, push to `main` | `pr` | Mentions in 20,000 files, a large context with memory, resume of 10 MiB with memory |
+| Pull request, push to `main` | `pr` | Mentions in 20,000 files, a large context with infinite-context, resume of 10 MiB with infinite-context |
 | Each night | `nightly` | Those, larger sizes, storage up to 100 MiB, resume and start in a terminal, notices, Ctrl+O, looks and saved prompts |
 | By hand | any, or `stress` | `stress` resumes 1,000 MiB. `only` picks workloads by name |
 

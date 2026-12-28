@@ -1,4 +1,4 @@
--- What the manager does with a long history. It runs as `mote.memory` with the
+-- What the manager does with a long history. It runs as `mote.infinite-context` with the
 -- host's `mote`, but history, message sizes and notices are the test's own.
 
 local SETUP = [==[
@@ -27,7 +27,7 @@ local SETUP = [==[
 			return pos
 		end
 		function m.add_policy(fields, route)
-			local pos = m.add({ kind = "extension", owner = "mote.memory", entry_kind = "policy",
+			local pos = m.add({ kind = "extension", owner = "mote.infinite-context", entry_kind = "policy",
 				payload = { policy_version = 1, through = #m.records, route = route or ROUTE, state = fields } })
 			m.policy = m.records[pos]
 		end
@@ -48,7 +48,7 @@ local SETUP = [==[
 				latest = function() return m.policy end,
 				read = function(first, last) return table.move(m.records, first, last, 1, {}) end,
 				record_extension = function(kind, payload)
-					return m.add({ kind = "extension", owner = "mote.memory", entry_kind = kind, payload = payload })
+					return m.add({ kind = "extension", owner = "mote.infinite-context", entry_kind = kind, payload = payload })
 				end,
 			},
 			context = { register = function(spec) m.context = spec end },
@@ -67,15 +67,15 @@ local SETUP = [==[
 		-- Prepare a request. The text of its last item when that is a suggestion.
 		function m.prepare(remaining, window)
 			m.items = m.context.select({
-				session_id = "s1", generation = 1, owner = "mote.memory", through = #m.records,
+				session_id = "s1", generation = 1, owner = "mote.infinite-context", through = #m.records,
 				guidance = "Stable guidance prefix", remaining_tokens = remaining or 200,
-				tools = { { name = "memory_compress" }, { name = "memory_recall" }, { name = "memory_search" } },
+				tools = { { name = "infinite_context_compress" }, { name = "infinite_context_recall" }, { name = "infinite_context_search" } },
 				model = { model = "test-model", connection = "test-connection",
 					limits = { window = window or 200, reserve = 0, framing = 0 } },
 			})
 			for index, item in ipairs(m.items) do
 				local text = item.kind == "new" and item.message.entry and item.message.entry.text or ""
-				if text:find("^Memory suggestion") then
+				if text:find("^Infinite context suggestion") then
 					eq(index, #m.items, "a suggestion comes last")
 					return text
 				end
@@ -87,14 +87,14 @@ local SETUP = [==[
 ]==]
 
 local function inside(name, code)
-	test(name, function() open({ plugins = "", inside = "mote.memory" }):inside(SETUP .. code) end)
+	test(name, function() open({ plugins = "", inside = "mote.infinite-context" }):inside(SETUP .. code) end)
 end
 
 inside(
 	"a suggestion follows the history and is never saved",
 	[[
 	local m = manager(8)
-	has(m.prepare(), "Memory suggestion")
+	has(m.prepare(), "Infinite context suggestion")
 	eq(m.items[1].message, { kind = "instruction", text = "Stable guidance prefix" })
 	eq(m.items[#m.items - 1].first, 8, "it follows the last result")
 	eq(m.notices, { "info: Asked the model to fold older messages (1-2, about 26.0K tokens)." })
@@ -102,7 +102,7 @@ inside(
 	m.add(reply("quiet response", 90))
 	eq(m.prepare(), nil)
 	eq({ m.runtime.session_id, m.runtime.snapshot.through }, { "s1", 10 })
-	lacks(mote.json.encode(m.records), "Memory suggestion")
+	lacks(mote.json.encode(m.records), "Infinite context suggestion")
 ]]
 )
 
@@ -142,7 +142,7 @@ inside(
 	m.add_policy({ by_tier = {}, ignored = 5, muted_at = os.time() * 1000, base = 150, last_estimate = 9,
 		last_reported = 150, last_sample_pos = 8, last_step = 0, estimates = 2 })
 	m.prepare()
-	local said = { "warning: Fold reminders are paused: the model ignored the last ones. See /memory." }
+	local said = { "warning: Fold reminders are paused: the model ignored the last ones. See /infinite-context." }
 	eq(m.notices, said)
 	-- A saved notice is in history by the next step.
 	m.add({ kind = "extension", owner = "mote.notice", entry_kind = "notice",
@@ -166,13 +166,13 @@ inside(
 		protected = {}, pending = { 100000, 0, 0 }, counts = { 0, 0, 0 },
 	}
 	local calls = {}
-	for index = 1, 3 do calls[index] = { id = "f" .. index, name = "memory_compress", args = "{}" } end
+	for index = 1, 3 do calls[index] = { id = "f" .. index, name = "infinite_context_compress", args = "{}" } end
 	m.add(reply("", 160000, calls))
 	for index = 1, 3 do m.add(result("f" .. index, "Compression failed: rejected")) end
 	has(m.prepare(200000, 200000), "One recovery attempt")
 	eq(m.runtime.snapshot.decision.rescue, true)
 
-	m.add(reply("", 160000, { { id = "fold-1", name = "memory_compress", args = "{}" } }))
+	m.add(reply("", 160000, { { id = "fold-1", name = "infinite_context_compress", args = "{}" } }))
 	local folds = { { first = 1, last = 2, tier = 1, source = 50000, summary = 10000, saved = 40000 } }
 	eq(m.runtime.record_fold({ id = "fold-1" }, { folds = folds }), true)
 	m.add(result("fold-1", "Compressed blocks: b1 [1–2] topic"))
@@ -189,7 +189,7 @@ inside(
 	"another model starts the cadence anew but keeps the failures",
 	[[
 	local m = manager(8)
-	local old = reply("", 150, { { id = "old-failure", name = "memory_compress", args = "{}" } })
+	local old = reply("", 150, { { id = "old-failure", name = "infinite_context_compress", args = "{}" } })
 	old.reply.metadata = { connection = "old-connection", model = "old-model" }
 	m.add(old)
 	m.add(result("old-failure", "Compression failed: rejected"))
@@ -229,7 +229,7 @@ inside(
 	for _, record in ipairs(m.records) do
 		if record.entry.reply then record.entry.reply.metadata, record.entry.reply.usage = nil, nil end
 	end
-	has(m.prepare(1990, 2000), "Memory suggestion")
+	has(m.prepare(1990, 2000), "Infinite context suggestion")
 	eq({ m.runtime.snapshot.decision.reason, m.runtime.snapshot.facts.meter.source }, { "escalation", "estimate" })
 	m.add({ kind = "assistant", reply = { text = "no metadata", calls = {} } })
 	for _ = 1, 2 do

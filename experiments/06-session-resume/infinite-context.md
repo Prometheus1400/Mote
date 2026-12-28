@@ -1,14 +1,14 @@
-# Bundled memory probe (phase 10B)
+# Infinite-context probe (phase 10B)
 
 **Status: offline probe run · 2026-12-24**
 
-`tests/memory_bench.rs` makes a temporary session with the bundled SQLite store and [`seeded_store.rs`](../../tests/support/seeded_store.rs), selects the real opt-in manager, and uses a scripted model only. The init file selects:
+`tests/infinite_context_bench.rs` makes a temporary session with the bundled SQLite store and [`seeded_store.rs`](../../tests/support/seeded_store.rs), selects the real opt-in manager, and uses a scripted model only. The init file selects:
 
 ```lua
-return {{name='bundled.memory',opts={preserve_recent_messages=0,preserve_recent_tokens=0,min_range_chars=0,min_summary_chars=0}},{name='bundled.store',opts={backend='sqlite'}}}
+return {{dir=os.getenv('CARGO_MANIFEST_DIR'),plugins={{'mote.infinite-context',opts={preserve_recent_messages=0,preserve_recent_tokens=0,min_range_chars=0,min_summary_chars=0}}}},{name='bundled.store',opts={backend='sqlite'}}}
 ```
 
-Fixtures contain a checkpoint `{version=1,blocks={{id='b1',first=...,last=...,topic=...,summary=...,children={}}}}` persisted as owner `bundled.memory`, kind `checkpoint`. The first archived user record is approximately 1 KiB and contains `UNIQUE_REFRESH_TOKEN_NEEDLE`; the summary omits it. The test asserts that the actual first request contains the summary as a user conversation item and excludes folded archive text. It also checks successful `search-1` and `recall-1` tool outcomes in later model requests, including the unique needle in each result. Seeding is checked to have created the production `extension_keys_lookup` SQLite index and two checkpoint key rows.
+Fixtures contain a checkpoint `{version=1,blocks={{id='b1',first=...,last=...,topic=...,summary=...,children={}}}}` persisted as owner `mote.infinite-context`, kind `checkpoint`. The first archived user record is approximately 1 KiB and contains `UNIQUE_REFRESH_TOKEN_NEEDLE`; the summary omits it. The test asserts that the actual first request contains the summary as a user conversation item and excludes folded archive text. It also checks successful `search-1` and `recall-1` tool outcomes in later model requests, including the unique needle in each result. Seeding is checked to have created the production `extension_keys_lookup` SQLite index and two checkpoint key rows.
 
 ## Reproduction
 
@@ -16,8 +16,8 @@ Run one size per invocation to bound disk use:
 
 ```sh
 for size in 10 100 1000; do
-  MOTE_MEMORY_BENCH_MIB=$size cargo test --locked --offline --features bench --test bench \
-    memory_bench::benchmark_memory_resume_sizes -- --ignored --exact --nocapture
+  MOTE_INFINITE_CONTEXT_BENCH_MIB=$size cargo test --locked --offline --features bench --test bench \
+    infinite_context_bench::benchmark_infinite_context_resume_sizes -- --ignored --exact --nocapture
 done
 ```
 
@@ -43,13 +43,13 @@ The measured search is an **early hit**, not a full-history search: `limit=1` fi
 
 **Status: offline probe run · 2026-12-26**
 
-How much does memory add to each step while the visible context is large? `tests/memory_window_bench.rs` seeds coding-shaped turns with no folds or reminders, then times each finished reply to the next scripted request, including one `read` call. That call fails with "No such file" in every manager, so the numbers cover preparation rather than file reading.
+How much does infinite-context add to each step while the visible context is large? `tests/infinite_context_window_bench.rs` seeds coding-shaped turns with no folds or reminders, then times each finished reply to the next scripted request, including one `read` call. That call fails with "No such file" in every manager, so the numbers cover preparation rather than file reading.
 
 ```sh
 cargo test --locked --offline --release --features bench --test bench --no-run
-for manager in default memory; do
+for manager in default infinite-context; do
   MOTE_WINDOW_TOKENS=150000 MOTE_MANAGER=$manager cargo test --locked --offline --release \
-    --features bench --test bench memory_window_bench:: -- --ignored --nocapture
+    --features bench --test bench infinite_context_window_bench:: -- --ignored --nocapture
 done
 ```
 

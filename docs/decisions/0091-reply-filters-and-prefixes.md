@@ -27,4 +27,4 @@ Extensions own both the tag format and its removal. A filter can change what the
 
 The rejected alternatives were a host list of hidden tags and a structured note field; both put one extension's needs in Rust.
 
-Checks: `agent_loop`, `prepare` and `reply_filter` unit tests, `plugins/memory/tests/echo.lua` (every two-cut split of each sample) and `reversible_memory`. [Measured step latency](../../experiments/06-session-resume/memory.md#large-unfolded-context) stays close to the default manager's.
+Checks: `agent_loop`, `prepare` and `reply_filter` unit tests, `plugins/infinite-context/tests/echo.lua` (every two-cut split of each sample) and `infinite_context`. [Measured step latency](../../experiments/06-session-resume/infinite-context.md#large-unfolded-context) stays close to the default manager's.
