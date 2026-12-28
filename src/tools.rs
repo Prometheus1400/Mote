@@ -71,6 +71,7 @@ enum ToolSourceKind {
 #[derive(Clone)]
 struct ResolvedTool {
     name: String,
+    description: String,
     schema: String,
     /// The definition's own availability, before configured
     /// overrides/hidden restrictions are applied.
@@ -342,6 +343,7 @@ impl CheckedTools {
             .into_iter()
             .map(|def| ResolvedTool {
                 name: def.name,
+                description: def.description,
                 schema: def.schema,
                 availability: def.availability,
                 kind: ToolSourceKind::Native,
@@ -355,6 +357,7 @@ impl CheckedTools {
         }) {
             let entry = ResolvedTool {
                 name: def.name.clone(),
+                description: def.description.clone(),
                 schema: def.schema.clone(),
                 availability: def.availability,
                 kind: ToolSourceKind::Lua,
@@ -375,6 +378,7 @@ impl CheckedTools {
                 }
                 resolved.push(ResolvedTool {
                     name,
+                    description: discovered.description.clone(),
                     schema: discovered.input_schema.to_string(),
                     availability: reference.definition(&discovered.input_schema).availability,
                     kind: ToolSourceKind::Mcp,
@@ -391,6 +395,7 @@ impl CheckedTools {
                 existing.plugin = None;
                 existing.mcp = None;
                 let def = codemode::definition();
+                existing.description = def.description;
                 existing.schema = def.schema;
                 existing.availability = def.availability;
             }
@@ -398,6 +403,7 @@ impl CheckedTools {
                 let def = codemode::definition();
                 resolved.push(ResolvedTool {
                     name: def.name,
+                    description: def.description,
                     schema: def.schema,
                     availability: def.availability,
                     kind: ToolSourceKind::CodeMode,
@@ -584,6 +590,7 @@ impl Tools for CheckedTools {
                     .map(|availability| Definition {
                         availability,
                         name: entry.name,
+                        description: entry.description,
                         schema: entry.schema,
                     })
             })
@@ -628,6 +635,7 @@ impl Tools for CheckedTools {
                 listed.push(Definition {
                     availability,
                     name: entry.name,
+                    description: entry.description,
                     schema: entry.schema,
                 });
             }
@@ -1216,6 +1224,7 @@ mod tests {
             Some(host.clone()),
             vec![],
             vec![ToolDef {
+                description: String::new(),
                 owner: "plug".to_string(),
                 name: "write".to_string(),
                 schema: "{}".to_string(),
@@ -1319,6 +1328,7 @@ mod tests {
     impl Tools for StreamingInner {
         fn definitions(&self) -> Vec<Definition> {
             vec![Definition {
+                description: String::new(),
                 availability: crate::contracts::Availability::Everywhere,
                 name: "shell".to_string(),
                 schema: "{}".to_string(),
@@ -1968,6 +1978,7 @@ mod tests {
             },
             client: client as Arc<dyn McpClient>,
             tools: vec![DiscoveredTool {
+                description: String::new(),
                 reference: McpToolRef::new("srv", "edit"),
                 input_schema: json!({
                     "type": "object",
@@ -2414,6 +2425,7 @@ mod tests {
             vec![],
             vec![],
             vec![ToolDef {
+                description: String::new(),
                 owner: "plug".to_string(),
                 name: "ping".to_string(),
                 schema: "{}".to_string(),
@@ -2519,6 +2531,7 @@ mod tests {
             vec![],
             vec![],
             vec![ToolDef {
+                description: String::new(),
                 owner: "plug".to_string(),
                 name: "codemode".to_string(),
                 schema: "{}".to_string(),

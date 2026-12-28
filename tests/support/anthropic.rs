@@ -61,6 +61,7 @@ pub fn lookup_tool() -> Definition {
         "lookup",
         r#"{"type":"object","properties":{"city":{"type":"string"},"units":{"type":"string"}},"required":["city"]}"#,
     )
+    .described("Look up the weather in a city.")
 }
 
 /// The neutral tool-exchange request: instruction, user turn,

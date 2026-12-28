@@ -44,6 +44,23 @@ fn text(fault: &Fault) -> String {
     }
 }
 
+/// A Lua error without its stack traceback, which says nothing to the user.
+pub fn without_traceback(message: &str) -> &str {
+    let message = message
+        .split("\nstack traceback:")
+        .next()
+        .unwrap_or(message);
+    message.strip_prefix("runtime error: ").unwrap_or(message)
+}
+
+/// Why the callback of a plugin failed, for a message that names the plugin.
+pub(crate) fn callback_error(fault: &Fault) -> String {
+    match fault {
+        Fault::Extension { message, .. } => without_traceback(message).to_string(),
+        other => text(other),
+    }
+}
+
 /// `fault`, raised with `message` as its text.
 pub(super) fn fault_as(fault: &Fault, message: String) -> mlua::Error {
     let code = match fault {

@@ -52,7 +52,7 @@ use crate::contracts::{
 use crate::effort::{EffortChoice, EffortLevel};
 use crate::extensions::host::{
     CheckRef, Diagnostic, Loaded, ROLE_CONTEXT_MANAGER, ROLE_PROMPT_BUILDER, ROLE_SESSION_STORE,
-    SessionLink, SessionRun, UsableModel, load_with_settings,
+    ReportFailure, SessionLink, SessionRun, UsableModel, callback_error, load_with_settings,
 };
 use crate::extensions::{CallbackOutcome, collect_feedback};
 use crate::images::{ImageModel, ImageStore};
@@ -544,7 +544,7 @@ impl PersistentHeadless {
             op_lock: Arc::new(tokio::sync::Mutex::new(())),
             shell_running: Default::default(),
             session_cell: Arc::new(Mutex::new(None)),
-            check_diagnostics: Arc::new(Mutex::new(Vec::new())),
+            turn_diagnostics: Arc::new(Mutex::new(Vec::new())),
             weak_self: Mutex::new(None),
             provider_actions: Mutex::new(None),
             launch_model: Mutex::new(None),
@@ -652,7 +652,7 @@ pub struct HeadlessCore {
     /// A `!` command is running (see `headless::shell`).
     shell_running: std::sync::atomic::AtomicBool,
     session_cell: Arc<Mutex<Option<(u64, Arc<Session>)>>>,
-    check_diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
+    turn_diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
     /// Weak handle to this core, set once by [`PersistentHeadless::new`]
     /// after the core is `Arc`-wrapped. Command life-cycle closures and
     /// the plugin-services factory capture only this weak handle and
@@ -923,8 +923,8 @@ impl HeadlessCore {
         self.state.lock().unwrap().last_preparations
     }
 
-    /// Load-time diagnostics plus runtime completion-check failures
-    /// (attributed by owner; a thrown check never becomes feedback).
+    /// Load-time diagnostics plus the callbacks that failed in a turn since,
+    /// each once (attributed by owner; a thrown check never becomes feedback).
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
         self.state.lock().unwrap().diagnostics.clone()
     }
@@ -1781,6 +1781,20 @@ impl HeadlessCore {
         state.unconnected = None;
     }
 
+    /// For callbacks that fail while the turn goes on: the user hears of each
+    /// failure once, and [`Self::diagnostics`] has it when the turn is over.
+    fn failure_report(&self, loaded: &Arc<Loaded>) -> ReportFailure {
+        let loaded = Arc::clone(loaded);
+        let new = Arc::clone(&self.turn_diagnostics);
+        Arc::new(move |owner, message| {
+            if loaded.report_failure(owner, &message) {
+                new.lock()
+                    .unwrap()
+                    .push(Diagnostic::new(Some(owner.to_string()), message));
+            }
+        })
+    }
+
     fn build_adapter(
         &self,
         loaded: &Loaded,
@@ -1820,7 +1834,7 @@ impl HeadlessCore {
         checks: Vec<CheckRef>,
         tools: CheckedTools,
         direct_model: Option<Arc<dyn DirectModel>>,
-        failures: Arc<Mutex<Vec<Diagnostic>>>,
+        report: ReportFailure,
     ) -> Option<crate::agent_loop::CompletionHook> {
         if checks.is_empty() {
             return None;
@@ -1830,7 +1844,7 @@ impl HeadlessCore {
             let checks = checks.clone();
             let tools = tools.clone();
             let direct_model = direct_model.clone();
-            let failures = Arc::clone(&failures);
+            let report = Arc::clone(&report);
             Box::pin(async move {
                 let generation = loaded.host.generation();
                 let cancel = loaded.host.cancel_token();
@@ -1857,7 +1871,7 @@ impl HeadlessCore {
                         source: check.source.clone(),
                         result: match result {
                             Ok(value) => Ok(value.as_str().map(str::to_string)),
-                            Err(fault) => Err(format!("{fault:?}")),
+                            Err(fault) => Err(callback_error(&fault)),
                         },
                     });
                 }
@@ -1866,13 +1880,13 @@ impl HeadlessCore {
                 // its owner (ADR 0055): it contributes no feedback
                 // and triggers no extra step by itself.
                 for failure in &batch.failures {
-                    failures.lock().unwrap().push(Diagnostic::new(
-                        Some(failure.owner.clone()),
+                    report(
+                        &failure.owner,
                         format!(
                             "completion check {} failed: {}",
                             failure.source, failure.message
                         ),
-                    ));
+                    );
                 }
                 drop(batch.failures);
                 if batch.feedback.is_empty() {
@@ -1954,7 +1968,8 @@ impl HeadlessCore {
             Arc::clone(&turn_appender_arc),
             &route,
         );
-        let adapter = Arc::new(adapter);
+        let report = self.failure_report(&loaded);
+        let adapter = Arc::new(adapter.with_report(Arc::clone(&report)));
 
         // Refresh the router's bounded history on every acceptance
         // (assistant reply and each tool outcome), so checks and
@@ -1980,13 +1995,13 @@ impl HeadlessCore {
         let listener_tools = tools.clone();
         let listener_direct = direct_model.clone();
         let listener_turn = Arc::clone(&turn);
-        let listener_failures = Arc::clone(&self.check_diagnostics);
+        let listener_report = Arc::clone(&report);
         let after_outcome: crate::agent_loop::OutcomeHook = Arc::new(move |call, outcome, pos| {
             let listener_loaded = Arc::clone(&listener_loaded);
             let listener_tools = listener_tools.clone();
             let listener_direct = listener_direct.clone();
             let listener_turn = Arc::clone(&listener_turn);
-            let listener_failures = Arc::clone(&listener_failures);
+            let listener_report = Arc::clone(&listener_report);
             let session = Arc::clone(&listener_session);
             Box::pin(async move {
                 let view = session.live_view();
@@ -2039,10 +2054,13 @@ impl HeadlessCore {
                     if let Err(fault) = listener_loaded.host.invoke(req).await
                         && !matches!(fault, Fault::Cancelled)
                     {
-                        listener_failures.lock().unwrap().push(Diagnostic::new(
-                            Some(listener.owner.clone()),
-                            format!("event listener for 'tool_result_accepted' failed: {fault:?}"),
-                        ));
+                        listener_report(
+                            &listener.owner,
+                            format!(
+                                "event listener for 'tool_result_accepted' failed: {}",
+                                callback_error(&fault)
+                            ),
+                        );
                     }
                 }
                 Ok(())
@@ -2055,7 +2073,7 @@ impl HeadlessCore {
             checks,
             tools.clone(),
             direct_model,
-            Arc::clone(&self.check_diagnostics),
+            Arc::clone(&report),
         );
         let hooks = LoopHooks {
             prepare: adapter.clone() as Arc<dyn crate::contracts::Prepare>,
@@ -2065,7 +2083,7 @@ impl HeadlessCore {
             reply_filter: crate::extensions::reply_filter::LuaReplyFilter::new(
                 loaded.host.clone(),
                 loaded.reply_filters(),
-                Arc::clone(&self.check_diagnostics),
+                Arc::clone(&report),
             ),
             retry: *self.retry.lock().unwrap(),
         };
@@ -2113,13 +2131,13 @@ impl HeadlessCore {
             self.finish_retirement().await;
             let mut state = self.state.lock().unwrap();
             state.last_preparations = preparations;
-            let failures = std::mem::take(&mut *self.check_diagnostics.lock().unwrap());
+            let failures = std::mem::take(&mut *self.turn_diagnostics.lock().unwrap());
             state.diagnostics.extend(failures);
             return Err(fault);
         }
         let mut state = self.state.lock().unwrap();
         state.last_preparations = adapter.preparations();
-        let failures = std::mem::take(&mut *self.check_diagnostics.lock().unwrap());
+        let failures = std::mem::take(&mut *self.turn_diagnostics.lock().unwrap());
         state.diagnostics.extend(failures);
         drop(state);
         result

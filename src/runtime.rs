@@ -469,11 +469,7 @@ impl ModelResolver for FixedResolver {
 
 // Re-exported for callers building definition lists for direct requests.
 pub fn definition(name: impl Into<String>, schema: impl Into<String>) -> Definition {
-    Definition {
-        availability: crate::contracts::Availability::Everywhere,
-        name: name.into(),
-        schema: schema.into(),
-    }
+    Definition::new(name, schema)
 }
 
 // Keep `Message` referenced for documentation of the pass-through shapes.

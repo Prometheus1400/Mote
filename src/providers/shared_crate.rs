@@ -57,9 +57,9 @@ use std::sync::{Arc, Mutex};
 use futures_util::StreamExt;
 use genai::adapter::AdapterKind;
 use genai::chat::{
-    ChatMessage, ChatOptions, ChatRequest, ChatRole, ChatStreamEvent, ContentPart, CustomPart,
-    MessageContent, ReasoningEffort, StopReason, StreamEnd, Tool, ToolCall, ToolChunk, ToolConfig,
-    ToolResponse, WebSearchConfig,
+    CacheControl, ChatMessage, ChatOptions, ChatRequest, ChatRole, ChatStreamEvent, ContentPart,
+    CustomPart, MessageContent, ReasoningEffort, StopReason, StreamEnd, Tool, ToolCall, ToolChunk,
+    ToolConfig, ToolResponse, WebSearchConfig,
 };
 use genai::resolver::{AuthData, ProviderConfig};
 use genai::{Client, ModelIden};
@@ -104,7 +104,8 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// * tool definitions are validated before conversion (trimmed-empty
 ///   or duplicate names, unparseable or non-object schemas fail);
 /// * [`Message::Instruction`]s join with `"\n\n"` into the genai
-///   system prompt, empty ones skipped;
+///   system prompt, empty ones skipped. A request with tools is marked
+///   for the prompt cache (see [`mark_for_cache`]);
 /// * user entries become user messages (even when empty), assistant
 ///   entries become an assistant message with its text part followed
 ///   by its tool-call parts (recorded argument strings must parse as
@@ -134,7 +135,10 @@ pub fn to_genai_chat_request(
         let config = WebSearchConfig::default().with_max_uses(MAX_WEB_SEARCHES);
         tools.push(Tool::new_web_search().with_config(ToolConfig::WebSearch(config)));
     }
-    let (system, messages) = convert_messages(resolved, &req.input)?;
+    let (mut system, mut messages) = convert_messages(resolved, &req.input)?;
+    if !req.tools.is_empty() {
+        mark_for_cache(&mut system, &mut messages);
+    }
     let effort = anthropic_effort(&resolved.model_id, &req.effort)?;
 
     let mut chat_req = ChatRequest::new(messages);
@@ -315,7 +319,11 @@ fn convert_tools(definitions: &[Definition]) -> Result<Vec<Tool>, ModelError> {
                 format!("schema of tool `{name}` is not a JSON object"),
             ));
         }
-        tools.push(Tool::new(definition.name.clone()).with_schema(schema));
+        let mut tool = Tool::new(definition.name.clone()).with_schema(schema);
+        if !definition.description.is_empty() {
+            tool = tool.with_description(definition.description.clone());
+        }
+        tools.push(tool);
     }
     Ok(tools)
 }
@@ -375,6 +383,36 @@ fn convert_messages(
         Some(instructions.join("\n\n"))
     };
     Ok((system, messages))
+}
+
+/// Ask Anthropic to cache the request: only marked blocks are. The mark after
+/// the instructions, which come after the tools, is still good when the
+/// conversation was folded or is another one. The mark on the last message
+/// covers all before it, and the next step finds it there.
+///
+/// Marks on blocks work on every server that speaks this protocol, unlike the
+/// single field for the whole request. Writing to the cache costs extra, so the
+/// caller leaves out a request without tools: a summary or a title is asked for
+/// once.
+fn mark_for_cache(system: &mut Option<String>, messages: &mut Vec<ChatMessage>) {
+    if let Some(last) = messages.last_mut() {
+        // Anthropic refuses a mark on a text block that is empty.
+        let has_content = match last.role {
+            ChatRole::Tool => true,
+            ChatRole::User => last.content.texts().iter().any(|text| !text.is_empty()),
+            _ => false,
+        };
+        if has_content {
+            last.options = Some(CacheControl::Ephemeral.into());
+        }
+    }
+    // genai marks a system prompt only when it is a message.
+    if let Some(system) = system.take() {
+        messages.insert(
+            0,
+            ChatMessage::system(system).with_options(CacheControl::Ephemeral),
+        );
+    }
 }
 
 fn flush_tool_responses(messages: &mut Vec<ChatMessage>, pending: &mut Vec<ContentPart>) {
@@ -1919,13 +1957,16 @@ mod tests {
     fn conversion_preserves_tool_exchange_and_matches_openai_encode() {
         let resolved = resolved();
         let req = neutral_request();
-        let (chat_req, options) =
+        let (mut chat_req, options) =
             to_genai_chat_request(&resolved, &req).expect("conversion succeeds");
         assert!(options.capture_usage.unwrap_or(false));
         assert!(options.capture_content.unwrap_or(false));
         assert!(options.capture_tool_calls.unwrap_or(false));
 
-        assert_eq!(chat_req.system.as_deref(), Some("Be terse."));
+        // A marked system prompt travels as a message; see `mark_for_cache`.
+        let system = chat_req.messages.remove(0);
+        assert_eq!(system.role, ChatRole::System);
+        assert_eq!(system.content.texts(), vec!["Be terse."]);
         assert_eq!(chat_req.messages.len(), 4);
         assert!(matches!(
             chat_req.messages[0].role,
@@ -1966,6 +2007,8 @@ mod tests {
         let tools = chat_req.tools.expect("tools converted");
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].name.to_string(), "lookup");
+        let description = "Look up the weather in a city.";
+        assert_eq!(tools[0].description.as_deref(), Some(description));
         assert_eq!(
             tools[0].schema,
             Some(
@@ -1991,6 +2034,7 @@ mod tests {
             body["tools"][0]["name"],
             Value::String("lookup".to_string())
         );
+        assert_eq!(body["tools"][0]["description"], description);
         assert_eq!(
             body["tools"][0]["parameters"]["properties"]["city"]["type"],
             Value::String("string".to_string())
@@ -2768,8 +2812,7 @@ mod tests {
             .await
             .expect("valid attempt prepares");
         assert_eq!(prepared.secret, "sk-test-secret");
-        assert_eq!(prepared.chat_request.system.as_deref(), Some("Be terse."));
-        assert_eq!(prepared.chat_request.messages.len(), 4);
+        assert_eq!(prepared.chat_request.messages.len(), 5);
         let tools = prepared.chat_request.tools.expect("tools converted");
         assert_eq!(tools.len(), 1);
     }
@@ -3317,6 +3360,70 @@ mod tests {
                 "{header}"
             );
         }
+    }
+
+    /// The mark after the instructions holds for the tools too. The one on the
+    /// last message moves with the conversation.
+    #[tokio::test]
+    async fn only_a_request_with_tools_is_marked_for_the_cache() {
+        let server = fixture_server(vec![answer_sse("ok"); 4]);
+        let mark = json!({"type": "ephemeral"});
+        let call = Call {
+            id: "toolu_1".into(),
+            name: "lookup".into(),
+            args: "{}".into(),
+        };
+        let asked = Message::Conversation(Entry::Assistant(Reply {
+            text: String::new(),
+            thinking: String::new(),
+            sources: Vec::new(),
+            effort: None,
+            replay: None,
+            calls: vec![call],
+            usage: None,
+            metadata: None,
+        }));
+        let result = |content: &str| {
+            Message::Conversation(Entry::Tool(Outcome::new(
+                "toolu_1".to_string(),
+                Status::Succeeded,
+                content.to_string(),
+            )))
+        };
+        let told = Message::Instruction("Be terse.".into());
+        let mut once = turn_request(
+            SONNET,
+            ResolvedEffort::default(),
+            vec![told.clone(), user("Hi")],
+        );
+        once.tools.clear();
+        let steps = [
+            vec![told.clone(), user("Hi")],
+            vec![told.clone(), user("Hi"), asked.clone(), result("sunny")],
+            vec![user("Hi"), asked, result("")],
+        ]
+        .map(|input| turn_request(SONNET, ResolvedEffort::default(), input));
+        let adapter = live(SONNET, &server.base_url);
+        for request in steps.into_iter().chain([once]) {
+            run_attempt(&adapter, request).await.expect("completes");
+        }
+
+        let bodies = server.bodies.lock().unwrap().clone();
+        let system = json!([{"type": "text", "text": "Be terse.", "cache_control": mark}]);
+        let hello = json!([{"type": "text", "text": "Hi", "cache_control": mark}]);
+        assert_eq!(bodies[0]["system"], system);
+        assert_eq!(bodies[0]["messages"][0]["content"], hello);
+        assert_eq!(bodies[1]["system"], system);
+        for body in &bodies[..3] {
+            let marks = body.to_string().matches("cache_control").count();
+            let wanted = 1 + usize::from(body.get("system").is_some());
+            assert_eq!(marks, wanted, "{body}");
+        }
+        for body in &bodies[1..3] {
+            assert_eq!(body["messages"][2]["content"][0]["cache_control"], mark);
+        }
+        assert_eq!(bodies[3]["system"], "Be terse.");
+        assert!(!bodies[3].to_string().contains("cache_control"));
     }
 
     #[tokio::test]

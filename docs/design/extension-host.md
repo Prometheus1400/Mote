@@ -219,6 +219,8 @@ A callback can also wait for another one. `mote.promise()` has `wait(timeout_ms)
 
 If `setup` throws, Mote names the plugin, drops everything it registered and loads the rest.
 
+A turn goes on when a prompt contribution, a check on a finished turn, a reply filter or a `tool_result_accepted` listener fails. Mote names the plugin and the error in a notice, or on stderr without a terminal, once for each different failure.
+
 ## Modules
 
 `require` works as in standard Lua, and also finds embedded modules, paths relative to the calling file (`./helper.lua`), and files of an enabled repository plugin (`mote.ui.presets/looks/codex.lua`). Relative modules are cached by the file they lead to, so two plugins can each have a `./helper.lua`.

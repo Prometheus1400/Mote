@@ -159,11 +159,12 @@ The names are `default-dark`, `default-light`, `terminal`, `catppuccin-latte`, `
 
 ## Write a tool that displays well
 
-A tool's recorded arguments decide how its call looks. Give the presentation what it needs:
+`description` tells the model what the tool does and when to use it. A tool's recorded arguments decide how its call looks. Give the presentation what it needs:
 
 ```lua
 mote.tools.register({
     name = "ticket_lookup",
+    description = "Look up a ticket by its number. Use it when the user names one.",
     schema = {
         type = "object",
         properties = { id = { type = "string" } },

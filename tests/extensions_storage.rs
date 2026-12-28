@@ -1475,8 +1475,8 @@ end }"#,
         .collect();
     assert_eq!(
         lint_failures.len(),
-        2,
-        "one per completion attempt: {diagnostics:?}"
+        1,
+        "told once, though it failed at both attempts: {diagnostics:?}"
     );
     assert!(
         lint_failures
@@ -2703,6 +2703,49 @@ end }"#,
     let requests = format!("{:?}", model.requests()[1].input);
     let wanted = "SEEN name outcome pos status | read failed true / failed";
     assert!(requests.contains(wanted), "{requests}");
+    within(headless.shutdown()).await;
+}
+
+/// A contributor runs at every step. When it fails, the step goes on without
+/// its text, and the user hears of it once.
+#[tokio::test]
+async fn a_failed_prompt_contribution_is_told_once() {
+    let fx = Fixture::new();
+    fx.write(
+        "plugins/guidance.lua",
+        r#"return { setup = function()
+    mote.prompt.register_contributor(function() error("no such file") end)
+    mote.prompt.register_contributor(function() return "THE OTHER TEXT" end)
+end }"#,
+    );
+    let init = fx.write("plugins/init.lua", r#"return { "./guidance.lua" }"#);
+    let model = QueueModel::new();
+    model.reply("", vec![call("c1", "read", json!({ "path": "README.md" }))]);
+    model.reply("done", vec![]);
+    let (headless, _r) = fx.headless(model.clone(), Some(init), big_limits(), events_log());
+    within(headless.create("s1")).await.unwrap();
+    turn_ok(&headless, "go").await;
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert!(request_joined(request).contains("THE OTHER TEXT"));
+    }
+    let notices = headless.ui_host().unwrap().take_notices();
+    let notices: Vec<_> = notices
+        .iter()
+        .map(|notice| (notice.level.as_str(), notice.text.as_str()))
+        .collect();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    let (level, text) = notices[0];
+    assert_eq!(level, "warning");
+    assert!(
+        text.starts_with("./guidance.lua: left out of the system prompt, because it failed: ")
+            && text.ends_with("no such file"),
+        "{text}"
+    );
+    let known = headless.diagnostics();
+    assert_eq!(known.len(), 1, "{known:?}");
     within(headless.shutdown()).await;
 }
 

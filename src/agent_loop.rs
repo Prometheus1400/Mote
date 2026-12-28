@@ -890,11 +890,13 @@ mod tests {
             Self {
                 definitions: vec![
                     Definition {
+                        description: String::new(),
                         availability: crate::contracts::Availability::Everywhere,
                         name: "read".to_owned(),
                         schema: "{}".to_owned(),
                     },
                     Definition {
+                        description: String::new(),
                         availability: crate::contracts::Availability::Everywhere,
                         name: "edit".to_owned(),
                         schema: "{}".to_owned(),

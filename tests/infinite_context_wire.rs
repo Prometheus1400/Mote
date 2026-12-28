@@ -145,7 +145,10 @@ async fn a_suggestion_is_the_last_user_message_on_every_wire_and_is_not_saved() 
 
     let anthropic = resolved("anthropic", "anthropic", "test-model");
     let (shared, _) = to_genai_chat_request(&anthropic, request).unwrap();
-    assert_eq!(shared.system.as_deref(), Some(system));
+    // A request with tools has its system prompt marked for the cache, which
+    // genai does only for one that is a message.
+    assert_eq!(shared.messages[0].role, genai::chat::ChatRole::System);
+    assert_eq!(shared.messages[0].content.texts(), vec![system]);
     let last = shared.messages.last().unwrap();
     assert_eq!(last.role, genai::chat::ChatRole::User);
     let parts = || shared.messages.iter().flat_map(|one| one.content.parts());

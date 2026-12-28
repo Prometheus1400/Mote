@@ -176,26 +176,18 @@ impl NativeTools {
 impl Tools for NativeTools {
     fn definitions(&self) -> Vec<Definition> {
         vec![
-            Definition {
-                availability: crate::contracts::Availability::Everywhere,
-                name: "read".to_string(),
-                schema: read_schema().to_string(),
-            },
-            Definition {
-                availability: crate::contracts::Availability::Everywhere,
-                name: "edit".to_string(),
-                schema: edit_schema().to_string(),
-            },
-            Definition {
-                availability: crate::contracts::Availability::Everywhere,
-                name: "write".to_string(),
-                schema: write_schema().to_string(),
-            },
-            Definition {
-                availability: crate::contracts::Availability::Everywhere,
-                name: "shell".to_string(),
-                schema: shell_schema().to_string(),
-            },
+            Definition::new("read", read_schema().to_string()).described(
+                "Read a file. Returns the whole text of a UTF-8 file, or shows you an image, up to 10 MiB. Fails on a directory.",
+            ),
+            Definition::new("edit", edit_schema().to_string()).described(
+                "Replace one piece of text in a file. `old` must match the file exactly, with its whitespace, and occur only once: add surrounding lines until it does. Use this and not `write` to change part of a file.",
+            ),
+            Definition::new("write", write_schema().to_string()).described(
+                "Create a file, or replace everything in one. Creates missing parent directories. To change part of a file, use `edit`.",
+            ),
+            Definition::new("shell", shell_schema().to_string()).described(
+                "Run a shell command in the workspace root and return its output and exit status. Each call starts a new shell, so `cd` and variables do not last. There is no terminal, so a command cannot ask for input. Of long output you get the start and the end.",
+            ),
         ]
     }
 

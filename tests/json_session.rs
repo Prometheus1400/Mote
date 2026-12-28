@@ -436,7 +436,7 @@ async fn a_single_prompt_needs_no_requests_and_fails_like_its_turn() {
 // --- the real program, with a loopback model ------------------------------
 
 /// Holds every turn while a file named `hold` exists in the directory, and
-/// prints where it must not.
+/// prints where it must not. Its other contributor fails.
 const NOISY: &str = r#"return { setup = function()
     print("noise from setup")
     mote.prompt.register_contributor(function()
@@ -444,6 +444,7 @@ const NOISY: &str = r#"return { setup = function()
         mote.process.spawn({ command = "echo noise; while [ -e hold ]; do sleep 0.05; done" }):wait()
         return nil
     end)
+    mote.prompt.register_contributor(function() error("no guidance today") end)
 end }"#;
 
 struct Program {
@@ -520,6 +521,16 @@ fn stdout_carries_only_json_whatever_plugins_print() {
     assert_eq!(last_end(&lines)["type"], "completed");
     assert!(stderr.contains("noise from setup"), "{stderr}");
     assert!(stderr.contains("noise from a turn"), "{stderr}");
+    let failure: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.contains("no guidance today"))
+        .collect();
+    assert_eq!(failure.len(), 1, "{stderr}");
+    assert!(
+        failure[0].starts_with("mote: diagnostic: ./noisy.lua: left out of the system prompt"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("stack traceback"), "{stderr}");
 }
 
 #[test]

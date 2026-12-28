@@ -2,12 +2,12 @@
 //! streams passes through every registered filter, in load order, before the
 //! UI shows it or history keeps it.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 
-use super::host::{Diagnostic, ReplyFilterRef};
+use super::host::{ReplyFilterRef, ReportFailure, callback_error};
 use crate::agent_loop::{ReplyFilter, ReplyStream};
 use crate::contracts::{Fault, Pending, ResultOf};
 use crate::runtime::{CallbackKind, HostHandle, InvokeRequest};
@@ -15,7 +15,7 @@ use crate::runtime::{CallbackKind, HostHandle, InvokeRequest};
 pub struct LuaReplyFilter {
     host: HostHandle,
     filters: Arc<Vec<ReplyFilterRef>>,
-    failures: Arc<Mutex<Vec<Diagnostic>>>,
+    report: ReportFailure,
 }
 
 /// Turns build their own filter over one VM, so ids are process-wide: a
@@ -28,13 +28,13 @@ impl LuaReplyFilter {
     pub fn new(
         host: HostHandle,
         filters: &[ReplyFilterRef],
-        failures: Arc<Mutex<Vec<Diagnostic>>>,
+        report: ReportFailure,
     ) -> Option<Arc<dyn ReplyFilter>> {
         (!filters.is_empty()).then(|| {
             Arc::new(LuaReplyFilter {
                 host,
                 filters: Arc::new(filters.to_vec()),
-                failures,
+                report,
             }) as Arc<dyn ReplyFilter>
         })
     }
@@ -45,7 +45,7 @@ impl ReplyFilter for LuaReplyFilter {
         Box::new(LuaReplyStream {
             host: self.host.clone(),
             filters: Arc::clone(&self.filters),
-            failures: Arc::clone(&self.failures),
+            report: Arc::clone(&self.report),
             id: STREAMS.fetch_add(1, Ordering::Relaxed),
         })
     }
@@ -54,7 +54,7 @@ impl ReplyFilter for LuaReplyFilter {
 struct LuaReplyStream {
     host: HostHandle,
     filters: Arc<Vec<ReplyFilterRef>>,
-    failures: Arc<Mutex<Vec<Diagnostic>>>,
+    report: ReportFailure,
     id: u64,
 }
 
@@ -77,10 +77,13 @@ impl LuaReplyStream {
         if let Err(fault) = &result
             && !matches!(fault, Fault::Cancelled)
         {
-            self.failures.lock().unwrap().push(Diagnostic::new(
-                Some(filter.owner.clone()),
-                format!("reply filter failed; showing the original reply: {fault:?}"),
-            ));
+            (self.report)(
+                &filter.owner,
+                format!(
+                    "reply filter failed; showing the original reply: {}",
+                    callback_error(fault)
+                ),
+            );
         }
         result
     }
@@ -120,6 +123,8 @@ impl ReplyStream for LuaReplyStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
     use crate::extensions::host::load;
 
     async fn filter(
@@ -127,7 +132,7 @@ mod tests {
     ) -> (
         crate::extensions::host::Loaded,
         Arc<dyn ReplyFilter>,
-        Arc<Mutex<Vec<Diagnostic>>>,
+        Arc<Mutex<Vec<(String, String)>>>,
     ) {
         let bundled = sources
             .iter()
@@ -135,11 +140,12 @@ mod tests {
             .collect();
         let loaded = load(None, bundled).await.unwrap();
         let failures = Arc::new(Mutex::new(Vec::new()));
-        let filter = LuaReplyFilter::new(
-            loaded.host.clone(),
-            loaded.reply_filters(),
-            Arc::clone(&failures),
-        )
+        let filter = LuaReplyFilter::new(loaded.host.clone(), loaded.reply_filters(), {
+            let failures = Arc::clone(&failures);
+            Arc::new(move |owner, message| {
+                failures.lock().unwrap().push((owner.to_string(), message));
+            })
+        })
         .expect("filters are registered");
         (loaded, filter, failures)
     }
@@ -195,7 +201,7 @@ mod tests {
             assert!(filter.open().push("text").await.is_err());
             let failures = failures.lock().unwrap();
             assert_eq!(failures.len(), 1);
-            assert_eq!(failures[0].owner.as_deref(), Some("faulty"));
+            assert_eq!(failures[0].0, "faulty");
         }
     }
 }
