@@ -1558,8 +1558,11 @@ mod terminal_management {
         ));
 
         push_line(&input, "!!printf %s-%s needs none");
+        // Its output is live until it has ended, and holds the next prompt back.
         wait_until("a command without a model", || {
-            any_contains(&trace, "needs-none")
+            let trace = trace.lock().unwrap();
+            let mut done = trace.iter().filter(|entry| entry.kind != WriteKind::Live);
+            done.any(|entry| entry.lines.iter().any(|line| line.contains("needs-none")))
         })
         .await;
         assert!(!any_contains(&trace, "Connect a provider"));
