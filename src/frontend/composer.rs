@@ -47,6 +47,7 @@ use serde_json::{Value, json};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::composer_elements::{Elements, Labels, is_element_char};
+use super::shown::ShownAs;
 use super::styled::{Alignment, Attributes, Padding, Span, StyledLine, Token};
 
 use super::input::InputEvent;
@@ -2108,6 +2109,22 @@ pub struct ComposerPresentation {
     pub background: Option<String>,
     pub padding: Padding,
     pub tokens: ComposerTokens,
+}
+
+impl ComposerPresentation {
+    /// The same look for another session, so that nobody writes to the wrong
+    /// one: its own colour, and an empty composer that names it.
+    pub(super) fn for_another_session(&self, shown: &ShownAs) -> ComposerPresentation {
+        let mut look = self.clone();
+        let token = shown.token().as_str().to_string();
+        look.tokens.prompt = token.clone();
+        look.tokens.border = token.clone();
+        look.tokens.cursor = token;
+        if let Some(placeholder) = &shown.placeholder {
+            look.placeholder.clone_from(placeholder);
+        }
+        look
+    }
 }
 
 impl Default for ComposerPresentation {

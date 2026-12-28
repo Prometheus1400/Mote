@@ -4,7 +4,7 @@ local function read(files)
 	local s = open({ plugins = "", inside = "mote.subagents", files = files })
 	return s:inside(
 		[[
-		local found = require("../agents.lua")(mote)({ "agents" }, ...)
+		local found = require("../agents.lua").loader(mote, true)({ "agents" }, ...)
 		local problems = {}
 		for _, problem in ipairs(found.problems) do problems[#problems + 1] = problem:match("([^/]+)$") end
 		return { names = found.names, by_name = found.by_name, problems = problems }
@@ -84,4 +84,42 @@ test("a broken file is named with what is wrong, and the others are there", func
 		"twice.md: `description` is there twice",
 		"two words.md: its file name is not one word, so it needs a `name`",
 	})
+end)
+
+test("the agent that comes with the plugin can be left out, and is marked", function()
+	local s = open({
+		plugins = "",
+		inside = "mote.subagents",
+		files = {
+			["agents/own.md"] = "---\ndescription: x\nmodel: inherit\n---\nHi",
+		},
+	})
+	local names = s:inside(
+		[[
+		local files = require("../agents.lua")
+		local with, without = files.loader(mote, true)({ "agents" }, ...), files.loader(mote, false)({ "agents" }, ...)
+		return { with.names, without.names, with.by_name.general.bundled, with.by_name.own.bundled, with.by_name.own.model }
+	]],
+		s:work()
+	)
+	eq(names, { { "general", "own" }, { "own" }, true, false, "inherit" })
+end)
+
+test("a call shows the model and effort it has", function()
+	local s = open({ plugins = "", inside = "mote.subagents" })
+	local details = s:inside([[
+		local describe = require("../describe.lua")
+		local function detail(args, output)
+			args.action, args.title = "start", "Look"
+			return describe({ args = args, output = output, status = output and "success" or "running" }).detail
+		end
+		return {
+			detail({ agent = "reviewer" }),
+			detail({ model = "luna", effort = "low" }),
+			detail({ model = "luna", effort = "default" }),
+			detail({ agent = "reviewer" }, "Agent reviewer (a1) started on luna/high: Look on: this\nYou get a message."),
+			detail({ agent = "reviewer" }, "Agent reviewer (a1) started: Look on: this\nYou get a message."),
+		}
+	]])
+	eq(details, { "Look", "luna/low · Look", "luna · Look", "luna/high · Look", "Look" })
 end)

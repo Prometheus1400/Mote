@@ -79,6 +79,8 @@ pub(super) struct ReplaySnapshot {
     /// `!!` runs and unsaved `!` runs, which no record holds.
     pub runs: Vec<LocalRun>,
     pub view: ReplayView,
+    /// What comes before the oldest row.
+    pub heading: Vec<StyledLine>,
 }
 
 type KeyedRows = (Pos, u8, u64, BlockKind, Vec<StyledLine>);
@@ -357,6 +359,7 @@ async fn replay_inner<P: SessionPort + 'static>(
             rebuilt = with_notice;
         }
     }
+    rebuilt.splice(0..0, snapshot.heading.iter().cloned());
     stats.rendered_rows = rebuilt.len();
     stats.truncated = history_truncated;
     let records: Vec<Record> = retained.into_values().collect();

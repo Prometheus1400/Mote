@@ -166,6 +166,7 @@ return {
 			id = VIEW,
 			area = "above-composer",
 			focusable = true,
+			when = "always",
 			data = { "queue", "turn", "composer" },
 			render = function(ctx) return restyle.in_margin(mote, options().margin, ctx, draw) end,
 		})

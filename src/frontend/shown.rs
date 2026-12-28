@@ -21,21 +21,92 @@ use crate::session_list::SessionRow;
 use crate::terminal::frontend::picker::{ProviderActionReply, ProviderOverview};
 use crate::terminal::frontend::render::fault_label;
 use crate::terminal::frontend::session_port::{Attached, SessionAppearance, SessionPort};
+use crate::terminal::frontend::styled::{self, Attributes, Span, StyledLine, Token, tokens};
 use crate::user_shell::{ShellCommand, ShellDone, ShellOutputSink};
 
 /// How long a session may take to say where it stands. The terminal waits.
 const ATTACH_LIMIT: Duration = Duration::from_secs(5);
 
-/// A session to show, and what the terminal calls it.
+/// What the terminal calls a session it shows, and how it tells it apart.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShownAs {
+    pub title: String,
+    /// More about it, such as its model.
+    pub detail: Option<String>,
+    /// The colour of what sets it apart. The accent colour by default.
+    pub token: Option<String>,
+    /// What an empty composer says.
+    pub placeholder: Option<String>,
+}
+
+impl ShownAs {
+    pub fn token(&self) -> Token {
+        Token::new(self.token.as_deref().unwrap_or(tokens::ACCENT))
+    }
+
+    /// Its title and detail, or as much of them as fits.
+    fn label(&self, width: usize) -> String {
+        let mut label = styled::sanitize_text(&self.title);
+        if let Some(detail) = &self.detail {
+            label = format!("{label} · {}", styled::sanitize_text(detail));
+        }
+        styled::truncate_text(&label, width.max(1), true)
+    }
+
+    /// A bar over the whole width, right above the composer.
+    pub(super) fn bar(&self, width: usize) -> StyledLine {
+        let hint = "esc to go back ";
+        let room = width.saturating_sub(hint.len() + 2);
+        let (label, hint) = match room < MIN_TITLE {
+            true => (self.label(width.saturating_sub(1)), ""),
+            false => (self.label(room), hint),
+        };
+        let used = 1 + styled::display_width(&label) + hint.len();
+        let space = " ".repeat(width.saturating_sub(used));
+        let filled = |text: String, bold| Span {
+            attributes: Attributes {
+                reverse: true,
+                bold,
+                ..Attributes::NONE
+            },
+            ..Span::new(text, self.token())
+        };
+        StyledLine::new(vec![
+            filled(format!(" {label}"), true),
+            filled(format!("{space}{hint}"), false),
+        ])
+    }
+
+    /// The first rows of its transcript.
+    pub(super) fn heading(&self, width: usize) -> Vec<StyledLine> {
+        let label = self.label(width.saturating_sub(8));
+        let used = 4 + styled::display_width(&label);
+        let rest = "─".repeat(width.saturating_sub(used));
+        let bold = Span {
+            attributes: Attributes::bold(),
+            ..Span::new(label, self.token())
+        };
+        let rule = |text: String| Span::new(text, self.token());
+        vec![
+            StyledLine::new(vec![rule("── ".into()), bold, rule(format!(" {rest}"))]),
+            StyledLine::default(),
+        ]
+    }
+}
+
+/// With fewer cells than this for the title, the hint goes.
+const MIN_TITLE: usize = 12;
+
+/// A session to show in place of the open one.
 pub struct Shown {
     pub session: Arc<dyn SessionPort>,
-    pub title: String,
+    pub label: ShownAs,
 }
 
 impl Shown {
     /// What to say when it left the screen because attaching to it failed.
     pub(super) fn lost(&self, fault: &Fault) -> String {
-        let title = &self.title;
+        let title = &self.label.title;
         if self.session.ended() {
             return format!("{title} has ended");
         }

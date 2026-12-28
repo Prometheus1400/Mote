@@ -145,3 +145,26 @@ fn help_and_model_listing_do_not_open_a_store() {
         assert!(!root.path().join("unused").exists());
     }
 }
+
+#[test]
+fn plugins_know_the_home_folder_and_can_be_given_another() {
+    let root = TempDir::new().unwrap();
+    let init = root.path().join("home.lua");
+    std::fs::write(&init, "error('home is ' .. tostring(mote.env.home()))").unwrap();
+    let init = init.to_str().unwrap();
+    let other = root.path().join("other");
+    for (args, home) in [
+        (vec!["--init", init], root.path().join("home")),
+        (
+            vec!["--init", init, "--home", other.to_str().unwrap()],
+            other.clone(),
+        ),
+    ] {
+        let output = run_mote(&root, &args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("home is {}", home.display())),
+            "{stderr}"
+        );
+    }
+}

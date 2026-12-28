@@ -180,11 +180,11 @@ session:stop()
 
 - **Store:** the child uses the open session's store, even with a different `cwd`. Set `store` to choose another folder. A relative path starts at the open session's working directory. `mote.store.root()` returns the absolute path of the [store directory](context-and-session-store.md#the-store), or `nil` if none is available.
 - **Steering:** `prompt`, `follow_up`, `steer` and `interrupt` do what the user's keys do. `read(first, last)` returns records, as `mote.history.read` does.
-- **Model:** the connection, account, model and effort of the open session, unless `spec` names a model. The account never reaches Lua. A continued session (`session = id`) gets them again too: they are not saved with it.
+- **Model:** the connection, account, model and effort of the open session, unless `spec` names a model. `session.connection` and `session.model` say which once it is ready. The account never reaches Lua. A continued session (`session = id`) gets them again too: they are not saved with it.
 - **Ending:** `finish()` lets it complete what it was asked, and `stop()` interrupts it. Both leave it saved. It has 10 seconds to stop, so that it can stop sessions of its own.
 - **Trouble:** a child that crashes or cannot start ends the wait with `state = "failed"` and what it printed last. One that writes anything but the protocol, such as another version of Mote, is stopped.
 - **Lifetime:** as for processes. Reload, a session change and exit stop it.
-- **On screen:** `session:show({ title = "helper" })` puts its conversation in place of the open one, and `mote.session.show_main()` goes back. See [another session on screen](frontend.md#another-session-on-screen).
+- **On screen:** `session:show({ title = "helper" })` puts its conversation in place of the open one, with an optional `detail`, `token` and `placeholder` that [set it apart](frontend.md#another-session-on-screen), and `mote.session.show_main()` goes back.
 
 `mote.session.directory()` is the folder of the open session, which `mote.env.cwd()` need not be.
 

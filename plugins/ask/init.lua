@@ -308,8 +308,7 @@ return {
 		end
 
 		local function draw(ctx, look)
-			-- The question is of the open session, and not of one on screen instead.
-			if not open or ctx.shown then return nil end
+			if not open then return nil end
 			local question = open.questions[open.index]
 			local tokens, words, icons = look.tokens, look.words, look.icons
 			local width_of = mote.ui.display_width

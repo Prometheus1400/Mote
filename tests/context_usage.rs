@@ -21,6 +21,7 @@ use mote::{
 use tempfile::TempDir;
 
 use crate::jsonl;
+use crate::runner::Runner;
 use crate::wait;
 
 use wait::within;
@@ -310,7 +311,7 @@ impl ProviderActions for Switch {
         Ok(None)
     }
     fn preferred(&self) -> ResultOf<Vec<ModelKey>> {
-        Ok(Vec::new())
+        Ok(vec![ModelKey::new("box", None, "unlisted")])
     }
     fn save_default(&self, _key: Option<&ModelKey>) -> ResultOf<()> {
         Ok(())
@@ -365,4 +366,38 @@ async fn a_model_switch_keeps_the_count_and_takes_the_new_window() {
         "10.5k · window unknown · counted by metered"
     );
     client.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_plugin_can_list_the_models_that_model_offers() {
+    let model = Arc::new(Metered::default());
+    let runner = Runner::open(model.clone(), |_, headless| {
+        headless.with_provider_actions(Arc::new(Switch(model)))
+    })
+    .await;
+    let list = "out.models = {} for i, one in ipairs(mote.model.list()) do
+        out.models[i] = one.connection .. '/' .. one.model .. (one.current and ' now' or '')
+    end";
+    runner.run(list).await;
+    let before = runner.out().await["models"].clone();
+    // The one in use is there although nothing lists it, and preferred ones
+    // come before the others.
+    assert_eq!(before.as_array().unwrap().len(), 3, "{before}");
+    assert!(before[0].as_str().unwrap().ends_with(" now"), "{before}");
+    assert_eq!(
+        (&before[1], &before[2]),
+        (&"box/unlisted".into(), &"api-key/small".into())
+    );
+
+    within(SessionPort::provider_model(
+        &*runner.headless,
+        vec!["small".into()],
+    ))
+    .await
+    .unwrap();
+    runner.run(list).await;
+    assert_eq!(
+        runner.out().await["models"],
+        serde_json::json!(["box/unlisted", "api-key/small now"])
+    );
 }

@@ -591,6 +591,10 @@
 
 ---What a view can ask for with `data`, about the session on screen. The events
 ---you hear are those of the open one.
+---The session on screen with which a view is drawn: the open one, another one
+---that is shown in its place, or either.
+---@alias MoteViewWhen "main"|"shown"|"always"
+
 ---@alias MoteViewDataName "turn"|"queue"|"composer"
 
 ---Times are on the clock of `ctx.now_ms`. Ask for your own redraws with
@@ -626,7 +630,7 @@
 ---@field owner string
 ---@field view string
 ---@field data MoteViewData  only what the view asked for with `data`; the other fields are missing
----@field shown? { title: string, active: boolean, phase: string, step: integer }  the session on screen, when that is not the open one; the events you hear are still those of the open one
+---@field shown? { title: string, detail?: string, active: boolean, phase: string, step: integer }  the session on screen, when that is not the open one; the events you hear are still those of the open one
 
 ---@alias MoteViewRenderer fun(ctx: MoteViewContext): MoteUiReturn
 
@@ -645,6 +649,7 @@
 ---@class MoteViewOpts
 ---@field area? MoteViewArea
 ---@field focusable? boolean can have the keys. The mouse is captured only while a view has them
+---@field when? MoteViewWhen  default `main`
 ---@field data? MoteViewDataName[]  what it gets as `ctx.data`; it is drawn again when that changes
 
 ---@class MoteViewTable
@@ -653,12 +658,14 @@
 ---@field name? string
 ---@field area? MoteViewArea
 ---@field focusable? boolean
+---@field when? MoteViewWhen
 ---@field data? MoteViewDataName[]
 
 ---@class MoteViewSpec
 ---@field id string
 ---@field area? MoteViewArea
 ---@field focusable? boolean
+---@field when? MoteViewWhen  default `main`
 ---@field data? MoteViewDataName[]  what it gets as `ctx.data`; it is drawn again when that changes
 ---@field render MoteViewRenderer
 
@@ -1044,6 +1051,7 @@
 ---@field height number
 ---@field theme string
 ---@field active boolean
+---@field shown boolean  another session is on screen, and these fields are about that one
 ---@field phase string
 ---@field step number
 ---@field attempt number
@@ -1351,6 +1359,17 @@ mote.model = {}
 ---@return MoteReplyData
 function mote.model.request(request) end
 
+---@class MoteUsableModel
+---@field connection string
+---@field model string
+---@field current boolean  the open session uses it
+
+---The models of every connected connection, preferred ones first, as `/model`
+---offers them. A connection may take others by name. Raises without an open
+---session.
+---@return MoteUsableModel[]
+function mote.model.list() end
+
 ---Session reasoning-effort view. `requested` is the confirmed choice
 ---(`default` or a level). `effective` is the level the next request resolves
 ---to; it is nil for the provider default. `pending` is an unconfirmed save,
@@ -1525,6 +1544,8 @@ function mote.process.spawn(spec) end
 ---@class MoteSession
 ---@field pid integer
 ---@field id? string  nil until it is ready
+---@field connection? string  what it runs on; nil until it is ready
+---@field model? string
 local MoteSession = {}
 ---Start a turn. Refused while one runs.
 ---@param text string
@@ -1555,7 +1576,7 @@ function MoteSession:finish() end
 ---Put it on screen in place of the open session, once it is ready. What the
 ---user types goes to it. Escape goes back. Returns at once, and does nothing
 ---without a terminal.
----@param opts? { title?: string }  shown above the composer; default its id
+---@param opts? MoteShowOptions
 function MoteSession:show(opts) end
 ---How the process ended, or nil while it runs.
 ---@return MoteSessionExit|nil
@@ -2169,8 +2190,17 @@ function mote.ui.pick(spec) end
 ---@return nil
 function mote.ui.register_notice(callback) end
 
+---How the terminal tells a shown session from the open one.
+---@class MoteShowOptions
+---@field title? string  on the bar above the composer and before its first message; default its id
+---@field detail? string  more about it, after the title
+---@field token? MoteSemanticToken  the colour of the bar and of the composer; default `accent`
+---@field placeholder? string  what the empty composer says
+
 ---@class MoteShownContext
 ---@field title string  as given to `MoteSession:show`
+---@field detail? string
+---@field token MoteSemanticToken
 ---@field active boolean  whether it works on a turn
 ---@field phase string
 ---@field width integer

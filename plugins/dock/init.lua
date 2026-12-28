@@ -120,20 +120,17 @@ return {
 			local counts, order = {}, {}
 			for _, entry in ipairs(rows) do
 				local one = entry.row.singular or "task"
-				if entry.key ~= "main" then
-					if not counts[one] then
-						counts[one] = { 0, entry.row.plural or one .. "s" }
-						order[#order + 1] = one
-					end
-					counts[one][1] = counts[one][1] + 1
+				if not counts[one] then
+					counts[one] = { 0, entry.row.plural or one .. "s" }
+					order[#order + 1] = one
 				end
+				counts[one][1] = counts[one][1] + 1
 			end
 			local parts = {}
 			for _, one in ipairs(order) do
 				local count = counts[one]
 				parts[#parts + 1] = count[1] .. " " .. (count[1] == 1 and one or count[2])
 			end
-			if #parts == 0 then parts[1] = opts.main end
 			local spans = { { text = table.concat(parts, separator), token = tokens.summary } }
 			if opts.hints and opts.keys.open[1] then
 				spans[2] = { text = separator .. opts.keys.open[1] .. " " .. words.to_open, token = tokens.hint }
@@ -284,12 +281,16 @@ return {
 			id = VIEW,
 			area = opts.area,
 			focusable = true,
+			when = "always",
 			render = function(outer)
 				refresh_options()
 				return restyle.in_margin(mote, opts.margin, outer, function(ctx)
 					failure = nil
 					local rows = collect()
 					if not ctx.focused then opened = nil end
+					-- It is about the open session. Its key still opens it, for the way
+					-- back or to another one.
+					if ctx.shown and not ctx.focused then return nil end
 					if opened then
 						follow(rows)
 						mote.ui.request_refresh(VIEW, opts.refresh_ms)

@@ -69,7 +69,7 @@ use super::tool_presentation::{
     GroupRows, PresentationLimits, ToolChild, ToolDetailLevel, ToolKind, ToolPresentation,
     ToolState, ToolStyleCache, present, render_timed_tool_group, tools_hook_registered,
 };
-use crate::contracts::{Call, CallActivity, Entry, Fault, NATIVE_OWNER, Outcome, Record};
+use crate::contracts::{Call, CallActivity, Entry, Fault, NATIVE_OWNER, Outcome, Record, ViewWhen};
 use crate::extensions::host::Loaded;
 
 pub use crate::contracts::{
@@ -1354,6 +1354,7 @@ pub fn with_native_views<'a>(
         view_id: id.to_string(),
         area: "above-composer".to_string(),
         focusable: false,
+        when: ViewWhen::Always,
         data: Vec::new(),
         export: String::new(),
     });
@@ -2128,8 +2129,11 @@ impl ViewManager {
             }
         };
         let mut placed = BTreeSet::new();
+        let another = input.shown.is_some();
         placements.retain(|placement| {
-            self.registrations.contains_key(&placement.key) && placed.insert(placement.key.clone())
+            let registered = self.registrations.get(&placement.key);
+            registered.is_some_and(|view| view.when.holds(another))
+                && placed.insert(placement.key.clone())
         });
         // The refresh requests of a hidden view are gone, so what it drew
         // before would never change again. It starts over when it is back.

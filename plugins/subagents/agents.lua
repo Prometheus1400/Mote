@@ -7,7 +7,8 @@ local BUNDLED = here:match("^(.*)[/\\]") or "."
 -- Goes to the agent's process in one environment variable, which Linux limits.
 local MAX_PROMPT = 48 * 1024
 
-local EFFORTS =
+local EFFORTS = { "default", "off", "minimal", "low", "medium", "high", "xhigh", "max" }
+local IS_EFFORT =
 	{ default = true, off = true, minimal = true, low = true, medium = true, high = true, xhigh = true, max = true }
 
 local function trim(text) return (text:gsub("^%s+", ""):gsub("%s+$", "")) end
@@ -49,7 +50,7 @@ local FIELDS = {
 		return text
 	end,
 	effort = function(text)
-		if not EFFORTS[text] then return nil, "must be an effort level, such as `high`" end
+		if not IS_EFFORT[text] then return nil, "must be an effort level, such as `high`" end
 		return text
 	end,
 	hidden = function(text)
@@ -119,10 +120,16 @@ local function parse(text, file)
 	return agent
 end
 
-return function(mote)
+local M = { EFFORTS = EFFORTS }
+
+function M.is_effort(text) return IS_EFFORT[text] == true end
+
+---@param mote Mote
+---@param bundled boolean whether to have the agent that comes with the plugin
+function M.loader(mote, bundled)
 	-- Folders in which agents are looked for, the nearest one last.
 	local function folders(dirs, directory)
-		local out = { BUNDLED }
+		local out = { bundled and BUNDLED or nil }
 		for _, dir in ipairs(dirs) do
 			if dir:match("^~/") then
 				local home = mote.env.home()
@@ -157,7 +164,7 @@ return function(mote)
 						problem = "it cannot be read"
 					end
 					if agent then
-						agent.path = path
+						agent.path, agent.bundled = path, folder == BUNDLED
 						found.by_name[agent.name] = agent
 					else
 						found.problems[#found.problems + 1] = ("%s: %s"):format(path, problem)
@@ -172,3 +179,5 @@ return function(mote)
 		return found
 	end
 end
+
+return M

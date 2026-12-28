@@ -10,6 +10,7 @@
 ---@field text? string
 ---@field token? MoteSemanticToken
 ---@field spans? MoteStyledSpan[]
+---@field when? MoteViewWhen the session on screen with which it is there; default `main`, the open one
 
 ---@alias MoteLineBuiltIn "cwd"|"branch"|"provider"|"model"|"effort"|"thinking"|"context"|"queued"|"phase"|"elapsed"
 

@@ -206,8 +206,7 @@ return {
 
 			local function draw(ctx)
 				local items = list.items
-				-- The list is of the open session, and not of one on screen instead.
-				if #items == 0 or seen_finished or ctx.shown then return nil end
+				if #items == 0 or seen_finished then return nil end
 				local look = style()
 				local tokens, words = look.tokens, look.words
 				local done, total = List.count(list)

@@ -54,6 +54,7 @@ use super::input::{
 };
 use super::render::report::retry_reason;
 use super::session_port::{EffortDisplay, SessionAppearance};
+use super::shown::ShownAs;
 use super::styled::{Alignment, Span, StyledLine, Token};
 use super::views::{
     ActionOutcome, DisplayedView, IN_PLACE, Place, ViewFrame, ViewFrameInput, ViewKey, ViewManager,
@@ -686,6 +687,7 @@ struct UiStatusKey {
     height: usize,
     active: bool,
     thinking_visible: bool,
+    another: bool,
     phase: String,
     step: u64,
     attempt: u64,
@@ -708,6 +710,7 @@ struct StyleStatusSnapshot {
     height: usize,
     active: bool,
     thinking_visible: bool,
+    another: bool,
     phase: String,
     step: u64,
     attempt: u64,
@@ -885,6 +888,8 @@ pub struct UiBridge {
     last_work_active: bool,
     /// What the `shown` hook was last asked, and drew. `None`: the native row.
     shown_rows: Option<(JsonValue, Option<Vec<StyledLine>>)>,
+    /// The session on screen at the last refresh, when not the open one.
+    shown_as: Option<ShownAs>,
     /// What the `views` hook was told, and the views it chose.
     placements: Option<(JsonValue, Option<Vec<ViewPlacement>>)>,
     /// When the turn began that the open session was left with.
@@ -928,6 +933,7 @@ impl UiBridge {
             work_started: None,
             last_work_active: false,
             shown_rows: None,
+            shown_as: None,
             placements: None,
             work_left: None,
             dirty: false,
@@ -1296,6 +1302,11 @@ impl UiBridge {
             self.dirty = true;
         }
         self.draft_was_empty = draft_empty;
+        // Another session on screen has other views.
+        if self.shown_as.as_ref() != core.shown() {
+            self.shown_as = core.shown().cloned();
+            self.dirty = true;
+        }
         let startup_active = core.startup_active();
         let startup_changed = self.startup_was_active != startup_active;
         if !self.dirty && !ui_input_changed && !startup_changed && core.active_turn().is_none() {
@@ -1326,9 +1337,10 @@ impl UiBridge {
         // One row is for its text field, and one parts it from the text.
         let free = core.height().saturating_sub(self.style_rows.len() + 2);
         input.max_height_in_place = Some(free.max(1));
-        input.shown = core.shown().map(|title| {
+        input.shown = core.shown().map(|shown| {
             json!({
-                "title": title,
+                "title": shown.title,
+                "detail": shown.detail,
                 "active": active,
                 "phase": core.phase_label(),
                 "step": core.step(),
@@ -1367,6 +1379,7 @@ impl UiBridge {
             height: core.height(),
             active,
             thinking_visible: core.thinking_visible(),
+            another: core.shown().is_some(),
             phase: core.phase_label().to_string(),
             step: core.step(),
             attempt: core.attempt(),
@@ -1526,13 +1539,15 @@ impl UiBridge {
         loaded: &Loaded,
         core: &mut TerminalCore,
     ) -> Option<String> {
-        let component = core.shown().and_then(|_| loaded.ui_component("shown"));
-        let Some(component) = component else {
+        let component = core.shown().zip(loaded.ui_component("shown"));
+        let Some((shown, component)) = component else {
             self.shown_rows = None;
             return None;
         };
         let mut arg = json!({
-            "title": core.shown(),
+            "title": shown.title,
+            "detail": shown.detail,
+            "token": shown.token().as_str(),
             "active": core.active_turn().is_some(),
             "phase": core.phase_label(),
             "width": core.width(),
@@ -1671,6 +1686,7 @@ impl UiBridge {
             height: snapshot.height,
             active: snapshot.active,
             thinking_visible: snapshot.thinking_visible,
+            another: snapshot.another,
             phase: snapshot.phase.clone(),
             step: snapshot.step,
             attempt: snapshot.attempt,
@@ -1687,6 +1703,7 @@ impl UiBridge {
                 "width": snapshot.width,
                 "height": snapshot.height,
                 "thinking_visible": key.thinking_visible,
+                "shown": key.another,
                 "theme": self.theme,
                 "now_ms": self.now_ms(),
                 "active": key.active,

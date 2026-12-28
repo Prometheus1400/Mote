@@ -81,7 +81,7 @@ use crate::contracts::{
     AutocompleteRankerRef, Availability, CancelToken, CharEstimator, Definition, DirectRequest,
     EditorRef, Entry, ExtensionEntry, Fault, Generation, JsonValue, MessageData, MessageDisplay,
     NATIVE_OWNER, Pending, PendingInput, RecordData, RefreshRequest, ReplyData, ResultOf,
-    TokenEstimator, ViewActionRegistration, ViewData, ViewRegistration, ViewSnapshot,
+    TokenEstimator, ViewActionRegistration, ViewData, ViewRegistration, ViewSnapshot, ViewWhen,
 };
 use crate::effort::{EffortChoice, EffortSupport};
 use crate::extensions::process::{self, Process};
@@ -105,7 +105,9 @@ pub const ROLE_COMPOSER_EDITOR: &str = "composer.editor";
 /// filters remain independent.
 pub const ROLE_AUTOCOMPLETE_RANKER: &str = "autocomplete.ranker";
 
+mod models;
 mod pick;
+pub use models::{ListModels, UsableModel};
 pub use pick::{PickRequest, PickRow, PickRows, PickTab};
 mod promise;
 mod prompts;
@@ -1110,6 +1112,7 @@ struct PendingView {
     view_id: String,
     area: String,
     focusable: bool,
+    when: ViewWhen,
     data: Vec<ViewData>,
     render: Value,
 }
@@ -1121,6 +1124,7 @@ impl PendingView {
             view_id: self.view_id,
             area: self.area,
             focusable: self.focusable,
+            when: self.when,
             data: self.data,
             export,
         }
@@ -1726,6 +1730,8 @@ pub struct SessionLink {
     pub prompts: prompts::ReadPrompts,
     /// How to run another session.
     pub programs: SessionPrograms,
+    /// The models that can be used now, preferred ones first.
+    pub models: ListModels,
 }
 
 /// One process and the plugin functions that listen to it, by name.
@@ -3650,6 +3656,7 @@ fn make_mote_table(
                 }
             })?,
         )?;
+        models::install(lua, &model_table, ctx)?;
         mote.raw_set("model", model_table)?;
     }
 

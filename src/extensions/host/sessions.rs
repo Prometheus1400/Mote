@@ -16,7 +16,8 @@ use super::{
 use crate::contracts::{ControlReply, Fault, LiveEvent, Pending, Pos, ResultOf};
 use crate::remote::client::{self, Client, Ending, Outcome, Program, Told, TurnEnd};
 use crate::terminal::frontend::render::fault_label;
-use crate::terminal::frontend::shown::Shown;
+use crate::terminal::frontend::shown::{Shown, ShownAs};
+use crate::terminal::frontend::ui::valid_semantic_token;
 
 /// What a plugin may choose for a new run. What it leaves out is the same as
 /// in the open session.
@@ -244,6 +245,12 @@ impl mlua::UserData for SessionHandle {
         fields.add_field_method_get("id", |_, this| {
             Ok(this.client.ready().and_then(|ready| ready.session))
         });
+        fields.add_field_method_get("connection", |_, this| {
+            Ok(this.client.ready().and_then(|ready| ready.connection))
+        });
+        fields.add_field_method_get("model", |_, this| {
+            Ok(this.client.ready().and_then(|ready| ready.model))
+        });
     }
 
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
@@ -296,10 +303,15 @@ impl mlua::UserData for SessionHandle {
             json_to_lua(&lua, &rest_json(last, client.ending()))
         });
         methods.add_method("show", |lua, this, opts: Option<Table>| {
-            let title = match &opts {
-                Some(opts) => opts.get::<Option<String>>("title")?,
-                None => None,
+            let field = |name: &str| match &opts {
+                Some(opts) => opts.get::<Option<String>>(name),
+                None => Ok(None),
             };
+            let (title, token) = (field("title")?, field("token")?);
+            if let Some(token) = token.as_ref().filter(|token| !valid_semantic_token(token)) {
+                return Err(runtime_err(format!("show: there is no token '{token}'")));
+            }
+            let (detail, placeholder) = (field("detail")?, field("placeholder")?);
             let generation = this.ctx.generation_for(lua);
             let shared = Arc::clone(&this.ctx.shared);
             let client = this.client.clone();
@@ -309,8 +321,13 @@ impl mlua::UserData for SessionHandle {
             // when there is something to attach to.
             tokio::spawn(async move {
                 if let Ok(ready) = client.opened().await {
-                    let title = title.or(ready.session).unwrap_or_default();
-                    shared.show(order, Some(Arc::new(Shown { session, title })), generation);
+                    let label = ShownAs {
+                        title: title.or(ready.session).unwrap_or_default(),
+                        detail,
+                        token,
+                        placeholder,
+                    };
+                    shared.show(order, Some(Arc::new(Shown { session, label })), generation);
                 }
             });
             Ok(())

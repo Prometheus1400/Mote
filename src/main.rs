@@ -231,7 +231,8 @@ struct CliArgs {
     /// $XDG_CONFIG_HOME/mote/init.lua (~/.config/mote/init.lua) when present.
     #[arg(long, value_name = "PATH", allow_hyphen_values = true)]
     init: Option<PathBuf>,
-    /// Plugin home directory.
+    /// Home directory for plugins and for what Mote reads there, such as
+    /// AGENTS.md (default: yours).
     #[arg(long, value_name = "DIR", allow_hyphen_values = true)]
     home: Option<PathBuf>,
     /// Resume session ID from the store.
@@ -1078,6 +1079,12 @@ async fn run_plugins(mut args: Vec<String>) -> anyhow::Result<()> {
     }
 }
 
+/// The user's home folder, where `AGENTS.md`, skills and agents of their own are.
+fn user_home() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
+    home.map(PathBuf::from)
+}
+
 async fn run() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() == Some("plugins") {
@@ -1206,7 +1213,7 @@ async fn run() -> anyhow::Result<()> {
     let mut headless = PersistentHeadless::new_with_tools(
         PersistentConfig {
             init,
-            home: cli.home.clone(),
+            home: cli.home.clone().or_else(user_home),
             store_root,
             directory,
             route,

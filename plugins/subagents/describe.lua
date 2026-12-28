@@ -29,7 +29,9 @@ return function(call)
 	local named = output:match("[Aa]gent (%S+) %(a%d+%)")
 	local out = { verb = verb, subject = named or args.action == "start" and (args.agent or "general") or args.id }
 	if args.action == "start" then
-		out.detail = text.short(args.title or args.task, 60)
+		-- The result says which model it was. Before that, the call may.
+		local model = output:match("^Agent [^\n]- on (%S+): ") or text.model(args.model, args.effort)
+		out.detail = (model and model .. " · " or "") .. text.short(args.title or args.task, 60)
 	elseif args.action == "message" then
 		out.detail = text.short(args.text, 60)
 	end

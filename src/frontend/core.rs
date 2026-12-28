@@ -58,6 +58,7 @@ use crate::terminal::frontend::render::{
     thinking_prefix, wrap_line,
 };
 use crate::terminal::frontend::session_port::SessionPort;
+use crate::terminal::frontend::shown::ShownAs;
 use crate::terminal::frontend::spacing::{
     BlockKind, TranscriptStyle, is_unpainted_blank, place_block,
 };
@@ -715,7 +716,7 @@ pub struct TerminalCore {
     /// `restore_batch`).
     restored_undelivered: BTreeSet<(Option<SessionId>, u64)>,
     /// What the session shown in place of the open one is called.
-    shown: Option<String>,
+    shown: Option<ShownAs>,
     /// The next attach changes only which session is shown, so what belongs
     /// to the last one is kept for when it comes back.
     turning: bool,
@@ -1739,15 +1740,7 @@ impl TerminalCore {
 
     /// The native row that names the session shown in place of the open one.
     pub(super) fn shown_row(&self) -> Option<StyledLine> {
-        let title = self.shown.as_ref()?;
-        let hint = " · esc to go back";
-        let room = self.width().saturating_sub(hint.chars().count());
-        let title = styled::sanitize_text(title);
-        let title = styled::truncate_text(&title, room.max(1), true);
-        Some(StyledLine::new(vec![
-            Span::new(title, Token::new(tokens::ACCENT)),
-            Span::new(hint, Token::new(tokens::TEXT_MUTED)),
-        ]))
+        Some(self.shown.as_ref()?.bar(self.width()))
     }
 
     /// Say how many of the above-composer rows belong to open tool groups.
@@ -1849,16 +1842,15 @@ impl TerminalCore {
 
     // -- attach / snapshot -------------------------------------------------
 
-    /// The next attach shows another session under this title, or the open
-    /// one again.
-    pub fn show(&mut self, title: Option<String>) {
-        self.shown = title;
+    /// The next attach shows another session, or the open one again.
+    pub fn show(&mut self, shown: Option<ShownAs>) {
+        self.shown = shown;
         self.turning = true;
     }
 
-    /// The title of the session shown in place of the open one.
-    pub fn shown(&self) -> Option<&str> {
-        self.shown.as_deref()
+    /// What the session shown in place of the open one is called.
+    pub fn shown(&self) -> Option<&ShownAs> {
+        self.shown.as_ref()
     }
 
     /// Draw these rows in place of the composer, or the composer again. What is
@@ -2211,6 +2203,9 @@ impl TerminalCore {
             streams: self.replay_streams.clone(),
             runs: self.shell.local.clone(),
             view: self.replay_view,
+            heading: (replaces.then_some(self.shown.as_ref()).flatten())
+                .map(|shown| shown.heading(self.width()))
+                .unwrap_or_default(),
         };
         reflow::prepare_replay(port, host, snapshot)
     }
@@ -4544,7 +4539,10 @@ impl TerminalCore {
                 _ if self.collecting.is_none() => Some(&default_presentation),
                 _ => None,
             };
-            match structured {
+            // Another session on screen has a composer of its own colour.
+            let theirs = (structured.zip(self.shown.as_ref()))
+                .map(|(look, shown)| look.for_another_session(shown));
+            match theirs.as_ref().or(structured) {
                 Some(presentation) => {
                     let transcript_gap = self.transcript_style.gap;
                     let replacement = self.replacement.as_ref();
@@ -4972,7 +4970,10 @@ mod tests {
         let shown = |turn| {
             let mut core = TerminalCore::new(60, 12);
             let _ = core.on_attached(idle_snapshot(0));
-            core.show(Some("helper".into()));
+            core.show(Some(ShownAs {
+                title: "helper".into(),
+                ..ShownAs::default()
+            }));
             let mut snapshot = idle_snapshot(0);
             snapshot.session = Some("other".into());
             snapshot.turn = turn;
@@ -5006,7 +5007,10 @@ mod tests {
         let main = core.session.clone();
         let _ = core.notify_text(NoticeLevel::Info, "kept");
         let _ = core.on_input(InputEvent::Char('m'));
-        core.show(Some("helper".into()));
+        core.show(Some(ShownAs {
+            title: "helper".into(),
+            ..ShownAs::default()
+        }));
         let _ = core.on_attached(other());
         assert_eq!((core.draft(), of(&core, &main)), ("", 1));
         let _ = core.on_input(InputEvent::Char('h'));
