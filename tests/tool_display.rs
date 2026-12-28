@@ -1,4 +1,4 @@
-//! Offline checks for tool display hints: `mote.register_tool{display=...}`
+//! Offline checks for tool display hints: `mote.tools.register{display=...}`
 //! and `mote.register_tool_display(name, display)`. A test plugin's own
 //! `tool_group` hook echoes the context each call receives, so the rows
 //! show exactly what the host passed. No provider or network is involved.
@@ -114,8 +114,8 @@ async fn group_rows(loaded: &Loaded, calls: Vec<Call>) -> Vec<String> {
 async fn label_argument_and_kind_hints_reach_the_group_context() {
     let (loaded, _dir) = load_plugin(&plugin(
         r#"
-    mote.register_tool("lookup", function() return "ok" end)
-    mote.register_tool("peek", function() return "ok" end)
+    mote.tools.register("lookup", function() return "ok" end)
+    mote.tools.register("peek", function() return "ok" end)
     mote.register_tool_display("lookup", { label = "Lookup", argument = "query" })
     mote.register_tool_display("peek", { label = "Peek", kind = "read" })
 "#,
@@ -152,7 +152,7 @@ async fn label_argument_and_kind_hints_reach_the_group_context() {
 async fn kind_hint_falls_back_to_generic_when_arguments_do_not_fit() {
     let (loaded, _dir) = load_plugin(&plugin(
         r#"
-    mote.register_tool("peek", function() return "ok" end)
+    mote.tools.register("peek", function() return "ok" end)
     mote.register_tool_display("peek", { kind = "read" })
 "#,
     ))
@@ -167,7 +167,7 @@ async fn kind_hint_falls_back_to_generic_when_arguments_do_not_fit() {
 async fn register_tool_display_overrides_the_tools_own_hint() {
     let (loaded, _dir) = load_plugin(&plugin(
         r#"
-    mote.register_tool({
+    mote.tools.register({
         name = "lookup",
         execute = function() return "ok" end,
         display = { label = "Old", argument = "query" },
@@ -236,7 +236,7 @@ async fn one_call_has_the_same_facts_alone_and_in_a_group() {
     let load = async |hook: &str| {
         load_plugin(&format!(
             r#"return {{ setup = function()
-    for _, name in ipairs({{ "peek", "wrong" }}) do mote.register_tool(name, function() return "ok" end) end
+    for _, name in ipairs({{ "peek", "wrong" }}) do mote.tools.register(name, function() return "ok" end) end
     mote.register_tool_display("peek", {{ label = "Peek", kind = "read" }})
     mote.register_tool_display("wrong", {{ kind = "shell" }})
     local function facts(call)

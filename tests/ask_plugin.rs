@@ -290,7 +290,7 @@ async fn another_plugin_can_ask_and_a_user_can_draw_it() {
             default.lines[#default.lines + 1] = { text = shown.index .. ' von ' .. shown.count }
             return default
         end } } }";
-    let guard = "mote.register_tool_check('shell', function(ctx)
+    let guard = "mote.tools.register_check('shell', function(ctx)
             local result = mote.extensions.get('mote.ask', 'ask')({ questions = { {
                 question = 'Run ' .. ctx.tool.args.command .. '?', options = { 'Yes', 'No' } } } })
             local answer = result.answers[1]

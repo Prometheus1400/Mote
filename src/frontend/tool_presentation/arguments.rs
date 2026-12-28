@@ -3,7 +3,7 @@
 //! A tool added by a user, a plugin or an MCP server reaches the UI as a
 //! name and a JSON object. Presets still need the one argument that says
 //! what the call is about. A tool can name it with a display hint
-//! (`mote.register_tool{display = {argument = "query"}}`); otherwise it is
+//! (`mote.tools.register{display = {argument = "query"}}`); otherwise it is
 //! inferred from the recorded arguments, never from the tool's behavior.
 
 use serde_json::{Map, Value};

@@ -8,7 +8,7 @@ use mote::extensions::host::{self, Loaded};
 use mote::runtime::{CallbackKind, InvokeRequest};
 use mote::terminal::frontend::views::ToolGroupTracker;
 
-const DEPLOY: &str = r#"mote.register_tool({ name = "deploy", execute = function() end, display = {
+const DEPLOY: &str = r#"mote.tools.register({ name = "deploy", execute = function() end, display = {
     label = "ship",
     describe = function(call)
         if call.args.plain then return nil end

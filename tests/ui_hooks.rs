@@ -767,7 +767,7 @@ async fn status_hook_override_preserves_widgets_editor_tool_views_and_theme_swit
             mote.register_editor(function(_input)
                 return { handled = true, ops = {} }
             end)
-            mote.register_tool("custom-tool", function(_call) return "ok" end)
+            mote.tools.register("custom-tool", function(_call) return "ok" end)
             mote.register_view({
                 id = "custom-tool-view",
                 area = "above-composer",

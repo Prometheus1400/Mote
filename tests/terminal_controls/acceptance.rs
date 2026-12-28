@@ -380,7 +380,7 @@ async fn terminal_runs_phase2_reader_swap_in_parity_with_headless() {
             "plugins/reader.lua",
             &format!(
                 r#"return {{ setup = function()
-    mote.register_tool("read", function(_call)
+    mote.tools.register("read", function(_call)
         local text = mote.fs.read_text("{}")
         return text or "plugin-read-missing"
     end, {{ type = "object", title = "PLUGINREAD" }})

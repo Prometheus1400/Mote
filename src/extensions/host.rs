@@ -62,6 +62,7 @@ use serde_json::json;
 mod extensions;
 mod failure;
 mod files;
+mod tools;
 
 use crate::commands::{
     BuiltinHandlers, CommandRegistry, CommandTarget, PluginCommand, PluginCommandRunner,
@@ -71,11 +72,10 @@ use crate::commands::{
 };
 use crate::contracts::{
     ActionCondition, ActionScope, AutocompleteContributorRef, AutocompleteFilterRef,
-    AutocompleteRankerRef, Availability, ByteStore, Call, CancelToken, CharEstimator, Definition,
+    AutocompleteRankerRef, Availability, ByteStore, CancelToken, CharEstimator, Definition,
     DirectRequest, EditorRef, Entry, ExtensionEntry, Fault, Generation, JsonValue, MessageData,
-    NATIVE_OWNER, OutcomeData, Pending, PendingInput, RecordData, RefreshRequest, ReplyData,
-    ResultOf, StoreHandle, TokenEstimator, ToolContext, ViewActionRegistration, ViewData,
-    ViewRegistration, ViewSnapshot,
+    NATIVE_OWNER, Pending, PendingInput, RecordData, RefreshRequest, ReplyData, ResultOf,
+    StoreHandle, TokenEstimator, ViewActionRegistration, ViewData, ViewRegistration, ViewSnapshot,
 };
 use crate::effort::{EffortChoice, EffortSupport};
 use crate::extensions::process::{self, Process};
@@ -169,7 +169,7 @@ pub struct ReplyFilterRef {
     pub export: String,
 }
 
-/// Schema recorded for a tool registered through `mote.register_tool`.
+/// Schema recorded for a tool registered through `mote.tools.register`.
 /// `schema` is JSON text (`"{}"` when the plugin supplied none).
 /// `availability` defaults to [`Availability::Everywhere`].
 #[derive(Clone, Debug, PartialEq)]
@@ -292,7 +292,7 @@ impl Loaded {
         &self.reply_filters
     }
 
-    /// Schemas recorded by `mote.register_tool` at load.
+    /// Schemas recorded by `mote.tools.register` at load.
     pub fn tool_definitions(&self) -> &[ToolDef] {
         &self.tool_defs
     }
@@ -1163,10 +1163,10 @@ const REGISTRATIONS: [(&str, &str, When); 20] = [
     ("", "register_autocomplete_contributor", When::Any),
     ("", "register_autocomplete_filter", When::Any),
     ("", "register_check", When::Setup),
-    ("", "register_tool_check", When::Setup),
-    ("", "register_tool_filter", When::Setup),
+    ("tools", "register_check", When::Setup),
+    ("tools", "register_filter", When::Setup),
     ("", "register_reply_filter", When::Setup),
-    ("", "register_tool", When::Setup),
+    ("tools", "register", When::Setup),
     ("", "register_command", When::Setup),
     ("", "register_context", When::Setup),
     ("", "register_store", When::Setup),
@@ -3326,33 +3326,6 @@ fn command_call_from_values(values: &[Value]) -> mlua::Result<CommandCall> {
     Ok(call)
 }
 
-fn availability_from_name(value: &str) -> mlua::Result<Availability> {
-    match value {
-        "everywhere" => Ok(Availability::Everywhere),
-        "code_mode_only" => Ok(Availability::CodeModeOnly),
-        "outside_code_mode_only" => Ok(Availability::OutsideCodeModeOnly),
-        other => Err(runtime_err(format!(
-            "register_tool availability must be \"everywhere\", \"code_mode_only\" or \"outside_code_mode_only\", got \"{other}\""
-        ))),
-    }
-}
-
-fn schema_from_value(value: &Value) -> mlua::Result<String> {
-    match value {
-        Value::String(text) => Ok(text.to_str()?.to_string()),
-        Value::Table(_) => {
-            let mut json = lua_to_json(value).map_err(runtime_err)?;
-            json.sort_all_objects();
-            serde_json::to_string(&json).map_err(|err| runtime_err(err.to_string()))
-        }
-        Value::Nil => Ok("{}".to_string()),
-        other => Err(runtime_err(format!(
-            "tool schema must be a string or table, got {}",
-            other.type_name()
-        ))),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // The public `mote` API, installed per plugin owner.
 // ---------------------------------------------------------------------------
@@ -3526,29 +3499,6 @@ fn make_mote_table(
     }
     {
         let c = ctx.clone();
-        let make_tool_check = |c: Arc<PluginCtx>| {
-            move |_lua: &Lua, (tool, func): (String, Function)| {
-                c.register(|regs| regs.tool_checks.push((tool, Value::Function(func))));
-                Ok(())
-            }
-        };
-        mote.raw_set(
-            "register_tool_check",
-            lua.create_function(make_tool_check(c))?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_tool_filter",
-            lua.create_function(move |_lua, func: Function| {
-                c.register(|regs| regs.tool_filters.push(Value::Function(func)));
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
         mote.raw_set(
             "register_reply_filter",
             lua.create_function(move |lua, factory: Function| {
@@ -3582,24 +3532,6 @@ end"#,
     {
         let c = ctx.clone();
         mote.raw_set(
-            "register_tool_detail",
-            lua.create_function(move |_lua, (name, callback): (String, Value)| {
-                if name.trim().is_empty() {
-                    return Err(runtime_err("register_tool_detail: name must not be empty"));
-                }
-                if !matches!(&callback, Value::Function(_)) {
-                    return Err(runtime_err(
-                        "register_tool_detail: callback must be a function",
-                    ));
-                }
-                c.add_tool_detail_default(name, callback);
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        mote.raw_set(
             "register_tool_display",
             lua.create_function(move |_lua, (name, value): (String, Value)| {
                 if name.trim().is_empty() {
@@ -3607,75 +3539,6 @@ end"#,
                 }
                 let display = tool_display_from_value(&value, "register_tool_display")?;
                 c.add_tool_display(name, display, true);
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let c = ctx.clone();
-        mote.raw_set(
-            "register_tool",
-            lua.create_function(move |_lua, args: MultiValue| {
-                let values: Vec<Value> = args.into_iter().collect();
-                let mut display = None;
-                let (name, func, schema, availability) = match values.as_slice() {
-                    [Value::String(name), Value::Function(func)] => (
-                        name.to_str()?.to_string(),
-                        func.clone(),
-                        "{}".to_string(),
-                        Availability::Everywhere,
-                    ),
-                    [Value::String(name), Value::Function(func), schema_value] => (
-                        name.to_str()?.to_string(),
-                        func.clone(),
-                        schema_from_value(schema_value)?,
-                        Availability::Everywhere,
-                    ),
-                    [Value::Table(table)] => {
-                        let name = table
-                            .get::<Option<String>>("name")?
-                            .ok_or_else(|| runtime_err("tool table needs a name"))?;
-                        let mut found = None;
-                        for field in ["execute", "run", "handler", "call"] {
-                            if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
-                                found = Some(func);
-                                break;
-                            }
-                        }
-                        let func = found.ok_or_else(|| {
-                            runtime_err("tool table needs an execute/run/handler function")
-                        })?;
-                        let schema = match table.get::<Option<Value>>("schema") {
-                            Ok(Some(value)) => schema_from_value(&value)?,
-                            _ => "{}".to_string(),
-                        };
-                        let availability = match table.get::<Option<Value>>("availability")? {
-                            Some(Value::String(text)) => availability_from_name(&text.to_str()?)?,
-                            Some(other) => {
-                                return Err(runtime_err(format!(
-                                    "register_tool availability must be a string, got {}",
-                                    other.type_name()
-                                )));
-                            }
-                            None => Availability::Everywhere,
-                        };
-                        if let Some(value) = table.get::<Option<Value>>("display")? {
-                            display = Some(tool_display_from_value(&value, "register_tool")?);
-                        }
-                        (name, func, schema, availability)
-                    }
-                    _ => {
-                        return Err(runtime_err(
-                            "mote.register_tool expects (name, fn) or ({name=..., execute=fn})",
-                        ));
-                    }
-                };
-                if let Some(display) = display {
-                    c.add_tool_display(name.clone(), display, false);
-                }
-                c.add_callback(format!("tool.{name}"), Value::Function(func));
-                c.register(|regs| regs.tool_defs.push((name.clone(), schema, availability)));
-                c.add_candidate(format!("tool.{name}"));
                 Ok(())
             })?,
         )?;
@@ -4667,95 +4530,6 @@ end"#,
         )?;
     }
 
-    // --- tools ---
-    {
-        let tools_table = lua.create_table()?;
-        {
-            let c = ctx.clone();
-            tools_table.raw_set(
-                "definitions",
-                lua.create_function(move |lua, ()| {
-                    let definitions = c
-                        .shared
-                        .services_for(lua)
-                        .and_then(|services| services.tools.clone())
-                        .map(|tools| tools.definitions())
-                        .unwrap_or_default();
-                    json_to_lua(
-                        lua,
-                        &serde_json::to_value(&definitions).unwrap_or(json!([])),
-                    )
-                })?,
-            )?;
-        }
-        {
-            let c = ctx.clone();
-            tools_table.raw_set(
-                "call",
-                lua.create_async_function(move |lua: Lua, (name, args): (String, Value)| {
-                    let c = c.clone();
-                    async move {
-                        let services = services_or_err(&c.shared, &lua)?;
-                        services.cancel.check().map_err(fault_err)?;
-                        let tools = services
-                            .tools
-                            .clone()
-                            .ok_or_else(|| runtime_err("no tools service in this callback"))?;
-                        let args_text = match &args {
-                            Value::Nil => String::new(),
-                            Value::String(text) => text.to_str()?.to_string(),
-                            other => {
-                                let json = lua_to_json(other).map_err(runtime_err)?;
-                                serde_json::to_string(&json)
-                                    .map_err(|err| err.to_string())
-                                    .map_err(runtime_err)?
-                            }
-                        };
-                        // Rust assigns the child id and inherits
-                        // generation, cancellation, parent and the
-                        // Code Mode scope from the enclosing call;
-                        // dispatch still reports provisional/settled
-                        // activity through the checked router.
-                        let outcome = match &services.tool_context {
-                            Some(parent_ctx) => {
-                                tools
-                                    .invoke_child(parent_ctx.clone(), name, args_text)
-                                    .await
-                            }
-                            None => {
-                                let seq = c.shared.next_id();
-                                let call_id = format!("{}:{seq}", c.owner);
-                                let tool_context = ToolContext {
-                                    scope: crate::contracts::ToolScope::OutsideCodeMode,
-                                    call_id: call_id.clone(),
-                                    generation: services.generation,
-                                    cancel: services.cancel.clone(),
-                                    parent: None,
-                                };
-                                tools
-                                    .run_ctx(
-                                        Call {
-                                            id: call_id,
-                                            name,
-                                            args: args_text,
-                                        },
-                                        tool_context,
-                                    )
-                                    .await
-                            }
-                        };
-                        let data = OutcomeData::from(&outcome);
-                        json_to_lua(
-                            &lua,
-                            &serde_json::to_value(&data).unwrap_or(JsonValue::Null),
-                        )
-                    }
-                })?,
-            )?;
-        }
-        mote.raw_set("tools", tools_table)?;
-    }
-
     // --- direct model ---
     {
         let model_table = lua.create_table()?;
@@ -5130,6 +4904,7 @@ end"#,
     };
     files::install(lua, &mote, ctx, home)?;
     suggestions::install(lua, &mote, ctx)?;
+    tools::install(lua, &mote, ctx)?;
     extensions::install(lua, &mote, ctx)?;
 
     // --- looks and settings (decision 0090) ---
@@ -6965,7 +6740,9 @@ async fn load_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::{Appender, DirectModel, HistoryView, Outcome, Pos, Status, Tools};
+    use crate::contracts::{
+        Appender, Call, DirectModel, HistoryView, Outcome, Pos, Status, ToolContext, Tools,
+    };
     use tokio::sync::{Barrier, oneshot};
 
     // ---- deterministic offline fakes (scripted services only) ----
@@ -7007,16 +6784,16 @@ mote.extensions.export("api_probe", {
            and has(mote.extensions.owners) and has(mote.extensions.use)
            and has(mote.register_ui_composer) and has(mote.register_ui_messages)
            and has(mote.register_ui_tools) and has(mote.register_ui_tool_detail)
-           and has(mote.register_tool_detail)
+           and has(mote.tools.register_detail)
            and has(mote.register_ui_tool_group) and has(mote.register_ui_startup)
            and has(mote.register_ui_status) and has(mote.register_ui_picker)
            and has(mote.register_ui_markdown) and has(mote.register_ui_transcript)
-           and has(mote.register_check) and has(mote.register_tool_check)
+           and has(mote.register_check) and has(mote.tools.register_check)
            and has(mote.register_command) and has(mote.register_editor)
            and has(mote.register_autocomplete_contributor)
            and has(mote.register_autocomplete_filter)
            and has(mote.register_autocomplete_ranker)
-           and has(mote.register_tool_filter) and has(mote.register_reply_filter)
+           and has(mote.tools.register_filter) and has(mote.register_reply_filter)
            and has(mote.register_prompt_contributor)
            and has(mote.register_prompt_builder)
            and mote.record_extension == nil and mote.request_refresh == nil
@@ -8882,8 +8659,8 @@ return {}
                 (
                     "filter-a",
                     r#"return { setup = function()
-                        mote.register_tool_filter(function(info) return info.name ~= "read" end)
-                        mote.register_tool_filter(function(info)
+                        mote.tools.register_filter(function(info) return info.name ~= "read" end)
+                        mote.tools.register_filter(function(info)
                             return info.server == "github" and info.original_name == "edit"
                         end)
                     end }"#,
@@ -8891,7 +8668,7 @@ return {}
                 (
                     "filter-b",
                     r#"return { setup = function()
-                        mote.register_tool_filter(function(info)
+                        mote.tools.register_filter(function(info)
                             return info.source == "mcp" and info.scope == "outside_code_mode"
                         end)
                     end }"#,
@@ -8955,11 +8732,11 @@ return {}
             bundled(&[(
                 "avail",
                 r#"return { setup = function()
-                    mote.register_tool("plain-positional", function() return "x" end)
-                    mote.register_tool({ name = "helper", availability = "code_mode_only", execute = function() return "x" end })
-                    mote.register_tool({ name = "direct", availability = "outside_code_mode_only", execute = function() return "x" end })
-                    mote.register_tool({ name = "plain", availability = "everywhere", execute = function() return "x" end })
-                    mote.register_tool({ name = "defaulted", execute = function() return "x" end })
+                    mote.tools.register("plain-positional", function() return "x" end)
+                    mote.tools.register({ name = "helper", availability = "code_mode_only", execute = function() return "x" end })
+                    mote.tools.register({ name = "direct", availability = "outside_code_mode_only", execute = function() return "x" end })
+                    mote.tools.register({ name = "plain", availability = "everywhere", execute = function() return "x" end })
+                    mote.tools.register({ name = "defaulted", execute = function() return "x" end })
                 end }"#,
             )]),
         )
@@ -8988,8 +8765,8 @@ return {}
     #[tokio::test]
     async fn tool_detail_components_apply_ui_and_tool_owner_precedence() {
         let bundled_default = r#"return { setup = function()
-            mote.register_tool("read", function() return "native" end)
-            mote.register_tool_detail("read", function() return "native detail" end)
+            mote.tools.register("read", function() return "native" end)
+            mote.tools.register_detail("read", function() return "native detail" end)
         end }"#;
         let no_override = load(None, bundled(&[("bundled.native", bundled_default)]))
             .await
@@ -9021,7 +8798,7 @@ return {}
                 (
                     "bad-detail",
                     r#"return { setup = function()
-                        mote.register_tool_detail("mcp__failed_setup", function() return "leak" end)
+                        mote.tools.register_detail("mcp__failed_setup", function() return "leak" end)
                         mote.register_ui_tool_detail("ui_failed_setup", function() return "leak" end)
                         error("setup failed")
                     end }"#,
@@ -9029,13 +8806,13 @@ return {}
                 (
                     "bundled.first",
                     r#"return { setup = function()
-                        mote.register_tool_detail("mcp__inspect", function() return "first" end)
+                        mote.tools.register_detail("mcp__inspect", function() return "first" end)
                     end }"#,
                 ),
                 (
                     "bundled.last",
                     r#"return { setup = function()
-                        mote.register_tool_detail("mcp__inspect", function() return "last" end)
+                        mote.tools.register_detail("mcp__inspect", function() return "last" end)
                     end }"#,
                 ),
             ]),
@@ -9109,7 +8886,7 @@ return {}
                 r#"return { setup = function()
                     mote.extensions.export("detail_probe", {
                         register = function()
-                            mote.register_tool_detail("mcp__runtime", function() return "runtime" end)
+                            mote.tools.register_detail("mcp__runtime", function() return "runtime" end)
                         end,
                     })
                 end }"#,
@@ -9140,8 +8917,8 @@ return {}
             bundled(&[(
                 "invalid-detail",
                 r#"return { setup = function()
-                    pcall(mote.register_tool_detail, " ", function() end)
-                    pcall(mote.register_tool_detail, "mcp__bad", "not a function")
+                    pcall(mote.tools.register_detail, " ", function() end)
+                    pcall(mote.tools.register_detail, "mcp__bad", "not a function")
                     pcall(mote.register_ui_tool_detail, "", function() end)
                     pcall(mote.register_ui_tool_detail, "mcp__bad", false)
                 end }"#,
@@ -9160,15 +8937,15 @@ return {}
         let init = write_file(
             dir.path(),
             "init.lua",
-            r#"mote.register_tool("read", function() return "replacement" end)"#,
+            r#"mote.tools.register("read", function() return "replacement" end)"#,
         );
         let loaded = load(
             Some(&init),
             bundled(&[(
                 "bundled.native",
                 r#"return { setup = function()
-                    mote.register_tool("read", function() return "native" end)
-                    mote.register_tool_detail("read", function() return "native detail" end)
+                    mote.tools.register("read", function() return "native" end)
+                    mote.tools.register_detail("read", function() return "native detail" end)
                 end }"#,
             )]),
         )
@@ -9185,9 +8962,9 @@ return {}
             bundled(&[(
                 "bad-avail",
                 r#"return { setup = function()
-                    mote.register_tool_filter(function(info) return true end)
-                    mote.register_tool({ name = "helper", execute = function() return "x" end })
-                    mote.register_tool({ name = "broken", availability = "sideways", execute = function() return "x" end })
+                    mote.tools.register_filter(function(info) return true end)
+                    mote.tools.register({ name = "helper", execute = function() return "x" end })
+                    mote.tools.register({ name = "broken", availability = "sideways", execute = function() return "x" end })
                 end }"#,
             )]),
         )
@@ -9213,7 +8990,7 @@ return {}
                 r#"
 return {
     setup = function()
-        mote.register_tool({
+        mote.tools.register({
             name = "nested-schema",
             schema = {
                 type = "object",
@@ -9254,9 +9031,9 @@ return {
                 r#"
 return {
     setup = function()
-        mote.register_tool("read", function(_call) return "bytes" end, { type = "object" })
-        mote.register_tool({ name = "edit", schema = "{\"type\":\"object\"}", execute = function(_call) return "edited" end })
-        mote.register_tool_check("read", function(call)
+        mote.tools.register("read", function(_call) return "bytes" end, { type = "object" })
+        mote.tools.register({ name = "edit", schema = "{\"type\":\"object\"}", execute = function(_call) return "edited" end })
+        mote.tools.register_check("read", function(call)
             if call.args.path == "secret.txt" then
                 return "blocked: secret.txt"
             end
@@ -9388,7 +9165,7 @@ return {
             let dir = tempfile::tempdir().unwrap();
             let role = format!("tool.{name}");
             let source = format!(
-                r#"return {{ setup = function() mote.register_tool("{name}", function() return "x" end) end }}"#
+                r#"return {{ setup = function() mote.tools.register("{name}", function() return "x" end) end }}"#
             );
             write_file(dir.path(), "a.lua", &source);
             write_file(dir.path(), "b.lua", &source);
@@ -9641,7 +9418,7 @@ return {
     async fn an_export_never_shadows_or_reveals_a_host_callback() {
         for export_first in [true, false] {
             let export = r#"mote.extensions.export("tool.foo", function() return "export" end)"#;
-            let tool = r#"mote.register_tool("foo", function() return "tool" end)"#;
+            let tool = r#"mote.tools.register("foo", function() return "tool" end)"#;
             let (first, second) = if export_first {
                 (export, tool)
             } else {
@@ -9664,11 +9441,11 @@ return {
                     "busy",
                     r#"return { setup = function()
                         mote.on("ping", function() end)
-                        mote.register_tool("foo", function() end)
+                        mote.tools.register("foo", function() end)
                         mote.register_command("foo", function() end)
                         mote.register_check("foo", function() end)
-                        mote.register_tool_check("*", function() end)
-                        mote.register_tool_filter(function() return true end)
+                        mote.tools.register_check("*", function() end)
+                        mote.tools.register_filter(function() return true end)
                         mote.register_context({ select = function() end, compact = function() end })
                         mote.register_store({ list = function() end, latest = function() end })
                         mote.register_prompt_builder(function() end)
@@ -9913,7 +9690,7 @@ return {
                     r#"
 return {
     setup = function()
-        mote.register_tool("read", function(call)
+        mote.tools.register("read", function(call)
             return "reader-bytes:" .. (call.args.path or "?")
         end)
     end,
@@ -10667,7 +10444,7 @@ return {
         let dir = tempfile::tempdir().unwrap();
         let tool_plugin = |tag: &str| {
             format!(
-                r#"return {{ setup = function() mote.register_tool("fetch", function() return "{tag}" end) end }}"#
+                r#"return {{ setup = function() mote.tools.register("fetch", function() return "{tag}" end) end }}"#
             )
         };
         write_file(dir.path(), "fetcher-a.lua", &tool_plugin("a"));

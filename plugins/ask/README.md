@@ -102,7 +102,7 @@ A look can bring its own `{ widget = … }` with [`ui.options`](../README.md#res
 Your own Lua can ask too, for example before a risky command:
 
 ```lua
-mote.register_tool_check("shell", function(ctx)
+mote.tools.register_check("shell", function(ctx)
     if not ctx.tool.args.command:find("git push", 1, true) then return end
     local result = mote.extensions.get("mote.ask", "ask")({ questions = { {
         question = "Let the model run this?\n" .. ctx.tool.args.command,

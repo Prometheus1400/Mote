@@ -1,6 +1,10 @@
 //! Offline status and cache inspection tests for bundled memory tools.
 use mlua::{Lua, Table};
 
+#[path = "support/lua_api.rs"]
+mod lua_api;
+use lua_api::api_table;
+
 const TOOLS: &str = include_str!("../plugins/memory/tools.lua");
 const DESCRIBE: &str = include_str!("../plugins/memory/describe.lua");
 const PRESENTATION: &str = include_str!("../plugins/memory/presentation.lua");
@@ -59,18 +63,19 @@ fn fixture() -> (Lua, Table, Table, Table, Table) {
     mote.set("history", history.clone()).unwrap();
     let registry = lua.create_table().unwrap();
     let handle = registry.clone();
-    mote.set(
-        "register_tool",
-        lua.create_function(move |_, spec: Table| {
-            handle.set(
-                spec.get::<String>("name")?,
-                spec.get::<mlua::Function>("execute")?,
-            )?;
-            Ok(())
-        })
-        .unwrap(),
-    )
-    .unwrap();
+    api_table(&lua, &mote, "tools")
+        .set(
+            "register",
+            lua.create_function(move |_, spec: Table| {
+                handle.set(
+                    spec.get::<String>("name")?,
+                    spec.get::<mlua::Function>("execute")?,
+                )?;
+                Ok(())
+            })
+            .unwrap(),
+        )
+        .unwrap();
     let commands = lua.create_table().unwrap();
     let command_handle = commands.clone();
     mote.set(

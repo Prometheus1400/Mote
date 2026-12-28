@@ -250,14 +250,14 @@ return {
 			return table.concat(lines, "\n")
 		end
 
-		mote.register_tool({
+		mote.tools.register({
 			name = "ask",
 			description = opts.about,
 			display = { label = "ask", describe = require("./describe.lua") },
 			schema = SCHEMA,
 			execute = function(call) return text_of(ask(call.args)) end,
 		})
-		mote.register_tool_filter(function(info)
+		mote.tools.register_filter(function(info)
 			return info.name ~= "ask" or terminal:wait(TERMINAL_MS) ~= nil
 		end)
 

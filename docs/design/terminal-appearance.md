@@ -98,7 +98,7 @@ The Rust implementation adapts parts of [Codex’s TUI](https://github.com/opena
 A tool plugin registers its default body alongside its execution handler:
 
 ```lua
-mote.register_tool_detail("inspect", function(ctx)
+mote.tools.register_detail("inspect", function(ctx)
     return { "Inspection result", ctx.result and ctx.result.content or "No recorded result" }
 end)
 ```
@@ -231,7 +231,7 @@ For a compact transcript, the `mote.register_ui_tool_group` callback receives th
 A tool can say what one call does. Every look then draws that in its own style, so a look never has to know the tool, and a tool never has to know the look:
 
 ```lua
-mote.register_tool({ name = "deploy", execute = run, display = {
+mote.tools.register({ name = "deploy", execute = run, display = {
     label = "deploy",
     describe = function(call)   -- { name, args, status, output }
         return {

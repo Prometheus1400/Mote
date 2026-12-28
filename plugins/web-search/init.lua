@@ -86,7 +86,7 @@ return {
 			return table.concat(lines, "\n")
 		end
 
-		mote.register_tool({
+		mote.tools.register({
 			name = "web_search",
 			description = opts.about,
 			display = { label = "search", describe = require("./describe.lua") },

@@ -161,7 +161,7 @@ The names are `default-dark`, `default-light`, `terminal`, `catppuccin-latte`, `
 A tool's recorded arguments decide how its call looks. Give the presentation what it needs:
 
 ```lua
-mote.register_tool({
+mote.tools.register({
     name = "ticket_lookup",
     schema = {
         type = "object",
@@ -181,7 +181,7 @@ mote.register_tool({
 - `describe` says what each call does, such as "Started web", so that every look can draw it well. Tools in this repository must have one, and a case in [`tests/tools_in_looks.rs`](../tests/tools_in_looks.rs). [How it works](../docs/design/terminal-appearance.md#tools-that-describe-their-calls).
 - Sensitive keys such as tokens and passwords are masked in the display, unless `describe` returns them.
 
-Change the display of a tool you do not own with `mote.register_tool_display("name", { label = "..." })`. An explicit call wins over the hint given to `register_tool`.
+Change the display of a tool you do not own with `mote.register_tool_display("name", { label = "..." })`. An explicit call wins over the hint given to `mote.tools.register`.
 
 ## Build a look from its surfaces
 

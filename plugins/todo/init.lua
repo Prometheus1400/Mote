@@ -116,7 +116,7 @@ return {
 			return touched
 		end
 
-		mote.register_tool({
+		mote.tools.register({
 			name = "todo",
 			description = opts.about,
 			display = { label = "todo", describe = require("./describe.lua") },

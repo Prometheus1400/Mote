@@ -695,7 +695,7 @@ return {
 			end,
 		}
 
-		mote.register_tool({
+		mote.tools.register({
 			name = "agent",
 			description = always_wait and ABOUT_NESTED or ABOUT,
 			display = { label = "agent", describe = require("./describe.lua") },

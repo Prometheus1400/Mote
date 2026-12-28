@@ -102,7 +102,7 @@ async fn a_plugin_around_read_passes_the_image_on_and_a_script_is_told_to_read_d
     fx.write(
         "plugins/look.lua",
         r#"return { setup = function()
-    mote.register_tool({ name = "look", description = "look",
+    mote.tools.register({ name = "look", description = "look",
         schema = { type = "object", properties = {} },
         handler = function() return mote.tools.call("read", { path = "a.png" }) end })
 end }"#,

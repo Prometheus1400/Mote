@@ -232,7 +232,7 @@ async fn a_refused_command_names_the_process_tool_only_where_there_is_one() {
     let session = Session::open("'mote.processes'", |root, headless| {
         let init = std::fs::read_to_string(root.join("user.lua")).unwrap();
         let hide = "return { { name = 'hide', setup = function() \
-            mote.register_tool_filter(function(info) return info.name ~= 'process' end) end }, ";
+            mote.tools.register_filter(function(info) return info.name ~= 'process' end) end }, ";
         std::fs::write(root.join("user.lua"), init.replacen("return { ", hide, 1)).unwrap();
         headless
     })

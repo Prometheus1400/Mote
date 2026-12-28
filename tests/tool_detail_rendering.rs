@@ -95,8 +95,8 @@ async fn render_width(loaded: &Loaded, records: &[Record], width: usize) -> Stri
 
 #[tokio::test]
 async fn detail_dispatch_prefers_ui_override_then_owner_default() {
-    let owner = r#"return { setup = function() mote.register_tool("write", function() return "ok" end); mote.register_tool_detail("write", function(ctx) return { "OWNER:" .. ctx.result.content } end) end }"#;
-    let other_owner = r#"return { setup = function() mote.register_tool_detail("write", function(ctx) return { "UNSELECTED:" .. ctx.result.content } end) end }"#;
+    let owner = r#"return { setup = function() mote.tools.register("write", function() return "ok" end); mote.tools.register_detail("write", function(ctx) return { "OWNER:" .. ctx.result.content } end) end }"#;
+    let other_owner = r#"return { setup = function() mote.tools.register_detail("write", function(ctx) return { "UNSELECTED:" .. ctx.result.content } end) end }"#;
     let ui = r#"return { setup = function() mote.register_ui_tools(function() return "CUSTOM-HEADER" end); mote.register_ui_tool_detail("write", function(ctx) return { "UI:" .. ctx.result.content } end) end }"#;
     let owner_loaded = load(&[("tool.write", owner), ("tool.other", other_owner)]).await;
     let ui_loaded = load(&[

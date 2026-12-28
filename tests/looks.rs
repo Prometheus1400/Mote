@@ -73,7 +73,7 @@ return {
         mote.register_action("cycle", function()
             choose(mote.settings.get("look", "alpha") == "alpha" and "beta" or "alpha")
         end, { scope = "global", shortcut = "f5" })
-        mote.register_tool("restyle", function()
+        mote.tools.register("restyle", function()
             apply("beta")
             return "restyled"
         end)

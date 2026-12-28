@@ -1917,12 +1917,12 @@ function mote.register_check(source, callback) end
 ---@param tool string
 ---@param callback MoteToolCheckCallback
 ---@return nil
-function mote.register_tool_check(tool, callback) end
+function mote.tools.register_check(tool, callback) end
 
 ---Only during setup; raises later.
 ---@param callback MoteToolFilterCallback
 ---@return nil
-function mote.register_tool_filter(callback) end
+function mote.tools.register_filter(callback) end
 
 ---@class MoteReplyFilter
 ---@field push fun(delta: string): string Return the text that is safe to show now.
@@ -1941,10 +1941,10 @@ function mote.register_reply_filter(factory) end
 ---@return nil
 ---@overload fun(name: string, execute: MoteToolHandler, schema?: string|MoteJsonObject): nil
 ---@overload fun(spec: MoteToolSpec): nil
-function mote.register_tool(name, execute) end
+function mote.tools.register(name, execute) end
 
 ---Declare presentation hints for a tool by name. An explicit call here wins
----over the `display` given to `mote.register_tool`. Throws on an unknown
+---over the `display` given to `mote.tools.register`. Throws on an unknown
 ---field or an invalid value, naming the field.
 ---@param name string
 ---@param display MoteToolDisplay
@@ -1956,7 +1956,7 @@ function mote.register_tool_display(name, display) end
 ---@param name string
 ---@param callback MoteToolDetailRenderer
 ---@return nil
-function mote.register_tool_detail(name, callback) end
+function mote.tools.register_detail(name, callback) end
 
 ---Only during setup; raises later.
 ---@param name string
@@ -2208,7 +2208,7 @@ function mote.ui.display_width(text) end
 
 --- Replace this extension's "look": the UI registrations made by its previous
 --- `set_look` call, as one unit. `build` calls `mote.register_ui_*`,
---- `mote.register_view`, `mote.register_tool_detail` or
+--- `mote.register_view`, `mote.tools.register_detail` or
 --- `mote.register_tool_display`; anything else raises, as does nesting. It runs
 --- to completion before `set_look` returns, so it cannot await. If it raises,
 --- the previous look stays and the error reaches the caller. `nil` removes the

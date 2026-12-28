@@ -580,7 +580,7 @@ async fn plugin_read_tool_swap_via_real_init() {
         "plugins/reader.lua",
         &format!(
             r#"return {{ setup = function()
-    mote.register_tool("read", function(_call)
+    mote.tools.register("read", function(_call)
         local text = mote.fs.read_text("{}")
         return text or "plugin-read-missing"
     end, {{ type = "object", title = "PLUGINREAD" }})
@@ -618,7 +618,7 @@ async fn competing_editors_warn_keep_native_both_orders_and_explicit_winner() {
     fn editor_source(tag: &str) -> String {
         format!(
             r#"return {{ setup = function()
-    mote.register_tool("edit", function(_call) return "{tag}-result" end, {{ type = "object", title = "{tag}" }})
+    mote.tools.register("edit", function(_call) return "{tag}-result" end, {{ type = "object", title = "{tag}" }})
 end }}"#
         )
     }
@@ -1346,7 +1346,7 @@ async fn failed_save_stops_dispatch_and_shuts_down_cleanly() {
     fx.write(
         "plugins/slow.lua",
         r#"return { setup = function()
-    mote.register_tool("slowread", function(_call)
+    mote.tools.register("slowread", function(_call)
         while true do
             local out = mote.tools.call("read", { path = "release-tool.txt" })
             if out.status == "succeeded" then return "slow-done" end
@@ -1501,7 +1501,7 @@ async fn checks_listeners_nested_tools_and_completion_feedback() {
         r#"local review_done = false
 local edited = false
 return { setup = function()
-    mote.register_tool_check("read", function(call)
+    mote.tools.register_check("read", function(call)
         local args = (call.tool and call.tool.args) or {}
         if args.path == "secret.txt" then return "blocked: secret.txt" end
         return nil
@@ -1526,7 +1526,7 @@ return { setup = function()
         end
         return nil
     end)
-    mote.register_tool("wrap", function(call)
+    mote.tools.register("wrap", function(call)
         local out = mote.tools.call("read", { path = call.args.path })
         return "wrapped:" .. (out.content or "")
     end, { type = "object", title = "WrapTool" })

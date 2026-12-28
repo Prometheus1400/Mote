@@ -2,6 +2,10 @@
 
 use mlua::{Lua, Table};
 
+#[path = "support/lua_api.rs"]
+mod lua_api;
+use lua_api::api_table;
+
 const BLOCKS: &str = include_str!("../plugins/memory/blocks.lua");
 const PROJECTION: &str = include_str!("../plugins/memory/projection.lua");
 const TOOLS: &str = include_str!("../plugins/memory/tools.lua");
@@ -557,18 +561,19 @@ fn successful_compression_returns_savings_and_notifies_optional_runtime_only_aft
     let (lua, mote, blocks, _history) = fixture();
     let registry = lua.create_table().unwrap();
     let registry_handle = registry.clone();
-    mote.set(
-        "register_tool",
-        lua.create_function(move |_, spec: Table| {
-            registry_handle.set(
-                spec.get::<String>("name")?,
-                spec.get::<mlua::Function>("execute")?,
-            )?;
-            Ok(())
-        })
-        .unwrap(),
-    )
-    .unwrap();
+    api_table(&lua, &mote, "tools")
+        .set(
+            "register",
+            lua.create_function(move |_, spec: Table| {
+                registry_handle.set(
+                    spec.get::<String>("name")?,
+                    spec.get::<mlua::Function>("execute")?,
+                )?;
+                Ok(())
+            })
+            .unwrap(),
+        )
+        .unwrap();
     mote.set(
         "register_command",
         lua.create_function(|_, _: mlua::MultiValue| Ok(()))
@@ -635,18 +640,19 @@ fn rejected_compression_shows_bounded_fresh_alternatives_without_side_effects() 
         .unwrap();
     let registry = lua.create_table().unwrap();
     let target = registry.clone();
-    mote.set(
-        "register_tool",
-        lua.create_function(move |_, spec: Table| {
-            target.set(
-                spec.get::<String>("name")?,
-                spec.get::<mlua::Function>("execute")?,
-            )?;
-            Ok(())
-        })
-        .unwrap(),
-    )
-    .unwrap();
+    api_table(&lua, &mote, "tools")
+        .set(
+            "register",
+            lua.create_function(move |_, spec: Table| {
+                target.set(
+                    spec.get::<String>("name")?,
+                    spec.get::<mlua::Function>("execute")?,
+                )?;
+                Ok(())
+            })
+            .unwrap(),
+        )
+        .unwrap();
     mote.set(
         "register_command",
         lua.create_function(|_, _: mlua::MultiValue| Ok(()))
@@ -725,18 +731,19 @@ fn recall_preserves_multiline_code_and_bounds_pages() {
 
     let tool_registry = lua.create_table().unwrap();
     let registry = tool_registry.clone();
-    mote.set(
-        "register_tool",
-        lua.create_function(move |_, spec: Table| {
-            registry.set(
-                spec.get::<String>("name")?,
-                spec.get::<mlua::Function>("execute")?,
-            )?;
-            Ok(())
-        })
-        .unwrap(),
-    )
-    .unwrap();
+    api_table(&lua, &mote, "tools")
+        .set(
+            "register",
+            lua.create_function(move |_, spec: Table| {
+                registry.set(
+                    spec.get::<String>("name")?,
+                    spec.get::<mlua::Function>("execute")?,
+                )?;
+                Ok(())
+            })
+            .unwrap(),
+        )
+        .unwrap();
     mote.set(
         "register_command",
         lua.create_function(|_, _: mlua::MultiValue| Ok(()))

@@ -334,7 +334,7 @@ return {
 			end,
 		}
 
-		mote.register_tool({
+		mote.tools.register({
 			name = "process",
 			description = ABOUT,
 			display = { label = "process", describe = require("./describe.lua") },
@@ -354,7 +354,7 @@ return {
 				offered = false
 				for _, tool in ipairs(ctx.tools or {}) do offered = offered or tool.name == "process" end
 			end)
-			mote.register_tool_check("shell", function(ctx)
+			mote.tools.register_check("shell", function(ctx)
 				local command = ctx.tool.args and ctx.tool.args.command
 				if type(command) == "string" and leaves_background(command) then
 					return { rejected = true, reason = "This leaves a command running in the background, where nobody sees "
