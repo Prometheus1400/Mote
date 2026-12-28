@@ -202,6 +202,20 @@ pub enum EffortResolveError {
     UnsupportedLevel(EffortLevel),
 }
 
+/// Resolve an explicit effort choice against what a route supports.
+///
+/// # Examples
+///
+/// ```
+/// use mote::effort::{EffortChoice, EffortLevel, EffortSupport, resolve_explicit};
+///
+/// let support = EffortSupport::validated(vec![EffortLevel::Low, EffortLevel::High]).unwrap();
+/// let resolved = resolve_explicit(EffortChoice::Level(EffortLevel::High), &support).unwrap();
+/// assert_eq!(resolved.effective, Some(EffortLevel::High));
+///
+/// let unsupported = EffortChoice::Level(EffortLevel::Max);
+/// assert!(resolve_explicit(unsupported, &support).is_err());
+/// ```
 pub fn resolve_explicit(
     choice: EffortChoice,
     support: &EffortSupport,

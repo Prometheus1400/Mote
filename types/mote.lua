@@ -1175,9 +1175,6 @@
 ---@field effort MoteEffortApi
 mote = {}
 
----@class MoteJsonApi
-mote.json = {}
-
 ---@class MoteTokensApi
 mote.tokens = {}
 
@@ -1189,16 +1186,31 @@ mote.text = {}
 ---@return string[]
 function mote.text.graphemes(text) end
 
----@class MoteExtensionsApi
-mote.extensions = {}
+---@class MoteJsonApi
+mote.json = {}
 
+---Encode a Lua value as JSON text. Arrays and marked arrays
+---(`mote.json.array`), strings, numbers, booleans and `mote.null` convert;
+---tables with string keys become objects. Raises if the value cannot be
+---converted (a function, or nesting past 64 levels).
 ---@param value MoteJsonValue|nil
 ---@return string
 function mote.json.encode(value) end
 
+---Decode JSON text into Lua values. Objects become tables, arrays are
+---marked as arrays, and JSON null becomes `mote.null` (`lua.null`). Raises on
+---malformed JSON.
 ---@param text string
 ---@return MoteJsonValue
 function mote.json.decode(text) end
+
+---An empty table marked as a JSON array, so `mote.json.encode` writes `[]`
+---rather than `{}`.
+---@return MoteJsonArray
+function mote.json.array() end
+
+---@class MoteExtensionsApi
+mote.extensions = {}
 
 ---@class MoteDiscoveryApi
 mote.discovery = {}
@@ -1269,9 +1281,11 @@ function mote.autocomplete.refresh(token) end
 ---@class MoteEnvApi
 mote.env = {}
 
+---The user's home directory, or nil when Mote cannot tell it.
 ---@return string|nil
 function mote.env.home() end
 
+---Mote's current working directory, or an empty string if it cannot be read.
 ---@return string
 function mote.env.cwd() end
 
@@ -1316,16 +1330,25 @@ function mote.fs.read_text(path, limit) end
 ---@return MoteFsEntry[]|nil
 function mote.fs.list(path) end
 
+---The session history visible to this callback, for callbacks that receive
+---services (a check, a timer, an action). Not during setup. Records are read
+---by position; `bound` is the last position that exists now.
 ---@class MoteHistoryApi
 mote.history = {}
 
+---The newest position in the open session's history, or `0` when there is
+---no open session or history service.
 ---@return number
 function mote.history.bound() end
 
+---For each record in `records`, whether every tool call up to and including it
+---has its result.
 ---@param records MoteRecordData[]
 ---@return boolean[]
 function mote.history.boundaries(records) end
 
+---The records of the open session from position `first` to `last`, both
+---inclusive, ascending by `pos`. Not during setup.
 ---@param first number
 ---@param last number
 ---@return MoteRecordData[]
@@ -1347,6 +1370,8 @@ function mote.history.read(first, last) end
 ---@return MoteSavedPrompt[]
 function mote.history.prompts(opts) end
 
+---The newest extension record owned by `owner` whose payload has top-level
+---key `key`, or nil if there is none. Not during setup.
 ---@param owner string
 ---@param key string
 ---@return MoteRecordData|nil
@@ -1364,6 +1389,9 @@ function mote.tools.definitions() end
 ---@return boolean
 function mote.tools.offered(name) end
 
+---Call a tool from a callback. Inside a tool, the call is its child. `args` is a
+---table or JSON text, and nil is no arguments. A call that fails or is refused
+---does not raise: look at the `status` of the outcome.
 ---@param name string
 ---@param args? MoteJsonValue
 ---@return MoteOutcomeData
@@ -1372,6 +1400,9 @@ function mote.tools.call(name, args) end
 ---@class MoteModelApi
 mote.model = {}
 
+---Ask a model directly with your own `input` and `tools`, outside any turn: the
+---conversation gets no history and Mote runs no tool call of the reply. Without
+---`model`, this asks the conversation's model. Raises on a model error.
 ---@param request MoteModelRequest
 ---@return MoteReplyData
 function mote.model.request(request) end
@@ -1408,6 +1439,9 @@ function mote.model.list() end
 ---@class MoteEffortApi
 mote.effort = {}
 
+---The current session effort status: the confirmed choice, the level the next
+---request resolves to, any pending or in-flight level, and the route's
+---support. Raises without an open session.
 ---@return MoteEffortStatus
 function mote.effort.get() end
 
@@ -1424,21 +1458,29 @@ function mote.effort.cycle() end
 
 ---@class MoteSqliteDb
 local MoteSqliteDb = {}
+---Run one statement with optional bound parameters. Returns the number of
+---affected rows.
 ---@param sql string
 ---@param params? any[]
 ---@return integer affected_rows
 function MoteSqliteDb:execute(sql, params) end
+---Run a query with optional bound parameters and return every row as a table.
 ---@param sql string
 ---@param params? any[]
 ---@return table[] rows
 function MoteSqliteDb:query(sql, params) end
+---Run a query and return its first row, or nil for no rows.
 ---@param sql string
 ---@param params? any[]
 ---@return table|nil row
 function MoteSqliteDb:query_one(sql, params) end
+---Run statements atomically. Each step has `sql`, optional `params`, and an
+---optional `expect_changes` count; a mismatch rolls the whole transaction
+---back. Returns the affected rows of each step.
 ---@param steps {sql:string, params?:any[], expect_changes?:integer}[]
 ---@return integer[] affected_rows
 function MoteSqliteDb:transaction(steps) end
+---Close the database. Further use of this handle raises an error.
 function MoteSqliteDb:close() end
 
 ---@class MoteProcessSpec
@@ -1475,6 +1517,7 @@ function MotePromise:value() end
 ---@param timeout_ms? integer
 function MotePromise:wait(timeout_ms) end
 
+---Create a promise that one callback waits on and another resolves.
 ---@return MotePromise
 function mote.promise() end
 
@@ -1495,8 +1538,12 @@ function MoteProcess:wait(timeout_ms) end
 ---Ask it to end, kill what is left after 3 seconds, and wait for that.
 ---@return MoteProcessExit
 function MoteProcess:stop() end
+---Write `text` to the process's standard input. The process must have been
+---started with `input = true`; raises when stdin is closed or the process is
+---gone.
 ---@param text string
 function MoteProcess:write(text) end
+---Close the process's standard input. Further writes raise an error.
 function MoteProcess:close_input() end
 
 ---Processes that run beside the session. Mote stops them on reload, when the
@@ -1637,6 +1684,7 @@ function mote.session.start(spec) end
 ---does nothing. Without `ids`, a change is about all of them.
 ---@class MoteQueueApi
 mote.queue = {}
+---The messages waiting in the queue of the session on screen.
 ---@return MoteQueued[]
 function mote.queue.list() end
 ---Remove messages.
@@ -1692,10 +1740,16 @@ function mote.agent.send(text, opts) end
 ---@class MoteSqliteApi
 mote.sqlite = {}
 mote.sqlite.NULL = {}
+---Open an SQLite database. A relative path starts at the store directory and may
+---not leave it. An absolute path is used as it is.
 ---@param relative_filename string|`absolute path`
 ---@return MoteSqliteDb
 function mote.sqlite.open(relative_filename) end
 
+---The session store role and its record/byte helpers. `encode_record` and
+---`decode_record` convert `MoteRecordData` to and from the canonical stored
+---form; `record_metadata`, `fork_check` and the `io` table help stores on disk
+---keep fork boundaries and append safely.
 ---@class MoteStoreApi
 mote.store = {}
 
@@ -1703,57 +1757,75 @@ mote.store = {}
 ---@return string|nil
 function mote.store.root() end
 
+---Encode a record as canonical JSON text for storage. Assistant `calls` is
+---always written as an array, even when absent or an empty object.
 ---@param record MoteRecordData
 ---@return string
 function mote.store.encode_record(record) end
 
+---Decode canonical JSON text from a store into a record. Raises on malformed
+---JSON.
 ---@param encoded string
 ---@return MoteRecordData
 function mote.store.decode_record(encoded) end
 
+---The fork metadata of one record: its kind, call ids for an assistant entry,
+---and outcome id for a tool entry. Used by store listings and fork checks.
 ---@param record MoteRecordData
 ---@return MoteForkMetadata
 function mote.store.record_metadata(record) end
 
+---Check that a fork may end after `through`. Raises with the reason when not.
 ---@param entries MoteForkMetadata[]
 ---@param through number
 ---@return true
 function mote.store.fork_check(entries, through) end
 
+---Raw byte files under the store root, for a store backed by files.
 ---@class MoteStoreIoApi
 mote.store.io = {}
 
+---List the files in `path` (relative to the store root; "" is the root),
+---with names and lengths.
 ---@param path string
 ---@return MoteStoreFile[]
 function mote.store.io.list(path) end
 
+---Open an existing file for reading and appending, and return its handle.
 ---@param path string
 ---@return number
 function mote.store.io.open(path) end
 
+---Create a new file and return its handle. Raises if a file already exists
+---at `path`.
 ---@param path string
 ---@return number
 function mote.store.io.create_exclusive(path) end
 
+---Read up to `len` bytes from `handle` at `offset`. Returns the bytes read;
+---fewer than `len` at the end of the file.
 ---@param handle number
 ---@param offset number
 ---@param len number
 ---@return string
 function mote.store.io.read_at(handle, offset, len) end
 
--- Appends `bytes` only if the file is exactly `expected_len` bytes long,
--- then flushes it durably. Returns the confirmed length, or nil without
--- writing when the length differs (another writer moved the file).
+---Append `bytes` only if the file is exactly `expected_len` bytes long under
+---an exclusive lock, then flush it durably. Returns the confirmed length, or
+---nil without writing when the length differs (another writer moved the
+---file).
 ---@param handle number
 ---@param expected_len number
 ---@param bytes string
 ---@return number?
 function mote.store.io.append(handle, expected_len, bytes) end
 
+---The file's length in bytes.
 ---@param handle number
 ---@return number
 function mote.store.io.len(handle) end
 
+---Close a file handle.
 ---@param handle number
 ---@return true
 function mote.store.io.close(handle) end
@@ -1818,32 +1890,51 @@ function mote.store.io.close(handle) end
 ---@class MoteUiApi
 mote.ui = {}
 
+---Replace terminal control characters in `text` with spaces, keeping
+---combining marks and emoji sequences. Use on text from a model, tool or
+---process before it is shown.
 ---@param text string
 ---@return string
 function mote.ui.sanitize_text(text) end
 
+---The display width in terminal cells of styled spans, a span or a string.
+---Wide characters count two, combining marks zero.
 ---@param spans MoteStyledSpan[]|MoteStyledSpan|string
 ---@return number
 function mote.ui.spans_width(spans) end
 
+---Sanitize and truncate `text` to at most `width` terminal cells without
+---splitting a grapheme. `options = false` omits the ellipsis; a table may set
+---`ellipsis = false`. Default: show `…` when text is cut.
 ---@param text string
 ---@param width number
 ---@param options? boolean|MoteUiTruncateOptions
 ---@return string
 function mote.ui.truncate_text(text, width, options) end
 
+---Sanitize and clip styled spans to `width` cells on grapheme boundaries,
+---keeping span styles. `options = false` omits the ellipsis; a table may set
+---`ellipsis = false`. Default: show `…` when text is cut.
 ---@param spans MoteStyledSpan[]|MoteStyledSpan|string
 ---@param width number
 ---@param options? boolean|MoteUiTruncateOptions
 ---@return MoteStyledSpan[]
 function mote.ui.truncate_spans(spans, width, options) end
 
+---Pad styled spans with spaces on the right to `width` cells. Already-wide
+---spans come back unchanged. `options` may set `token` for the padding and
+---`background` for its background token.
 ---@param spans MoteStyledSpan[]|MoteStyledSpan|string
 ---@param width number
 ---@param options? MoteUiPadOptions
 ---@return MoteStyledSpan[]
 function mote.ui.pad_spans(spans, width, options) end
 
+---Lay out `left` and an optional right-aligned `right` within `width`. Keep
+---at least `options.min_left` cells for the left; when the right would leave
+---less, omit the right and clip the left to the full width. The left is
+---clipped with `…` and padded to the remaining cells. `options` may set
+---`min_left`, `gap` (default 2), `fill_token`, and `gap_token`.
 ---@param left MoteStyledSpan[]|MoteStyledSpan|string
 ---@param right? MoteStyledSpan[]|MoteStyledSpan|string
 ---@param width number
@@ -1851,6 +1942,9 @@ function mote.ui.pad_spans(spans, width, options) end
 ---@return MoteStyledSpan[]
 function mote.ui.fit_spans_right(left, right, width, options) end
 
+---Format diff rows as wrapped styled diff lines for a body `width` cells
+---wide. `options` may set `final_closes` (default false), `tab_width` (2), and
+---theme token or gutter overrides in `MoteUiDiffOptions`.
 ---@param rows MoteDiffRow[]
 ---@param width number
 ---@param options? MoteUiDiffOptions
@@ -1863,15 +1957,22 @@ function mote.ui.format_diff_rows(rows, width, options) end
 ---@return MoteUiLine[]
 function mote.ui.detail_diff_rows(rows, width) end
 
+---Lay out one row from a `MoteUiRowSpec`: optional prefix and suffix, content
+---(text, spans, or a `{type = "path", ...}` item), right-aligned spans, gaps
+---and a minimum left width. Returns a `MoteUiLine`.
 ---@param spec MoteUiRowSpec
 ---@param width number
 ---@return MoteUiLine
 function mote.ui.row(spec, width) end
 
+---Remove terminal escape sequences and carriage returns from `text`, keeping
+---newlines. Lone or unknown escapes are removed without splitting UTF-8.
 ---@param text string
 ---@return string
 function mote.ui.strip_ansi(text) end
 
+---Split styled spans at newlines into rows, preserving styles and expanding
+---tabs to spaces.
 ---@param spans MoteStyledSpan[]
 ---@return MoteStyledSpan[][]
 function mote.ui.split_span_lines(spans) end
@@ -1941,6 +2042,9 @@ function mote.ui.split_span_lines(spans) end
 ---@overload fun(event: "queue_changed", listener: fun(payload: MoteQueueChanged): nil)
 function mote.on(event, listener) end
 
+---Send a custom event to listeners registered with `mote.on` for `event`.
+---Listeners run after the publisher returns or yields. Raises on a value
+---that is not JSON (`mote.json.encode` describes what converts).
 ---@param event string
 ---@param payload? MoteJsonValue
 ---@return nil
@@ -1954,11 +2058,16 @@ function mote.emit(event, payload) end
 ---@return nil
 function mote.extensions.export(name, value) end
 
+---The value another plugin exported as `name` under `owner` (the owner name,
+---such as `mote.dock`, or a plugin's path), or nil when no such export exists.
+---Values are arbitrary Lua values, not JSON-converted.
 ---@param owner string
 ---@param name string
 ---@return any # Arbitrary committed Lua value, not JSON-converted.
 function mote.extensions.get(owner, name) end
 
+---Every committed export, as a table keyed by owner and then export name.
+---Values are arbitrary Lua values, not JSON-converted.
 ---@return table<string, table<string, any>> # Values are arbitrary Lua values, not JSON-converted.
 function mote.extensions.exports() end
 
@@ -1974,6 +2083,7 @@ function mote.extensions.exports() end
 ---@return MoteProvider[]
 function mote.extensions.providers(name) end
 
+---The names of the plugins that have loaded, sorted.
 ---@return string[]
 function mote.extensions.owners() end
 
@@ -2079,12 +2189,15 @@ function mote.ui.register_view(id, render) end
 function mote.ui.register_hidden_view(name) end
 
 ---Only during setup; raises later.
+---Register a theme definition under `name`; later registrations with the same
+---name replace it. See `MoteThemeDefinition` for `extends` and `colors`.
 ---@param name string
 ---@param definition MoteThemeDefinition
 ---@return nil
 function mote.ui.register_theme(name, definition) end
 
 ---Only during setup; raises later.
+---Switch to a registered theme by name.
 ---@param name string
 ---@return nil
 function mote.ui.set_theme(name) end
@@ -2103,7 +2216,9 @@ function mote.ui.set_theme(name) end
 ---@overload fun(spec: MoteActionSpec): nil
 function mote.ui.register_action(name, handler) end
 
----Only during setup; raises later.
+---Replace the composer editor with a Lua implementation. The editor gets
+---`MoteEditorContext` for each key and returns an edit response, or is a
+---`MoteEditorSpec` describing its operations. Only during setup; raises later.
 ---@param editor MoteEditorHandler|MoteEditorSpec
 ---@return nil
 function mote.ui.register_editor(editor) end
@@ -2111,12 +2226,18 @@ function mote.ui.register_editor(editor) end
 ---@class MoteAutocompleteContributorOptions
 ---@field trigger? string call only while the cursor's line holds this text before the cursor
 
+---Add a suggestion source to the composer menu. The callback gets
+---`MoteAutocompleteContributorContext` and returns suggestion items; `source`
+---names this contributor in the menu and for `mote.autocomplete.refresh`.
 ---@param source string
 ---@param callback MoteAutocompleteContributor
 ---@param options? MoteAutocompleteContributorOptions
 ---@return nil
 function mote.autocomplete.register_contributor(source, callback, options) end
 
+---Add a filter that can remove or adjust suggestions returned by
+---contributors. The callback gets `MoteAutocompleteFilterContext` and returns
+---items to keep.
 ---@param callback MoteAutocompleteFilter
 ---@return nil
 function mote.autocomplete.register_filter(callback) end
@@ -2210,6 +2331,9 @@ function mote.ui.pick(spec) end
 --- native look and post a diagnostic.
 ---@alias MoteNoticeHook fun(notice: MoteNotice, ctx: MoteNoticeContext): MoteUiReturn|nil|false
 
+---Draw notices from `mote.ui.notify` and the session. The callback gets the
+---notice and context, and returns UI lines, `nil` for the native look or
+---`false` to hide the notice. Replaces the previous notifier.
 ---@param callback MoteNoticeHook
 ---@return nil
 function mote.ui.register_notice(callback) end
@@ -2271,22 +2395,29 @@ function mote.ui.register_layout(callback) end
 ---@return nil
 function mote.extensions.use(role, owner) end
 
+---Estimate the tokens of `text` as the request budget does. Mote's own estimate
+---is one token for four bytes.
 ---@param text string
 ---@return number
 function mote.tokens.estimate(text) end
 
+---Estimate the tokens of one message: an instruction (`kind = "instruction"`,
+---`text`) or a conversation entry (`kind = "conversation"`, `entry`).
 ---@param message MoteMessageData
 ---@return number
 function mote.tokens.estimate_message(message) end
 
+---Append an extension entry to the open session's history, stamped with your
+---extension's owner. `kind` names the entry; `payload` is arbitrary JSON data
+---(or nil). Returns the new record position. Raises without an open session
+---or when the history cannot be appended to.
 ---@param kind string
 ---@param payload MoteJsonValue|nil
 ---@return number
 function mote.history.record_extension(kind, payload) end
 
----@return MoteJsonArray
-function mote.json.array() end
-
+---The display width in terminal cells of `text`, after ignoring control
+---characters and counting wide characters as two cells.
 ---@param text string
 ---@return number
 function mote.ui.display_width(text) end
@@ -2331,10 +2462,18 @@ function mote.settings.get(key, default) end
 ---@return string|nil err
 function mote.settings.set(key, value) end
 
+---Draw the composer, or a static style for it. A `MoteComposerHandler` gets
+---`MoteComposerContext` and returns a `MoteComposerStyle` (or UI lines for the
+---composer surface). Without a handler, the table is the style. Replaces the
+---previous look or registration for this surface.
 ---@param registration MoteComposerRegistration
 ---@return nil
 function mote.ui.register_composer(registration) end
 
+---Draw or style the transcript messages around the user's and assistant's
+---text. The handler gets a `MoteMessagesContext` with the `role`, and
+---returns UI lines or a `MoteUiValue`. Part of a look; replaces its previous
+---registration.
 ---@param registration MoteMessagesRegistration
 ---@return nil
 function mote.ui.register_messages(registration) end
@@ -2358,6 +2497,9 @@ function mote.ui.register_messages(registration) end
 ---@return nil
 function mote.ui.register_agent_message(callback) end
 
+---Draw one tool call's header row (the single-call surface) as UI lines, or
+---return nil to keep the native look. Replaces the previous look's tools
+---surface. See `mote.ui.register_tool_group` for a group's calls.
 ---@param registration MoteToolsRegistration
 ---@return nil
 function mote.ui.register_tools(registration) end
@@ -2369,22 +2511,39 @@ function mote.ui.register_tools(registration) end
 ---@return nil
 function mote.ui.register_tool_detail(name, callback) end
 
+---Draw the compact group of tool calls in the transcript. The handler gets a
+---`MoteToolGroupContext` with the available width and the ordered calls, and
+---returns UI lines (or nil for the native look). Replaces the previous group
+---surface.
 ---@param registration MoteToolGroupRegistration
 ---@return nil
 function mote.ui.register_tool_group(registration) end
 
+---Draw the startup dashboard shown in a fresh, empty interactive session.
+---The handler gets a `MoteStartupContext` with cached facts and dimensions and
+---returns UI lines, or a static `MoteStartupStyle`. Replaces the previous
+---startup surface.
 ---@param registration MoteStartupRegistration
 ---@return nil
 function mote.ui.register_startup(registration) end
 
+---Draw or style the footer status row. The handler gets a
+---`MoteStatusContext` and returns UI lines or a `MoteStatusPresentation`.
+---Replaces the previous status surface.
 ---@param registration MoteStatusRegistration
 ---@return nil
 function mote.ui.register_status(registration) end
 
+---Draw or style the list picker (such as `/model` choices). A handler gets a
+---`MotePickerContext` and returns a `MotePickerStyle` or UI lines; a table is
+---a static `MotePickerStyle`. Replaces the previous picker surface.
 ---@param registration MotePickerRegistration
 ---@return nil
 function mote.ui.register_picker(registration) end
 
+---Draw or style Markdown blocks in the transcript. A handler gets a
+---`MoteMarkdownContext` and returns a `MoteMarkdownStyle`; a table is that
+---style. Replaces the previous markdown surface.
 ---@param registration MoteMarkdownRegistration
 ---@return nil
 function mote.ui.register_markdown(registration) end
@@ -2401,6 +2560,9 @@ function mote.ui.register_markdown(registration) end
 ---@field gap? integer
 ---@field gutter? integer
 
+---Set the gap between transcript blocks and the gutter before Rust-drawn
+---prose and notices. A table gives `gap` (0-3) and `gutter` (0-8); a function
+---is called for the current registration. Replaces previous settings.
 ---@param registration MoteTranscriptRegistration|fun(ctx: table): MoteTranscriptRegistration
 ---@return nil
 function mote.ui.register_transcript(registration) end

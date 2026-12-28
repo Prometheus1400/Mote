@@ -51,6 +51,28 @@ impl RetryPolicy {
     /// The wait before the next request, with the counts [`Self::limit`]
     /// takes. `None` means give up. `sample` picks the jitter and lies in
     /// `0.0..=1.0`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use mote::contracts::{ModelError, Stop};
+    /// use mote::retry::RetryPolicy;
+    ///
+    /// let transient = ModelError::new(Stop::Transient);
+    /// assert_eq!(
+    ///     RetryPolicy::DEFAULT.delay(1, 0, &transient, 0.5),
+    ///     Some(Duration::from_secs(1))
+    /// );
+    /// assert_eq!(
+    ///     RetryPolicy::DEFAULT.delay(5, 0, &transient, 0.5),
+    ///     None
+    /// );
+    /// assert_eq!(
+    ///     RetryPolicy::DEFAULT.delay(1, 0, &ModelError::new(Stop::Failed), 0.5),
+    ///     None
+    /// );
+    /// ```
     pub fn delay(
         &self,
         failed: u64,

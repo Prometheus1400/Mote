@@ -145,13 +145,13 @@ Wait for the event itself: a request, a frame, a file, the end of the turn. Hold
 
 ## The manual
 
-[`docs/book/`](../book/start.md) holds the user manual. The site also shows the [plugin guide](../../plugins/README.md), each plugin's README, [Write an extension](../writing-extensions.md) and the [changelog](../../CHANGELOG.md), from the files GitHub shows, so nothing has a second copy. To build it, with mdBook 0.5 and Python 3, into a folder that does not exist yet:
+[`docs/book/`](../book/start.md) holds the user manual. The site also shows a Lua API reference, the [plugin guide](../../plugins/README.md), each plugin's README, [Write an extension](../writing-extensions.md) and the [changelog](../../CHANGELOG.md), from the files GitHub shows, so nothing has a second copy. To build it, with mdBook 0.5 and Python 3, into a folder that does not exist yet:
 
 ```sh
 .github/book/build.py /tmp/mote-book
 python3 -m http.server -d /tmp/mote-book 8000
 ```
 
-[`build.py`](../../.github/book/build.py) fails on a link between pages that names no page or heading. A page is listed there, so a new chapter is added there too; plugins come from [`mote-plugins.json`](../../mote-plugins.json).
+[`build.py`](../../.github/book/build.py) fails on a link between pages that names no page or heading. A page is listed there, so a new chapter is added there too; plugins come from [`mote-plugins.json`](../../mote-plugins.json). The Lua API reference is made from [`types/mote.lua`](../../types/mote.lua) by [`lua_api.py`](../../.github/book/lua_api.py), so improve its comments and not the pages.
 
 [`site.yml`](../../.github/workflows/site.yml) builds the site on every pull request and publishes it from `main`: the newest release that has a manual at the root, and `main` under `dev/`. GitHub Pages has to be turned on for the repository, with "GitHub Actions" as its source.
