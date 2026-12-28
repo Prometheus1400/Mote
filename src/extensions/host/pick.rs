@@ -3,6 +3,7 @@
 //! ([`crate::terminal::frontend::list_picker`]). Lua gives the rows, at once or
 //! from a function that runs beside the terminal, and hears the choice.
 
+use anyhow::Context as _;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -80,23 +81,23 @@ impl Picks {
     }
 }
 
-fn parse_rows(value: JsonValue) -> Result<Vec<PickRow>, String> {
+fn parse_rows(value: JsonValue) -> anyhow::Result<Vec<PickRow>> {
     let rows = match value {
         JsonValue::Array(rows) => rows,
         JsonValue::Null => Vec::new(),
         // An empty Lua table.
         JsonValue::Object(fields) if fields.is_empty() => Vec::new(),
-        _ => return Err("rows must be a list".into()),
+        _ => anyhow::bail!("rows must be a list"),
     };
     rows.into_iter()
         .map(|given| {
             let field = |name: &str| match given.get(name) {
                 None | Some(JsonValue::Null) => Ok(None),
                 Some(JsonValue::String(text)) => Ok(Some(text.clone())),
-                Some(_) => Err(format!("`{name}` of a row must be a text")),
+                Some(_) => Err(anyhow::anyhow!("`{name}` of a row must be a text")),
             };
             Ok(PickRow {
-                title: field("title")?.ok_or("a row needs a `title`")?,
+                title: field("title")?.context("a row needs a `title`")?,
                 detail: field("detail")?.unwrap_or_default(),
                 preview: field("preview")?.unwrap_or_default(),
                 disabled: field("disabled")?,
@@ -130,7 +131,7 @@ impl Loaded {
                 .call_pick(&owner, id, rows_name(tab), Vec::new())
                 .await;
             let rows = match given {
-                Ok(rows) => parse_rows(rows),
+                Ok(rows) => parse_rows(rows).map_err(|error| format!("{error:#}")),
                 Err(Fault::Cancelled) => return,
                 Err(fault) => Err(crate::terminal::frontend::render::fault_label(&fault)),
             };
@@ -208,7 +209,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, ctx: &Arc<PluginCtx>) -> mlua::Resu
                     }
                     rows => {
                         let rows = lua_to_json(&rows).and_then(parse_rows);
-                        Some(rows.map_err(fail)?)
+                        Some(rows.map_err(|error| fail(format!("{error:#}")))?)
                     }
                 };
                 let title = text(tab, "title")?.unwrap_or_default();
@@ -220,11 +221,12 @@ pub(super) fn install(lua: &Lua, ui: &Table, ctx: &Arc<PluginCtx>) -> mlua::Resu
             }
             let style = match spec.get::<Value>("style")? {
                 Value::Nil => None,
-                style => Some(lua_to_json(&style).map_err(fail)?),
+                style => Some(lua_to_json(&style).map_err(|error| fail(format!("{error:#}")))?),
             };
             if let Some(style) = &style {
                 let base = crate::terminal::frontend::picker::PickerPresentation::default();
-                base.restyled(style).map_err(fail)?;
+                base.restyled(style)
+                    .map_err(|error| fail(format!("{error:#}")))?;
             }
             let id = c.shared.next_id();
             let request = PickRequest {

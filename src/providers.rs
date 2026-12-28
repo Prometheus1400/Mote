@@ -1317,7 +1317,13 @@ mod tests {
             .await
             .expect_err("unexpected request must fail");
         assert_eq!(error.code.as_deref(), Some("fixture_unexpected"));
-        assert!(transport.check().unwrap_err().contains("unexpected"));
+        assert!(
+            transport
+                .check()
+                .unwrap_err()
+                .to_string()
+                .contains("unexpected")
+        );
 
         // Missing fixture: queued expectation never sent fails check().
         let transport = Arc::new(FixtureTransport::new());
@@ -1326,7 +1332,13 @@ mod tests {
             "/v1/responses",
             b"fake-request",
         ));
-        assert!(transport.check().unwrap_err().contains("never sent"));
+        assert!(
+            transport
+                .check()
+                .unwrap_err()
+                .to_string()
+                .contains("never sent")
+        );
 
         // Mismatched body: fails the attempt and check().
         let transport = Arc::new(FixtureTransport::new());
@@ -1342,7 +1354,13 @@ mod tests {
             .await
             .expect_err("mismatched request must fail");
         assert_eq!(error.code.as_deref(), Some("fixture_mismatch"));
-        assert!(transport.check().unwrap_err().contains("mismatch"));
+        assert!(
+            transport
+                .check()
+                .unwrap_err()
+                .to_string()
+                .contains("mismatch")
+        );
     }
 
     #[tokio::test]

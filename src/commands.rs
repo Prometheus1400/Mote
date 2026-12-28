@@ -48,7 +48,7 @@ use crate::terminal::frontend::input::{EXTERNAL_EDITOR_KEY, NEWLINE_KEY};
 /// Parse an effort choice as written on the command line or in `/effort`:
 /// `default` (provider default) or one of the level names. Trimmed and
 /// case-insensitive; anything else is an error naming the valid values.
-pub fn parse_effort_choice(text: &str) -> Result<EffortChoice, String> {
+pub fn parse_effort_choice(text: &str) -> anyhow::Result<EffortChoice> {
     let value = text.trim().to_ascii_lowercase();
     let level = match value.as_str() {
         "default" => return Ok(EffortChoice::ProviderDefault),
@@ -60,15 +60,14 @@ pub fn parse_effort_choice(text: &str) -> Result<EffortChoice, String> {
         "xhigh" => EffortLevel::XHigh,
         "max" => EffortLevel::Max,
         "" => {
-            return Err(
+            anyhow::bail!(
                 "effort needs a level: default, off, minimal, low, medium, high, xhigh or max"
-                    .to_string(),
             );
         }
         other => {
-            return Err(format!(
+            anyhow::bail!(
                 "unknown effort `{other}`: use default, off, minimal, low, medium, high, xhigh or max"
-            ));
+            );
         }
     };
     Ok(EffortChoice::Level(level))
@@ -92,11 +91,13 @@ pub const EFFORT_USAGE: &str =
 
 /// Parse the arguments after `/effort`. Errors are status text; the
 /// caller never writes them into the draft.
-pub fn parse_effort_command(arguments: &[String]) -> Result<EffortCommand, String> {
+pub fn parse_effort_command(arguments: &[String]) -> anyhow::Result<EffortCommand> {
     match arguments {
         [] => Ok(EffortCommand::Show),
         [word] if word.eq_ignore_ascii_case("save") || word.eq_ignore_ascii_case("save-model") => {
-            Err(format!("/effort {word} needs a level; {EFFORT_USAGE}"))
+            Err(anyhow::anyhow!(
+                "/effort {word} needs a level; {EFFORT_USAGE}"
+            ))
         }
         [word, value] if word.eq_ignore_ascii_case("save") => {
             Ok(EffortCommand::SaveDefault(parse_effort_choice(value)?))
@@ -105,7 +106,7 @@ pub fn parse_effort_command(arguments: &[String]) -> Result<EffortCommand, Strin
             Ok(EffortCommand::SaveModel(parse_effort_choice(value)?))
         }
         [value] => Ok(EffortCommand::Set(parse_effort_choice(value)?)),
-        _ => Err(EFFORT_USAGE.to_string()),
+        _ => Err(anyhow::anyhow!(EFFORT_USAGE)),
     }
 }
 
@@ -1832,35 +1833,36 @@ mod effort_tests {
 
     #[test]
     fn effort_command_parses_show_set_and_saves() {
-        assert_eq!(parse_effort_command(&args(&[])), Ok(EffortCommand::Show));
         assert_eq!(
-            parse_effort_command(&args(&["High"])),
-            Ok(EffortCommand::Set(EffortChoice::Level(EffortLevel::High)))
+            parse_effort_command(&args(&[])).unwrap(),
+            EffortCommand::Show
         );
         assert_eq!(
-            parse_effort_command(&args(&["default"])),
-            Ok(EffortCommand::Set(EffortChoice::ProviderDefault))
+            parse_effort_command(&args(&["High"])).unwrap(),
+            EffortCommand::Set(EffortChoice::Level(EffortLevel::High))
         );
         assert_eq!(
-            parse_effort_command(&args(&["save", "low"])),
-            Ok(EffortCommand::SaveDefault(EffortChoice::Level(
-                EffortLevel::Low
-            )))
+            parse_effort_command(&args(&["default"])).unwrap(),
+            EffortCommand::Set(EffortChoice::ProviderDefault)
         );
         assert_eq!(
-            parse_effort_command(&args(&["save-model", "default"])),
-            Ok(EffortCommand::SaveModel(EffortChoice::ProviderDefault))
+            parse_effort_command(&args(&["save", "low"])).unwrap(),
+            EffortCommand::SaveDefault(EffortChoice::Level(EffortLevel::Low))
+        );
+        assert_eq!(
+            parse_effort_command(&args(&["save-model", "default"])).unwrap(),
+            EffortCommand::SaveModel(EffortChoice::ProviderDefault)
         );
     }
 
     #[test]
     fn effort_command_errors_name_the_problem_and_usage() {
-        let unknown = parse_effort_command(&args(&["turbo"])).unwrap_err();
+        let unknown = format!("{:#}", parse_effort_command(&args(&["turbo"])).unwrap_err());
         assert!(unknown.contains("unknown effort `turbo`"), "{unknown}");
-        let missing = parse_effort_command(&args(&["save"])).unwrap_err();
+        let missing = format!("{:#}", parse_effort_command(&args(&["save"])).unwrap_err());
         assert!(missing.contains("needs a level"), "{missing}");
         let extra = parse_effort_command(&args(&["high", "now"])).unwrap_err();
-        assert_eq!(extra, EFFORT_USAGE);
+        assert_eq!(extra.to_string(), EFFORT_USAGE);
         assert!(parse_effort_choice("").is_err());
     }
 

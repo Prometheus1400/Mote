@@ -845,7 +845,7 @@ impl HeadlessCore {
         };
         let outcome = crate::plugins::command(&args, init, paths)
             .await
-            .map_err(Fault::Invalid)?;
+            .map_err(|error| Fault::Invalid(format!("{error:#}")))?;
         let mut text = outcome.text;
         if outcome.changed {
             text.push_str("\nRun /reload to use the new versions.");
@@ -2369,7 +2369,7 @@ impl HeadlessCore {
         let effort = match run.effort {
             Some(effort) => Some(
                 crate::commands::parse_effort_choice(&effort)
-                    .map_err(|error| Fault::Invalid(format!("`effort`: {error}")))?,
+                    .map_err(|error| Fault::Invalid(format!("`effort`: {error:#}")))?,
             ),
             // What the next request here would use. Another model may not have
             // that level, and has a default of its own.
@@ -3264,7 +3264,8 @@ impl HeadlessCore {
         use crate::commands::{
             EffortCommand, effort_choice_label, effort_status_report, parse_effort_command,
         };
-        let command = parse_effort_command(&arguments).map_err(Fault::Invalid)?;
+        let command = parse_effort_command(&arguments)
+            .map_err(|error| Fault::Invalid(format!("{error:#}")))?;
         match command {
             EffortCommand::Show => Ok(effort_status_report(&self.effort_status().await?)),
             EffortCommand::Set(choice) => {

@@ -48,6 +48,7 @@
 //! - Bundled specs are injected by `(owner, source)` registry entries —
 //!   never by directory scan.
 
+use anyhow::Context as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -1883,11 +1884,11 @@ impl Shared {
         }
     }
 
-    fn git_repo(&self, location: &str, pin: Pin) -> Result<Repo, String> {
+    fn git_repo(&self, location: &str, pin: Pin) -> anyhow::Result<Repo> {
         let paths = self
             .plugin_paths
             .as_ref()
-            .ok_or_else(|| format!("{location}: this session cannot use git plugins"))?;
+            .with_context(|| format!("{location}: this session cannot use git plugins"))?;
         Repo::git(location, pin, &paths.checkouts)
     }
 
@@ -2812,7 +2813,9 @@ impl PluginCtx {
             _ => Err(fail(format!("`{name}` must be a function"))),
         };
         let (on_lines, on_exit) = (callback("on_lines")?, callback("on_exit")?);
-        let (handle, host) = self.live_host().map_err(fail)?;
+        let (handle, host) = self
+            .live_host()
+            .map_err(|error| fail(format!("{error:#}")))?;
         let generation = self.generation_for(lua);
         if host.generation() != generation {
             return Err(fault_err(Fault::Cancelled));
@@ -2841,7 +2844,7 @@ impl PluginCtx {
                 on_exit.is_some(),
             )),
         )
-        .map_err(fail)?;
+        .map_err(|error| fail(format!("{error:#}")))?;
         processes.insert(
             key,
             ProcessEntry {
@@ -2855,12 +2858,10 @@ impl PluginCtx {
         Ok(ProcessHandle(process))
     }
 
-    fn live_host(&self) -> Result<(Weak<HostHandle>, Arc<HostHandle>), String> {
+    fn live_host(&self) -> anyhow::Result<(Weak<HostHandle>, Arc<HostHandle>)> {
         let handle = self.shared.handle.lock().unwrap().clone();
         let host = handle.as_ref().and_then(Weak::upgrade);
-        handle
-            .zip(host)
-            .ok_or_else(|| "the plugin host is closed".to_string())
+        handle.zip(host).context("the plugin host is closed")
     }
 
     /// The host generation a callback running on `lua` belongs to.
@@ -2936,8 +2937,15 @@ impl Drop for ServicesGuard {
     }
 }
 
-fn runtime_err(message: impl Into<String>) -> mlua::Error {
-    mlua::Error::RuntimeError(message.into())
+/// A Lua error as text. Its message has its cause already, so keeping the
+/// cause as well would show it twice.
+fn lua_error(error: mlua::Error) -> anyhow::Error {
+    anyhow::anyhow!("{error}")
+}
+
+/// The alternate form gives an [`anyhow::Error`] with its causes.
+fn runtime_err(message: impl std::fmt::Display) -> mlua::Error {
+    mlua::Error::RuntimeError(format!("{message:#}"))
 }
 
 /// Lua-facing view of an effort status. `effective` is the level the next
@@ -3029,13 +3037,13 @@ fn is_null_sentinel(table: &Table) -> bool {
         .unwrap_or(false)
 }
 
-fn lua_to_json(value: &Value) -> Result<JsonValue, String> {
+fn lua_to_json(value: &Value) -> anyhow::Result<JsonValue> {
     lua_to_json_depth(value, 0)
 }
 
-fn lua_to_json_depth(value: &Value, depth: usize) -> Result<JsonValue, String> {
+fn lua_to_json_depth(value: &Value, depth: usize) -> anyhow::Result<JsonValue> {
     if depth > 64 {
-        return Err("value nested too deeply".to_string());
+        anyhow::bail!("value nested too deeply");
     }
     match value {
         Value::Nil => Ok(JsonValue::Null),
@@ -3047,7 +3055,7 @@ fn lua_to_json_depth(value: &Value, depth: usize) -> Result<JsonValue, String> {
         Value::String(text) => text
             .to_str()
             .map(|text| JsonValue::String(text.to_string()))
-            .map_err(|err| err.to_string()),
+            .map_err(lua_error),
         Value::Table(table) => {
             if is_null_sentinel(table) {
                 Ok(JsonValue::Null)
@@ -3055,14 +3063,17 @@ fn lua_to_json_depth(value: &Value, depth: usize) -> Result<JsonValue, String> {
                 table_to_json(table, depth)
             }
         }
-        other => Err(format!("cannot convert {} to JSON", other.type_name())),
+        other => Err(anyhow::anyhow!(
+            "cannot convert {} to JSON",
+            other.type_name()
+        )),
     }
 }
 
-fn table_to_json(table: &Table, depth: usize) -> Result<JsonValue, String> {
+fn table_to_json(table: &Table, depth: usize) -> anyhow::Result<JsonValue> {
     let mut pairs: Vec<(Value, Value)> = Vec::new();
     for pair in table.pairs::<Value, Value>() {
-        pairs.push(pair.map_err(|err| err.to_string())?);
+        pairs.push(pair.map_err(lua_error)?);
     }
     let marked = is_marked_array(table);
     let array_like = marked
@@ -3095,7 +3106,7 @@ fn table_to_json(table: &Table, depth: usize) -> Result<JsonValue, String> {
     let mut object = serde_json::Map::new();
     for (key, value) in pairs {
         let key = match &key {
-            Value::String(text) => text.to_str().map_err(|err| err.to_string())?.to_string(),
+            Value::String(text) => text.to_str().map_err(lua_error)?.to_string(),
             Value::Integer(n) => n.to_string(),
             Value::Number(n) => {
                 if n.fract() == 0.0 && *n <= i64::MAX as f64 && *n >= i64::MIN as f64 {
@@ -3106,10 +3117,7 @@ fn table_to_json(table: &Table, depth: usize) -> Result<JsonValue, String> {
             }
             Value::Boolean(flag) => flag.to_string(),
             other => {
-                return Err(format!(
-                    "cannot use {} as a JSON object key",
-                    other.type_name()
-                ));
+                anyhow::bail!("cannot use {} as a JSON object key", other.type_name());
             }
         };
         object.insert(key, lua_to_json_depth(&value, depth + 1)?);
@@ -3929,7 +3937,7 @@ impl mlua::UserData for ProcessHandle {
             process
                 .write(&text)
                 .await
-                .map_err(|error| runtime_err(format!("cannot write to the process: {error}")))
+                .map_err(|error| runtime_err(format!("cannot write to the process: {error:#}")))
         });
         methods.add_async_method("close_input", |_, this, ()| async move {
             let process = this.0.clone();
@@ -4525,7 +4533,7 @@ fn process_spec_entry(
 }
 
 /// The repository an entry names: `dir`, `url`, or `owner/repo` first.
-fn repo_of_entry(table: &Table, base_dir: &Path, shared: &Shared) -> Option<Result<Repo, String>> {
+fn repo_of_entry(table: &Table, base_dir: &Path, shared: &Shared) -> Option<anyhow::Result<Repo>> {
     if let Some(written) = table_string_field(table, "dir") {
         let path = user_path(&written, base_dir);
         return Some(Ok(Repo::local(&written, path)));
@@ -4546,7 +4554,7 @@ fn repo_of_entry(table: &Table, base_dir: &Path, shared: &Shared) -> Option<Resu
     .filter_map(|(field, pin)| table_string_field(table, field).map(pin));
     let pin = pins.next().unwrap_or_default();
     if pins.next().is_some() {
-        return Some(Err(format!(
+        return Some(Err(anyhow::anyhow!(
             "{location}: use only one of branch, tag and commit"
         )));
     }
@@ -4557,7 +4565,7 @@ fn repo_of_entry(table: &Table, base_dir: &Path, shared: &Shared) -> Option<Resu
 /// entry's `plugins`; without one the repository must hold a single plugin.
 fn process_repo(
     lua: &Lua,
-    repo: Result<Repo, String>,
+    repo: anyhow::Result<Repo>,
     list: Option<Table>,
     enabled: bool,
     opts: Option<Value>,
@@ -4567,7 +4575,7 @@ fn process_repo(
     let report = |message: String| shared.diagnostic(Some(INIT_OWNER), message);
     let repo = match repo {
         Ok(repo) => repo,
-        Err(message) => return report(message),
+        Err(error) => return report(format!("{error:#}")),
     };
     {
         let mut repos = shared.repos.lock().unwrap();
@@ -4597,7 +4605,7 @@ fn process_repo(
     }
     let manifest = match repo.manifest() {
         Ok(manifest) => manifest,
-        Err(message) => return report(message),
+        Err(error) => return report(format!("{error:#}")),
     };
     let offered = || {
         manifest
@@ -5010,7 +5018,7 @@ async fn call_lua_services(
     services: Arc<HostServices>,
     func: &Function,
     args: Vec<Value>,
-) -> Result<Value, String> {
+) -> anyhow::Result<Value> {
     let call = LuaCall::start(lua, func, args, |key| {
         shared
             .services
@@ -5023,8 +5031,8 @@ async fn call_lua_services(
             services: services.clone(),
         }
     });
-    let (call, _guard) = call.map_err(|err| err.to_string())?;
-    call.await.map_err(|err| err.to_string())
+    let (call, _guard) = call.map_err(lua_error)?;
+    call.await.map_err(lua_error)
 }
 
 /// A Lua call that ends when it is dropped. What it holds, such as its turn
@@ -5358,18 +5366,15 @@ async fn load_inner(
             UiRank::Plugin
         };
         let ctx = PluginCtx::new(&spec.owner, shared.clone(), spec.inline.is_some(), ui_rank);
-        let result: Result<(), String> = async {
+        let result: anyhow::Result<()> = async {
             let (setup_fn, returned) = if let Some((func, inline_env)) = &spec.inline {
-                let mote_table = make_mote_table(&lua, &ctx, install_home.clone())
-                    .map_err(|err| err.to_string())?;
-                inline_env
-                    .raw_set("mote", mote_table)
-                    .map_err(|err| err.to_string())?;
+                let mote_table =
+                    make_mote_table(&lua, &ctx, install_home.clone()).map_err(lua_error)?;
+                inline_env.raw_set("mote", mote_table).map_err(lua_error)?;
                 (Some(func.clone()), Value::Nil)
             } else {
                 let source = spec.source.clone().unwrap_or_default();
-                let env =
-                    make_env(&lua, &ctx, install_home.clone()).map_err(|err| err.to_string())?;
+                let env = make_env(&lua, &ctx, install_home.clone()).map_err(lua_error)?;
                 let chunk_name = spec
                     .path
                     .as_ref()
@@ -5380,7 +5385,7 @@ async fn load_inner(
                     .set_name(chunk_name)
                     .set_environment(env)
                     .into_function()
-                    .map_err(|err| err.to_string())?;
+                    .map_err(lua_error)?;
                 let returned =
                     call_lua_services(&lua, &shared, load_services.clone(), &chunk_fn, Vec::new())
                         .await?;
@@ -5399,7 +5404,7 @@ async fn load_inner(
             if let Some(setup_fn) = setup_fn {
                 let opts = match &spec.opts {
                     Some(opts) => opts.clone(),
-                    None => Value::Table(lua.create_table().map_err(|err| err.to_string())?),
+                    None => Value::Table(lua.create_table().map_err(lua_error)?),
                 };
                 call_lua_services(&lua, &shared, load_services.clone(), &setup_fn, vec![opts])
                     .await?;
@@ -5409,8 +5414,8 @@ async fn load_inner(
         .await;
         match result {
             Ok(()) => ctx.commit(),
-            Err(message) => {
-                shared.diagnostic(Some(&spec.owner), message);
+            Err(error) => {
+                shared.diagnostic(Some(&spec.owner), format!("{error:#}"));
                 shared.timers.lock().unwrap().forget(&spec.owner);
                 shared.ui_timers.lock().unwrap().forget(&spec.owner);
                 failed.insert(spec.owner.clone());
@@ -11152,5 +11157,23 @@ mod effort_api_tests {
             "{:?}",
             loaded.diagnostics
         );
+    }
+
+    #[tokio::test]
+    async fn an_error_for_lua_has_each_cause_once() {
+        use anyhow::Context as _;
+        let denied = std::io::Error::other("permission denied");
+        let error = Err::<(), _>(denied).context("write 'a'").unwrap_err();
+        let text = runtime_err(error).to_string();
+        assert!(text.contains("write 'a': permission denied"), "{text}");
+
+        let lua = Lua::new();
+        let thrown = lua.load("error('boom')").exec().unwrap_err();
+        let outer = mlua::Error::CallbackError {
+            traceback: String::new(),
+            cause: Arc::new(thrown),
+        };
+        let text = format!("{:#}", lua_error(outer));
+        assert_eq!(text.matches("boom").count(), 1, "{text}");
     }
 }

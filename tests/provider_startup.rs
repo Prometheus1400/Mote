@@ -370,8 +370,11 @@ async fn provider_startup_probe() {
         });
     let transport = Arc::new(StrictTransport::new());
     let decoder = Arc::new(StrictDecoder::new());
-    let anthropic_http: AnthropicHttpFactory =
-        Arc::new(|_| Err("the offline startup probe forbids HTTP clients".to_string()));
+    let anthropic_http: AnthropicHttpFactory = Arc::new(|_| {
+        Err(anyhow::anyhow!(
+            "the offline startup probe forbids HTTP clients"
+        ))
+    });
     let deps = RuntimeDeps {
         accounts,
         discovery,

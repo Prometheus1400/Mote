@@ -5,6 +5,7 @@
 //! holds non-secret model catalogs. Every path is resolved from an
 //! explicit absolute base with no project-local fallback.
 
+use anyhow::Context as _;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
@@ -20,7 +21,7 @@ pub struct AppPaths {
 
 impl AppPaths {
     /// Resolve from the process environment's XDG variables and `HOME`.
-    pub fn resolve() -> Result<AppPaths, String> {
+    pub fn resolve() -> anyhow::Result<AppPaths> {
         Self::resolve_from(
             std::env::var_os("XDG_CONFIG_HOME").as_deref(),
             std::env::var_os("XDG_DATA_HOME").as_deref(),
@@ -37,7 +38,7 @@ impl AppPaths {
         xdg_data: Option<&OsStr>,
         xdg_cache: Option<&OsStr>,
         home: Option<&OsStr>,
-    ) -> Result<AppPaths, String> {
+    ) -> anyhow::Result<AppPaths> {
         let home = usable_absolute(home);
         let config = app_root(
             "config",
@@ -66,17 +67,10 @@ impl AppPaths {
 
     /// Create only the parent of the private data root, leaving the
     /// final directory to `PrivateFiles::open` (owner-only 0700).
-    pub fn ensure_data_parent(&self) -> Result<(), String> {
-        let parent = self
-            .data
-            .parent()
-            .ok_or_else(|| "data directory has no parent".to_string())?;
-        std::fs::create_dir_all(parent).map_err(|error| {
-            format!(
-                "cannot create data directory parent {}: {error}",
-                parent.display()
-            )
-        })
+    pub fn ensure_data_parent(&self) -> anyhow::Result<()> {
+        let parent = self.data.parent().context("data directory has no parent")?;
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create data directory parent {}", parent.display()))
     }
 
     /// Checkouts are data. The lockfile sits beside the init file in use, so
@@ -119,14 +113,14 @@ fn app_root(
     env_name: &str,
     xdg: Option<&Path>,
     home_base: Option<PathBuf>,
-) -> Result<PathBuf, String> {
+) -> anyhow::Result<PathBuf> {
     if let Some(base) = xdg {
         return Ok(base.join(APP_NAME));
     }
     if let Some(base) = home_base {
         return Ok(base.join(APP_NAME));
     }
-    Err(format!(
+    Err(anyhow::anyhow!(
         "cannot determine the per-user {label} directory; \
          set {env_name} or HOME to an absolute path"
     ))
@@ -187,19 +181,28 @@ mod tests {
             assert_eq!(paths.cache, PathBuf::from("/home/user/.cache/mote"));
         }
 
-        let error = AppPaths::resolve_from(Some(os("relative")), None, None, Some(os("relative")))
-            .unwrap_err();
+        let error = format!(
+            "{:#}",
+            AppPaths::resolve_from(Some(os("relative")), None, None, Some(os("relative")))
+                .unwrap_err()
+        );
         assert!(error.contains("XDG_CONFIG_HOME") && error.contains("HOME"));
-        let error = AppPaths::resolve_from(Some(os("/config")), None, Some(os("/cache")), None)
-            .unwrap_err();
+        let error = format!(
+            "{:#}",
+            AppPaths::resolve_from(Some(os("/config")), None, Some(os("/cache")), None)
+                .unwrap_err()
+        );
         assert!(error.contains("data") && error.contains("XDG_DATA_HOME"));
-        let error = AppPaths::resolve_from(
-            Some(os("/config")),
-            Some(os("/data")),
-            None,
-            Some(os("/home/../other")),
-        )
-        .unwrap_err();
+        let error = format!(
+            "{:#}",
+            AppPaths::resolve_from(
+                Some(os("/config")),
+                Some(os("/data")),
+                None,
+                Some(os("/home/../other")),
+            )
+            .unwrap_err()
+        );
         assert!(error.contains("cache") && error.contains("XDG_CACHE_HOME"));
     }
 

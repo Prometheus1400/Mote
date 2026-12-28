@@ -1629,14 +1629,14 @@ impl TerminalCore {
     }
 
     /// The external editor returned. An error keeps the draft as it was.
-    pub fn on_external_editor(&mut self, result: Result<String, String>) -> Vec<Effect> {
+    pub fn on_external_editor(&mut self, result: anyhow::Result<String>) -> Vec<Effect> {
         self.reset_cursor_blink();
         match result {
             Ok(text) => {
                 self.composer.replace_edited(&text);
             }
             Err(error) => {
-                self.post_notice(format!("editor: {error}; draft kept"), NoticeLevel::Error)
+                self.post_notice(format!("editor: {error:#}; draft kept"), NoticeLevel::Error)
             }
         }
         vec![self.live()]

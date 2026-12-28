@@ -47,6 +47,7 @@
 //! supplies the focus owner/view and invokes the selected
 //! [`ViewActionRegistration`]).
 
+use anyhow::Context as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
@@ -168,34 +169,36 @@ impl ViewPlacement {
     }
 
     /// Read what the `views` hook returned. `None` keeps the native order.
-    pub fn parse(value: &JsonValue) -> Result<Option<Vec<ViewPlacement>>, String> {
+    pub fn parse(value: &JsonValue) -> anyhow::Result<Option<Vec<ViewPlacement>>> {
         const MAX_GAP: u64 = 8;
         let items = match value {
             JsonValue::Null => return Ok(None),
             JsonValue::Array(items) => items.as_slice(),
             // An empty Lua table.
             JsonValue::Object(fields) if fields.is_empty() => &[],
-            _ => return Err("it must return a list of views".into()),
+            _ => anyhow::bail!("it must return a list of views"),
         };
         let one = |item: &JsonValue| {
             let name = |field: &str| {
                 let text = item.get(field).and_then(JsonValue::as_str);
-                text.ok_or_else(|| format!("a view needs a string '{field}'"))
+                text.with_context(|| format!("a view needs a string '{field}'"))
             };
             let count = |field: &str| match item.get(field) {
                 None | Some(JsonValue::Null) => Ok(None),
                 Some(value) => match value.as_u64() {
                     Some(count) => Ok(Some(count)),
-                    None => Err(format!("'{field}' must be a whole number")),
+                    None => Err(anyhow::anyhow!("'{field}' must be a whole number")),
                 },
             };
             let blank = |field: &str| match count(field)?.unwrap_or(0) {
-                rows if rows > MAX_GAP => Err(format!("'{field}' must be at most {MAX_GAP}")),
+                rows if rows > MAX_GAP => {
+                    Err(anyhow::anyhow!("'{field}' must be at most {MAX_GAP}"))
+                }
                 rows => Ok(rows as usize),
             };
             let max_rows = count("max_rows")?;
             if max_rows == Some(0) {
-                return Err("'max_rows' must be at least 1; leave a view out to hide it".into());
+                anyhow::bail!("'max_rows' must be at least 1; leave a view out to hide it");
             }
             Ok(ViewPlacement {
                 key: ViewKey::new(name("owner")?, name("id")?),
@@ -331,16 +334,16 @@ pub struct ViewInput {
 impl ViewInput {
     /// Read `input` of what the view returned: `after` and any field of
     /// `mote.ui.register_composer`. Without a frame unless it asks for one.
-    fn parse(tree: &JsonValue) -> Result<Option<ViewInput>, String> {
+    fn parse(tree: &JsonValue) -> anyhow::Result<Option<ViewInput>> {
         let Some(given) = tree.get("input").filter(|input| !input.is_null()) else {
             return Ok(None);
         };
-        let given = given.as_object().ok_or("'input' must be a table")?;
+        let given = given.as_object().context("'input' must be a table")?;
         let after = match given.get("after") {
             None => usize::MAX,
             Some(after) => after
                 .as_u64()
-                .ok_or("'after' of 'input' must be a whole number")?
+                .context("'after' of 'input' must be a whole number")?
                 as usize,
         };
         let mut look = json!({
@@ -1388,7 +1391,7 @@ fn interpret(tree: &JsonValue) -> Interpreted {
 /// Unlike view trees, hook output is validated: malformed data is reported so
 /// the bridge can emit a diagnostic and show a readable fallback instead of
 /// silently dropping part of the interface.
-pub fn parse_ui_lines(value: &JsonValue) -> Result<Vec<StyledLine>, String> {
+pub fn parse_ui_lines(value: &JsonValue) -> anyhow::Result<Vec<StyledLine>> {
     let mut lines = Vec::new();
     collect_style_lines(value, &mut lines)?;
     Ok(lines)
@@ -1396,7 +1399,7 @@ pub fn parse_ui_lines(value: &JsonValue) -> Result<Vec<StyledLine>, String> {
 
 /// Parse a public helper's span list input: a span object, styled line
 /// wrapper, plain string, or array of spans.
-pub(crate) fn parse_spans_input(value: &JsonValue) -> Result<Vec<Span>, String> {
+pub(crate) fn parse_spans_input(value: &JsonValue) -> anyhow::Result<Vec<Span>> {
     match value {
         JsonValue::Null => Ok(Vec::new()),
         JsonValue::String(text) => Ok(vec![Span::plain(text.clone())]),
@@ -1405,7 +1408,7 @@ pub(crate) fn parse_spans_input(value: &JsonValue) -> Result<Vec<Span>, String> 
             .enumerate()
             .map(|(index, item)| {
                 parse_span(item)
-                    .ok_or_else(|| format!("styled span {index} needs text or a string"))
+                    .with_context(|| format!("styled span {index} needs text or a string"))
             })
             .collect(),
         JsonValue::Object(object) => {
@@ -1416,25 +1419,25 @@ pub(crate) fn parse_spans_input(value: &JsonValue) -> Result<Vec<Span>, String> 
             } else {
                 parse_span(value)
                     .map(|span| vec![span])
-                    .ok_or_else(|| "styled span needs text or a string".to_string())
+                    .context("styled span needs text or a string")
             }
         }
-        _ => Err("styled spans must be a span, string, or array of spans".to_string()),
+        _ => Err(anyhow::anyhow!(
+            "styled spans must be a span, string, or array of spans"
+        )),
     }
 }
 
 /// Parse diff rows for `mote.ui.format_diff_rows`.
 pub(crate) fn parse_diff_row_formats(
     value: &JsonValue,
-) -> Result<Vec<super::styled::DiffRowFormat>, String> {
-    let rows = value
-        .as_array()
-        .ok_or_else(|| "diff rows must be an array".to_string())?;
+) -> anyhow::Result<Vec<super::styled::DiffRowFormat>> {
+    let rows = value.as_array().context("diff rows must be an array")?;
     let mut parsed = Vec::with_capacity(rows.len());
     for (row_index, row) in rows.iter().enumerate() {
         let object = row
             .as_object()
-            .ok_or_else(|| format!("diff row {row_index} must be an object"))?;
+            .with_context(|| format!("diff row {row_index} must be an object"))?;
         let number = match object.get("number") {
             Some(JsonValue::Number(number)) => number
                 .as_i64()
@@ -1454,7 +1457,7 @@ pub(crate) fn parse_diff_row_formats(
         match object.get("spans") {
             Some(JsonValue::Array(items)) => {
                 for (span_index, item) in items.iter().enumerate() {
-                    let span = parse_span(item).ok_or_else(|| {
+                    let span = parse_span(item).with_context(|| {
                         format!("diff row {row_index} span {span_index} needs text or a string")
                     })?;
                     changed.push(
@@ -1486,10 +1489,10 @@ pub(crate) fn parse_diff_row_formats(
     Ok(parsed)
 }
 
-fn collect_style_lines(value: &JsonValue, out: &mut Vec<StyledLine>) -> Result<(), String> {
+fn collect_style_lines(value: &JsonValue, out: &mut Vec<StyledLine>) -> anyhow::Result<()> {
     match value {
-        JsonValue::Null => Err("ui component returned nil".to_string()),
-        JsonValue::Bool(_) => Err("ui component returned a boolean".to_string()),
+        JsonValue::Null => Err(anyhow::anyhow!("ui component returned nil")),
+        JsonValue::Bool(_) => Err(anyhow::anyhow!("ui component returned a boolean")),
         JsonValue::Number(number) => {
             out.push(StyledLine::plain(number.to_string()));
             Ok(())
@@ -1510,10 +1513,10 @@ fn collect_style_lines(value: &JsonValue, out: &mut Vec<StyledLine>) -> Result<(
             if let Some(spans) = object.get("spans") {
                 let spans = spans
                     .as_array()
-                    .ok_or_else(|| "styled line 'spans' must be an array".to_string())?;
+                    .context("styled line 'spans' must be an array")?;
                 let mut parsed = Vec::with_capacity(spans.len());
                 for (index, span) in spans.iter().enumerate() {
-                    parsed.push(parse_span(span).ok_or_else(|| {
+                    parsed.push(parse_span(span).with_context(|| {
                         format!("styled line span {index} needs text or a string")
                     })?);
                 }
@@ -1529,7 +1532,7 @@ fn collect_style_lines(value: &JsonValue, out: &mut Vec<StyledLine>) -> Result<(
             if let Some(lines) = object.get("lines") {
                 let lines = lines
                     .as_array()
-                    .ok_or_else(|| "styled component 'lines' must be an array".to_string())?;
+                    .context("styled component 'lines' must be an array")?;
                 for line in lines {
                     collect_style_lines(line, out)?;
                 }
@@ -1562,10 +1565,9 @@ fn collect_style_lines(value: &JsonValue, out: &mut Vec<StyledLine>) -> Result<(
             if object.is_empty() || (kind == "empty") {
                 return Ok(());
             }
-            Err(
+            Err(anyhow::anyhow!(
                 "styled line object needs spans, text, label, title, heading, lines or blank"
-                    .to_string(),
-            )
+            ))
         }
     }
 }
@@ -2269,7 +2271,7 @@ impl ViewManager {
                 let tree = self.cache.get(&key).map(|entry| &entry.snapshot.tree);
                 match tree.map_or(Ok(None), ViewInput::parse) {
                     Ok(found) => input_field = found,
-                    Err(problem) => frame.warnings.push(format!("view {key}: {problem}")),
+                    Err(problem) => frame.warnings.push(format!("view {key}: {problem:#}")),
                 }
             }
             let gap = if rows.is_empty() || (first && place != Place::Above) {

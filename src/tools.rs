@@ -798,7 +798,7 @@ impl CheckedTools {
             call.args = "{}".to_string();
         }
         if !resolved.schema.trim().is_empty()
-            && let Err(message) =
+            && let Err(error) =
                 crate::contracts::validate_against_schema(&resolved.schema, &call.args)
         {
             return Outcome {
@@ -806,7 +806,7 @@ impl CheckedTools {
                 images: Vec::new(),
                 id: call.id.clone(),
                 status: Status::Rejected,
-                content: message,
+                content: format!("{error:#}"),
             };
         }
         // Dynamic filters rechecked at dispatch; denial runs no check/tool.

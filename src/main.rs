@@ -13,6 +13,7 @@
 //! stored credentials or reach their provider. There is no fallback
 //! between routes. Run `--help` for flags.
 
+use anyhow::Context as _;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -216,32 +217,30 @@ struct Cli {
 /// own rules: non-empty, unique, no `__` qualifier, and not ending
 /// in `_`, so a qualified `<server>__<tool>` name always splits
 /// unambiguously.
-fn parse_mcp_spec(value: &str, existing: &[McpServerConfig]) -> Result<McpServerConfig, String> {
-    let (name, argv_json) = value.split_once('=').ok_or_else(|| {
+fn parse_mcp_spec(value: &str, existing: &[McpServerConfig]) -> anyhow::Result<McpServerConfig> {
+    let (name, argv_json) = value.split_once('=').with_context(|| {
         format!("--mcp needs NAME=[\"program\",\"arg\",...], got {value:?}\n\n{USAGE}")
     })?;
     if name.is_empty() || name.contains("__") || name.ends_with('_') {
-        return Err(format!(
+        anyhow::bail!(
             "ambiguous mcp server name {name:?}: must be non-empty, \
              contain no \"__\", and not end with '_'\n\n{USAGE}"
-        ));
+        );
     }
     if existing.iter().any(|config| config.name == name) {
-        return Err(format!("duplicate mcp server name {name:?}\n\n{USAGE}"));
+        anyhow::bail!("duplicate mcp server name {name:?}\n\n{USAGE}");
     }
     let argv: Vec<String> = serde_json::from_str(argv_json).map_err(|error| {
-        format!(
+        anyhow::anyhow!(
             "--mcp for server {name:?} needs a JSON array of strings \
              ([\"program\",\"arg\",...]): {error}\n\n{USAGE}"
         )
     })?;
-    let (command, args) = argv
-        .split_first()
-        .ok_or_else(|| format!("--mcp for server {name:?} needs a non-empty command\n\n{USAGE}"))?;
+    let (command, args) = argv.split_first().with_context(|| {
+        format!("--mcp for server {name:?} needs a non-empty command\n\n{USAGE}")
+    })?;
     if command.is_empty() {
-        return Err(format!(
-            "--mcp for server {name:?} needs a non-empty command\n\n{USAGE}"
-        ));
+        anyhow::bail!("--mcp for server {name:?} needs a non-empty command\n\n{USAGE}");
     }
     Ok(McpServerConfig {
         name: name.to_string(),
@@ -263,16 +262,15 @@ fn mcp_spec(config: &McpServerConfig) -> Option<String> {
 
 /// How a plugin starts another Mote like this one: the same plugins and tools,
 /// but not the session, its model or where it is kept.
-fn same_program(cli: &Cli) -> Result<Program, String> {
-    let path = std::env::current_exe()
-        .map_err(|error| format!("cannot find the running program: {error}"))?;
+fn same_program(cli: &Cli) -> anyhow::Result<Program> {
+    let path = std::env::current_exe().context("cannot find the running program")?;
     let mut args = Vec::new();
     let mut add = |name: &str, value: String| args.extend([name.to_string(), value]);
     for (name, path) in [("--init", &cli.init), ("--home", &cli.home)] {
         if let Some(path) = path {
             let path = path
                 .to_str()
-                .ok_or_else(|| format!("{name} is not valid text: {}", path.display()))?;
+                .with_context(|| format!("{name} is not valid text: {}", path.display()))?;
             add(name, path.to_string());
         }
     }
@@ -285,7 +283,7 @@ fn same_program(cli: &Cli) -> Result<Program, String> {
     Ok(Program { path, args })
 }
 
-fn parse_cli() -> Result<Option<Cli>, String> {
+fn parse_cli() -> anyhow::Result<Option<Cli>> {
     parse_cli_from(std::env::args().skip(1))
 }
 
@@ -340,7 +338,7 @@ struct CliArgs {
     list_models: bool,
 }
 
-fn parse_cli_from(args: impl Iterator<Item = String>) -> Result<Option<Cli>, String> {
+fn parse_cli_from(args: impl Iterator<Item = String>) -> anyhow::Result<Option<Cli>> {
     let parsed = match CliArgs::try_parse_from(std::iter::once("mote".to_string()).chain(args)) {
         Ok(parsed) => parsed,
         Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => return Ok(None),
@@ -360,7 +358,7 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> Result<Option<Cli>, Str
                     .unwrap_or_else(|| first_line.to_string()),
                 _ => first_line.to_string(),
             };
-            return Err(format!("{message}\n\n{USAGE}"));
+            anyhow::bail!("{message}\n\n{USAGE}");
         }
     };
     let mut cli = Cli {
@@ -385,7 +383,7 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> Result<Option<Cli>, Str
             .as_deref()
             .map(mote::commands::parse_effort_choice)
             .transpose()
-            .map_err(|error| format!("{error}\n\n{USAGE}"))?,
+            .map_err(|error| anyhow::anyhow!("{error:#}\n\n{USAGE}"))?,
         list_models: parsed.list_models,
         prompt: parsed.prompt,
         invoke: parsed.invoke,
@@ -399,80 +397,72 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> Result<Option<Cli>, Str
     }
     for value in &cli.hide_tools {
         if value.trim().is_empty() {
-            return Err(format!("--hide-tool needs a tool name\n\n{USAGE}"));
+            anyhow::bail!("--hide-tool needs a tool name\n\n{USAGE}");
         }
     }
     if cli.prompt.is_some() && !cli.headless {
-        return Err(format!("--prompt is only valid with --headless\n\n{USAGE}"));
+        anyhow::bail!("--prompt is only valid with --headless\n\n{USAGE}");
     }
     if cli.json && !cli.headless {
-        return Err(format!("--json is only valid with --headless\n\n{USAGE}"));
+        anyhow::bail!("--json is only valid with --headless\n\n{USAGE}");
     }
     if cli.invoke.is_some() && !cli.headless {
-        return Err(format!("--invoke is only valid with --headless\n\n{USAGE}"));
+        anyhow::bail!("--invoke is only valid with --headless\n\n{USAGE}");
     }
     if cli.invoke.is_none() && !cli.invoke_args.is_empty() {
-        return Err(format!("--arg requires --invoke\n\n{USAGE}"));
+        anyhow::bail!("--arg requires --invoke\n\n{USAGE}");
     }
     if cli.prompt.is_some() && cli.invoke.is_some() {
-        return Err(format!(
-            "--prompt and --invoke cannot be combined\n\n{USAGE}"
-        ));
+        anyhow::bail!("--prompt and --invoke cannot be combined\n\n{USAGE}");
     }
     match (&cli.connection, cli.model.is_some()) {
         (Some(_), false) => {
-            return Err(format!("--model is required with --connection\n\n{USAGE}"));
+            anyhow::bail!("--model is required with --connection\n\n{USAGE}");
         }
         (None, true) => {
-            return Err(format!("--model requires --connection\n\n{USAGE}"));
+            anyhow::bail!("--model requires --connection\n\n{USAGE}");
         }
         _ => {}
     }
     if cli.model.as_deref() == Some("") {
-        return Err(format!("--model needs a non-empty model id\n\n{USAGE}"));
+        anyhow::bail!("--model needs a non-empty model id\n\n{USAGE}");
     }
     if let Some(login) = &cli.login {
         if login != "chatgpt" {
-            return Err(format!("--login only supports chatgpt\n\n{USAGE}"));
+            anyhow::bail!("--login only supports chatgpt\n\n{USAGE}");
         }
         if let Some(connection) = &cli.connection
             && *connection != ConnectionArg::ChatGpt
         {
-            return Err(format!(
+            anyhow::bail!(
                 "--login chatgpt cannot be combined with --connection {}\n\n{USAGE}",
                 connection.connection_id()
-            ));
+            );
         }
     }
     if cli.account.as_deref() == Some("") {
-        return Err(format!("--account needs a non-empty account id\n\n{USAGE}"));
+        anyhow::bail!("--account needs a non-empty account id\n\n{USAGE}");
     }
     if cli.account.is_some()
         && cli.connection != Some(ConnectionArg::ChatGpt)
         && cli.login.is_none()
     {
-        return Err(format!(
-            "--account is only valid with --connection chatgpt\n\n{USAGE}"
-        ));
+        anyhow::bail!("--account is only valid with --connection chatgpt\n\n{USAGE}");
     }
     if cli.session.is_some() && cli.new.is_some() {
-        return Err(format!("--session and --new cannot be combined\n\n{USAGE}"));
+        anyhow::bail!("--session and --new cannot be combined\n\n{USAGE}");
     }
     if cli.headless && cli.resume.as_deref() == Some("") {
-        return Err(format!(
-            "--resume needs a session ID or name with --headless\n\n{USAGE}"
-        ));
+        anyhow::bail!("--resume needs a session ID or name with --headless\n\n{USAGE}");
     }
     Ok(Some(cli))
 }
 
-fn siwc_backend(data_root: &Path) -> Result<Arc<SiwcBackend>, String> {
-    SiwcBackend::private_files("mote", data_root)
-        .map(Arc::new)
-        .map_err(|failure| failure.to_string())
+fn siwc_backend(data_root: &Path) -> anyhow::Result<Arc<SiwcBackend>> {
+    Ok(Arc::new(SiwcBackend::private_files("mote", data_root)?))
 }
 
-fn production_deps(endpoints: Arc<Endpoints>) -> Result<launcher::ClientDeps, String> {
+fn production_deps(endpoints: Arc<Endpoints>) -> anyhow::Result<launcher::ClientDeps> {
     let transport: Arc<dyn Transport> =
         Arc::new(ReqwestTransport::new(endpoints).map_err(|error| {
             let code = error
@@ -481,7 +471,7 @@ fn production_deps(endpoints: Arc<Endpoints>) -> Result<launcher::ClientDeps, St
                 .as_deref()
                 .unwrap_or("http_client_failed")
                 .to_string();
-            format!("failed to build the HTTP client ({code})")
+            anyhow::anyhow!("failed to build the HTTP client ({code})")
         })?);
     let decoder: Arc<dyn ProviderDecoder> = Arc::new(OpenAiDecoder::new());
     Ok(launcher::ClientDeps { transport, decoder })
@@ -490,9 +480,9 @@ fn production_deps(endpoints: Arc<Endpoints>) -> Result<launcher::ClientDeps, St
 /// HTTP client for the Anthropic adapter, which owns its send. It uses the
 /// production transport's policy, so the same no-double-submit guarantees
 /// hold.
-fn anthropic_http_client(read_timeout: std::time::Duration) -> Result<reqwest::Client, String> {
+fn anthropic_http_client(read_timeout: std::time::Duration) -> anyhow::Result<reqwest::Client> {
     http_client(read_timeout)
-        .map_err(|_| "failed to build the HTTP client (http_client_failed)".to_string())
+        .map_err(|_| anyhow::anyhow!("failed to build the HTTP client (http_client_failed)"))
 }
 
 /// Browser sign-in (`--login chatgpt`): start the siwc flow (returning
@@ -508,7 +498,7 @@ fn browser_open_error(failure: &AuthFailure) -> String {
     )
 }
 
-async fn run_login(account: Option<&str>, paths: &AppPaths) -> Result<String, String> {
+async fn run_login(account: Option<&str>, paths: &AppPaths) -> anyhow::Result<String> {
     paths.ensure_data_parent()?;
     let backend = siwc_backend(&paths.data)?;
     let cancel = CancelToken::new();
@@ -516,24 +506,19 @@ async fn run_login(account: Option<&str>, paths: &AppPaths) -> Result<String, St
         Some(id) => Some(id.to_string()),
         None => backend
             .selected_account(cancel.clone())
-            .await
-            .map_err(|failure| failure.to_string())?
+            .await?
             .map(|record| record.account_id),
     };
-    let attempt = backend
-        .begin_login(begin_id.as_deref())
-        .map_err(|failure| failure.to_string())?;
+    let attempt = backend.begin_login(begin_id.as_deref())?;
     attempt
         .open_browser()
-        .map_err(|failure| browser_open_error(&failure))?;
+        .map_err(|failure| anyhow::Error::msg(browser_open_error(&failure)))?;
     let record = attempt
         .finish(cancel.clone(), std::time::Duration::from_secs(300))
-        .await
-        .map_err(|failure| failure.to_string())?;
+        .await?;
     backend
         .select_account(Some(&record.account_id), cancel)
-        .await
-        .map_err(|failure| failure.to_string())?;
+        .await?;
     eprintln!(
         "mote: signed in to ChatGPT (account {}); pass --account {} to pin this account",
         record.account_id, record.account_id
@@ -579,24 +564,24 @@ fn headless_observe() -> Observe {
 /// Resolve `--dir` to an absolute, canonical path (creating it if
 /// needed) so the directory recorded for new sessions stays valid
 /// regardless of the process working directory later.
-fn absolute_dir(dir: &Path) -> Result<PathBuf, String> {
+fn absolute_dir(dir: &Path) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(dir)
-        .map_err(|error| format!("cannot create directory {}: {error}", dir.display()))?;
+        .with_context(|| format!("cannot create directory {}", dir.display()))?;
     let absolute = if dir.is_absolute() {
         dir.to_path_buf()
     } else {
         std::env::current_dir()
-            .map_err(|error| format!("cannot read current directory: {error}"))?
+            .context("cannot read current directory")?
             .join(dir)
     };
     absolute
         .canonicalize()
-        .map_err(|error| format!("cannot resolve directory {}: {error}", dir.display()))
+        .with_context(|| format!("cannot resolve directory {}", dir.display()))
 }
 
 /// What a failed headless command or prompt prints.
-fn headless_fault(fault: Fault) -> String {
-    match fault {
+fn headless_fault(fault: Fault) -> anyhow::Error {
+    anyhow::Error::msg(match fault {
         Fault::NoModel(reason) => format!(
             "{reason}. Run `mote` and use /login to connect one, \
              or pass --connection NAME --model ID"
@@ -605,15 +590,15 @@ fn headless_fault(fault: Fault) -> String {
             Some(report) => report.without_next(),
             None => format!("{other:?}"),
         },
-    }
+    })
 }
 
 /// Do `work` until it ends or Mote is asked to stop, as one of
 /// [`STOP_SIGNALS`] does. A turn that runs then is interrupted and saved.
 async fn until_stopped(
     headless: &PersistentHeadless,
-    work: impl Future<Output = Result<(), String>>,
-) -> Result<(), String> {
+    work: impl Future<Output = anyhow::Result<()>>,
+) -> anyhow::Result<()> {
     let mut signals = StopSignals::catch()?;
     tokio::pin!(work);
     tokio::select! {
@@ -634,7 +619,7 @@ async fn until_stopped(
             _ = &mut work => {}
         }
     }
-    Err(STOPPED.to_string())
+    Err(anyhow::anyhow!(STOPPED))
 }
 
 /// Read stdin line by line, until `line` gives nothing. On a thread, because
@@ -658,10 +643,10 @@ async fn run_headless(
     headless: &PersistentHeadless,
     prompt: Option<String>,
     invoke: Option<(String, Vec<String>)>,
-) -> Result<(), String> {
+) -> anyhow::Result<()> {
     // A refusal to retry is a sentence, not a fault to dump.
     let retry_failure = |fault: Fault| match fault {
-        Fault::Invalid(reason) => reason,
+        Fault::Invalid(reason) => anyhow::Error::msg(reason),
         fault => headless_fault(fault),
     };
     if let Some((name, arguments)) = invoke {
@@ -682,10 +667,10 @@ async fn run_headless(
                 return Ok(());
             }
             InvokeOutcome::MissingArgs => {
-                return Err(format!("/{display} needs arguments"));
+                anyhow::bail!("/{display} needs arguments");
             }
             InvokeOutcome::Unavailable => {
-                return Err(format!("/{display} unavailable"));
+                anyhow::bail!("/{display} unavailable");
             }
         }
     }
@@ -695,7 +680,7 @@ async fn run_headless(
     }
     let mut lines = read_stdin(Some);
     while let Some(line) = lines.recv().await {
-        let line = line.map_err(|error| error.to_string())?;
+        let line = line?;
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -719,14 +704,14 @@ async fn run_headless(
 
 /// Keep stdout for this program alone. Whatever else prints from now on,
 /// child processes included, goes to stderr.
-fn take_stdout() -> Result<std::fs::File, String> {
+fn take_stdout() -> anyhow::Result<std::fs::File> {
     use std::os::fd::FromRawFd;
     // SAFETY: both calls only take descriptor numbers, and the new descriptor
     // has no other owner.
     unsafe {
         let own = libc::fcntl(libc::STDOUT_FILENO, libc::F_DUPFD_CLOEXEC, 3);
         if own < 0 || libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO) < 0 {
-            return Err(format!("cannot use stdout: {}", io::Error::last_os_error()));
+            anyhow::bail!("cannot use stdout: {}", io::Error::last_os_error());
         }
         Ok(std::fs::File::from_raw_fd(own))
     }
@@ -757,9 +742,9 @@ async fn run_json(
     headless: Arc<PersistentHeadless>,
     prompt: Option<String>,
     output: std::fs::File,
-) -> Result<(), String> {
+) -> anyhow::Result<()> {
     use std::os::fd::AsRawFd;
-    let watched = output.try_clone().map_err(|error| error.to_string())?;
+    let watched = output.try_clone()?;
     let mut signals = StopSignals::catch()?;
     let stop = async {
         tokio::select! {
@@ -775,8 +760,8 @@ async fn run_json(
     // A second Ctrl+C now ends the process at once.
     signals.release(&STOP_SIGNALS);
     outcome.map_err(|fault| match fault {
-        Fault::Cancelled => STOPPED.to_string(),
-        fault => fault_line(&fault),
+        Fault::Cancelled => anyhow::anyhow!(STOPPED),
+        fault => anyhow::Error::msg(fault_line(&fault)),
     })
 }
 
@@ -815,12 +800,12 @@ struct StopSignals {
 }
 
 impl StopSignals {
-    fn catch() -> Result<StopSignals, String> {
+    fn catch() -> anyhow::Result<StopSignals> {
         static CAUGHT: std::sync::OnceLock<Vec<libc::sigaction>> = std::sync::OnceLock::new();
         let saved = signal_actions();
         let streams = STOP_SIGNALS
             .iter()
-            .map(|&number| signal(SignalKind::from_raw(number)).map_err(|error| error.to_string()))
+            .map(|&number| signal(SignalKind::from_raw(number)))
             .collect::<Result<_, _>>()?;
         // tokio installs its handlers only the first time it is asked, so
         // catching the signals again needs them put back.
@@ -884,7 +869,7 @@ fn fault_line(fault: &Fault) -> String {
 async fn discover_mcp_servers(
     configs: &[McpServerConfig],
     timeout: Duration,
-) -> Result<(Vec<McpServerEntry>, Vec<String>), String> {
+) -> anyhow::Result<(Vec<McpServerEntry>, Vec<String>)> {
     let clients: Vec<Arc<NativeMcpClient>> = configs
         .iter()
         .map(|_| Arc::new(NativeMcpClient::new().with_timeout(timeout)))
@@ -916,7 +901,7 @@ async fn discover_mcp_servers(
         for client in &clients {
             client.kill_spawned();
         }
-        return Err("interrupted while starting mcp servers".to_string());
+        anyhow::bail!("interrupted while starting mcp servers");
     };
     let mut entries = Vec::with_capacity(configs.len());
     let mut skipped = Vec::new();
@@ -969,7 +954,7 @@ fn open_production_runtime(
     paths: &AppPaths,
     conversation: String,
     headless: bool,
-) -> Result<Arc<launcher::runtime::Runtime>, String> {
+) -> anyhow::Result<Arc<launcher::runtime::Runtime>> {
     paths.ensure_data_parent()?;
     let backend = siwc_backend(&paths.data)?;
     let endpoints = Arc::new(Endpoints::load(&paths.config)?);
@@ -984,15 +969,15 @@ fn open_production_runtime(
         anthropic_http: Arc::new(anthropic_http_client),
         browser: Arc::new(SiwcBrowser { backend }),
     };
-    launcher::runtime::Runtime::open_paths(
+    let runtime = launcher::runtime::Runtime::open_paths(
         paths.config.clone(),
         paths.data.clone(),
         paths.cache.clone(),
         conversation,
         headless,
         deps,
-    )
-    .map_err(|error| error.to_string())
+    )?;
+    Ok(runtime)
 }
 
 enum PlannedSession {
@@ -1023,8 +1008,8 @@ impl PlannedSession {
 
     /// Open the planned session. A list to choose from needs a terminal, and
     /// the terminal needs an open session, so that case starts a fresh one.
-    async fn open(&self, headless: &PersistentHeadless, choose: bool) -> Result<(), String> {
-        let format = |fault: Fault| fault_line(&fault);
+    async fn open(&self, headless: &PersistentHeadless, choose: bool) -> anyhow::Result<()> {
+        let format = |fault: Fault| anyhow::Error::msg(fault_line(&fault));
         let id = match self {
             PlannedSession::Create(id) => {
                 headless.create(id).await.map_err(format)?;
@@ -1038,10 +1023,7 @@ impl PlannedSession {
             PlannedSession::Latest => match headless.latest_session().await.map_err(format)? {
                 Some(descriptor) => descriptor.id,
                 None => {
-                    return Err(format!(
-                        "no saved session for {}",
-                        headless.directory().display()
-                    ));
+                    anyhow::bail!("no saved session for {}", headless.directory().display());
                 }
             },
             PlannedSession::Find(query) => {
@@ -1049,7 +1031,7 @@ impl PlannedSession {
                 match find_session(&rows, query) {
                     SessionMatch::One(id) => id,
                     SessionMatch::None if !query.is_empty() => {
-                        return Err(format!("no saved session has the ID or name {query:?}"));
+                        anyhow::bail!("no saved session has the ID or name {query:?}");
                     }
                     _ if choose => {
                         headless.start().await.map_err(format)?;
@@ -1057,9 +1039,7 @@ impl PlannedSession {
                         return Ok(());
                     }
                     _ => {
-                        return Err(format!(
-                            "several sessions are named {query:?}; use --session ID"
-                        ));
+                        anyhow::bail!("several sessions are named {query:?}; use --session ID");
                     }
                 }
             }
@@ -1081,8 +1061,8 @@ usage: mote plugins [list|check|install|update [REPO]|restore|clean] [--init PAT
 ";
 
 /// `mote plugins ...`: manage plugin repositories without opening a session.
-async fn run_plugins(mut args: Vec<String>) -> Result<(), String> {
-    let usage = || PLUGINS_USAGE.to_string();
+async fn run_plugins(mut args: Vec<String>) -> anyhow::Result<()> {
+    let usage = || anyhow::anyhow!(PLUGINS_USAGE);
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         print!("{PLUGINS_USAGE}");
         return Ok(());
@@ -1103,19 +1083,19 @@ async fn run_plugins(mut args: Vec<String>) -> Result<(), String> {
     let paths = app.plugins(explicit.as_deref());
     let init = app
         .resolve_init(explicit.as_deref())
-        .ok_or_else(|| format!("there is no {}", app.config.join("init.lua").display()))?;
+        .with_context(|| format!("there is no {}", app.config.join("init.lua").display()))?;
     let listing = args.first().is_none_or(|action| action == "list");
     let outcome = mote::plugins::command(&args, &init, paths).await?;
     println!("{}", outcome.text);
     match outcome.failed {
         _ if listing => Ok(()),
         0 => Ok(()),
-        1 => Err("1 repository failed".to_string()),
-        n => Err(format!("{n} repositories failed")),
+        1 => Err(anyhow::anyhow!("1 repository failed")),
+        n => Err(anyhow::anyhow!("{n} repositories failed")),
     }
 }
 
-async fn run() -> Result<(), String> {
+async fn run() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() == Some("plugins") {
         return run_plugins(args.collect()).await;
@@ -1145,7 +1125,7 @@ async fn run() -> Result<(), String> {
             Ok(entries) => entries,
             Err(fault) => {
                 runtime.close().await;
-                return Err(format!("{fault:?}"));
+                anyhow::bail!("{fault:?}");
             }
         };
         if entries.is_empty() {
@@ -1175,7 +1155,7 @@ async fn run() -> Result<(), String> {
         return Ok(());
     }
     std::fs::create_dir_all(&cli.store)
-        .map_err(|error| format!("cannot create store {}: {error}", cli.store.display()))?;
+        .with_context(|| format!("cannot create store {}", cli.store.display()))?;
     let directory = absolute_dir(&cli.dir)?;
     // Before anything can print: plugins and the programs they start must not
     // write between the JSON lines.
@@ -1194,11 +1174,11 @@ async fn run() -> Result<(), String> {
         && !runtime.knows_connection(connection.connection_id())
     {
         runtime.close().await;
-        return Err(format!(
+        anyhow::bail!(
             "unknown connection {}: not built in, and not in {}",
             connection.connection_id(),
             paths.config.join(CONNECTIONS_FILE).display()
-        ));
+        );
     }
     let explicit_key = match (&cli.connection, &cli.model) {
         (Some(connection), Some(model)) => {
@@ -1220,7 +1200,7 @@ async fn run() -> Result<(), String> {
             Ok(prepared) => Some(prepared),
             Err(fault) if cli.headless => {
                 runtime.close().await;
-                return Err(format!("{fault:?}; use /login or /models"));
+                anyhow::bail!("{fault:?}; use /login or /models");
             }
             // The terminal opens anyway and says what is wrong.
             Err(_) => None,
@@ -1257,7 +1237,7 @@ async fn run() -> Result<(), String> {
     match same_program(&cli) {
         Ok(program) => headless = headless.with_program(program),
         // Only plugins that run sessions miss it, and they say so.
-        Err(error) => eprintln!("mote: {error}"),
+        Err(error) => eprintln!("mote: {error:#}"),
     }
     if let Some(key) = explicit_key {
         headless = headless.with_explicit_launch_model(key);
@@ -1266,7 +1246,7 @@ async fn run() -> Result<(), String> {
         && let Err(fault) = headless.set_launch_effort(choice)
     {
         runtime.close().await;
-        return Err(format!("{fault:?}"));
+        anyhow::bail!("{fault:?}");
     }
     let headless = Arc::new(headless);
     runtime.start_background_refresh();
@@ -1341,8 +1321,8 @@ async fn open_and_run(
     mcp_skipped: &[String],
     settings_root: PathBuf,
     json_output: Option<std::fs::File>,
-) -> Result<(), String> {
-    let format = |fault: Fault| format!("{fault:?}");
+) -> anyhow::Result<()> {
+    let format = |fault: Fault| anyhow::anyhow!("{fault:?}");
     planned.open(headless, !cli.headless).await?;
     // Startup diagnostics. In headless mode routine provider/session
     // banners are printed directly too. Interactively only warnings and
@@ -1386,7 +1366,7 @@ async fn open_and_run(
         // caller then stops the turn and all that runs.
         let ended = tokio::select! {
             ended = terminal => ended.map_err(format),
-            () = signals.received() => Err(STOPPED.to_string()),
+            () = signals.received() => Err(anyhow::anyhow!(STOPPED)),
         };
         // A second one of these ends the process at once. A terminal that
         // closes can send SIGHUP twice, by itself and from its shell, and that
@@ -1407,9 +1387,9 @@ async fn open_and_run(
 async fn main() -> ExitCode {
     match run().await {
         Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
+        Err(error) => {
             // The terminal may be closed, which `eprintln!` would not survive.
-            let _ = writeln!(io::stderr(), "mote: {message}");
+            let _ = writeln!(io::stderr(), "mote: {error:#}");
             ExitCode::FAILURE
         }
     }
@@ -1419,9 +1399,9 @@ async fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    fn parse(args: &[&str]) -> Result<Cli, String> {
+    fn parse(args: &[&str]) -> anyhow::Result<Cli> {
         let cli = parse_cli_from(args.iter().map(|arg| arg.to_string()))?;
-        cli.ok_or_else(|| "help requested".to_string())
+        cli.context("help requested")
     }
 
     /// A session of a plugin gets this Mote's plugins and tools, whatever the
@@ -1452,7 +1432,7 @@ mod tests {
     fn json_needs_headless_and_excludes_invoke() {
         assert!(parse(&["--headless", "--json"]).unwrap().json);
         assert!(parse(&["--headless", "--json", "--prompt", "a"]).is_ok());
-        let error = parse(&["--json"]).unwrap_err();
+        let error = format!("{:#}", parse(&["--json"]).unwrap_err());
         assert!(error.contains("only valid with --headless"), "{error}");
         assert!(parse(&["--headless", "--json", "--invoke", "fork"]).is_err());
     }
@@ -1632,11 +1612,13 @@ mod tests {
         assert!(
             parse_cli_from(["--not-a-flag".to_string()].into_iter())
                 .unwrap_err()
+                .to_string()
                 .contains("unknown option --not-a-flag")
         );
         assert!(
             parse_cli_from(["--prompt".to_string()].into_iter())
                 .unwrap_err()
+                .to_string()
                 .contains("--prompt needs a value")
         );
 
@@ -1752,7 +1734,7 @@ mod tests {
         let headless = parse(&["--headless", "--effort", "default"]).unwrap();
         assert_eq!(headless.effort, Some(EffortChoice::ProviderDefault));
         assert_eq!(parse(&[]).unwrap().effort, None);
-        let error = parse(&["--effort", "turbo"]).unwrap_err();
+        let error = format!("{:#}", parse(&["--effort", "turbo"]).unwrap_err());
         assert!(error.contains("unknown effort `turbo`"), "{error}");
         assert!(error.contains("Usage:"), "{error}");
     }
@@ -1818,12 +1800,15 @@ mod tests {
         }
         // Duplicate and ambiguous names are rejected by name in
         // the message, before any server could be spawned.
-        let duplicate = parse(&["--mcp", "github=[\"a\"]", "--mcp", "github=[\"b\"]"]).unwrap_err();
+        let duplicate = format!(
+            "{:#}",
+            parse(&["--mcp", "github=[\"a\"]", "--mcp", "github=[\"b\"]"]).unwrap_err()
+        );
         assert!(
             duplicate.contains("duplicate mcp server name"),
             "{duplicate}"
         );
-        let ambiguous = parse(&["--mcp", "git__hub=[\"a\"]"]).unwrap_err();
+        let ambiguous = format!("{:#}", parse(&["--mcp", "git__hub=[\"a\"]"]).unwrap_err());
         assert!(
             ambiguous.contains("ambiguous mcp server name"),
             "{ambiguous}"

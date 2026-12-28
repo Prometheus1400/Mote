@@ -4,6 +4,7 @@
 //! gives up the terminal first (see `OutputSink::suspend`) and takes it back
 //! when the returned future resolves.
 
+use anyhow::Context as _;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -33,24 +34,23 @@ impl ExternalEditor {
         }
     }
 
-    fn argv(&self) -> Result<Vec<String>, String> {
+    fn argv(&self) -> anyhow::Result<Vec<String>> {
         let command = match &self.command {
             Some(command) => command.clone(),
             None => resolve_command(|name| std::env::var(name).ok()),
         };
-        split_command(&command).ok_or_else(|| format!("unbalanced quotes in `{command}`"))
+        split_command(&command).with_context(|| format!("unbalanced quotes in `{command}`"))
     }
 
     /// Run the editor on `draft` and resolve to the edited text, or to why
     /// the draft must stay as it is. The temporary file is always removed.
-    pub fn edit(&self, draft: &str) -> Pending<'static, Result<String, String>> {
+    pub fn edit(&self, draft: &str) -> Pending<'static, anyhow::Result<String>> {
         let argv = self.argv();
         let draft = draft.to_string();
         Box::pin(async move {
             let argv = argv?;
-            let (program, arguments) = argv.split_first().ok_or("no editor command")?;
-            let file = DraftFile::create(&draft)
-                .map_err(|error| format!("cannot write the draft file: {error}"))?;
+            let (program, arguments) = argv.split_first().context("no editor command")?;
+            let file = DraftFile::create(&draft).context("cannot write the draft file")?;
             let status = {
                 let _signals = IgnoredSignals::install();
                 tokio::process::Command::new(program)
@@ -58,14 +58,13 @@ impl ExternalEditor {
                     .arg(file.path())
                     .status()
                     .await
-                    .map_err(|error| format!("cannot run {program}: {error}"))?
+                    .with_context(|| format!("cannot run {program}"))?
             };
             if !status.success() {
                 let name = Path::new(program).file_name().unwrap_or_default();
-                return Err(format!("{} {}", name.display(), describe(status)));
+                anyhow::bail!("{} {}", name.display(), describe(status));
             }
-            file.read()
-                .map_err(|error| format!("cannot read the edited draft: {error}"))
+            file.read().context("cannot read the edited draft")
         })
     }
 }

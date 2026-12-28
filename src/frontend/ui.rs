@@ -39,6 +39,7 @@
 //!   on close are committed by the loop before the closing text,
 //!   exactly once — history pages never pass through the tracker.
 
+use anyhow::Context as _;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -315,25 +316,23 @@ impl Default for StatusPresentation {
 }
 
 impl StatusPresentation {
-    pub fn from_json(value: &serde_json::Value) -> Result<StatusPresentation, String> {
+    pub fn from_json(value: &serde_json::Value) -> anyhow::Result<StatusPresentation> {
         let object = value
             .as_object()
-            .ok_or_else(|| "status presentation must be an object".to_string())?;
+            .context("status presentation must be an object")?;
         let mut config = StatusPresentation::default();
         if let Some(layout) = object.get("layout") {
             let layout = layout
                 .as_str()
-                .ok_or_else(|| "status field 'layout' must be a string".to_string())?;
+                .context("status field 'layout' must be a string")?;
             if layout != "split" {
-                return Err(format!(
-                    "status layout '{layout}' is not supported (expected 'split')"
-                ));
+                anyhow::bail!("status layout '{layout}' is not supported (expected 'split')");
             }
         }
         if let Some(separator) = object.get("separator") {
             config.separator = separator
                 .as_str()
-                .ok_or_else(|| "status field 'separator' must be a string".to_string())?
+                .context("status field 'separator' must be a string")?
                 .to_string();
         }
         if let Some(left) = object.get("left") {
@@ -345,17 +344,15 @@ impl StatusPresentation {
         if let Some(tokens) = object.get("tokens") {
             let tokens = tokens
                 .as_object()
-                .ok_or_else(|| "status field 'tokens' must be an object".to_string())?;
+                .context("status field 'tokens' must be an object")?;
             for (name, value) in tokens {
                 let field = StatusField::parse(name)
-                    .ok_or_else(|| format!("status unknown field '{name}'"))?;
+                    .with_context(|| format!("status unknown field '{name}'"))?;
                 let token = value
                     .as_str()
-                    .ok_or_else(|| format!("status token '{name}' must be a string"))?;
+                    .with_context(|| format!("status token '{name}' must be a string"))?;
                 if !valid_semantic_token(token) {
-                    return Err(format!(
-                        "status token '{name}' references unknown token '{token}'"
-                    ));
+                    anyhow::bail!("status token '{name}' references unknown token '{token}'");
                 }
                 for item in config
                     .left
@@ -370,13 +367,13 @@ impl StatusPresentation {
         if let Some(labels) = object.get("labels") {
             let labels = labels
                 .as_object()
-                .ok_or_else(|| "status field 'labels' must be an object".to_string())?;
+                .context("status field 'labels' must be an object")?;
             for (name, value) in labels {
                 let field = StatusField::parse(name)
-                    .ok_or_else(|| format!("status unknown field '{name}'"))?;
+                    .with_context(|| format!("status unknown field '{name}'"))?;
                 let label = value
                     .as_str()
-                    .ok_or_else(|| format!("status label '{name}' must be a string"))?;
+                    .with_context(|| format!("status label '{name}' must be a string"))?;
                 for item in config
                     .left
                     .iter_mut()
@@ -391,49 +388,47 @@ impl StatusPresentation {
     }
 }
 
-fn parse_status_items(value: &serde_json::Value, side: &str) -> Result<Vec<StatusItem>, String> {
+fn parse_status_items(value: &serde_json::Value, side: &str) -> anyhow::Result<Vec<StatusItem>> {
     let items = value
         .as_array()
-        .ok_or_else(|| format!("status field '{side}' must be an array"))?;
+        .with_context(|| format!("status field '{side}' must be an array"))?;
     let mut out = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
         let mut parsed = match item {
             serde_json::Value::String(name) => {
-                let field = StatusField::parse(name)
-                    .ok_or_else(|| format!("status {side}[{index}] has unknown field '{name}'"))?;
+                let field = StatusField::parse(name).with_context(|| {
+                    format!("status {side}[{index}] has unknown field '{name}'")
+                })?;
                 StatusItem::new(field)
             }
             serde_json::Value::Object(fields) => {
                 let name = fields
                     .get("field")
                     .and_then(|value| value.as_str())
-                    .ok_or_else(|| format!("status {side}[{index}] needs string 'field'"))?;
-                let field = StatusField::parse(name)
-                    .ok_or_else(|| format!("status {side}[{index}] has unknown field '{name}'"))?;
+                    .with_context(|| format!("status {side}[{index}] needs string 'field'"))?;
+                let field = StatusField::parse(name).with_context(|| {
+                    format!("status {side}[{index}] has unknown field '{name}'")
+                })?;
                 let mut item = StatusItem::new(field);
                 if let Some(label) = fields.get("label") {
                     item.label = label
                         .as_str()
-                        .ok_or_else(|| format!("status {side}[{index}] label must be a string"))?
+                        .with_context(|| format!("status {side}[{index}] label must be a string"))?
                         .to_string();
                 }
                 if let Some(token) = fields.get("token") {
-                    let token = token
-                        .as_str()
-                        .ok_or_else(|| format!("status {side}[{index}] token must be a string"))?;
+                    let token = token.as_str().with_context(|| {
+                        format!("status {side}[{index}] token must be a string")
+                    })?;
                     if !valid_semantic_token(token) {
-                        return Err(format!(
-                            "status {side}[{index}] references unknown token '{token}'"
-                        ));
+                        anyhow::bail!("status {side}[{index}] references unknown token '{token}'");
                     }
                     item.token = token.to_string();
                 }
                 item
             }
             _ => {
-                return Err(format!(
-                    "status {side}[{index}] must be a field name or object"
-                ));
+                anyhow::bail!("status {side}[{index}] must be a field name or object");
             }
         };
         if parsed.label.is_empty() && parsed.field == StatusField::Branch {
@@ -446,7 +441,7 @@ fn parse_status_items(value: &serde_json::Value, side: &str) -> Result<Vec<Statu
 
 /// Parse the `status` hook result: structured footer choices or legacy
 /// styled lines. An empty table stays a no-op legacy result.
-pub fn parse_status_style(value: &serde_json::Value) -> Result<StatusStyle, String> {
+pub fn parse_status_style(value: &serde_json::Value) -> anyhow::Result<StatusStyle> {
     let structured = value.as_object().is_some_and(|object| {
         ["layout", "separator", "left", "right", "tokens", "labels"]
             .iter()
@@ -816,7 +811,9 @@ pub(super) async fn render_notice(
         Ok(JsonValue::Bool(false)) => render.rows = Some(Vec::new()),
         Ok(value) => match super::views::parse_ui_lines(&value) {
             Ok(rows) => render.rows = Some(rows),
-            Err(error) => render.diagnostics.push(diagnostic(&owner, &error)),
+            Err(error) => render
+                .diagnostics
+                .push(diagnostic(&owner, &format!("{error:#}"))),
         },
         Err(fault) => render.diagnostics.push(diagnostic(
             &owner,
@@ -1497,18 +1494,19 @@ impl UiBridge {
         let owner = component.owner().map(str::to_string);
         let answer = loaded.invoke_ui_component(&component, vec![arg], None);
         let chosen = match answer.await {
-            Ok(value) => ViewPlacement::parse(&value)
-                .map_err(|error| format!("ui.layout callback returned invalid data: {error}")),
+            Ok(value) => {
+                ViewPlacement::parse(&value).context("ui.layout callback returned invalid data")
+            }
             // A reload stopped it, so nothing failed.
             Err(Fault::Cancelled) => return None,
-            Err(fault) => Err(format!("ui.layout callback failed: {fault:?}")),
+            Err(fault) => Err(anyhow::anyhow!("ui.layout callback failed: {fault:?}")),
         };
         let (views, problem) = match chosen {
             Ok(views) => (views, None),
             Err(problem) => (None, Some(problem)),
         };
         self.placements = Some((key, views));
-        self.note_ui_error(loaded, owner.as_deref(), problem?)
+        self.note_ui_error(loaded, owner.as_deref(), format!("{:#}", problem?))
     }
 
     /// Let the `shown` hook draw the row that names another session on screen.
@@ -1546,16 +1544,16 @@ impl UiBridge {
                     let clip = |row| clip_footer_line(row, core.width());
                     Some(rows.into_iter().map(clip).collect())
                 })
-                .map_err(|error| format!("ui.shown callback returned invalid data: {error}")),
+                .context("ui.shown callback returned invalid data"),
             Err(Fault::Cancelled) => return None,
-            Err(fault) => Err(format!("ui.shown callback failed: {fault:?}")),
+            Err(fault) => Err(anyhow::anyhow!("ui.shown callback failed: {fault:?}")),
         };
         let (rows, problem) = match drawn {
             Ok(rows) => (rows, None),
             Err(problem) => (None, Some(problem)),
         };
         self.shown_rows = Some((key, rows));
-        self.note_ui_error(loaded, owner.as_deref(), problem?)
+        self.note_ui_error(loaded, owner.as_deref(), format!("{:#}", problem?))
     }
 
     /// Invoke the public `startup` hook only while the core reports a fresh,
@@ -1617,7 +1615,7 @@ impl UiBridge {
                     None
                 }
                 Err(error) => {
-                    let message = format!("ui.startup callback returned invalid data: {error}");
+                    let message = format!("ui.startup callback returned invalid data: {error:#}");
                     self.note_ui_error(loaded, owner.as_deref(), message)
                 }
             },
@@ -1710,7 +1708,8 @@ impl UiBridge {
                         self.status_output = Some(CachedStatusOutput::Lines(lines));
                     }
                     Err(error) => {
-                        let message = format!("ui.status callback returned invalid data: {error}");
+                        let message =
+                            format!("ui.status callback returned invalid data: {error:#}");
                         if let Some(new_warning) =
                             self.note_ui_error(loaded, owner.as_deref(), message)
                         {

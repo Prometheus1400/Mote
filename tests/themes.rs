@@ -1154,11 +1154,11 @@ fn inheritance_partial_overrides_cycles_missing_parents_and_malformed_values_dia
     assert_eq!(partial.len(), 1);
     assert_eq!(partial[tokens::ACCENT].foreground, Color::Indexed(6));
 
-    let cycle = catalog.resolve("cycle-a").unwrap_err();
+    let cycle = format!("{:#}", catalog.resolve("cycle-a").unwrap_err());
     assert!(cycle.contains("cycle"), "{cycle}");
-    let orphan = catalog.resolve("orphan").unwrap_err();
+    let orphan = format!("{:#}", catalog.resolve("orphan").unwrap_err());
     assert!(orphan.contains("not registered"), "{orphan}");
-    let malformed = catalog.resolve("malformed").unwrap_err();
+    let malformed = format!("{:#}", catalog.resolve("malformed").unwrap_err());
     assert!(
         malformed.contains("extends must be a string"),
         "{malformed}"

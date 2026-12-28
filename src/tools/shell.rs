@@ -30,6 +30,7 @@
 //! process that fully detached (double fork, re-parented to pid 1) cannot
 //! be found and may keep running.
 
+use anyhow::Context as _;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::process::Stdio;
@@ -90,7 +91,7 @@ pub async fn run(
 ) -> Outcome {
     let args = match super::files::validate_args(&shell_schema(), &call.args) {
         Ok(args) => args,
-        Err(message) => return failed(&call.id, message),
+        Err(error) => return failed(&call.id, format!("{error:#}")),
     };
     let command = match super::files::string_arg(&args, "command") {
         Ok(command) if !command.is_empty() => command.to_string(),
@@ -100,7 +101,7 @@ pub async fn run(
                 "invalid arguments: `command` must not be empty".to_string(),
             );
         }
-        Err(message) => return failed(&call.id, message),
+        Err(error) => return failed(&call.id, format!("{error:#}")),
     };
     let timeout = args
         .get("timeout_seconds")
@@ -112,7 +113,7 @@ pub async fn run(
     }
     match spawn(root, &command, DEFAULT_OUTPUT_BUDGET, sink) {
         Ok(process) => execute(process, &call.id, cancel, timeout).await,
-        Err(message) => failed(&call.id, message),
+        Err(error) => failed(&call.id, format!("{error:#}")),
     }
 }
 
@@ -207,7 +208,7 @@ pub async fn run_user(
     }
     let process = match spawn_streaming(root, command, DEFAULT_OUTPUT_BUDGET, usize::MAX, sink) {
         Ok(process) => process,
-        Err(message) => return (Status::Failed, message),
+        Err(error) => return (Status::Failed, format!("{error:#}")),
     };
     let stdout = Arc::clone(&process.stdout_text);
     let stderr = Arc::clone(&process.stderr_text);
@@ -226,7 +227,7 @@ pub(crate) fn spawn(
     command: &str,
     budget: usize,
     sink: Option<StreamSink>,
-) -> Result<ShellProcess, String> {
+) -> anyhow::Result<ShellProcess> {
     spawn_streaming(root, command, budget, budget, sink)
 }
 
@@ -238,7 +239,7 @@ fn spawn_streaming(
     budget: usize,
     stream_cap: usize,
     sink: Option<StreamSink>,
-) -> Result<ShellProcess, String> {
+) -> anyhow::Result<ShellProcess> {
     let mut cmd = shell_command(command);
     cmd.current_dir(root)
         .stdin(Stdio::null())
@@ -260,7 +261,7 @@ fn spawn_streaming(
     }
     let mut child = cmd
         .spawn()
-        .map_err(|err| format!("failed to run shell command `{command}`: {err}"))?;
+        .with_context(|| format!("failed to run shell command `{command}`"))?;
     let stdout = child.stdout.take().expect("stdout piped");
     let stderr = child.stderr.take().expect("stderr piped");
     let gate = Arc::new(StreamGate::new(sink, stream_cap));

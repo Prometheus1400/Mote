@@ -209,11 +209,11 @@ impl Shared {
         result
     }
 
-    fn line(&self, line: &[u8]) -> Result<(), String> {
+    fn line(&self, line: &[u8]) -> anyhow::Result<()> {
         let unreadable = || {
             let text = String::from_utf8_lossy(line);
             let start: String = text.trim_end().chars().take(200).collect();
-            format!("it wrote a line this Mote cannot read: {start}")
+            anyhow::anyhow!("it wrote a line this Mote cannot read: {start}")
         };
         match serde_json::from_slice(line).map_err(|_| unreadable())? {
             Line::Ready { ready } => {
@@ -386,7 +386,7 @@ pub fn start(
     env: BTreeMap<String, String>,
     retired: CancelToken,
     listener: Listener,
-) -> Result<Client, String> {
+) -> anyhow::Result<Client> {
     let (requests, mut lines) = mpsc::unbounded_channel::<Option<String>>();
     let shared = Arc::new(Shared {
         state: watch::Sender::default(),
@@ -400,7 +400,7 @@ pub fn start(
             .path
             .into_os_string()
             .into_string()
-            .map_err(|path| format!("the program's path is not text: {path:?}"))?,
+            .map_err(|path| anyhow::anyhow!("the program's path is not text: {path:?}"))?,
     ];
     words.extend(program.args);
     let reader = Arc::clone(&shared);
@@ -408,7 +408,7 @@ pub fn start(
         Spec {
             program: process::Program::Direct(words),
             // Paths among the options start from the same folder as ours.
-            cwd: std::env::current_dir().map_err(|error| error.to_string())?,
+            cwd: std::env::current_dir()?,
             env,
             input: true,
             grace: STOP_GRACE,
@@ -454,7 +454,7 @@ async fn read(stdout: ChildStdout, shared: Arc<Shared>) {
         if let Err(error) = shared.line(&line) {
             shared
                 .state
-                .send_modify(|state| state.unreadable = Some(error));
+                .send_modify(|state| state.unreadable = Some(format!("{error:#}")));
             shared.broken.cancel();
             return;
         }

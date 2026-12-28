@@ -224,7 +224,8 @@ impl ProviderSettings {
         let accounts: Arc<dyn AccountSource> = backend.clone();
         let discovery: Arc<dyn ModelDiscovery> = backend.clone();
         let sign_out: Arc<dyn AccountSignOut> = backend;
-        let endpoints = Endpoints::load(&config_root).map_err(SettingsError::InvalidInput)?;
+        let endpoints = Endpoints::load(&config_root)
+            .map_err(|error| SettingsError::InvalidInput(format!("{error:#}")))?;
         let env: EnvLookup = Arc::new(|name: &str| std::env::var(name).ok());
         Self::open_inner(
             config_root,

@@ -11,6 +11,7 @@
 //!   process-global terminal probing, adds a basic-ANSI nearest-color mapping
 //!   and a no-color mode, and returns Mote's own [`Color`] type.
 
+use anyhow::Context as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -292,7 +293,7 @@ impl ThemeCatalog {
     }
 
     /// Resolve inheritance and parse every color into semantic token styles.
-    pub fn resolve(&mut self, name: &str) -> Result<BTreeMap<String, ResolvedStyle>, String> {
+    pub fn resolve(&mut self, name: &str) -> anyhow::Result<BTreeMap<String, ResolvedStyle>> {
         let mut stack = Vec::new();
         self.resolve_inner(name, &mut stack)
     }
@@ -301,20 +302,20 @@ impl ThemeCatalog {
         &mut self,
         name: &str,
         stack: &mut Vec<String>,
-    ) -> Result<BTreeMap<String, ResolvedStyle>, String> {
+    ) -> anyhow::Result<BTreeMap<String, ResolvedStyle>> {
         if stack.iter().any(|item| item == name) {
             let mut chain = stack.clone();
             chain.push(name.to_string());
-            return Err(format!("theme inheritance cycle: {}", chain.join(" -> ")));
+            anyhow::bail!("theme inheritance cycle: {}", chain.join(" -> "));
         }
         if stack.len() > 64 {
-            return Err(format!("theme '{name}' inheritance is too deep"));
+            anyhow::bail!("theme '{name}' inheritance is too deep");
         }
         let Some(definition) = self.definitions.get(name).cloned() else {
-            return Err(format!("theme '{name}' is not registered"));
+            anyhow::bail!("theme '{name}' is not registered");
         };
         let Some(object) = definition.as_object() else {
-            return Err(format!("theme '{name}' definition must be a table"));
+            anyhow::bail!("theme '{name}' definition must be a table");
         };
         stack.push(name.to_string());
         let mut styles = match object.get("extends") {
@@ -322,13 +323,13 @@ impl ThemeCatalog {
             Some(Value::String(parent)) => self.resolve_inner(parent, stack)?,
             Some(_) => {
                 stack.pop();
-                return Err(format!("theme '{name}' extends must be a string"));
+                anyhow::bail!("theme '{name}' extends must be a string");
             }
         };
         if let Some(colors) = object.get("colors") {
             let Some(colors) = colors.as_object() else {
                 stack.pop();
-                return Err(format!("theme '{name}' colors must be a table"));
+                anyhow::bail!("theme '{name}' colors must be a table");
             };
             for (token, value) in colors {
                 match parse_color_spec(value) {
@@ -336,7 +337,7 @@ impl ThemeCatalog {
                         styles.insert(token.clone(), style);
                     }
                     Err(error) => {
-                        self.diagnose(format!("theme '{name}' ignored token '{token}': {error}"));
+                        self.diagnose(format!("theme '{name}' ignored token '{token}': {error:#}"));
                     }
                 }
             }
@@ -346,7 +347,7 @@ impl ThemeCatalog {
     }
 }
 
-fn parse_color_spec(value: &Value) -> Result<ResolvedStyle, String> {
+fn parse_color_spec(value: &Value) -> anyhow::Result<ResolvedStyle> {
     match value {
         Value::String(spec) => Ok(ResolvedStyle {
             foreground: parse_color(spec)?,
@@ -359,14 +360,14 @@ fn parse_color_spec(value: &Value) -> Result<ResolvedStyle, String> {
                 match key.as_str() {
                     "color" | "fg" | "foreground" => {
                         style.foreground =
-                            parse_color(value.as_str().ok_or("color must be a string")?)?;
+                            parse_color(value.as_str().context("color must be a string")?)?;
                     }
                     "bg" | "background" => {
                         style.background =
-                            parse_color(value.as_str().ok_or("background must be a string")?)?;
+                            parse_color(value.as_str().context("background must be a string")?)?;
                     }
                     "bold" | "dim" | "italic" | "underline" => {
-                        let enabled = value.as_bool().ok_or("attribute must be boolean")?;
+                        let enabled = value.as_bool().context("attribute must be boolean")?;
                         match key.as_str() {
                             "bold" => style.attributes.bold = enabled,
                             "dim" => style.attributes.dim = enabled,
@@ -375,18 +376,18 @@ fn parse_color_spec(value: &Value) -> Result<ResolvedStyle, String> {
                             _ => {}
                         }
                     }
-                    other => return Err(format!("unknown color field '{other}'")),
+                    other => anyhow::bail!("unknown color field '{other}'"),
                 }
             }
             Ok(style)
         }
-        _ => Err("color must be a string or table".to_string()),
+        _ => Err(anyhow::anyhow!("color must be a string or table")),
     }
 }
 
 /// Parse `#rgb`, `#rrggbb`, `default`/`reset`, the 16 ANSI names, or a
 /// numeric ANSI-256 index for compatibility.
-pub fn parse_color(spec: &str) -> Result<Color, String> {
+pub fn parse_color(spec: &str) -> anyhow::Result<Color> {
     let raw = spec.trim();
     let lower = raw.to_ascii_lowercase();
     match lower.as_str() {
@@ -399,19 +400,19 @@ pub fn parse_color(spec: &str) -> Result<Color, String> {
                 .chars()
                 .map(|c| c.to_digit(16).map(|v| (v * 17) as u8))
                 .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| format!("invalid hex color '{spec}'"))?;
+                .with_context(|| format!("invalid hex color '{spec}'"))?;
             return Ok(Color::Rgb(values[0], values[1], values[2]));
         }
         if hex.len() == 6 {
             let r = u8::from_str_radix(&hex[0..2], 16)
-                .map_err(|_| format!("invalid hex color '{spec}'"))?;
+                .map_err(|_| anyhow::anyhow!("invalid hex color '{spec}'"))?;
             let g = u8::from_str_radix(&hex[2..4], 16)
-                .map_err(|_| format!("invalid hex color '{spec}'"))?;
+                .map_err(|_| anyhow::anyhow!("invalid hex color '{spec}'"))?;
             let b = u8::from_str_radix(&hex[4..6], 16)
-                .map_err(|_| format!("invalid hex color '{spec}'"))?;
+                .map_err(|_| anyhow::anyhow!("invalid hex color '{spec}'"))?;
             return Ok(Color::Rgb(r, g, b));
         }
-        return Err(format!("invalid hex color '{spec}'"));
+        anyhow::bail!("invalid hex color '{spec}'");
     }
     if let Ok(index) = lower.parse::<u8>() {
         return Ok(Color::Indexed(index));
@@ -434,7 +435,7 @@ pub fn parse_color(spec: &str) -> Result<Color, String> {
         "bright-magenta" => 13,
         "bright-cyan" => 14,
         "bright-white" => 15,
-        _ => return Err(format!("unknown color '{spec}'")),
+        _ => anyhow::bail!("unknown color '{spec}'"),
     };
     Ok(Color::Indexed(index))
 }
@@ -488,9 +489,9 @@ pub fn load_preference(settings_root: &Path) -> (Option<String>, Option<String>)
 }
 
 /// Atomically persist the selected theme under the explicit settings root.
-pub fn save_preference(settings_root: &Path, name: &str) -> Result<(), String> {
+pub fn save_preference(settings_root: &Path, name: &str) -> anyhow::Result<()> {
     std::fs::create_dir_all(settings_root)
-        .map_err(|error| format!("create '{}': {error}", settings_root.display()))?;
+        .with_context(|| format!("create '{}'", settings_root.display()))?;
     let path = preference_path(settings_root);
     let temporary = settings_root.join(format!(".{PREFERENCE_FILE}.tmp.{}", std::process::id()));
     let body = serde_json::json!({ "theme": name }).to_string() + "\n";
@@ -503,21 +504,21 @@ pub fn save_preference(settings_root: &Path, name: &str) -> Result<(), String> {
     }
     let mut file = options
         .open(&temporary)
-        .map_err(|error| format!("write '{}': {error}", temporary.display()))?;
+        .with_context(|| format!("write '{}'", temporary.display()))?;
     std::io::Write::write_all(&mut file, body.as_bytes())
-        .map_err(|error| format!("write '{}': {error}", temporary.display()))?;
+        .with_context(|| format!("write '{}'", temporary.display()))?;
     file.sync_all()
-        .map_err(|error| format!("write '{}': {error}", temporary.display()))?;
+        .with_context(|| format!("write '{}'", temporary.display()))?;
     drop(file);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600))
-            .map_err(|error| format!("write '{}': {error}", temporary.display()))?;
+            .with_context(|| format!("write '{}'", temporary.display()))?;
     }
     std::fs::rename(&temporary, &path).map_err(|error| {
         let _ = std::fs::remove_file(&temporary);
-        format!("replace '{}': {error}", path.display())
+        anyhow::Error::new(error).context(format!("replace '{}'", path.display()))
     })
 }
 
@@ -561,7 +562,7 @@ impl ThemeSession {
                     break;
                 }
                 Err(error) => diagnostics.push(format!(
-                    "theme from {source} '{candidate}': {error}; falling back"
+                    "theme from {source} '{candidate}': {error:#}; falling back"
                 )),
             }
         }
@@ -605,11 +606,11 @@ impl ThemeSession {
 
     /// Resolve and switch the live palette without persisting. On failure
     /// leave the active theme untouched and return the diagnostic.
-    pub fn preview(&mut self, name: &str) -> Result<(), String> {
+    pub fn preview(&mut self, name: &str) -> anyhow::Result<()> {
         let styles = self
             .catalog
             .resolve(name)
-            .map_err(|error| format!("theme '{name}': {error}"))?;
+            .with_context(|| format!("theme '{name}'"))?;
         self.diagnostics.extend(self.catalog.take_diagnostics());
         self.palette = ThemePalette::from_styles(styles, self.capability);
         self.active = name.to_string();
@@ -617,7 +618,7 @@ impl ThemeSession {
     }
 
     /// Restore a previously active theme name (used by picker cancel).
-    pub fn restore(&mut self, name: &str) -> Result<(), String> {
+    pub fn restore(&mut self, name: &str) -> anyhow::Result<()> {
         self.preview(name)
     }
 }

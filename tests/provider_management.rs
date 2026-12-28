@@ -325,7 +325,7 @@ fn open_runtime(
                 decoder: Arc::new(OpenAiDecoder::new()),
             },
             endpoints: Arc::default(),
-            anthropic_http: Arc::new(|_| Err("offline test".to_string())),
+            anthropic_http: Arc::new(|_| Err(anyhow::anyhow!("offline test"))),
             browser: auth,
         },
     )
@@ -451,7 +451,7 @@ fn explicit_refresh_sees_changed_upstream_and_coalesces_concurrent_refresh() {
                     decoder: Arc::new(OpenAiDecoder::new()),
                 },
                 endpoints: Arc::default(),
-                anthropic_http: Arc::new(|_| Err("offline test".to_string())),
+                anthropic_http: Arc::new(|_| Err(anyhow::anyhow!("offline test"))),
                 browser: auth.clone(),
             },
         )
@@ -558,7 +558,7 @@ fn login_secret_masked_logout_env_warning_and_revoked_routes_fail_closed() {
                     decoder: Arc::new(OpenAiDecoder::new()),
                 },
                 endpoints: Arc::default(),
-                anthropic_http: Arc::new(|_| Err("offline test".to_string())),
+                anthropic_http: Arc::new(|_| Err(anyhow::anyhow!("offline test"))),
                 browser: auth.clone(),
             },
         )
@@ -668,7 +668,7 @@ fn logout_cancels_account_scope_and_keeps_other_account() {
                     decoder: Arc::new(OpenAiDecoder::new()),
                 },
                 endpoints: Arc::default(),
-                anthropic_http: Arc::new(|_| Err("offline test".to_string())),
+                anthropic_http: Arc::new(|_| Err(anyhow::anyhow!("offline test"))),
                 browser: auth.clone(),
             },
         )
@@ -860,7 +860,7 @@ fn merged_models_include_local_key_entries_and_all_go_models_only_with_key() {
                     decoder: Arc::new(OpenAiDecoder::new()),
                 },
                 endpoints: Arc::default(),
-                anthropic_http: Arc::new(|_| Err("offline test".to_string())),
+                anthropic_http: Arc::new(|_| Err(anyhow::anyhow!("offline test"))),
                 browser: auth.clone(),
             },
         )
@@ -925,7 +925,7 @@ fn a_configured_endpoint_signs_in_answers_and_signs_out_like_a_built_in_one() {
                     decoder: Arc::new(OpenAiDecoder::new()),
                 },
                 endpoints: Arc::new(endpoints),
-                anthropic_http: Arc::new(|_| Err("offline test".to_string())),
+                anthropic_http: Arc::new(|_| Err(anyhow::anyhow!("offline test"))),
                 browser: auth.clone(),
             },
         )
@@ -1033,7 +1033,7 @@ fn go_session_header_is_stable_across_restarts_and_unique_across_projects() {
                         decoder: Arc::new(OpenAiDecoder::new()),
                     },
                     endpoints: Arc::default(),
-                    anthropic_http: Arc::new(|_| Err("offline test".to_string())),
+                    anthropic_http: Arc::new(|_| Err(anyhow::anyhow!("offline test"))),
                     browser: auth.clone(),
                 },
             )
@@ -1126,7 +1126,7 @@ fn fail_closed_errors_are_typed_and_never_dispatch_another_route() {
                     decoder: Arc::new(OpenAiDecoder::new()),
                 },
                 endpoints: Arc::default(),
-                anthropic_http: Arc::new(|_| Err("offline test".to_string())),
+                anthropic_http: Arc::new(|_| Err(anyhow::anyhow!("offline test"))),
                 browser: auth.clone(),
             },
         )

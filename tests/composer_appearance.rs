@@ -191,6 +191,7 @@ fn composer_and_picker_structured_style_parse_and_validate_tokens() {
     assert!(
         parse_composer_style(&json!({"tokens": {"prompt": "made.up"}}))
             .unwrap_err()
+            .to_string()
             .contains("unknown token")
     );
     let banded = parse_composer_style(&json!({
@@ -211,6 +212,7 @@ fn composer_and_picker_structured_style_parse_and_validate_tokens() {
     assert!(
         parse_composer_style(&json!({"gap_above": -1}))
             .unwrap_err()
+            .to_string()
             .contains("non-negative integer")
     );
     let unbanded = parse_composer_style(&json!({"background": null})).unwrap();
@@ -221,16 +223,19 @@ fn composer_and_picker_structured_style_parse_and_validate_tokens() {
     assert!(
         parse_composer_style(&json!({"background": "made.up"}))
             .unwrap_err()
+            .to_string()
             .contains("unknown token")
     );
     assert!(
         parse_composer_style(&json!({"padding": {"left": -1}}))
             .unwrap_err()
+            .to_string()
             .contains("non-negative integer")
     );
     assert!(
         parse_composer_style(&json!({"padding": 2}))
             .unwrap_err()
+            .to_string()
             .contains("must be an object")
     );
     let picker = parse_picker_style(&json!({
@@ -248,6 +253,7 @@ fn composer_and_picker_structured_style_parse_and_validate_tokens() {
     assert!(
         parse_picker_style(&json!({"tokens": {"hint": "not-a-token"}}))
             .unwrap_err()
+            .to_string()
             .contains("unknown token")
     );
 }
@@ -534,11 +540,13 @@ fn status_footer_formats_known_fields_and_omits_unknown_or_inactive_ones() {
     assert!(
         StatusPresentation::from_json(&json!({"left": [{"field": "bogus"}]}))
             .unwrap_err()
+            .to_string()
             .contains("bogus")
     );
     assert!(
         StatusPresentation::from_json(&json!({"tokens": {"cwd": "not.a.token"}}))
             .unwrap_err()
+            .to_string()
             .contains("unknown token")
     );
 }

@@ -270,10 +270,10 @@ impl FixtureTransport {
 
     /// Fail on any violation, unconsumed expectation, or still-open
     /// held stream. Call at the end of every offline provider test.
-    pub fn check(&self) -> Result<(), String> {
+    pub fn check(&self) -> anyhow::Result<()> {
         let state = self.state.lock().expect("fixture lock poisoned");
         if let Some(violation) = &state.violation {
-            return Err(violation.clone());
+            anyhow::bail!("{violation}");
         }
         if !state.expected.is_empty() {
             let unused: Vec<String> = state
@@ -281,17 +281,17 @@ impl FixtureTransport {
                 .iter()
                 .map(|e| format!("{} {} ({} bytes)", e.connection_id, e.route, e.body.len()))
                 .collect();
-            return Err(format!(
+            anyhow::bail!(
                 "{} expected transport request(s) never sent: {}",
                 unused.len(),
                 unused.join("; ")
-            ));
+            );
         }
         if state.outstanding > 0 {
-            return Err(format!(
+            anyhow::bail!(
                 "{} held transport stream(s) still outstanding",
                 state.outstanding
-            ));
+            );
         }
         Ok(())
     }

@@ -1,3 +1,4 @@
+use anyhow::Context as _;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -98,10 +99,10 @@ pub enum Fault {
 }
 
 impl Fault {
-    pub fn extension(owner: impl Into<String>, message: impl Into<String>) -> Fault {
+    pub fn extension(owner: impl Into<String>, message: impl std::fmt::Display) -> Fault {
         Fault::Extension {
             owner: owner.into(),
-            message: message.into(),
+            message: format!("{message:#}"),
         }
     }
 }
@@ -789,10 +790,9 @@ impl From<ReplyData> for Reply {
 /// or a Lua-registered tool). `jsonschema` is depended on with
 /// `default-features = false`, so compilation never resolves
 /// `$ref`s over the network — offline by construction.
-pub fn compile_schema(schema: &str) -> Result<jsonschema::Validator, String> {
-    let value: JsonValue =
-        serde_json::from_str(schema).map_err(|err| format!("schema is not JSON: {err}"))?;
-    jsonschema::validator_for(&value).map_err(|err| format!("invalid schema: {err}"))
+pub fn compile_schema(schema: &str) -> anyhow::Result<jsonschema::Validator> {
+    let value: JsonValue = serde_json::from_str(schema).context("schema is not JSON")?;
+    jsonschema::validator_for(&value).context("invalid schema")
 }
 
 /// True when `schema` is a compilable JSON Schema — e.g. an MCP
@@ -805,13 +805,12 @@ pub fn schema_is_valid(schema: &str) -> bool {
 /// This is the general validator for MCP/Lua tool arguments;
 /// the hand-rolled `validate_args` in the native file/shell
 /// tools remains only for their known fixed shapes.
-pub fn validate_against_schema(schema: &str, args: &str) -> Result<(), String> {
+pub fn validate_against_schema(schema: &str, args: &str) -> anyhow::Result<()> {
     let validator = compile_schema(schema)?;
-    let instance: JsonValue =
-        serde_json::from_str(args).map_err(|err| format!("invalid arguments: {err}"))?;
+    let instance: JsonValue = serde_json::from_str(args).context("invalid arguments")?;
     validator
         .validate(&instance)
-        .map_err(|errors| format!("invalid arguments: {errors}"))
+        .map_err(|error| anyhow::anyhow!("invalid arguments: {error}"))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

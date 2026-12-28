@@ -6,6 +6,7 @@
 //! `ProviderActions` seam. All network/credential seams are injected;
 //! tests construct this runtime with ADR 0080 fakes.
 
+use anyhow::Context as _;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -56,7 +57,7 @@ pub trait BrowserLogin: Send + Sync {
 /// Production-seam factory for the Anthropic adapter HTTP client, given
 /// the longest silence to accept.
 pub type AnthropicHttpFactory =
-    Arc<dyn Fn(Duration) -> Result<reqwest::Client, String> + Send + Sync>;
+    Arc<dyn Fn(Duration) -> anyhow::Result<reqwest::Client> + Send + Sync>;
 
 /// Everything injected into a runtime instance.
 pub struct RuntimeDeps {
@@ -558,13 +559,13 @@ impl RuntimeState {
     }
 
     /// The connection a `/login` or `/logout` argument names.
-    fn sign_in_connection(&self, value: &str) -> Result<String, String> {
+    fn sign_in_connection(&self, value: &str) -> anyhow::Result<String> {
         match self.endpoints.get(value) {
             Some(endpoint) if endpoint.needs_key() => Ok(value.to_string()),
-            Some(_) => Err(format!(
+            Some(_) => Err(anyhow::anyhow!(
                 "{value} does not use a key; choose its model in /models"
             )),
-            None => normalize_provider(value).ok_or_else(|| {
+            None => normalize_provider(value).with_context(|| {
                 format!("unknown provider {value}; choose {}", self.sign_in_names())
             }),
         }
@@ -1001,9 +1002,13 @@ impl Runtime {
                 Some(_) => ENDPOINT_READ_TIMEOUT,
                 None => PROVIDER_READ_TIMEOUT,
             };
-            let http = (self.state.anthropic_http)(read_timeout).map_err(|message| {
-                self.state
-                    .key_error(key, Stop::Failed, "http_client_failed", message)
+            let http = (self.state.anthropic_http)(read_timeout).map_err(|error| {
+                self.state.key_error(
+                    key,
+                    Stop::Failed,
+                    "http_client_failed",
+                    format!("{error:#}"),
+                )
             })?;
             let adapter = match endpoint {
                 Some(endpoint) => {
@@ -1132,12 +1137,12 @@ impl Runtime {
             deps,
             self.state.endpoints.clone(),
         )
-        .map_err(|message| {
+        .map_err(|error| {
             RuntimeState::model_fault(self.state.key_error(
                 key,
                 Stop::Failed,
                 "model_not_available",
-                message,
+                format!("{error:#}"),
             ))
         })?;
         let super::BackgroundLauncher { route, task } = result;
@@ -1176,7 +1181,7 @@ impl Runtime {
         let provider = self
             .state
             .sign_in_connection(provider_arg)
-            .map_err(Fault::Invalid)?;
+            .map_err(|error| Fault::Invalid(format!("{error:#}")))?;
         let account = arguments.get(1).cloned();
         if let Some(account) = account.as_deref()
             && account.trim().is_empty()
@@ -1338,7 +1343,7 @@ impl Runtime {
         let provider = self
             .state
             .sign_in_connection(provider_arg)
-            .map_err(Fault::Invalid)?;
+            .map_err(|error| Fault::Invalid(format!("{error:#}")))?;
         if provider != CHATGPT_CONNECTION_ID && arguments.len() > 1 {
             return Err(Fault::Invalid(format!(
                 "/login {provider_arg} does not take extra arguments"

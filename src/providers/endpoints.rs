@@ -11,6 +11,7 @@
 //! A mistake in the file is an error that names the connection. Ignoring a bad
 //! entry would leave the user wondering where their model went.
 
+use anyhow::Context as _;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -179,20 +180,20 @@ impl std::fmt::Debug for Endpoint {
 }
 
 impl Endpoint {
-    fn new(name: &str, spec: EndpointSpec) -> Result<Endpoint, String> {
+    fn new(name: &str, spec: EndpointSpec) -> anyhow::Result<Endpoint> {
         validate_name(name)?;
         let base_url = validate_base_url(&spec.base_url)?;
         let auth = spec.auth.unwrap_or_else(|| spec.api.default_auth());
         if let RequestAuth::Header(header) = &auth {
             reqwest::header::HeaderName::from_bytes(header.as_bytes())
-                .map_err(|_| "auth.header is not a valid header name".to_string())?;
+                .map_err(|_| anyhow::anyhow!("auth.header is not a valid header name"))?;
         }
         if let Some(variable) = &spec.key_env {
             if auth == RequestAuth::None {
-                return Err("key_env has no effect when auth is \"none\"".to_string());
+                anyhow::bail!("key_env has no effect when auth is \"none\"");
             }
             if variable.is_empty() || variable.contains(['=', '\0']) {
-                return Err("key_env is not a valid environment variable name".to_string());
+                anyhow::bail!("key_env is not a valid environment variable name");
             }
         }
         let headers = validate_headers(spec.headers, &auth)?;
@@ -265,7 +266,7 @@ impl Endpoint {
     }
 }
 
-fn validate_name(name: &str) -> Result<(), String> {
+fn validate_name(name: &str) -> anyhow::Result<()> {
     let allowed = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
     if name.is_empty()
         || name.len() > 64
@@ -273,24 +274,25 @@ fn validate_name(name: &str) -> Result<(), String> {
         || name.starts_with('-')
         || name.ends_with('-')
     {
-        return Err("a name is 1 to 64 characters of a-z, 0-9 and inner hyphens".to_string());
+        anyhow::bail!("a name is 1 to 64 characters of a-z, 0-9 and inner hyphens");
     }
     if RESERVED_NAMES.contains(&name) {
-        return Err("this name belongs to a built-in connection; choose another".to_string());
+        anyhow::bail!("this name belongs to a built-in connection; choose another");
     }
     Ok(())
 }
 
-fn validate_base_url(value: &str) -> Result<String, String> {
-    let url = reqwest::Url::parse(value).map_err(|_| "base_url is not a valid URL".to_string())?;
+fn validate_base_url(value: &str) -> anyhow::Result<String> {
+    let url =
+        reqwest::Url::parse(value).map_err(|_| anyhow::anyhow!("base_url is not a valid URL"))?;
     if !matches!(url.scheme(), "http" | "https") {
-        return Err("base_url must start with http:// or https://".to_string());
+        anyhow::bail!("base_url must start with http:// or https://");
     }
     if !url.username().is_empty() || url.password().is_some() {
-        return Err("base_url must not contain a user name or password; use auth".to_string());
+        anyhow::bail!("base_url must not contain a user name or password; use auth");
     }
     if url.query().is_some() || url.fragment().is_some() {
-        return Err("base_url must not contain a query or fragment".to_string());
+        anyhow::bail!("base_url must not contain a query or fragment");
     }
     Ok(url.as_str().trim_end_matches('/').to_string())
 }
@@ -298,20 +300,20 @@ fn validate_base_url(value: &str) -> Result<String, String> {
 fn validate_headers(
     headers: BTreeMap<String, String>,
     auth: &RequestAuth,
-) -> Result<Vec<(String, String)>, String> {
+) -> anyhow::Result<Vec<(String, String)>> {
     let mut valid: Vec<(String, String)> = Vec::new();
     for (name, value) in headers {
         let name = name.to_ascii_lowercase();
         let is_auth = matches!(auth, RequestAuth::Header(used) if used.eq_ignore_ascii_case(&name));
         if is_auth || RESERVED_HEADERS.contains(&name.as_str()) {
-            return Err(format!("header `{name}` is set by Mote; use auth for keys"));
+            anyhow::bail!("header `{name}` is set by Mote; use auth for keys");
         }
         reqwest::header::HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| "headers contains an invalid header name".to_string())?;
+            .map_err(|_| anyhow::anyhow!("headers contains an invalid header name"))?;
         reqwest::header::HeaderValue::from_str(&value)
-            .map_err(|_| format!("header `{name}` has an invalid value"))?;
+            .map_err(|_| anyhow::anyhow!("header `{name}` has an invalid value"))?;
         if valid.iter().any(|(known, _)| *known == name) {
-            return Err(format!("header `{name}` is listed twice"));
+            anyhow::bail!("header `{name}` is listed twice");
         }
         valid.push((name, value));
     }
@@ -321,30 +323,30 @@ fn validate_headers(
     Ok(valid)
 }
 
-fn validate_models(models: &[EndpointModel]) -> Result<(), String> {
+fn validate_models(models: &[EndpointModel]) -> anyhow::Result<()> {
     for (index, model) in models.iter().enumerate() {
         if model.id.trim().is_empty() {
-            return Err("a model has an empty id".to_string());
+            anyhow::bail!("a model has an empty id");
         }
         if models[..index].iter().any(|known| known.id == model.id) {
-            return Err(format!("model `{}` is listed twice", model.id));
+            anyhow::bail!("model `{}` is listed twice", model.id);
         }
         if model.context_window == Some(0) || model.max_output_tokens == Some(0) {
-            return Err(format!("model `{}` has a limit of 0 tokens", model.id));
+            anyhow::bail!("model `{}` has a limit of 0 tokens", model.id);
         }
         if let (Some(window), Some(output)) = (model.context_window, model.max_output_tokens)
             && output as usize >= window
         {
-            return Err(format!(
+            anyhow::bail!(
                 "model `{}` needs max_output_tokens below context_window",
                 model.id
-            ));
+            );
         }
     }
     Ok(())
 }
 
-fn built_in_sizes(name: &str, spec: BuiltInSpec) -> Result<Vec<(ModelKey, usize)>, String> {
+fn built_in_sizes(name: &str, spec: BuiltInSpec) -> anyhow::Result<Vec<(ModelKey, usize)>> {
     let models: Vec<EndpointModel> = spec
         .models
         .iter()
@@ -377,40 +379,39 @@ pub struct Endpoints {
 
 impl Endpoints {
     /// Read `connections.json` from the config root. No file means none.
-    pub fn load(config_root: &Path) -> Result<Endpoints, String> {
+    pub fn load(config_root: &Path) -> anyhow::Result<Endpoints> {
         let path = config_root.join(CONNECTIONS_FILE);
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Endpoints::default());
             }
-            Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+            Err(error) => anyhow::bail!("cannot read {}: {error}", path.display()),
         };
-        Endpoints::parse(&text).map_err(|error| format!("{}: {error}", path.display()))
+        Endpoints::parse(&text).with_context(|| format!("{}", path.display()))
     }
 
-    pub fn parse(text: &str) -> Result<Endpoints, String> {
+    pub fn parse(text: &str) -> anyhow::Result<Endpoints> {
         // Entries are read one at a time so an error can name its connection.
-        let entries: BTreeMap<String, serde_json::Value> =
-            serde_json::from_str(text).map_err(|error| error.to_string())?;
+        let entries: BTreeMap<String, serde_json::Value> = serde_json::from_str(text)?;
         let mut endpoints = Endpoints::default();
         for (name, value) in entries {
             endpoints
                 .add(&name, value)
-                .map_err(|error| format!("connection `{name}`: {error}"))?;
+                .with_context(|| format!("connection `{name}`"))?;
         }
         Ok(endpoints)
     }
 
-    fn add(&mut self, name: &str, value: serde_json::Value) -> Result<(), String> {
+    fn add(&mut self, name: &str, value: serde_json::Value) -> anyhow::Result<()> {
         if BUILT_IN.contains(&name) {
             let spec = serde_json::from_value(value).map_err(|error| {
-                format!("{error}; an entry for a built-in connection only sets the context_window of its models")
+                anyhow::anyhow!("{error}; an entry for a built-in connection only sets the context_window of its models")
             })?;
             self.sizes.extend(built_in_sizes(name, spec)?);
             return Ok(());
         }
-        let spec = serde_json::from_value(value).map_err(|error| error.to_string())?;
+        let spec = serde_json::from_value(value)?;
         self.configured.push(Arc::new(Endpoint::new(name, spec)?));
         Ok(())
     }
@@ -512,7 +513,7 @@ impl ProviderDecoder for EndpointDecoder {
 mod tests {
     use super::*;
 
-    fn one(entry: &str) -> Result<Arc<Endpoint>, String> {
+    fn one(entry: &str) -> anyhow::Result<Arc<Endpoint>> {
         Endpoints::parse(&format!("{{\"box\": {entry}}}"))
             .map(|endpoints| Arc::clone(endpoints.get("box").unwrap()))
     }
@@ -594,7 +595,7 @@ mod tests {
                 "below context_window",
             ),
         ] {
-            let error = one(entry).unwrap_err();
+            let error = format!("{:#}", one(entry).unwrap_err());
             assert!(error.contains("connection `box`"), "{error}");
             assert!(error.contains(problem), "{error} should mention {problem}");
         }
@@ -652,7 +653,10 @@ mod tests {
                 "listed twice",
             ),
         ] {
-            let error = Endpoints::parse(&format!("{{\"anthropic\": {entry}}}")).unwrap_err();
+            let error = format!(
+                "{:#}",
+                Endpoints::parse(&format!("{{\"anthropic\": {entry}}}")).unwrap_err()
+            );
             assert!(error.contains("connection `anthropic`"), "{error}");
             assert!(error.contains(problem), "{error} should mention {problem}");
         }
@@ -703,9 +707,9 @@ mod tests {
     #[test]
     fn a_missing_file_is_empty_and_a_broken_one_names_its_path() {
         let root = tempfile::tempdir().unwrap();
-        assert_eq!(Endpoints::load(root.path()), Ok(Endpoints::default()));
+        assert_eq!(Endpoints::load(root.path()).unwrap(), Endpoints::default());
         std::fs::write(root.path().join(CONNECTIONS_FILE), "{").unwrap();
-        let error = Endpoints::load(root.path()).unwrap_err();
+        let error = format!("{:#}", Endpoints::load(root.path()).unwrap_err());
         assert!(error.contains(CONNECTIONS_FILE), "{error}");
     }
 

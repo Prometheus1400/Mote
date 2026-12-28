@@ -5,6 +5,7 @@
 //! atomically, so two processes never lose each other's keys. A read takes no
 //! lock: it sees the file before or after a replacement, never half of one.
 
+use anyhow::Context as _;
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -112,14 +113,14 @@ fn private_file() -> OpenOptions {
     options
 }
 
-fn lock(path: &Path) -> Result<File, String> {
+fn lock(path: &Path) -> anyhow::Result<File> {
     let file = private_file()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(path)
-        .map_err(|error| format!("open '{}': {error}", path.display()))?;
+        .with_context(|| format!("open '{}'", path.display()))?;
     let deadline = Instant::now() + LOCK_WAIT;
     loop {
         match file.try_lock() {
@@ -127,7 +128,7 @@ fn lock(path: &Path) -> Result<File, String> {
             Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(2));
             }
-            Err(error) => return Err(format!("lock '{}': {error}", path.display())),
+            Err(error) => anyhow::bail!("lock '{}': {error}", path.display()),
         }
     }
 }
@@ -152,7 +153,8 @@ pub fn update(
     })?;
     let stem = file_stem(owner);
     // The lock file stays: removing it would let two writers lock two files.
-    let _lock = lock(&directory.join(format!("{stem}.lock"))).map_err(SettingsError::Failed)?;
+    let _lock = lock(&directory.join(format!("{stem}.lock")))
+        .map_err(|error| SettingsError::Failed(format!("{error:#}")))?;
     let mut values = read(root, owner)?;
     match value {
         Some(value) => {

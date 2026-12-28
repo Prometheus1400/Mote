@@ -13,6 +13,7 @@
 //! an unavailable model, account or credential is an error, never a
 //! silent switch to the other connection (ADR 0067 billing rule).
 
+use anyhow::Context as _;
 use std::sync::Arc;
 
 use mote::contracts::{
@@ -98,9 +99,9 @@ pub fn build_api_key_launcher(
     model_id: &str,
     key: String,
     deps: ClientDeps,
-) -> Result<BuiltLauncher, String> {
+) -> anyhow::Result<BuiltLauncher> {
     if key.trim().is_empty() {
-        return Err("OPENAI_API_KEY is empty; export it or choose another connection".to_string());
+        anyhow::bail!("OPENAI_API_KEY is empty; export it or choose another connection");
     }
     let catalog = ConfiguredCatalog::explicit(
         API_KEY_CONNECTION_ID,
@@ -110,7 +111,7 @@ pub fn build_api_key_launcher(
             .budget(API_KEY_CONNECTION_ID, model_id)
             .0,
     )
-    .map_err(|error| format!("invalid model configuration: {error:?}"))?;
+    .context("invalid model configuration")?;
     let credentials: Arc<dyn CredentialSource> = Arc::new(ApiKeyCredentialSource::explicit_key(
         API_KEY_CONNECTION_ID,
         key,
@@ -135,11 +136,9 @@ pub fn build_anthropic_launcher(
     model_id: &str,
     key: String,
     http: reqwest::Client,
-) -> Result<BuiltLauncher, String> {
+) -> anyhow::Result<BuiltLauncher> {
     if key.trim().is_empty() {
-        return Err(
-            "ANTHROPIC_API_KEY is empty; export it or choose another connection".to_string(),
-        );
+        anyhow::bail!("ANTHROPIC_API_KEY is empty; export it or choose another connection");
     }
     let mut catalog = ConfiguredCatalog::new();
     catalog
@@ -148,7 +147,7 @@ pub fn build_anthropic_launcher(
             ConnectionKind::ApiKey,
             ANTHROPIC_PROVIDER,
         )
-        .map_err(|error| format!("invalid model configuration: {error:?}"))?;
+        .context("invalid model configuration")?;
     catalog
         .add_model(
             ANTHROPIC_CONNECTION_ID,
@@ -158,17 +157,17 @@ pub fn build_anthropic_launcher(
                 .budget(ANTHROPIC_CONNECTION_ID, model_id)
                 .0,
         )
-        .map_err(|error| format!("invalid model configuration: {error:?}"))?;
+        .context("invalid model configuration")?;
     catalog
         .set_default_alias(model_id)
-        .map_err(|error| format!("invalid model configuration: {error:?}"))?;
+        .context("invalid model configuration")?;
     let resolved = catalog.entries()[0].clone();
     let credentials: Arc<dyn CredentialSource> = Arc::new(ApiKeyCredentialSource::explicit_key(
         ANTHROPIC_CONNECTION_ID,
         key,
     ));
     let adapter = AnthropicGenaiModel::with_http_client(resolved, credentials, http)
-        .map_err(|error| format!("invalid model configuration: {error:?}"))?;
+        .context("invalid model configuration")?;
     let alias = catalog.default_alias().unwrap_or_default().to_string();
     let limits = catalog.entries()[0].limits.clone();
     let catalog = Arc::new(catalog);
@@ -259,16 +258,8 @@ pub async fn choose_chatgpt_account(
     accounts: &dyn AccountSource,
     explicit: Option<&str>,
     cancel: CancelToken,
-) -> Result<AccountRecord, String> {
-    choose_chatgpt_account_typed(accounts, explicit, cancel)
-        .await
-        .map_err(model_error_text)
-}
-
-fn model_error_text(error: ModelError) -> String {
-    error
-        .message
-        .unwrap_or_else(|| error.code.unwrap_or_else(|| format!("{:?}", error.stop)))
+) -> anyhow::Result<AccountRecord> {
+    Ok(choose_chatgpt_account_typed(accounts, explicit, cancel).await?)
 }
 
 /// Build the ChatGPT route for exactly `model_id`: pin the account,
@@ -336,8 +327,8 @@ pub async fn build_chatgpt_launcher(
     deps: ClientDeps,
     endpoints: &Endpoints,
     cancel: CancelToken,
-) -> Result<BuiltLauncher, String> {
-    prepare_chatgpt_launcher(
+) -> anyhow::Result<BuiltLauncher> {
+    let launcher = prepare_chatgpt_launcher(
         model_id,
         account,
         accounts,
@@ -347,8 +338,8 @@ pub async fn build_chatgpt_launcher(
         endpoints,
         cancel,
     )
-    .await
-    .map_err(model_error_text)
+    .await?;
+    Ok(launcher)
 }
 
 #[derive(Clone)]
@@ -495,7 +486,7 @@ pub fn build_pending_chatgpt_launcher<F>(
     make_credentials: F,
     deps: ClientDeps,
     endpoints: Arc<Endpoints>,
-) -> Result<BackgroundLauncher, String>
+) -> anyhow::Result<BackgroundLauncher>
 where
     F: FnOnce(String) -> Arc<dyn CredentialSource> + Send + 'static,
 {
@@ -505,7 +496,7 @@ where
         model_id,
         endpoints.budget(CHATGPT_CONNECTION_ID, model_id).0,
     )
-    .map_err(|error| format!("invalid model configuration: {error:?}"))?;
+    .context("invalid model configuration")?;
     let alias = local_catalog
         .default_alias()
         .unwrap_or_default()

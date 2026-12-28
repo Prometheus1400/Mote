@@ -67,7 +67,7 @@ const SHORTEST_TIMER: Duration = Duration::from_millis(10);
 pub const PAGE_LIMIT: usize = crate::contracts::MAX_PAGE_ENTRIES;
 
 type PageReply = Pending<'static, (PageToken, ResultOf<crate::contracts::Page>)>;
-type EditorJob = Pending<'static, Result<String, String>>;
+type EditorJob = Pending<'static, anyhow::Result<String>>;
 type OverviewReply = Pending<'static, ResultOf<ProviderOverview>>;
 
 enum ProviderJobReply {
@@ -342,14 +342,10 @@ struct UiHookFailure {
     message: String,
 }
 
-fn invalid_ui_output(
-    surface: &str,
-    owner: Option<&str>,
-    error: impl std::fmt::Display,
-) -> UiHookFailure {
+fn invalid_ui_output(surface: &str, owner: Option<&str>, error: anyhow::Error) -> UiHookFailure {
     UiHookFailure {
         owner: owner.map(str::to_string),
-        message: format!("ui.{surface} callback returned invalid data: {error}"),
+        message: format!("ui.{surface} callback returned invalid data: {error:#}"),
     }
 }
 
@@ -745,7 +741,7 @@ where
     // not read. Everything else goes on: live events are applied as they
     // arrive, so a long edit cannot overflow the receiver.
     let mut editor_job: Option<EditorJob> = None;
-    let mut editor_result: Option<Result<String, String>> = None;
+    let mut editor_result: Option<anyhow::Result<String>> = None;
 
     loop {
         if let Some(result) = editor_result.take() {
@@ -1198,9 +1194,9 @@ where
                         Err(error) => {
                             let diagnostics = theme.take_diagnostics();
                             let message = if diagnostics.is_empty() {
-                                error
+                                format!("{error:#}")
                             } else {
-                                format!("{error}; {}", diagnostics.join("; "))
+                                format!("{error:#}; {}", diagnostics.join("; "))
                             };
                             core.post_notice(format!("theme: {message}"), NoticeLevel::Error);
                             pending_effects.push(core.render_live());
@@ -1211,7 +1207,7 @@ where
                             .take()
                             .unwrap_or_else(|| theme.active().to_string());
                         if let Err(error) = theme.restore(&previous) {
-                            core.post_notice(format!("theme: {error}"), NoticeLevel::Error);
+                            core.post_notice(format!("theme: {error:#}"), NoticeLevel::Error);
                         }
                         apply_theme_palette(&mut sink, &theme, host_has_themes);
                         bridge.set_theme(theme.active());
@@ -1230,7 +1226,7 @@ where
                                         Ok(()) => true,
                                         Err(error) => {
                                             core.post_notice(
-                                                format!("theme: {error}"),
+                                                format!("theme: {error:#}"),
                                                 NoticeLevel::Error,
                                             );
                                             false
@@ -1253,14 +1249,16 @@ where
                                     bridge.mark_dirty();
                                     if let Some(error) = restore_error {
                                         core.post_notice(
-                                            format!("theme: save failed; restore failed: {error}"),
+                                            format!(
+                                                "theme: save failed; restore failed: {error:#}"
+                                            ),
                                             NoticeLevel::Error,
                                         );
                                     }
                                 }
                             }
                             Err(error) => {
-                                core.post_notice(format!("theme: {error}"), NoticeLevel::Error);
+                                core.post_notice(format!("theme: {error:#}"), NoticeLevel::Error);
                             }
                         }
                         pending_effects.push(core.render_live());
@@ -1452,7 +1450,7 @@ where
                                         Some(editor.edit(&core.composer().expanded_draft()))
                                 }
                                 Err(error) => {
-                                    editor_result = Some(Err(error.to_string()));
+                                    editor_result = Some(Err(error.into()));
                                 }
                             }
                         }

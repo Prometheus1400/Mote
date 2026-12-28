@@ -3,6 +3,7 @@
 //! Live commits (core), replay and resume all call [`place_block`] in
 //! emission order, so the three paths cannot disagree.
 
+use anyhow::Context as _;
 use serde_json::Value as JsonValue;
 
 use crate::terminal::frontend::styled::{Span, StyledLine, Token};
@@ -44,10 +45,10 @@ pub enum BlockKind {
 
 /// Parse a `mote.ui.register_transcript` value. Both fields are optional
 /// integers; gap 0-3 and gutter 0-8.
-pub fn parse_transcript_style(value: &JsonValue) -> Result<TranscriptStyle, String> {
+pub fn parse_transcript_style(value: &JsonValue) -> anyhow::Result<TranscriptStyle> {
     let object = value
         .as_object()
-        .ok_or_else(|| "transcript component must be a table".to_string())?;
+        .context("transcript component must be a table")?;
     let mut style = TranscriptStyle::default();
     if let Some(gap) = object.get("gap") {
         style.gap = bounded_integer("gap", gap, MAX_GAP)?;
@@ -58,12 +59,12 @@ pub fn parse_transcript_style(value: &JsonValue) -> Result<TranscriptStyle, Stri
     Ok(style)
 }
 
-fn bounded_integer(name: &str, value: &JsonValue, max: usize) -> Result<usize, String> {
+fn bounded_integer(name: &str, value: &JsonValue, max: usize) -> anyhow::Result<usize> {
     value
         .as_i64()
         .filter(|number| (0..=max as i64).contains(number))
         .map(|number| number as usize)
-        .ok_or_else(|| format!("transcript {name} must be an integer 0-{max}"))
+        .with_context(|| format!("transcript {name} must be an integer 0-{max}"))
 }
 
 /// An unpainted blank row: no text and no background on any span.

@@ -7,6 +7,7 @@
 
 use crate::contracts::{Fault, ResultOf};
 use crate::providers::catalog::management::{ModelEntry, ModelKey};
+use anyhow::Context as _;
 use serde_json::Value as JsonValue;
 
 use super::composer::clip_styled_line;
@@ -515,7 +516,7 @@ pub enum PickerStyle {
     Legacy(Vec<StyledLine>),
 }
 
-pub fn parse_picker_style(value: &JsonValue) -> Result<PickerStyle, String> {
+pub fn parse_picker_style(value: &JsonValue) -> anyhow::Result<PickerStyle> {
     let structured = value.as_object().is_some_and(|object| {
         [
             "title",
@@ -541,10 +542,10 @@ pub fn parse_picker_style(value: &JsonValue) -> Result<PickerStyle, String> {
 
 impl PickerPresentation {
     /// This look with the fields of `value` in place of its own.
-    pub fn restyled(self, value: &JsonValue) -> Result<PickerPresentation, String> {
+    pub fn restyled(self, value: &JsonValue) -> anyhow::Result<PickerPresentation> {
         let object = value
             .as_object()
-            .ok_or_else(|| "picker UI component must be an object".to_string())?;
+            .context("picker UI component must be an object")?;
         let mut config = self;
         for (field, target) in [
             ("title", &mut config.title),
@@ -556,28 +557,26 @@ impl PickerPresentation {
             if let Some(value) = object.get(field) {
                 *target = value
                     .as_str()
-                    .ok_or_else(|| format!("picker field '{field}' must be a string"))?
+                    .with_context(|| format!("picker field '{field}' must be a string"))?
                     .to_string();
             }
         }
         if let Some(value) = object.get("empty") {
             config.empty_configured = value
                 .as_str()
-                .ok_or_else(|| "picker field 'empty' must be a string".to_string())?
+                .context("picker field 'empty' must be a string")?
                 .to_string();
         }
         if let Some(value) = object.get("max_rows") {
             config.max_rows = value
                 .as_u64()
-                .ok_or_else(|| {
-                    "picker field 'max_rows' must be a non-negative integer".to_string()
-                })?
+                .context("picker field 'max_rows' must be a non-negative integer")?
                 .max(1) as usize;
         }
         if let Some(value) = object.get("markers") {
             let markers = value
                 .as_object()
-                .ok_or_else(|| "picker field 'markers' must be an object".to_string())?;
+                .context("picker field 'markers' must be an object")?;
             for (key, target) in [
                 ("selected", &mut config.marker_selected),
                 ("unselected", &mut config.marker_unselected),
@@ -588,7 +587,7 @@ impl PickerPresentation {
                 if let Some(value) = markers.get(key) {
                     *target = value
                         .as_str()
-                        .ok_or_else(|| format!("picker marker '{key}' must be a string"))?
+                        .with_context(|| format!("picker marker '{key}' must be a string"))?
                         .to_string();
                 }
             }
@@ -596,15 +595,13 @@ impl PickerPresentation {
         if let Some(value) = object.get("tokens") {
             let tokens = value
                 .as_object()
-                .ok_or_else(|| "picker field 'tokens' must be an object".to_string())?;
+                .context("picker field 'tokens' must be an object")?;
             for (key, value) in tokens {
                 let token = value
                     .as_str()
-                    .ok_or_else(|| format!("picker token '{key}' must be a string"))?;
+                    .with_context(|| format!("picker token '{key}' must be a string"))?;
                 if !super::ui::valid_semantic_token(token) {
-                    return Err(format!(
-                        "picker token '{key}' references unknown token '{token}'"
-                    ));
+                    anyhow::bail!("picker token '{key}' references unknown token '{token}'");
                 }
                 let slot = match key.as_str() {
                     "title" => &mut config.tokens.title,
@@ -626,7 +623,7 @@ impl PickerPresentation {
                     "highlight" => &mut config.tokens.highlight,
                     "empty" => &mut config.tokens.empty,
                     "hint" => &mut config.tokens.hint,
-                    other => return Err(format!("picker unknown token role '{other}'")),
+                    other => anyhow::bail!("picker unknown token role '{other}'"),
                 };
                 *slot = token.to_string();
             }

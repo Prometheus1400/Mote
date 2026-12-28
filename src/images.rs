@@ -6,6 +6,7 @@
 //! refers to it, so a conversation keeps what the model saw when the original
 //! file changes or goes away. Nothing deletes these files yet.
 
+use anyhow::Context as _;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -58,7 +59,7 @@ pub fn is_image(source: &[u8]) -> bool {
     sniff(source).is_some()
 }
 
-fn encode(image: &DynamicImage, format: ImageFormat) -> Result<Vec<u8>, String> {
+fn encode(image: &DynamicImage, format: ImageFormat) -> anyhow::Result<Vec<u8>> {
     let mut out = Cursor::new(Vec::new());
     if format == ImageFormat::Jpeg {
         // JPEG has no transparency: show what is see-through as white.
@@ -73,7 +74,7 @@ fn encode(image: &DynamicImage, format: ImageFormat) -> Result<Vec<u8>, String> 
     } else {
         image.write_to(&mut out, format)
     }
-    .map_err(|error| format!("cannot be re-encoded: {error}"))?;
+    .map_err(|error| anyhow::anyhow!("cannot be re-encoded: {error}"))?;
     Ok(out.into_inner())
 }
 
@@ -98,16 +99,16 @@ impl Prepared {
 
 /// Check and, where needed, scale or rotate one image file, identified by its
 /// content. The error completes a sentence that starts with the file's name.
-pub fn prepare(source: Vec<u8>) -> Result<Prepared, String> {
-    let (format, media) =
-        sniff(&source).ok_or_else(|| "is not a PNG, JPEG, GIF or WebP image".to_string())?;
-    let unreadable = |error: image::ImageError| format!("cannot be read: {error}");
+pub fn prepare(source: Vec<u8>) -> anyhow::Result<Prepared> {
+    let (format, media) = sniff(&source).context("is not a PNG, JPEG, GIF or WebP image")?;
+    // Its text has its cause already, so it is not kept as one.
+    let unreadable = |error: image::ImageError| anyhow::anyhow!("cannot be read: {error}");
     let mut decoder = ImageReader::with_format(Cursor::new(&source), format)
         .into_decoder()
         .map_err(unreadable)?;
     let (width, height) = decoder.dimensions();
     if u64::from(width) * u64::from(height) > MAX_PIXELS {
-        return Err(format!("is too large an image: {width}×{height}"));
+        anyhow::bail!("is too large an image: {width}×{height}");
     }
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     // Decoding in full rejects a damaged file now, rather than in every
@@ -184,15 +185,14 @@ impl ImageStore {
 
     /// Write the file of `image` if it is not there yet. It appears whole or
     /// not at all, readable only by this user.
-    pub fn save(&self, image: &Image) -> Result<(), String> {
+    pub fn save(&self, image: &Image) -> anyhow::Result<()> {
         let (Some(path), Some(data)) = (self.path(&image.sha256), &image.data) else {
-            return Err("cannot save an image without its content".to_string());
+            anyhow::bail!("cannot save an image without its content");
         };
         if std::fs::metadata(&path).is_ok_and(|file| file.len() == image.bytes) {
             return Ok(());
         }
-        self.write(&path, data)
-            .map_err(|error| format!("cannot save an image: {error}"))
+        self.write(&path, data).context("cannot save an image")
     }
 
     fn write(&self, path: &Path, data: &[u8]) -> std::io::Result<()> {
@@ -367,8 +367,10 @@ mod tests {
         }
         assert!(!is_image(b"plain text"));
         let damaged = file(30, 30, ImageFormat::Png)[..40].to_vec();
-        let error = prepare(damaged).err().unwrap();
+        let error = format!("{:#}", prepare(damaged).err().unwrap());
         assert!(error.contains("cannot be read"), "{error}");
+        let cause = error.rsplit(": ").next().unwrap();
+        assert_eq!(error.matches(cause).count(), 1, "{error}");
     }
 
     #[test]
@@ -401,7 +403,7 @@ mod tests {
         png.extend((!crc).to_be_bytes());
         png.extend(b"\0\0\0\0IDAT\x35\xaf\x06\x1e");
         let error = prepare(png).err().unwrap();
-        assert_eq!(error, "is too large an image: 20000×20000");
+        assert_eq!(error.to_string(), "is too large an image: 20000×20000");
     }
 
     #[test]
