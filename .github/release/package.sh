@@ -1,8 +1,10 @@
 #!/bin/bash
-# Put a built Mote into dist/ as an archive with its checksum:
+# Build Mote and put it into dist/ as an archive with its checksum:
 # package.sh VERSION TARGET LICENCES
 set -eu -o pipefail
 version=$1 target=$2 licences=$3
+# So that `mote update` knows it may replace this program.
+MOTE_READY_MADE=1 cargo build --release --locked
 program=target/release/mote
 shown=$("$program" --version)
 case $shown in

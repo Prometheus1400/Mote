@@ -29,6 +29,8 @@ cargo install --locked --path .
 
 Then run `mote` in a project directory. To update, run `git pull` in the clone and install again, then `mote plugins update` if you use plugins. **Update both together:** during the beta, plugins and Mote from different releases may not work with each other.
 
+Mote asks GitHub once a day for the newest release and tells you when yours is older. The request says nothing about you or your project, and nothing is installed until you run `mote update`. Set `MOTE_UPDATE_CHECK=off` to stop the check.
+
 ## Connect a model
 
 Mote needs a model before it can answer. Start `mote`, type a prompt and press Enter: the prompt stays where it is and `/login` opens. You can also run `/login` first, or set the key in your environment:
@@ -150,7 +152,7 @@ return {
 | `init.lua`, `connections.json`, `settings.json`, `theme.json` | `$XDG_CONFIG_HOME/mote`, or `~/.config/mote` |
 | Accounts and keys | `$XDG_DATA_HOME/mote`, or `~/.local/share/mote` |
 | Sessions | `$XDG_DATA_HOME/mote/sessions`, or `~/.local/share/mote/sessions` |
-| Cached model lists | `$XDG_CACHE_HOME/mote`, or `~/.cache/mote` |
+| Cached model lists, and when Mote last looked for a release | `$XDG_CACHE_HOME/mote`, or `~/.cache/mote` |
 | Diagnostic logs | `$XDG_DATA_HOME/mote/logs`, or `~/.local/share/mote/logs` |
 
 Mote also reads `AGENTS.md` files and `.agents/skills` folders, in your home directory and from the project root down to the working directory.

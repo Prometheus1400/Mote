@@ -33,7 +33,6 @@ A release never waits for macOS, because GitHub often has no Mac to run it on. W
 
 ```sh
 .github/offline_macos.sh 'cargo test --locked'
-cargo build --release --locked
 .github/release/licences.sh > target/licences.txt     # needs cargo-about
 .github/release/package.sh 0.2.0 aarch64-apple-darwin target/licences.txt
 .github/release/test_install.sh 0.2.0
@@ -47,3 +46,9 @@ If a run fails before `publish`, fix the cause in a pull request. Merging that t
 `install.sh` takes the archive for the system from the newest release, compares its checksum, runs it once and renames it into `~/.local/bin`. It never uses `sudo` or edits a shell's files. The checksum comes from the same release, so it finds a damaged download, not a forged one. `MOTE_VERSION` installs another version, and `MOTE_INSTALL_DIR` another folder.
 
 The Linux archives need glibc 2.35 or newer, as in Ubuntu 22.04 and Debian 12. There are none for Alpine, Intel Macs or Windows.
+
+## Updates
+
+When the terminal opens, Mote [asks GitHub for the newest release](../../src/update.rs), at most once a day, and one line says when there is a newer one. It asks in the background. Without an answer it says nothing, writes the reason to the log and asks again at the next start. The time of the last answer is the age of `update-check` in the cache folder. Headless mode and debug builds never ask, and `MOTE_UPDATE_CHECK=off` stops the check. [Decision 0117](../decisions/0117-daily-release-check.md) has the reasons.
+
+`mote update` runs the `install.sh` that was built into the program, for the folder the program is in. Then the new program runs `mote plugins update`, because it knows which plugins fit it. `package.sh` marks the programs it builds. Without that mark, Mote was built from source, and `mote update` prints the command for that instead of replacing it.

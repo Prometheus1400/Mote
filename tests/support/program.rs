@@ -102,9 +102,24 @@ impl Program {
         provider: &FixtureProvider,
         plugins: Plugins,
         args: &[&str],
-        (width, height): (u16, u16),
+        size: (u16, u16),
     ) -> Program {
-        let command = command(root, provider, plugins, args);
+        // Built for release, Mote would ask GitHub.
+        let offline = ("MOTE_UPDATE_CHECK", "off");
+        Program::launch_with(root, provider, plugins, args, size, offline)
+    }
+
+    /// [`Program::launch`] with a variable of its environment.
+    pub fn launch_with(
+        root: &Path,
+        provider: &FixtureProvider,
+        plugins: Plugins,
+        args: &[&str],
+        (width, height): (u16, u16),
+        (name, value): (&str, &str),
+    ) -> Program {
+        let mut command = command(root, provider, plugins, args);
+        command.env(name, value);
         let terminal: Box<dyn Terminal> = match std::env::var("MOTE_TEST_TERMINAL").as_deref() {
             Err(_) | Ok("pty") => Box::new(Pty::spawn(command, width, height)),
             Ok("rex") => Box::new(Rex::spawn(&command, width, height)),

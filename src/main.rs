@@ -196,6 +196,9 @@ fn parse_cli() -> anyhow::Result<Option<Cli>> {
     version = env!("MOTE_VERSION"),
     args_override_self = true,
     after_help = "\
+Updates:
+  Run `mote update` to install the newest release and update the plugins.
+
 Plugin repositories:
   Run `mote plugins --help` to list, check, install, update, restore or clean plugins.
 
@@ -206,7 +209,7 @@ Per-user files:
   data    $XDG_DATA_HOME/mote or ~/.local/share/mote
           saved sessions, ChatGPT accounts, and private API-key credentials
   cache   $XDG_CACHE_HOME/mote or ~/.cache/mote
-          cached model catalogs"
+          cached model catalogs, and when Mote last looked for a release"
 )]
 struct CliArgs {
     /// Run the interactive terminal (default).
@@ -1107,6 +1110,22 @@ async fn run_plugins(mut args: Vec<String>) -> anyhow::Result<()> {
     }
 }
 
+/// `mote update`: install the newest release and update the plugins.
+async fn run_update(args: Vec<String>) -> anyhow::Result<()> {
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => {
+            let paths = AppPaths::resolve()?;
+            let _logging = mote::logging::init(&paths);
+            mote::update::command(&paths).await
+        }
+        ["--help" | "-h"] => {
+            print!("{}", mote::update::USAGE);
+            Ok(())
+        }
+        _ => Err(anyhow::anyhow!(mote::update::USAGE)),
+    }
+}
+
 /// The user's home folder, where `AGENTS.md`, skills and agents of their own are.
 fn user_home() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
@@ -1115,8 +1134,10 @@ fn user_home() -> Option<PathBuf> {
 
 async fn run() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some("plugins") {
-        return run_plugins(args.collect()).await;
+    match args.next().as_deref() {
+        Some("plugins") => return run_plugins(args.collect()).await,
+        Some("update") => return run_update(args.collect()).await,
+        _ => {}
     }
     let cli = match parse_cli()? {
         Some(cli) => cli,
@@ -1187,6 +1208,7 @@ async fn run() -> anyhow::Result<()> {
     // The runtime learns the session's own identity when one opens.
     let conversation = launcher::runtime::Runtime::conversation_id(&directory, "");
     let terminal_settings_root = paths.config.clone();
+    let cache = paths.cache.clone();
     // Opening the runtime creates the private data directory before the
     // session backend creates its store underneath it.
     let runtime = open_production_runtime(&paths, conversation, cli.headless)?;
@@ -1289,6 +1311,7 @@ async fn run() -> anyhow::Result<()> {
         &planned,
         &mcp_skipped,
         terminal_settings_root,
+        cache,
         json_output,
     )
     .await;
@@ -1360,6 +1383,7 @@ async fn open_and_run(
     planned: &PlannedSession,
     mcp_skipped: &[String],
     settings_root: PathBuf,
+    cache: PathBuf,
     json_output: Option<std::fs::File>,
 ) -> anyhow::Result<()> {
     let format = |fault: Fault| anyhow::anyhow!("{fault:?}");
@@ -1395,6 +1419,16 @@ async fn open_and_run(
         until_stopped(headless, run_headless(headless, cli.prompt.clone(), invoke)).await?;
     } else {
         let mut signals = StopSignals::catch()?;
+        let news = tokio::spawn({
+            let headless = Arc::clone(headless);
+            async move {
+                if let Some(text) = mote::update::daily_check(&cache).await
+                    && let Some(host) = headless.ui_host()
+                {
+                    host.notice(text, "info");
+                }
+            }
+        });
         let terminal = run_real_with_startup_lines_and_theme(
             Arc::clone(headless),
             LoopConfig::default(),
@@ -1412,6 +1446,7 @@ async fn open_and_run(
         // closes can send SIGHUP twice, by itself and from its shell, and that
         // must not cut the shutdown short.
         signals.release(&[libc::SIGINT, libc::SIGTERM]);
+        news.abort();
         ended?;
         // The terminal is restored by now, so this stays on screen. It may
         // also be closed, which `println!` would not survive.
