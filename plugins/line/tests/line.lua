@@ -191,3 +191,16 @@ for _, look in ipairs({ "codex", "claude-code" }) do
 		eq((draw(start(own, preset), 90)), { "gpt-5 medium / 75% context left" })
 	end)
 end
+
+test("the footer is drawn again as the time of a turn passes", function()
+	local s = open({ plugins = "{ 'mote.line', opts = { lines = { { left = { 'elapsed' } } } } }" })
+	local t = s:terminal_with_clock()
+	local gate = s:expect({ text = "done", hold = true })
+	t:send("work")
+	t:shows("0s")
+	t:advance(2000)
+	t:shows("2s")
+	gate:release()
+	t:printed("done")
+	t:hides("2s")
+end)

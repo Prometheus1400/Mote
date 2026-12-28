@@ -147,3 +147,152 @@ test("a fold that is made is reported although noting its savings fails", functi
 	eq(compress({ id = "c1", args = {} }), "Compressed blocks:\nb1 [1–2] code")
 	eq(asked, 1)
 end)
+
+test("the tools and the command are there only with the plugin", function()
+	local names = { "compress", "recall", "search", "status", "cache" }
+	local s = open({ plugins = PLUGIN })
+	s:turn("inspect")
+	local sent = s:requests()[1]
+	for _, name in ipairs(names) do
+		has(sent, 'name: "infinite_context_' .. name .. '"')
+	end
+	for _, field in ipairs({ "scope", "view", "first", "limit", "detail" }) do
+		has(sent, '\\"' .. field .. '\\"')
+	end
+	s:command("infinite-context")
+
+	local without = open({ plugins = "" })
+	without:turn("inspect")
+	lacks(without:requests()[1], 'name: "infinite_context_')
+end)
+
+local EVIDENCE = "Authentication failure: refresh_token rejected. " .. ("Detailed trace and request evidence. "):rep(75)
+local SUMMARY = "Refresh flow rejected an authentication request."
+
+local function count(text, part)
+	local found, from = 0, 1
+	while true do
+		local at = text:find(part, from, true)
+		if not at then return found end
+		found, from = found + 1, at + #part
+	end
+end
+
+for _, store in ipairs({ "sqlite", "jsonl" }) do
+	test("a fold is searched, recalled, accounted for and kept on " .. store, function()
+		local s = open({
+			plugins = "{ 'mote.infinite-context', opts = { preserve_recent_messages = 0, preserve_recent_tokens = 0, min_range_chars = 0, min_summary_chars = 0 } }",
+			store = store,
+			files = { ["evidence.txt"] = EVIDENCE },
+		})
+		local function sent() return s:requests()[#s:requests()] end
+		s:expect_call("read", { path = "evidence.txt" })
+		s:turn("Investigate auth evidence")
+		local before = s:through()
+		s:fork(before)
+		s:turn("Check the pre-fold fork")
+		has(sent(), "refresh_token")
+		lacks(sent(), "Refresh flow rejected")
+		s:switch("s1")
+		has(fold(s, 3, 4, SUMMARY), "Compressed blocks:")
+
+		-- The command shows without writing anything, or asking the model.
+		local through, asked = s:through(), #s:requests()
+		s:command("infinite-context")
+		s:command("infinite-context", "cache", "full")
+		eq({ s:through(), #s:requests() }, { through, asked })
+
+		s:fork(through)
+		s:turn("Check the post-fold fork")
+		has(sent(), SUMMARY)
+		lacks(sent(), "Detailed trace")
+		-- Once in the block, and once in the short call that wrote it.
+		eq(count(sent(), SUMMARY), 2)
+		s:switch("s1")
+
+		local found = s:call("infinite_context_search", { query = "refresh_token", limit = 5 })
+		for _, part in ipairs({ "position 4", "b1", "refresh_token" }) do
+			has(found, part)
+		end
+		has((s:call("infinite_context_recall", { block_id = "b1", page_size = 1, offset = 1 })), EVIDENCE)
+
+		asked = #s:requests()
+		s:expect_calls({ { "infinite_context_status", {} }, { "infinite_context_cache", { detail = "full" } } })
+		s:turn("Inspect context")
+		eq(#s:requests() - asked, 2, "looking asks for no summary")
+		local inspected = table.concat(s:results(#s:requests()), "\n")
+		for _, part in ipairs({
+			"estimated_savings",
+			"protected",
+			"Cache report:",
+			"source=",
+			"summary=",
+			"prefix=unknown",
+		}) do
+			has(inspected, part)
+		end
+		assert(tonumber(inspected:match("saved=(%d+)")) >= 500, inspected)
+
+		s:restart()
+		local restored = s:call("infinite_context_cache", { detail = "full" })
+		for _, part in ipairs({ "source=", "summary=", "saved=", "prefix=unknown" }) do
+			has(restored, part)
+		end
+		s:turn("Continue after restart")
+		eq(count(sent(), SUMMARY), 2)
+		for _, result in ipairs(s:results(#s:requests())) do
+			assert((result:gsub("^<mem [^\n]*\n", "")) ~= EVIDENCE, "the original is not sent again")
+		end
+
+		local records = table.concat(s:records(), "\n")
+		for _, part in ipairs({
+			"mote.infinite-context",
+			"checkpoint",
+			'"kind":"policy"',
+			"fold_evidence",
+			"refresh_token",
+		}) do
+			has(records, part)
+		end
+	end)
+end
+
+for _, store in ipairs({ "sqlite", "jsonl" }) do
+	test("rejected folds count once each, and a fold that saves resets them on " .. store, function()
+		local s = open({
+			plugins = "{ 'mote.infinite-context', opts = { preserve_recent_messages = 0, preserve_recent_tokens = 0, min_range_chars = 0, min_summary_chars = 0 } }",
+			store = store,
+			files = {
+				["evidence.txt"] = "Large evidence for a successful later fold. " .. ("source detail. "):rep(250),
+			},
+		})
+		-- What the newest record of the policy says.
+		local function failures()
+			local found
+			for _, record in ipairs(s:records()) do
+				if record:find('"kind":"policy"', 1, true) then found = record:match('"failures":(%d+)') end
+			end
+			return tonumber(found)
+		end
+		local function compress(first, last, topic, summary)
+			return {
+				"infinite_context_compress",
+				{ ranges = { { first = first, last = last, topic = topic, summary = summary } } },
+			}
+		end
+		s:expect_call("read", { path = "evidence.txt" })
+		s:turn("Read evidence")
+		local bad = compress(99, 100, "stale", "not applicable")
+		s:expect_calls({ bad, bad, bad })
+		s:turn("Try three stale folds")
+		eq(failures(), 3, "three rejected calls in one reply count separately")
+		eq(count(table.concat(s:results(#s:requests()), "\n"), "Compression failed:"), 3)
+		s:turn("Quiet follow-up")
+		eq(failures(), 3, "what was counted is not counted again")
+		local good = compress(3, 4, "evidence", "Large evidence was read and retained as a concise verified finding.")
+		s:expect_calls({ good })
+		s:turn("Fold the completed evidence")
+		has(table.concat(s:results(#s:requests()), "\n"), "Compressed blocks:")
+		eq(failures(), 0, "a fold that saves enough resets them")
+	end)
+end

@@ -14,18 +14,30 @@ use mlua::{
     Error, FromLua, Function, Lua, LuaSerdeExt as _, Table, UserData, UserDataMethods, Value,
     Variadic,
 };
-use mote::contracts::{Entry, InvokeOutcome, Message, ModelError, Reply, Request, Source, Stop};
+use mote::contracts::{
+    Call, CallActivity, CallState, ChildCallRecord, Entry, InvokeOutcome, Limits, Message,
+    ModelError, Outcome, Preview, ProviderMetadata, Record, Reply, Request, Source, Status, Stop,
+    ToolPreview,
+};
 use mote::extensions::host::{Diagnostic, Loaded};
 use mote::retry::RetryPolicy;
 use mote::terminal::frontend::composer::KeyStroke;
-use mote::terminal::frontend::views::parse_ui_lines;
-use mote::terminal::{InputEvent, ManualClock, SessionPort, StyledLine};
+use mote::terminal::frontend::render::MessagePrefixes;
+use mote::terminal::frontend::render::markdown::MarkdownStyle;
+use mote::terminal::frontend::tool_presentation::render_tool_history_styled;
+use mote::terminal::frontend::views::{ToolGroupTracker, parse_ui_lines};
+use mote::terminal::{
+    InputEvent, ManualClock, SessionPort, StyledLine, SystemClock, TypedTraceEntry, WriteKind,
+};
 use serde::Deserialize;
+use tokio::sync::Semaphore;
 
 use super::loopback::{self, Endpoint};
 use super::lua_program::{self, LuaProgram};
 use super::plugin_session::{Session, Store};
 use super::plugin_terminal::Terminal;
+use super::saves::LuaBare;
+use crate::escapes::{self, Field};
 use crate::scripted::{Attempt, Gate, reply};
 
 const PRELUDE: &str = r#"
@@ -128,6 +140,8 @@ struct Options {
     inside: Option<String>,
     /// "sqlite" or "jsonl". Left out, it is `Store::usual`.
     store: Option<String>,
+    /// What the model takes: `window`, `reserve` and `framing` tokens.
+    limits: Option<Window>,
     /// Files to have in the work folder, by name.
     #[serde(default)]
     files: std::collections::BTreeMap<String, String>,
@@ -139,6 +153,14 @@ struct Options {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Window {
+    window: usize,
+    reserve: usize,
+    framing: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Loopback {
     /// The model they are started with. Left out, only what a plugin names.
     model: Option<String>,
@@ -146,9 +168,28 @@ struct Loopback {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Passing {
-    status: u16,
-    provider: String,
+struct Failing {
+    status: Option<u16>,
+    provider: Option<String>,
+    /// The request was too long for the model.
+    #[serde(default)]
+    overflow: bool,
+}
+
+impl Failing {
+    fn error(self) -> ModelError {
+        if self.overflow {
+            return ModelError::new(Stop::ContextOverflow);
+        }
+        let mut error = ModelError::new(Stop::Transient);
+        if let Some(status) = self.status {
+            error = error.with_http_status(status);
+        }
+        match self.provider {
+            Some(provider) => error.with_provider(&provider),
+            None => error,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -164,14 +205,53 @@ struct Answer {
     usage: Option<mote::contracts::Usage>,
     #[serde(default)]
     hold: bool,
+    /// Streamed before the hold and the reply.
+    #[serde(default)]
+    previews: Vec<Streamed>,
+    /// Wait after each preview for the gate's `step`.
+    #[serde(default)]
+    paced: bool,
+    /// Fail after the previews and the hold, in place of the reply: "failed"
+    /// or "transient".
+    fail: Option<String>,
+    /// The test stops the turn during this reply, which never comes.
+    #[serde(default)]
+    cut_off: bool,
 }
 
-struct LuaGate(Arc<Gate>);
+/// Text so far, the arguments of a call so far, or thinking so far.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Streamed {
+    Text(String),
+    Tool { tool: String, args: String },
+    Thinking { thinking: String },
+}
+
+impl From<Streamed> for Preview {
+    fn from(one: Streamed) -> Preview {
+        match one {
+            Streamed::Text(text) => Preview::Text(text),
+            Streamed::Tool { tool, args } => Preview::Tool(ToolPreview::new(tool, args)),
+            Streamed::Thinking { thinking } => Preview::Thinking(thinking),
+        }
+    }
+}
+
+struct LuaGate {
+    gate: Arc<Gate>,
+    steps: Arc<Semaphore>,
+}
 
 impl UserData for LuaGate {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("release", |_, this, ()| {
-            this.0.release();
+            this.gate.release();
+            Ok(())
+        });
+        // Let a paced reply go on to its next preview.
+        methods.add_method("step", |_, this, ()| {
+            this.steps.add_permits(1);
             Ok(())
         });
     }
@@ -214,12 +294,23 @@ impl LuaSession {
             None => String::new(),
         };
         let served = endpoint.clone();
-        let session = caught(Session::open_on(
+        let limits = options.limits.map_or(
+            Limits {
+                window: 100_000,
+                reserve: 1_000,
+                framing: 100,
+            },
+            |given| Limits {
+                window: given.window,
+                reserve: given.reserve,
+                framing: given.framing,
+            },
+        );
+        let session = caught(Session::open_limited(
+            limits,
             store,
             &options.init,
-            &entries,
-            &options.plugins,
-            &options.after,
+            [&entries, &options.plugins, &options.after],
             move |root, headless| {
                 for (name, text) in files {
                     write(&root.join("work").join(name), &text);
@@ -329,16 +420,12 @@ impl UserData for LuaSession {
             Ok(())
         });
         // The next request is refused, which ends its turn. With `{ status,
-        // provider }` it fails in a way that Mote tries again.
-        methods.add_method("expect_failure", |lua, this, passing: Option<Value>| {
-            let error = match passing {
+        // provider }` it fails in a way that Mote tries again, and with
+        // `{ overflow = true }` as too long.
+        methods.add_method("expect_failure", |lua, this, failing: Option<Value>| {
+            let error = match failing {
                 None => ModelError::from(Stop::AuthDenied),
-                Some(passing) => {
-                    let passing: Passing = lua.from_value(passing)?;
-                    ModelError::new(Stop::Transient)
-                        .with_http_status(passing.status)
-                        .with_provider(&passing.provider)
-                }
+                Some(failing) => lua.from_value::<Failing>(failing)?.error(),
             };
             this.session.model.attempt_with(Attempt::fail(error));
             Ok(())
@@ -353,24 +440,49 @@ impl UserData for LuaSession {
             Ok(())
         });
         // A reply with any of `text`, `thinking`, `calls` as `{ name, args }`
-        // and `usage`. With `hold`, it comes when the returned gate is released.
+        // and `usage`, after the `previews`. With `hold` it comes when the
+        // returned gate is released, and `paced` previews wait for its `step`.
         methods.add_method("expect", |lua, this, answer: Value| {
             let answer: Answer = lua.from_value(answer)?;
             let calls = answer
                 .calls
                 .into_iter()
                 .map(|(name, args)| this.session.new_call(&name, args));
-            let attempt = Attempt::reply(Reply {
-                thinking: answer.thinking,
-                usage: answer.usage,
-                ..reply(&answer.text, calls.collect())
-            });
-            let gate = answer.hold.then(Gate::new);
-            this.session.model.attempt_with(match &gate {
-                Some(gate) => attempt.hold(gate),
-                None => attempt,
-            });
-            Ok(gate.map(LuaGate))
+            let mut attempt = match answer.fail.as_deref() {
+                // A provider that counts also says which model answered.
+                None => Attempt::reply(Reply {
+                    thinking: answer.thinking,
+                    metadata: answer.usage.as_ref().map(|_| {
+                        Box::new(ProviderMetadata {
+                            provider: "scripted".into(),
+                            model: "scripted".into(),
+                            connection: "scripted".into(),
+                            response_id: None,
+                        })
+                    }),
+                    usage: answer.usage,
+                    ..reply(&answer.text, calls.collect())
+                }),
+                Some("failed") => Attempt::fail(Stop::Failed),
+                Some("transient") => Attempt::fail(Stop::Transient),
+                Some(other) => return Err(Error::runtime(format!("no failure {other:?}"))),
+            };
+            attempt = attempt.previews(answer.previews.into_iter().map(Preview::from));
+            let gate = LuaGate {
+                gate: Gate::new(),
+                steps: Arc::new(Semaphore::new(0)),
+            };
+            if answer.paced {
+                attempt = attempt.paced(&gate.steps);
+            }
+            if answer.hold || answer.cut_off {
+                attempt = attempt.hold(&gate.gate);
+            }
+            if answer.cut_off {
+                attempt = attempt.cut_off();
+            }
+            this.session.model.attempt_with(attempt);
+            Ok((answer.hold || answer.paced).then_some(gate))
         });
         // `usage` is what the provider counted: input, cached and output tokens.
         methods.add_method(
@@ -451,6 +563,11 @@ impl UserData for LuaSession {
             tokio::spawn(async move { headless.turn(text).await });
             Ok(())
         });
+        // Queue a message for after the running turn.
+        methods.add_async_method("followup", |_, this, text: String| async move {
+            let queued = this.session.headless.followup(text).await;
+            queued.map(|_| ()).map_err(problem)
+        });
         methods.add_async_method("interrupt", |_, this, turn: u64| async move {
             this.session
                 .headless
@@ -496,6 +613,19 @@ impl UserData for LuaSession {
             let status = serde_json::to_value(outcome.status).unwrap();
             Ok((outcome.content, status.as_str().map(str::to_string)))
         });
+        // What the calls gave, as the request of this number has it.
+        methods.add_method("results", |_, this, number: usize| {
+            let requests = this.session.model.requests();
+            let request = number.checked_sub(1).and_then(|at| requests.get(at));
+            let request = request.ok_or_else(|| Error::runtime(format!("no request {number}")))?;
+            let results = conversation(std::slice::from_ref(request));
+            Ok(results
+                .filter_map(|entry| match entry {
+                    Entry::Tool(outcome) => Some(outcome.content.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>())
+        });
         // The messages of plugins that the model read with its last request.
         methods.add_method("messages", |_, this, ()| Ok(this.session.messages()));
         // The user messages that were new in each request.
@@ -526,11 +656,16 @@ impl UserData for LuaSession {
         });
         // `{ level, text }` of the notices since the last call. Not with a
         // terminal, which takes them itself.
-        methods.add_method("notices", |_, this, ()| {
+        // Each is `{ level, text }`, and `kept` when it stays in the transcript.
+        methods.add_method("notices", |lua, this, ()| {
             let notices = this.host()?.take_notices().into_iter();
-            Ok(notices
-                .map(|notice| vec![notice.level, notice.text])
-                .collect::<Vec<_>>())
+            notices
+                .map(|notice| {
+                    let one = lua.create_sequence_from([notice.level, notice.text])?;
+                    one.set("kept", notice.persist)?;
+                    Ok(one)
+                })
+                .collect::<mlua::Result<Vec<Table>>>()
         });
         // What Tab offers for an argument of a command.
         methods.add_async_method(
@@ -590,6 +725,21 @@ impl UserData for LuaSession {
                 }
             },
         );
+        // Every record of the session, each as JSON.
+        methods.add_async_method("records", |_, this, ()| async move {
+            let headless = &this.session.headless;
+            let snapshot = headless.attach().await.map_err(problem)?.snapshot;
+            let (mut records, mut next) = (Vec::new(), Some(1));
+            while let Some(cursor) = next {
+                let page = headless.page(snapshot.session.clone(), snapshot.through, cursor, 100);
+                let page = page.await.map_err(problem)?;
+                for record in page.records {
+                    records.push(serde_json::to_string(&record).map_err(problem)?);
+                }
+                next = page.next;
+            }
+            Ok(records)
+        });
         methods.add_method("through", |_, this, ()| {
             Ok(this.session.headless.confirmed_through())
         });
@@ -643,14 +793,113 @@ impl UserData for LuaSession {
         });
 
         // What is drawn.
-        methods.add_method("terminal", |_, this, ()| {
-            Ok(LuaTerminal(Terminal::open(&this.session), None))
+        // 90 by 40, or `{ width, height }`.
+        methods.add_method("terminal", |_, this, size: Option<Table>| {
+            let clock = Arc::new(SystemClock);
+            let terminal = Terminal::open_sized(&this.session, clock, sized(size)?);
+            Ok(LuaTerminal(terminal, None))
         });
         // The same with a clock that only `advance` moves.
-        methods.add_method("terminal_with_clock", |_, this, ()| {
+        methods.add_method("terminal_with_clock", |_, this, size: Option<Table>| {
             let clock = Arc::new(ManualClock::new());
-            let terminal = Terminal::open_at(&this.session, clock.clone());
+            let terminal = Terminal::open_sized(&this.session, clock.clone(), sized(size)?);
             Ok(LuaTerminal(terminal, Some(clock)))
+        });
+        // The rows of one group of calls, as Mote builds it from what is
+        // recorded: each `{ name, args, status?, output?, children? }`, where a
+        // call without a status still runs and `children` are `{ name, status }`.
+        // Options are `width`, `expanded` for Ctrl+O on the live group and
+        // `full` for the expanded transcript. The spans are as `draw` gives them.
+        methods.add_async_method(
+            "group",
+            |lua, this, (calls, options): (Vec<Table>, Option<Table>)| async move {
+                let host = this.host()?;
+                let options = options.map_or_else(|| lua.create_table(), Ok)?;
+                let width: usize = options.get::<Option<usize>>("width")?.unwrap_or(100);
+                let calls = calls
+                    .iter()
+                    .enumerate()
+                    .map(|(index, call)| recorded(&lua, index, call))
+                    .collect::<mlua::Result<Vec<_>>>()?;
+                let asked = Record {
+                    pos: 1,
+                    entry: Entry::Assistant(reply(
+                        "",
+                        calls.iter().map(|(call, _)| call.clone()).collect(),
+                    )),
+                };
+                let results = calls.iter().enumerate().filter_map(|(index, (_, result))| {
+                    result.clone().map(|result| Record {
+                        pos: index as u64 + 2,
+                        entry: Entry::Tool(result),
+                    })
+                });
+                let lines = if options.get::<Option<bool>>("full")? == Some(true) {
+                    let records: Vec<Record> = [asked].into_iter().chain(results).collect();
+                    let (style, prefixes) = (MarkdownStyle::default(), MessagePrefixes::default());
+                    let blocks =
+                        render_tool_history_styled(&host, &records, width, &style, &prefixes).await;
+                    blocks.into_iter().flat_map(|block| block.rows).collect()
+                } else {
+                    let mut tracker = ToolGroupTracker::new(width);
+                    tracker.set_expanded(options.get::<Option<bool>>("expanded")? == Some(true));
+                    for (call, _) in &calls {
+                        tracker.on_call(CallActivity {
+                            id: call.id.clone(),
+                            name: call.name.clone(),
+                            parent: None,
+                            state: CallState::Accepted,
+                            preview: None,
+                            outcome: None,
+                        });
+                    }
+                    tracker.feed_record(&asked);
+                    for result in results {
+                        tracker.feed_record(&result);
+                    }
+                    tracker.drain_live_rows_styled(&host).await
+                };
+                styled(&lua, &lines)
+            },
+        );
+        // What the hook that draws `surface` returns, as it is.
+        methods.add_async_method(
+            "hook",
+            |lua, this, (surface, args): (String, Variadic<Value>)| async move {
+                let host = this.host()?;
+                let Some(component) = host.ui_component(&surface) else {
+                    return Ok(Value::Nil);
+                };
+                let args = args
+                    .into_iter()
+                    .map(|arg| json(&lua, arg))
+                    .collect::<mlua::Result<Vec<_>>>()?;
+                let value = host.invoke_ui_component(&component, args, None).await;
+                lua.to_value(&value.map_err(problem)?)
+            },
+        );
+        // Text that tries to drive the terminal, in every field of a row, drawn
+        // by the hooks of this session. `summarised` lists what a collapsed row
+        // may leave out: "argument" and "path".
+        methods.add_async_method(
+            "check_escapes",
+            |_, this, summarised: Option<Vec<String>>| async move {
+                let host = this.host()?;
+                let summarised = summarised
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|field| match field.as_str() {
+                        "argument" => Ok(Field::Argument),
+                        "path" => Ok(Field::Path),
+                        other => Err(Error::runtime(format!("no field {other:?}"))),
+                    })
+                    .collect::<mlua::Result<Vec<_>>>()?;
+                caught(escapes::check_every_field("this look", &host, &summarised)).await
+            },
+        );
+        methods.add_async_method("compact", |_, this, ()| async move {
+            let made = this.session.headless.compact().await.map_err(problem)?;
+            Ok(made.is_some())
         });
         // The rows of one view, and the spans of each as `draw` gives them.
         methods.add_async_method("view", |lua, this, (id, ctx): (String, Value)| async move {
@@ -716,22 +965,104 @@ fn rows(lua: &Lua, value: &serde_json::Value) -> mlua::Result<(Rows, Option<Tabl
         return Ok((None, None));
     }
     let lines = parse_ui_lines(value).map_err(Error::runtime)?;
+    styled(lua, &lines)
+}
+
+/// The width and height of a terminal.
+fn sized(size: Option<Table>) -> mlua::Result<(u16, u16)> {
+    Ok(match size {
+        Some(size) => (size.get("width")?, size.get("height")?),
+        None => (90, 40),
+    })
+}
+
+/// The text of each row, and its spans with their `token` and `background`. A
+/// row also has its `background` and `padding`.
+fn styled(lua: &Lua, lines: &[StyledLine]) -> mlua::Result<(Rows, Option<Table>)> {
     let spans = lua.create_table()?;
-    for line in &lines {
+    for line in lines {
         let row = lua.create_table()?;
         for span in &line.spans {
             let one = lua.create_table()?;
             one.set("text", span.text.as_str())?;
             one.set("token", span.token.as_str())?;
+            if let Some(background) = &span.background {
+                one.set("background", background.as_str())?;
+            }
             row.push(one)?;
         }
-        if line.background.is_some() {
-            row.set("shaded", true)?;
+        if let Some(background) = &line.background {
+            row.set("background", background.as_str())?;
         }
+        let padding = lua.create_table()?;
+        padding.set("top", line.padding.top)?;
+        padding.set("right", line.padding.right)?;
+        padding.set("bottom", line.padding.bottom)?;
+        padding.set("left", line.padding.left)?;
+        row.set("padding", padding)?;
         spans.push(row)?;
     }
     let texts = lines.iter().map(StyledLine::plain_text).collect();
     Ok((Some(texts), Some(spans)))
+}
+
+/// A row painted on a background has something on screen without any text.
+fn painted(line: &StyledLine) -> bool {
+    line.background.is_some() || line.spans.iter().any(|span| span.background.is_some())
+}
+
+/// The rows of some writes, and which of them are painted.
+fn written(lua: &Lua, lines: &[StyledLine]) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    out.set(
+        "rows",
+        lines.iter().map(StyledLine::plain_text).collect::<Vec<_>>(),
+    )?;
+    out.set("painted", lines.iter().map(painted).collect::<Vec<_>>())?;
+    Ok(out)
+}
+
+/// The transcript after `writes`: a replacement starts it over.
+fn transcript(writes: &[TypedTraceEntry]) -> Vec<StyledLine> {
+    let mut rows = Vec::new();
+    for entry in writes {
+        match entry.kind {
+            WriteKind::Committed => rows.extend(entry.lines.iter().cloned()),
+            WriteKind::Replaced => rows = entry.lines.clone(),
+            _ => {}
+        }
+    }
+    rows
+}
+
+/// A call of `group`, and its result when it has one.
+fn recorded(lua: &Lua, index: usize, call: &Table) -> mlua::Result<(Call, Option<Outcome>)> {
+    let (name, args): (String, Value) = (call.get(1)?, call.get(2)?);
+    let id = format!("c{index}");
+    let made = Call {
+        id: id.clone(),
+        name,
+        args: json(lua, args)?.to_string(),
+    };
+    let status = |text: String| -> mlua::Result<Status> {
+        serde_json::from_value(serde_json::Value::String(text)).map_err(problem)
+    };
+    let Some(ended) = call.get::<Option<String>>(3)? else {
+        return Ok((made, None));
+    };
+    let output: Option<String> = call.get(4)?;
+    let mut result = Outcome::new(&id, status(ended)?, output.unwrap_or_default());
+    let children: Option<Vec<Table>> = call.get("children")?;
+    for (number, child) in children.unwrap_or_default().iter().enumerate() {
+        let (name, ended): (String, String) = (child.get(1)?, child.get(2)?);
+        result.children.push(ChildCallRecord::new(
+            format!("{id}-{number}"),
+            name,
+            &id,
+            status(ended)?,
+        ));
+    }
+    Ok((made, Some(result)))
 }
 
 /// One text or several.
@@ -780,6 +1111,39 @@ impl UserData for LuaTerminal {
         methods.add_method("paste", |_, this, text: String| {
             this.0.input.push(InputEvent::Paste(text));
             Ok(())
+        });
+        // Every write so far, in order: `kind` is "committed", "replaced" or
+        // "live", with `rows` and whether each is `painted` on a background.
+        methods.add_method("writes", |lua, this, ()| {
+            let out = lua.create_table()?;
+            for entry in this.0.writes() {
+                let kind = match entry.kind {
+                    WriteKind::Committed => "committed",
+                    WriteKind::Replaced => "replaced",
+                    WriteKind::Live => "live",
+                    WriteKind::Resize { .. } => continue,
+                };
+                let write = written(lua, &entry.lines)?;
+                write.set("kind", kind)?;
+                out.push(write)?;
+            }
+            Ok(out)
+        });
+        // The transcript and the live rows now, as one write each.
+        methods.add_method("transcript", |lua, this, ()| {
+            written(lua, &transcript(&this.0.writes()))
+        });
+        methods.add_method("live", |lua, this, ()| {
+            let writes = this.0.writes();
+            let live = writes.iter().rev().find(|one| one.kind == WriteKind::Live);
+            written(lua, live.map_or(&[][..], |one| &one.lines))
+        });
+        methods.add_method("resize", |_, this, (width, height): (u16, u16)| {
+            this.0.input.push(InputEvent::Resize { width, height });
+            Ok(())
+        });
+        methods.add_async_method("close", |_, this, ()| async move {
+            caught(this.0.close()).await
         });
         // The shape of the cursor on screen, or nil when it is hidden.
         methods.add_method("cursor", |_, this, ()| Ok(this.0.cursor()));
@@ -903,6 +1267,12 @@ impl Driver {
             }
         })?;
         lua.globals().set("open", open)?;
+        // A plugin in a host of its own, with a session that refuses the saves
+        // the test says (see `saves.rs`).
+        let bare = lua.create_async_function(|lua, plugin: String| async move {
+            lua.create_userdata(LuaBare::open(&plugin).await?)
+        })?;
+        lua.globals().set("bare", bare)?;
         let programs = lua.create_table()?;
         lua_program::add_launch(&lua, &programs)?;
         Ok(Driver {

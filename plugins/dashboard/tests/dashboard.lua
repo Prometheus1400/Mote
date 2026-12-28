@@ -65,3 +65,32 @@ test("a plugin that fails is named, and the rest is there", function()
 	})
 	s:terminal():shows({ "Mote ", "me.bad: no news" })
 end)
+
+test("it shows the facts and a hint that fits", function()
+	local s = open({ plugins = "'mote.dashboard'" })
+	local function rows(width, model)
+		return (
+			s:draw("startup", {
+				width = width,
+				height = 24,
+				version = "1.2",
+				cwd = "~/mote",
+				model = model,
+				provider = model and "fixture",
+			})
+		)
+	end
+	eq(rows(40, "scripted"), {
+		"Mote 1.2",
+		"cwd    ~/mote",
+		"model  scripted · fixture",
+		"/model choose model   /help commands",
+	})
+	local narrow = rows(24, "scripted")
+	eq({ narrow[4], narrow[5] }, { "/model choose model", "/help commands" })
+	for _, row in ipairs(narrow) do
+		assert(utf8.len(row) <= 24, row)
+	end
+	local without = rows(24)
+	eq({ without[3], without[4], without[5] }, { "model  none connected", "/login connect a model", "/help commands" })
+end)

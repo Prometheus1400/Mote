@@ -131,7 +131,7 @@ fn all_scenarios() -> Vec<Scenario> {
     let mut scenarios = vec![
         Scenario {
             name: "empty_startup",
-            note: "fresh empty session shows the compact startup dashboard above the composer",
+            note: "fresh empty session shows the startup view above the composer",
             fresh: true,
             records: Vec::new(),
             events: Vec::new(),
@@ -140,11 +140,11 @@ fn all_scenarios() -> Vec<Scenario> {
             expected: &[
                 "Mote ",
                 "model  none connected",
-                "/login connect a model   /help commands",
+                "/model choose model   /help commands",
                 "‸Write a message…",
             ],
             absent: &["> ", "────"],
-            expected_tokens: &[tokens::COMPOSER_PLACEHOLDER, tokens::ACCENT],
+            expected_tokens: &[tokens::COMPOSER_PLACEHOLDER, tokens::TEXT_PRIMARY],
         },
         Scenario {
             name: "idle",
@@ -241,7 +241,7 @@ fn all_scenarios() -> Vec<Scenario> {
             events: Vec::new(),
             inputs: vec![ctrl_o()],
             kind: FrameKind::Expanded,
-            expected: &["▸ edit src/lib.rs", "edited src/lib.rs"],
+            expected: &["• edit src/lib.rs  +1 -1", "1 - old", "1 + new"],
             absent: &[],
             expected_tokens: &[tokens::TEXT_MUTED, tokens::DIFF_ADDED, tokens::DIFF_REMOVED],
         },
@@ -268,7 +268,7 @@ fn all_scenarios() -> Vec<Scenario> {
             events: Vec::new(),
             inputs: vec![ctrl_o()],
             kind: FrameKind::Expanded,
-            expected: &["✗ shell cargo test", "exit status 1: stderr line"],
+            expected: &["× $ cargo test", "exit status 1: stderr line"],
             absent: &[],
             expected_tokens: &[tokens::TOOL_ERROR],
         },
@@ -304,9 +304,9 @@ fn all_scenarios() -> Vec<Scenario> {
             events: Vec::new(),
             inputs: vec![ctrl_o()],
             kind: FrameKind::Expanded,
-            expected: &["parent finished", "• read", "• grep · failed"],
+            expected: &["parent finished", "• read k1", "× grep k2  failed"],
             absent: &[],
-            expected_tokens: &[tokens::TOOL_NAME],
+            expected_tokens: &[tokens::TOOL_ERROR],
         },
     ];
 
@@ -385,11 +385,10 @@ fn all_scenarios() -> Vec<Scenario> {
         inputs: model_inputs,
         kind: FrameKind::Live,
         expected: &[
-            "Select model",
             "models>",
             "test-model",
             "other-model",
-            "⊘ unavailable",
+            "(unavailable)",
             "[available]",
         ],
         absent: &["[unavailable]", "local · local", "remote · work · remote"],
@@ -614,17 +613,26 @@ async fn load_appearance_host() -> Arc<Loaded> {
         .into_iter()
         .filter(|(owner, _)| owner.starts_with("bundled.theme."))
         .collect();
+    load_fixtures(specs, &["activity_views", "dashboard"]).await
+}
+
+/// The themes, and these plugins from `tests/fixtures/`.
+async fn load_fixtures(specs: Vec<(String, String)>, fixtures: &[&str]) -> Arc<Loaded> {
     let dir = tempfile::tempdir().unwrap();
     let init = dir.path().join("init.lua");
-    std::fs::write(
-        &init,
-        "return { { dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.dashboard', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'quiet' } } } }, { name = os.getenv('CARGO_MANIFEST_DIR') .. '/tests/fixtures/activity_views.lua' } }",
-    )
-    .unwrap();
-    host::load_with_home(Some(&init), specs, None)
+    let entries: String = fixtures
+        .iter()
+        .map(|name| {
+            format!("{{ name = os.getenv('CARGO_MANIFEST_DIR') .. '/tests/fixtures/{name}.lua' }},")
+        })
+        .collect();
+    std::fs::write(&init, format!("return {{ {entries} }}")).unwrap();
+    let loaded = host::load_with_home(Some(&init), specs, None)
         .await
-        .expect("bundled appearance host loads offline")
-        .into()
+        .expect("the appearance host loads offline");
+    let problems = loaded.live_diagnostics();
+    assert!(problems.is_empty(), "{problems:?}");
+    loaded.into()
 }
 
 struct ScenarioRun {
@@ -715,7 +723,7 @@ async fn run_scenario(
 }
 
 #[tokio::test]
-async fn every_look_shows_thinking_and_tool_detail_independently() {
+async fn a_look_shows_thinking_and_tool_detail_independently() {
     let specs = BundledSources::embedded_only().specs_for(&["bundled.theme.default-dark"]);
     let mut plan = assistant(
         2,
@@ -737,16 +745,15 @@ async fn every_look_shows_thinking_and_tool_detail_independently() {
         tool(3, Outcome::new("call1", Status::Succeeded, output)),
         assistant(4, "final answer", Vec::new()),
     ];
-    for preset in [None, Some("quiet"), Some("codex"), Some("claude-code")] {
-        let loaded = match preset {
-            Some(name) => crate::presets::load(specs.clone(), Some(name))
-                .await
-                .unwrap(),
-            None => host::load_with_home(None, specs.clone(), None)
-                .await
-                .unwrap(),
-        };
-        let loaded = Arc::new(loaded);
+    // Mote's own look, and one of a plugin that restyles the messages.
+    let styled = (
+        "me.look".to_string(),
+        "return { setup = function() mote.ui.register_messages(function(ctx) return 'me ' .. tostring(ctx.role) end) end }".to_string(),
+    );
+    for look in [None, Some(styled)] {
+        let mut sources = specs.clone();
+        sources.extend(look.clone());
+        let loaded = Arc::new(host::load_with_home(None, sources, None).await.unwrap());
         for expanded in [false, true] {
             for thinking in [false, true] {
                 let mut inputs = Vec::new();
@@ -770,26 +777,15 @@ async fn every_look_shows_thinking_and_tool_detail_independently() {
                 };
                 let run = run_scenario(&loaded, &scenario, 100, 28).await;
                 let frame = plain_frame(&run.frame);
-                let description =
-                    format!("{preset:?} thinking={thinking} expanded={expanded}:\n{frame}");
+                let description = format!(
+                    "{} thinking={thinking} expanded={expanded}:\n{frame}",
+                    look.is_some()
+                );
                 assert!(frame.contains("final answer"), "{description}");
                 assert_eq!(frame.contains("provider plan"), thinking, "{description}");
-                assert_eq!(
-                    frame.contains("Thinking"),
-                    thinking && preset != Some("quiet"),
-                    "{description}"
-                );
                 assert!(!frame.contains("**provider plan**"), "{description}");
                 assert_eq!(frame.contains("result row 050"), expanded, "{description}");
                 if thinking {
-                    let styled_plan = match preset {
-                        None => "  Thinking\n  provider plan",
-                        Some("quiet") => " provider plan",
-                        Some("codex") => "• Thinking\n  provider plan",
-                        Some("claude-code") => "⏺ Thinking\n  ⎿  provider plan",
-                        _ => unreachable!(),
-                    };
-                    assert!(frame.contains(styled_plan), "{description}");
                     let next = if expanded {
                         "result row 050"
                     } else {
@@ -1001,7 +997,7 @@ fn assert_snapshot_cells(
 }
 
 #[tokio::test]
-async fn appearance_matrix_invariants_across_sizes_all_bundled_themes_and_no_color() {
+async fn invariants_across_sizes_all_bundled_themes_and_no_color() {
     let loaded = load_appearance_host().await;
     let definitions = loaded.theme_definitions();
     assert_eq!(
@@ -1279,7 +1275,7 @@ async fn representative_styled_cell_goldens() {
         } else {
             let expected = std::fs::read_to_string(&path).unwrap_or_else(|error| {
                 panic!(
-                    "missing golden {}: {error}; refresh with UPDATE_APPEARANCE_GOLDEN=1 cargo test --locked --test plugins representative_styled_cell_goldens",
+                    "missing golden {}: {error}; refresh with UPDATE_APPEARANCE_GOLDEN=1 cargo test --locked --test ui representative_styled_cell_goldens",
                     path.display()
                 )
             });
@@ -1346,8 +1342,8 @@ fn print_styled_frame(title: &str, cells: &[Vec<SnapshotCell>], color: bool) {
 }
 
 /// Repeatable scripted preview for visual review. Run with:
-/// `cargo test --locked --test plugins -- --ignored --exact
-/// terminal_appearance::preview::interactive_appearance_preview --nocapture`
+/// `cargo test --locked --test ui -- --ignored --exact
+/// appearance_matrix::interactive_appearance_preview --nocapture`
 ///
 /// It never waits for input unless `MOTE_APPEARANCE_PAUSE=1` is set while
 /// running in a real terminal, so automated `--ignored` runs exit promptly

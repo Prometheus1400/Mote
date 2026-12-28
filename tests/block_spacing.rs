@@ -3,8 +3,9 @@
 //!
 //! One session has every ordered pair of block kinds, run through the real
 //! terminal loop with scripted model replies. It is then replayed in the same
-//! process and resumed by a fresh headless instance. To put another look under
-//! the whole matrix, add it to `PRESETS` with its two tests.
+//! process and resumed by a fresh headless instance. It runs in Mote's own
+//! look, and with plugins of `tests/fixtures/` that add rows of their own around
+//! the composer.
 
 use crate::plugin_session::Store;
 use crate::scripted::Resolver;
@@ -41,45 +42,27 @@ use tokio::sync::Notify;
 const DEADLOCK: Duration = Duration::from_secs(20);
 const WIDTHS: [u16; 3] = [20, 40, 100];
 
-/// A preset is a set of bundled plugins enabled through an init file. Add a
-/// preset here to put it under the whole matrix.
-struct Preset {
+/// A look, as the plugins that make it.
+struct Look {
     name: &'static str,
-    entries: &'static [&'static str],
-    /// Blank rows the composer takes above it when idle: the transcript gap,
-    /// or the `gap_above` a plugin sets.
-    composer_gap: usize,
+    /// Files of `tests/fixtures/`.
+    fixtures: &'static [&'static str],
 }
 
-const PRESETS: &[Preset] = &[
-    Preset {
+const LOOKS: &[Look] = &[
+    Look {
         name: "no plugin",
-        entries: &[],
-        composer_gap: 1,
+        fixtures: &[],
     },
-    Preset {
-        name: "quiet",
-        entries: &[
-            "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'quiet' } } } }",
-        ],
-        composer_gap: 1,
-    },
-    Preset {
-        name: "codex",
-        entries: &[
-            "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'codex' } } } }",
-        ],
-        composer_gap: 1,
-    },
-    Preset {
-        name: "claude-code",
-        entries: &[
-            "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.queue', 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = 'claude-code' } } } }",
-        ],
-        // Its idle activity row is one blank line, which is the gap.
-        composer_gap: 1,
+    // A painted composer, a working and a queue row, and a startup view.
+    Look {
+        name: "fixtures",
+        fixtures: &["activity_views", "dashboard"],
     },
 ];
+
+/// Blank rows the composer takes above it when idle.
+const COMPOSER_GAP: usize = 1;
 
 /// Block kinds that a scripted reply can make. Notices have a test of their
 /// own, since they are not saved.
@@ -109,15 +92,6 @@ fn marker(kind: Kind, index: usize) -> String {
         Kind::ToolOk => format!("README{index}"),
         Kind::ToolFail => format!("missing{index}"),
         Kind::ToolUnknown => format!("nosuch{index}"),
-    }
-}
-
-/// What to look for in the rows of a block. The one row of quiet says that a
-/// call read something, not what.
-fn shown(preset: &Preset, expanded: bool, kind: Kind, index: usize) -> String {
-    match (preset.name, kind) {
-        ("quiet", Kind::ToolOk) if !expanded => "\u{f0219} read".to_string(),
-        _ => marker(kind, index),
     }
 }
 
@@ -349,18 +323,13 @@ impl Fixture {
         }
     }
 
-    /// Init file that enables the preset's plugins.
-    fn preset_init(&self, preset: &Preset) -> Option<PathBuf> {
-        if preset.entries.is_empty() {
+    /// Init file that enables the plugins of the look.
+    fn look_init(&self, look: &Look) -> Option<PathBuf> {
+        if look.fixtures.is_empty() {
             return None;
         }
-        let entries: Vec<String> = preset
-            .entries
-            .iter()
-            .map(|entry| entry.to_string())
-            .collect();
-        let path = self.root.path().join(format!("preset-{}.lua", preset.name));
-        std::fs::write(&path, format!("return {{ {} }}", entries.join(", "))).unwrap();
+        let path = self.root.path().join(format!("look-{}.lua", look.name));
+        std::fs::write(&path, format!("return {{ {} }}", specs(look).join(", "))).unwrap();
         Some(path)
     }
 
@@ -394,6 +363,15 @@ impl Fixture {
         });
         Arc::new(headless)
     }
+}
+
+/// The `init.lua` entries of a look.
+fn specs(look: &Look) -> Vec<String> {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+    let fixtures = look.fixtures.iter();
+    fixtures
+        .map(|name| format!("{{ name = '{folder}/{name}.lua' }}"))
+        .collect()
 }
 
 async fn within<F: Future>(future: F) -> F::Output {
@@ -689,12 +667,12 @@ fn split_pairs(rows: &[StyledLine]) -> Vec<Vec<StyledLine>> {
 }
 
 /// All block pairs at one width, on live, replay and resume.
-async fn check_all_pairs(preset: &Preset, width: u16, expanded: bool) -> Vec<Failure> {
-    let label = format!("[{}] width {width} expanded={expanded}", preset.name);
+async fn check_all_pairs(look: &Look, width: u16, expanded: bool) -> Vec<Failure> {
+    let label = format!("[{}] width {width} expanded={expanded}", look.name);
     let mut failures = Vec::new();
     let mut fail = |case: String, detail: String| failures.push(Failure { case, detail });
     let fx = Fixture::new();
-    let init = fx.preset_init(preset);
+    let init = fx.look_init(look);
     let model = QueueModel::new();
     let turns = script_all_pairs();
     model.script(&turns);
@@ -715,7 +693,7 @@ async fn check_all_pairs(preset: &Preset, width: u16, expanded: bool) -> Vec<Fai
         let label = format!("{label} ({path})");
         let leading = frame.iter().take_while(|row| is_unpainted_blank(row));
         let leading = leading.count();
-        if leading != preset.composer_gap {
+        if leading != COMPOSER_GAP {
             fail(
                 format!("{label} composer gap"),
                 format!(
@@ -745,9 +723,9 @@ async fn check_all_pairs(preset: &Preset, width: u16, expanded: bool) -> Vec<Fai
             let second_marker = match (first, second) {
                 // It starts a turn, so the prompt follows the first prose.
                 (Kind::Prose, Kind::Prose) => "PROMPT".to_string(),
-                _ => shown(preset, expanded, second, 2),
+                _ => marker(second, 2),
             };
-            let markers = [shown(preset, expanded, first, 1), second_marker];
+            let markers = [marker(first, 1), second_marker];
             let blanks = rows.iter().filter(|row| is_unpainted_blank(row)).count()
                 - group_blank_rows(&rows, first, second, &markers);
             let expected = expected_blocks(first, second) - 1;
@@ -769,20 +747,20 @@ async fn check_all_pairs(preset: &Preset, width: u16, expanded: bool) -> Vec<Fai
 }
 
 /// One test per look and mode, so they run in parallel and a failure names its
-/// look. Together they cover every look in `PRESETS`, both modes, and every
+/// look. Together they cover every look in `LOOKS`, both modes, and every
 /// width and block pair.
 async fn run_matrix(name: &str, expanded: bool) {
-    let preset = PRESETS.iter().find(|preset| preset.name == name).unwrap();
+    let look = LOOKS.iter().find(|look| look.name == name).unwrap();
     let mut failures = Vec::new();
     for width in WIDTHS {
-        failures.extend(check_all_pairs(preset, width, expanded).await);
+        failures.extend(check_all_pairs(look, width, expanded).await);
     }
     // Those sessions end with an answer. Replay draws a last group of calls
     // without one, and a prompt nobody answered, in another place.
     for last in [Kind::User, Kind::ToolOk, Kind::ToolFail, Kind::ToolUnknown] {
         let fx = Fixture::new();
-        let init = fx.preset_init(preset);
-        let markers = [marker(Kind::Prose, 1), shown(preset, expanded, last, 2)];
+        let init = fx.look_init(look);
+        let markers = [marker(Kind::Prose, 1), marker(last, 2)];
         let paths = three_paths(&fx, init, 100, Kind::Prose, last, &markers[1], expanded).await;
         for (path, rows) in ["live", "replay", "resume"].iter().zip(&paths) {
             let case = format!("[{name}] expanded={expanded} ends with {last:?} ({path})");
@@ -810,18 +788,8 @@ async fn transcript_separation_matrix_no_plugin_is_one_blank_row_on_every_path()
 }
 
 #[tokio::test]
-async fn transcript_separation_matrix_quiet_is_one_blank_row_on_every_path() {
-    run_matrix("quiet", false).await;
-}
-
-#[tokio::test]
-async fn transcript_separation_matrix_codex_is_one_blank_row_on_every_path() {
-    run_matrix("codex", false).await;
-}
-
-#[tokio::test]
-async fn transcript_separation_matrix_claude_code_is_one_blank_row_on_every_path() {
-    run_matrix("claude-code", false).await;
+async fn transcript_separation_matrix_fixtures_is_one_blank_row_on_every_path() {
+    run_matrix("fixtures", false).await;
 }
 
 /// The same with Ctrl+O applied.
@@ -831,18 +799,8 @@ async fn transcript_separation_matrix_no_plugin_is_one_blank_row_when_expanded()
 }
 
 #[tokio::test]
-async fn transcript_separation_matrix_quiet_is_one_blank_row_when_expanded() {
-    run_matrix("quiet", true).await;
-}
-
-#[tokio::test]
-async fn transcript_separation_matrix_codex_is_one_blank_row_when_expanded() {
-    run_matrix("codex", true).await;
-}
-
-#[tokio::test]
-async fn transcript_separation_matrix_claude_code_is_one_blank_row_when_expanded() {
-    run_matrix("claude-code", true).await;
+async fn transcript_separation_matrix_fixtures_is_one_blank_row_when_expanded() {
+    run_matrix("fixtures", true).await;
 }
 
 /// What no reply makes: the notice of a stopped turn, a notice of a plugin right
@@ -854,9 +812,9 @@ async fn notices_are_one_block_and_a_record_without_rows_leaves_no_gap() {
         mote.commands.register("tell", function() mote.ui.notify("NOTICEMARK") end)
         mote.commands.register("note", function() mote.history.record_extension("note", { text = "NOTEMARK" }) end)
     end }"#;
-    for preset in PRESETS {
+    for look in LOOKS {
         let fx = Fixture::new();
-        let entries = [&[PLUGIN], preset.entries].concat().join(", ");
+        let entries = [vec![PLUGIN.to_string()], specs(look)].concat().join(", ");
         let init = fx.custom_init("rows.lua", &format!("return {{ {entries} }}"));
         let model = QueueModel::new();
         let hl = fx.headless(Arc::clone(&model), Some(init.clone()));
@@ -884,7 +842,7 @@ async fn notices_are_one_block_and_a_record_without_rows_leaves_no_gap() {
         running.caught_up().await;
         let live = committed_rows(&running.stop().await);
         let (replay, _) = whole_session(&hl, 60, Vec::new(), LAST, false).await;
-        let context = format!("{}: {:#?}", preset.name, texts(&live));
+        let context = format!("{}: {:#?}", look.name, texts(&live));
         for (above, below, blanks) in [
             ("FIRST", "interrupted", 1),
             ("interrupted", "NOTICEMARK", 0),
@@ -897,7 +855,7 @@ async fn notices_are_one_block_and_a_record_without_rows_leaves_no_gap() {
         assert_eq!(structural_violations(&live), [""; 0], "{context}");
         assert!(!context.contains("NOTEMARK"), "{context}");
 
-        let context = format!("{}: {:#?}", preset.name, texts(&replay));
+        let context = format!("{}: {:#?}", look.name, texts(&replay));
         assert_eq!(
             blanks_between(&replay, "FIRST", "SECOND"),
             Some(1),
@@ -1201,7 +1159,7 @@ fn upward_moves(label: &str, entries: &[TypedTraceEntry], fresh: bool) -> Vec<St
 /// Turns of every shape on every look: the composer may only move down unless
 /// the user does something that removes rows.
 #[tokio::test]
-async fn composer_never_moves_up_during_a_full_turn_on_any_look() {
+async fn composer_never_moves_up_during_a_full_turn_with_any_look() {
     let mut failures: Vec<String> = Vec::new();
     // Each case runs after a warm-up turn (a transcript and no startup
     // dashboard); the first one also runs as a fresh session's first turn.
@@ -1210,16 +1168,16 @@ async fn composer_never_moves_up_during_a_full_turn_on_any_look() {
         .map(|scenario| (*scenario, false))
         .chain([(Scenario::ProseAndTool, true)]);
     for (scenario, fresh) in cases {
-        for preset in PRESETS {
-            // Known gap: a reply with no text commits nothing, and these looks
-            // put a gap row above the running line that goes at turn end.
+        for look in LOOKS {
+            // Known gap: a reply with no text commits nothing, and a look with
+            // a working row puts a gap row above it that goes at turn end.
             // Keeping it would leave two blank rows above the idle composer.
-            if scenario == Scenario::EmptyReply && matches!(preset.name, "quiet" | "codex") {
+            if scenario == Scenario::EmptyReply && look.name == "fixtures" {
                 continue;
             }
-            let label = format!("{} {scenario:?} fresh={fresh}", preset.name);
+            let label = format!("{} {scenario:?} fresh={fresh}", look.name);
             let fx = Fixture::new();
-            let init = fx.preset_init(preset);
+            let init = fx.look_init(look);
             let model = QueueModel::new();
             let hl = fx.headless(Arc::clone(&model), init);
             within(hl.create("s1")).await.unwrap();
@@ -1236,12 +1194,7 @@ async fn composer_never_moves_up_during_a_full_turn_on_any_look() {
             failures.extend(upward_moves(&label, &entries, fresh));
             // Turns that discard nothing leave no row to hold.
             if matches!(scenario, Scenario::ProseAndTool | Scenario::QueuedFollowUp) {
-                // This look draws a waiting message in more rows than a sent
-                // one, so a blank row holds the composer until the reply.
-                let held = scenario == Scenario::QueuedFollowUp && preset.name == "claude-code";
-                let frames = documents(&entries);
-                let settled = if held { frames.len() - 1 } else { 0 };
-                failures.extend(double_blanks(&label, &frames[settled..]));
+                failures.extend(double_blanks(&label, &documents(&entries)));
             }
         }
     }
@@ -1306,11 +1259,11 @@ fn double_blanks(label: &str, documents: &[Vec<StyledLine>]) -> Vec<String> {
 /// committing them moves nothing: one blank row between blocks, the same
 /// column, and never two blank rows in a row, on every look.
 #[tokio::test]
-async fn live_rows_are_spaced_like_the_transcript_on_every_look() {
+async fn live_rows_are_spaced_like_the_transcript_with_any_look() {
     let mut failures: Vec<String> = Vec::new();
-    for preset in PRESETS {
+    for look in LOOKS {
         let fx = Fixture::new();
-        let init = fx.preset_init(preset);
+        let init = fx.look_init(look);
         let model = QueueModel::new();
         let hl = fx.headless(Arc::clone(&model), init);
         within(hl.create("s1")).await.unwrap();
@@ -1342,12 +1295,7 @@ async fn live_rows_are_spaced_like_the_transcript_on_every_look() {
             let hl = Arc::clone(&hl);
             tokio::spawn(async move { hl.turn("SCENARIO".to_string()).await })
         };
-        // The row of quiet leaves the path to the working row.
-        let read = if preset.name == "quiet" {
-            " read"
-        } else {
-            "README1"
-        };
+        let read = "README1";
         for (gate, mark) in [
             (0, "INTROMARK"),
             (0, "README1"),
@@ -1366,14 +1314,14 @@ async fn live_rows_are_spaced_like_the_transcript_on_every_look() {
         running.caught_up().await;
         let entries = running.stop().await;
 
-        failures.extend(upward_moves(preset.name, &entries, true));
-        failures.extend(double_blanks(preset.name, &documents(&entries)));
+        failures.extend(upward_moves(look.name, &entries, true));
+        failures.extend(double_blanks(look.name, &documents(&entries)));
         for entry in &entries {
             if texts(&entry.lines)
                 .iter()
                 .any(|row| row.contains("ARGSMARK"))
             {
-                failures.push(format!("{}: raw arguments drawn", preset.name));
+                failures.push(format!("{}: raw arguments drawn", look.name));
             }
         }
         let mut columns: std::collections::BTreeMap<&str, usize> = Default::default();
@@ -1404,11 +1352,7 @@ async fn live_rows_are_spaced_like_the_transcript_on_every_look() {
                 }
             }
             for problem in problems {
-                failures.push(format!(
-                    "{}: {problem}: {:#?}",
-                    preset.name,
-                    &text[prompt..]
-                ));
+                failures.push(format!("{}: {problem}: {:#?}", look.name, &text[prompt..]));
             }
         }
     }
@@ -1417,11 +1361,11 @@ async fn live_rows_are_spaced_like_the_transcript_on_every_look() {
 
 /// A typed prompt leaves the composer in the same frame that prints it.
 #[tokio::test]
-async fn a_submitted_prompt_never_leaves_the_screen_on_any_look() {
+async fn a_submitted_prompt_never_leaves_the_screen_with_any_look() {
     let mut failures: Vec<String> = Vec::new();
-    for preset in PRESETS {
+    for look in LOOKS {
         let fx = Fixture::new();
-        let init = fx.preset_init(preset);
+        let init = fx.look_init(look);
         let model = QueueModel::new();
         model.push(Attempt::new(End::Reply(reply("ANSWERMARK", vec![]))));
         let hl = fx.headless(Arc::clone(&model), init);
@@ -1446,7 +1390,7 @@ async fn a_submitted_prompt_never_leaves_the_screen_on_any_look() {
             match entry.kind {
                 WriteKind::Live if typed && !committed && !has => failures.push(format!(
                     "{}: the prompt is in neither place: {:?}",
-                    preset.name,
+                    look.name,
                     texts(&entry.lines)
                 )),
                 WriteKind::Live => typed |= has,

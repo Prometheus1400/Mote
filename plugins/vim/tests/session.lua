@@ -37,3 +37,13 @@ test("the cursor is a bar in Insert mode and a block in the others", function()
 	t:hides("NORMAL")
 	eq(t:cursor(), "bar", "after a submit")
 end)
+
+test("insert mode accepts a mention", function()
+	local s = open({ plugins = "'mote.vim'", files = { ["src/composer.rs"] = "" } })
+	local t = s:terminal()
+	-- Vim keeps its Normal mode across drafts, and starts in Insert.
+	t:write("@comp")
+	t:shows("src/composer.rs")
+	t:press("enter")
+	t:shows("@src/composer.rs")
+end)

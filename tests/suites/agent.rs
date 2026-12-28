@@ -53,6 +53,8 @@ mod wait;
 mod background_work;
 #[path = "../bench_fixtures.rs"]
 mod bench_fixtures;
+#[path = "../context_overflow.rs"]
+mod context_overflow;
 #[path = "../context_usage.rs"]
 mod context_usage;
 #[path = "../custom_endpoints.rs"]
@@ -103,6 +105,8 @@ mod sqlite_store;
 mod suite_layout;
 #[path = "../system_prompt.rs"]
 mod system_prompt;
+#[path = "../tail_message_wire.rs"]
+mod tail_message_wire;
 #[path = "../tracing_spans.rs"]
 mod tracing_spans;
 #[path = "../turn_events.rs"]

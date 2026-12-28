@@ -36,3 +36,5 @@ mod provider_startup;
 mod seed_session;
 #[path = "../session_resume_bench.rs"]
 mod session_resume_bench;
+#[path = "../tool_row_bench.rs"]
+mod tool_row_bench;

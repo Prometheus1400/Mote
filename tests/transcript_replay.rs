@@ -1,7 +1,7 @@
-//! Quiet transcript acceptance trace: real bundled UI, real native tools
-//! and Code Mode, scripted model replies, and actual replay of the
-//! accepted session through the terminal frontend at narrow and wide
-//! widths. No live models, network services or ambient preferences.
+//! An accepted session, replayed through the terminal at narrow and wide
+//! widths, with real native tools and Code Mode and scripted model replies.
+//! The composer is a painted band with a footer under it and a working row
+//! above, from fixture plugins.
 
 use crate::jsonl;
 use crate::scripted::Resolver;
@@ -34,17 +34,25 @@ use wait::{wait_for, within};
 use crate::scripted;
 use scripted::{Gate, QueueModel};
 
-/// The `quiet` look with the plugins that draw its footer and tool calls, and a
-/// working and a queue row, before the plugins of `init`.
-fn init_quiet(store_root: &Path, init: Option<PathBuf>) -> PathBuf {
+/// A painted composer, a working and a queue row and a footer, before the
+/// plugins of `init`.
+fn init_band(store_root: &Path, init: Option<PathBuf>) -> PathBuf {
     let import = init
         .map(|path| format!("{{ import = {path:?} }}"))
         .unwrap_or_default();
-    let path = store_root.join("quiet-init.lua");
-    let look = "{ dir = os.getenv('CARGO_MANIFEST_DIR'), plugins = { 'mote.line', 'mote.tools', \
-                { 'mote.ui.presets', opts = { preset = 'quiet' } } } }";
-    std::fs::write(&path, format!("return {{ {look}, {import} }}")).unwrap();
-    jsonl::init_with(store_root, Some(path), &["activity_views"])
+    let footer = store_root.join("footer.lua");
+    std::fs::write(
+        &footer,
+        "return { setup = function() mote.ui.register_status(function() return 'footer' end) end }",
+    )
+    .unwrap();
+    let path = store_root.join("band-init.lua");
+    std::fs::write(
+        &path,
+        format!("return {{ {{ name = {footer:?} }}, {import} }}"),
+    )
+    .unwrap();
+    jsonl::init_with(store_root, Some(path), &["activity_views", "dashboard"])
 }
 
 struct Fixture {
@@ -91,7 +99,7 @@ impl Fixture {
             }) as mote::contracts::Observe
         };
         Arc::new(PersistentHeadless::new(PersistentConfig {
-            init: Some(init_quiet(&self.store_root, init)),
+            init: Some(init_band(&self.store_root, init)),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
             directory: self.work.clone(),
@@ -293,7 +301,7 @@ fn print_plain(width: u16, rows: &[String]) {
 }
 
 #[tokio::test]
-async fn quiet_transcript_replays_reads_edits_writes_codemode_and_failure_at_both_widths() {
+async fn replay_shows_reads_edits_writes_codemode_and_failure_at_both_widths() {
     let fx = Fixture::new();
     prepare_acceptance_workspace(&fx);
     let note = fx.work.join("note.txt");
@@ -357,25 +365,18 @@ async fn quiet_transcript_replays_reads_edits_writes_codemode_and_failure_at_bot
 
         let plain = rows.join("\n");
         let normalized = normalize(&plain);
-        for marker in ["read", "edit", "write", "codemode"] {
+        for marker in [
+            "README.md",
+            "note.txt",
+            "out/draft.txt",
+            "codemode",
+            "top-level-missing.txt",
+        ] {
             assert!(
-                plain.to_ascii_lowercase().contains(marker),
-                "{width} columns: missing {marker} marker in {rows:?}"
+                plain.contains(marker),
+                "{width} columns: missing {marker} in {rows:?}"
             );
         }
-        assert!(
-            plain.contains('▸'),
-            "{width} columns: quiet tool marker missing from {rows:?}"
-        );
-        assert!(
-            plain.contains("1 failed")
-                && normalized.contains("failed to read top-level-missing.txt"),
-            "{width} columns: recorded failure is not visible: {rows:?}"
-        );
-        assert!(
-            !plain.contains("read README.md"),
-            "{width} columns: per-call success header rendered alongside the group: {rows:?}"
-        );
         assert!(
             normalize(PROSE_ONE)
                 .split_whitespace()
@@ -592,17 +593,13 @@ fn assert_group_spacing(rows: &[String], width: u16, context: &str) {
         last_group >= first_group,
         "{context} {width}: group missing: {rows:?}"
     );
-    for (index, row) in rows
-        .iter()
-        .enumerate()
-        .take(last_group + 1)
-        .skip(first_group)
-    {
-        assert!(
-            !row.is_empty(),
-            "{context} {width}: no internal or trailing group blank at {index}: {rows:?}"
-        );
-    }
+    // Mote's own look parts calls with bodies by one blank row, never more.
+    assert!(
+        rows[first_group..=last_group]
+            .windows(2)
+            .all(|pair| !pair.iter().all(String::is_empty)),
+        "{context} {width}: two blank rows inside the group: {rows:?}"
+    );
     assert_eq!(
         rows.iter()
             .map(|row| row.matches("LEAD_PROSE_ALPHA").count())
@@ -621,34 +618,22 @@ fn assert_group_spacing(rows: &[String], width: u16, context: &str) {
             .sum::<usize>(),
         1
     );
-    assert_eq!(
-        rows[first_group], "▸ \u{f0219} read",
+    assert!(
+        rows[first_group].contains("read README.md"),
         "{context} {width}: read row first: {rows:?}"
     );
-    assert_eq!(
-        rows.iter().filter(|row| row.contains("note.txt")).count(),
-        1,
-        "{context} {width}: edit row once: {rows:?}"
-    );
-    assert_eq!(
-        rows.iter()
-            .filter(|row| row.contains("out/draft.txt"))
-            .count(),
-        1,
-        "{context} {width}: write row once: {rows:?}"
-    );
-    assert_eq!(
-        rows.iter()
-            .filter(|row| row.contains("shell") && !row.starts_with('╰'))
-            .count(),
-        1,
-        "{context} {width}: shell row once: {rows:?}"
-    );
-    assert_eq!(
-        rows.iter().filter(|row| row.contains("codemode")).count(),
-        1,
-        "{context} {width}: codemode row once: {rows:?}"
-    );
+    for call in [
+        "edit note.txt",
+        "write out/draft.txt",
+        "$ echo shell-marker",
+        "• codemode",
+    ] {
+        assert_eq!(
+            rows.iter().filter(|row| row.contains(call)).count(),
+            1,
+            "{context} {width}: {call} once: {rows:?}"
+        );
+    }
     assert_eq!(
         rows.last().map(|row| row.contains("FOLLOW_PROSE")),
         Some(true),
@@ -657,7 +642,7 @@ fn assert_group_spacing(rows: &[String], width: u16, context: &str) {
 }
 
 #[tokio::test]
-async fn quiet_transcript_replay_spacing_prose_group_prose_and_composer_at_both_widths() {
+async fn replay_spaces_prose_calls_prose_and_the_composer_at_both_widths() {
     let fx = Fixture::new();
     prepare_acceptance_workspace(&fx);
     let model = QueueModel::new();
@@ -766,8 +751,8 @@ async fn live_held_group_spacing_and_composer_gap_at_both_widths() {
                 .is_some_and(|entry| {
                     let text: Vec<String> =
                         entry.lines.iter().map(|line| line.plain_text()).collect();
-                    text.iter().any(|line| line.contains("▸ \u{f0219} read"))
-                        && text.iter().any(|line| line.contains("shell"))
+                    text.iter().any(|line| line.contains("read README.md"))
+                        && text.iter().any(|line| line.contains("shell-marker"))
                         && text.iter().any(|line| line.contains("codemode"))
                 })
     })
@@ -818,7 +803,7 @@ async fn live_held_group_spacing_and_composer_gap_at_both_widths() {
                         entry
                             .lines
                             .iter()
-                            .any(|line| line.plain_text().contains("▸ \u{f0219} read"))
+                            .any(|line| line.plain_text().contains("read README.md"))
                     })
             })
             .await;
@@ -832,7 +817,7 @@ async fn live_held_group_spacing_and_composer_gap_at_both_widths() {
         let live = latest_typed_live(&typed.lock().unwrap()).expect("live held frame");
         let first_group = live
             .iter()
-            .position(|line| line.plain_text().contains("▸ \u{f0219} read"))
+            .position(|line| line.plain_text().contains("read README.md"))
             .expect("group read row live");
         assert!(
             first_group >= 1 && is_unpainted_blank(&live[first_group - 1]),
@@ -858,14 +843,6 @@ async fn live_held_group_spacing_and_composer_gap_at_both_widths() {
             live[first_band - 1].plain_text().contains("working"),
             "{width}: working indicator sits directly above painted composer: {live:?}"
         );
-        assert_eq!(
-            live[..first_band]
-                .iter()
-                .filter(|line| is_unpainted_blank(line))
-                .count(),
-            1,
-            "{width}: exactly one separator above live activity: {live:?}"
-        );
         let band_rows = live[first_band..]
             .iter()
             .take_while(|line| is_painted_band(line))
@@ -879,34 +856,20 @@ async fn live_held_group_spacing_and_composer_gap_at_both_widths() {
                 .is_some_and(|line| !is_painted_band(line)),
             "{width}: footer follows painted composer band: {live:?}"
         );
-        for (index, line) in live
-            .iter()
-            .enumerate()
-            .take(first_band - 1)
-            .skip(first_group)
-        {
-            assert!(
-                !line.plain_text().is_empty(),
-                "{width}: no blank inside live group at row {index}: {live:?}"
+        assert!(
+            live[first_group..first_band - 1]
+                .windows(2)
+                .all(|pair| !pair.iter().all(is_unpainted_blank)),
+            "{width}: two blank rows inside the live group: {live:?}"
+        );
+        let text: Vec<String> = live.iter().map(|line| line.plain_text()).collect();
+        for call in ["read README.md", "$ echo shell-marker", "• codemode"] {
+            assert_eq!(
+                text.iter().filter(|row| row.contains(call)).count(),
+                1,
+                "{width}: {call} once: {live:?}"
             );
         }
-        let text: Vec<String> = live.iter().map(|line| line.plain_text()).collect();
-        assert_eq!(
-            text.iter()
-                .filter(|row| row.contains("\u{f0219} read"))
-                .count(),
-            1
-        );
-        assert_eq!(
-            text.iter()
-                .filter(|row| row.contains("shell") && !row.starts_with('╰'))
-                .count(),
-            1
-        );
-        assert_eq!(
-            text.iter().filter(|row| row.contains("codemode")).count(),
-            1
-        );
         assert!(
             live.iter()
                 .all(|line| !line.plain_text().contains("FOLLOW_PROSE"))

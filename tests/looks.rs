@@ -136,19 +136,6 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
-fn copy_dir(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).unwrap();
-        }
-    }
-}
-
 /// Write the plugin under `directory` and return its `init.lua`.
 fn write_plugin(directory: &Path) -> PathBuf {
     let init = directory.join("init.lua");
@@ -698,41 +685,16 @@ async fn tab_completes_a_plugin_command_argument() {
 }
 
 /// The cost of one switch in the real loop, from the key press to the
-/// replaced transcript, over a long resumed session with the shipped Codex
-/// and Claude Code presets as the two looks. Run with:
-/// `cargo test --release --locked --test plugins looks::look_switch_cost -- --ignored --nocapture`
+/// replaced transcript, over a long resumed session with the two looks of the
+/// plugin above. Run with:
+/// `cargo test --release --locked --test ui looks::look_switch_cost -- --ignored --nocapture`
 #[tokio::test]
 #[ignore = "measurement, not a check"]
 async fn look_switch_cost() {
     const TURNS: usize = 120;
     const SWITCHES: usize = 41;
     let fixture = Fixture::new();
-    let directory = fixture.outside.path().join("bench");
-    // The presets are functions of `mote` that require their own files, so a
-    // copy of the folder beside this init.lua is the plugin as a user would load it.
-    copy_dir(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/presets"),
-        &directory,
-    );
-    let init = directory.join("init.lua");
-    write(
-        &init,
-        r#"
-local looks = { require("./looks/codex.lua"), require("./looks/claude-code.lua") }
-local current = 1
-local function apply()
-    mote.ui.set_look(function() looks[current](mote) end)
-end
-return { setup = function()
-    apply()
-    mote.ui.register_action("cycle", function()
-        current = 3 - current
-        apply()
-    end, { scope = "global", shortcut = "f5" })
-end }
-"#,
-    );
-    let hl = fixture.open(&[init]).await;
+    let hl = fixture.open(&[fixture.plugin()]).await;
     for index in 0..TURNS {
         fixture.model.reply(
             "Looking at the file first.",

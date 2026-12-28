@@ -84,6 +84,7 @@ pub struct Attempt {
     result: Result<Reply, ModelError>,
     previews: Vec<Preview>,
     hold: Option<Arc<Gate>>,
+    paced: Option<Arc<tokio::sync::Semaphore>>,
     cut_off: bool,
 }
 
@@ -93,6 +94,7 @@ impl Attempt {
             result: Ok(reply),
             previews: Vec::new(),
             hold: None,
+            paced: None,
             cut_off: false,
         }
     }
@@ -102,6 +104,7 @@ impl Attempt {
             result: Err(error.into()),
             previews: Vec::new(),
             hold: None,
+            paced: None,
             cut_off: false,
         }
     }
@@ -109,6 +112,13 @@ impl Attempt {
     /// Stream these before the hold, if there is one, and the result.
     pub fn previews(mut self, previews: impl IntoIterator<Item = Preview>) -> Attempt {
         self.previews.extend(previews);
+        self
+    }
+
+    /// Wait after each preview for a permit of `steps`. The session keeps
+    /// only the newest preview that nothing has read, so a burst drops some.
+    pub fn paced(mut self, steps: &Arc<tokio::sync::Semaphore>) -> Attempt {
+        self.paced = Some(Arc::clone(steps));
         self
     }
 
@@ -342,6 +352,9 @@ impl Model for QueueModel {
         Box::pin(async move {
             for preview in attempt.previews {
                 emit(preview);
+                if let Some(steps) = &attempt.paced {
+                    steps.acquire().await.unwrap().forget();
+                }
             }
             if let Some(gate) = hold {
                 tokio::select! {

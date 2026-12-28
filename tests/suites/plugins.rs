@@ -1,4 +1,6 @@
-//! First-party plugins, alone and together, through the public API.
+//! First-party plugins: the harness that runs `plugins/NAME/tests/*.lua`, loads
+//! the examples of the documentation and checks the manifest. No Rust here
+//! names a plugin.
 //!
 //! Each file in `tests/` is a module here, so the suite links once.
 //! Run one file with `cargo test --test plugins <file>::`.
@@ -28,18 +30,12 @@ mod lua_driver;
 #[path = "../support/lua_program.rs"]
 #[allow(dead_code)]
 mod lua_program;
-#[path = "../support/measure.rs"]
-#[allow(dead_code)]
-mod measure;
 #[path = "../support/plugin_session.rs"]
 #[allow(dead_code)]
 mod plugin_session;
 #[path = "../support/plugin_terminal.rs"]
 #[allow(dead_code)]
 mod plugin_terminal;
-#[path = "../support/presets.rs"]
-#[allow(dead_code)]
-mod presets;
 #[path = "../support/program.rs"]
 #[allow(dead_code)]
 mod program;
@@ -49,51 +45,19 @@ mod pty;
 #[path = "../support/rex.rs"]
 #[allow(dead_code)]
 mod rex;
+#[path = "../support/saves.rs"]
+#[allow(dead_code)]
+mod saves;
 #[path = "../support/scripted.rs"]
 #[allow(dead_code)]
 mod scripted;
-#[path = "../support/mod.rs"]
-#[allow(dead_code)]
-mod support;
 #[path = "../support/wait.rs"]
 #[allow(dead_code)]
 mod wait;
 
 #[path = "../doc_examples.rs"]
 mod doc_examples;
-#[path = "../editor_plugins.rs"]
-mod editor_plugins;
-#[path = "../infinite_context.rs"]
-mod infinite_context;
-#[path = "../infinite_context_wire.rs"]
-mod infinite_context_wire;
-#[path = "../look_blocks.rs"]
-mod look_blocks;
-#[path = "../look_composer.rs"]
-mod look_composer;
-#[path = "../look_escapes.rs"]
-mod look_escapes;
-#[path = "../look_groups.rs"]
-mod look_groups;
-#[path = "../look_matrix.rs"]
-mod look_matrix;
-#[path = "../look_options.rs"]
-mod look_options;
-#[path = "../looks.rs"]
-mod looks;
 #[path = "../plugin_manifest.rs"]
 mod plugin_manifest;
-#[path = "../plugin_saves.rs"]
-mod plugin_saves;
 #[path = "../plugin_tests.rs"]
 mod plugin_tests;
-#[path = "../plugins_together.rs"]
-mod plugins_together;
-#[path = "../quiet_tools.rs"]
-mod quiet_tools;
-#[path = "../quiet_transcript.rs"]
-mod quiet_transcript;
-#[path = "../tools_in_looks.rs"]
-mod tools_in_looks;
-#[path = "../transcript_spacing.rs"]
-mod transcript_spacing;
