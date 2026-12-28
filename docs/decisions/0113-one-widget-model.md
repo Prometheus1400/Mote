@@ -1,6 +1,6 @@
 # 0113. Treat Mote's own rows as widgets
 
-Status: Proposed
+Status: Accepted (2026-12-27)
 Date: 2026-12-27
 Decision maker: Kaleb
 
