@@ -79,6 +79,17 @@ test("a shell command may not leave something behind", function()
 	end
 end)
 
+test("without the tool, a refused command is told to run in the foreground", function()
+	local s = open({
+		plugins = "'mote.processes'",
+		init = "mote.tools.register_filter(function(tool) return tool.name ~= 'process' end)",
+	})
+	local text, status = s:call("shell", { command = "sleep 1 &" })
+	eq(status, "rejected")
+	has(text, "Run it in the foreground")
+	lacks(text, "process tool")
+end)
+
 test("a refused command names the process tool only where there is one", function()
 	local s = open({
 		plugins = "'mote.processes'",

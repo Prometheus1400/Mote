@@ -239,9 +239,10 @@ async fn an_agent_answers_with_a_message_and_goes_on_when_told_more() {
     let asked = &endpoint.asked("count to")[0];
     let prompt = asked["messages"][0]["content"].to_string();
     assert!(
-        prompt.contains("Another agent gave you one task"),
+        prompt.starts_with("\"You are `general`, a subagent in Mote. "),
         "{prompt}"
     );
+    assert!(!prompt.contains("You are Mote"), "{prompt}");
     assert!(prompt.contains("Say what you did not check"), "{prompt}");
     let names = tools(asked);
     assert!(
@@ -505,7 +506,7 @@ async fn hidden_tools_are_gone_also_for_the_agents_an_agent_starts_and_after_a_r
         "`hide` wins over `tools`"
     );
     // Only an agent that has the tool hears about starting agents.
-    let about = ["Agents you can start", "Start another agent"];
+    let about = ["# Agents", "Start another agent"];
     for (task, told) in [("CALL ", true), ("check", false)] {
         let prompt = endpoint.asked(task)[0]["messages"][0]["content"].to_string();
         for text in about {
@@ -525,8 +526,8 @@ async fn the_readme_leaves_a_plugin_out_of_agents() {
         &readme[start..start + readme[start..].find(to).unwrap()]
     };
     let top = part("local text = os.getenv", "```");
-    let every = part("{ \"mote.todo\", enabled = os.getenv", "\n");
-    let named = part("{ \"mote.todo\", enabled = agent", "\n");
+    let every = part("{ \"mote.infinite-context\", enabled = os.getenv", "\n");
+    let named = part("{ \"mote.infinite-context\", enabled = agent", "\n");
     let reviewer = "---\ndescription: x\n---\nHi";
     for (entry, general_has_it) in [(every, false), (named, true)] {
         let endpoint = Endpoint::start();
@@ -549,10 +550,14 @@ async fn the_readme_leaves_a_plugin_out_of_agents() {
             let asked = &endpoint.asked(&format!("ask {agent}"))[0];
             let names = tools(asked);
             assert!(names.contains(&"read"), "{names:?}");
-            assert_eq!(names.contains(&"todo"), has_it, "{agent}: {names:?}");
+            assert_eq!(
+                names.contains(&"infinite_context_search"),
+                has_it,
+                "{agent}: {names:?}"
+            );
         }
         let main = format!("{:?}", session.model.requests()[0].tools);
-        assert!(main.contains("\"todo\""), "{main}");
+        assert!(main.contains("\"infinite_context_search\""), "{main}");
     }
 }
 
@@ -608,7 +613,7 @@ async fn launch_prompt_and_notify_change_or_refuse_a_run() {
     assert_eq!(tools(asked), ["read"]);
     let prompt = asked["messages"].to_string();
     assert!(
-        prompt.contains("You are general.") && !prompt.contains("Another agent gave you"),
+        prompt.contains("You are general.") && !prompt.contains("a subagent in Mote"),
         "{prompt}"
     );
 }

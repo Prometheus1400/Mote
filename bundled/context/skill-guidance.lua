@@ -11,8 +11,8 @@
 -- VM, by directory. A reload or another session starts empty.
 
 local FOLDER = "/.agents/skills"
-local INTRODUCTION = "Available skills: when a skill applies to the task, read its SKILL.md "
-	.. "with the read tool before following it."
+local INTRODUCTION =
+	"When one of these skills applies to the task, read its SKILL.md with the `read` tool before you follow it."
 
 ---@class BundledSkillGuidanceContext
 ---@field directory string?
@@ -62,6 +62,6 @@ return {
 				cache[key] = #found > 0 and catalog(found)
 			end
 			return cache[key] or nil
-		end)
+		end, { section = "Skills", tool = "read" })
 	end,
 }

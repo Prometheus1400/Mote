@@ -68,7 +68,7 @@ mod failure;
 pub(crate) use failure::callback_error;
 pub use failure::without_traceback;
 mod files;
-mod prompt;
+pub mod prompt;
 mod store;
 mod tools;
 mod ui;
@@ -86,6 +86,7 @@ use crate::contracts::{
     TokenEstimator, ViewActionRegistration, ViewData, ViewRegistration, ViewSnapshot, ViewWhen,
 };
 use crate::effort::{EffortChoice, EffortSupport};
+use crate::extensions::host::prompt::PromptContributor;
 use crate::extensions::process::{self, Process};
 use crate::extensions::settings;
 use crate::extensions::{RoleChoice, assets, resolve_role};
@@ -212,13 +213,9 @@ pub struct ListenerRef {
 pub struct Loaded {
     pub host: HostHandle,
     pub diagnostics: Vec<Diagnostic>,
-    /// Owners that registered a prompt contribution, in registration
-    /// order. Invoke each owner's `prompt.contribute` export (see
-    /// [`Loaded::contribution_exports`]) once per agent step.
-    pub contribution_owners: Vec<String>,
     selected_roles: BTreeMap<String, String>,
     checks: Vec<CheckRef>,
-    contribution_exports: Vec<(String, String)>,
+    contributors: Vec<PromptContributor>,
     owners: Vec<String>,
     tool_checks: Vec<ToolCheckRef>,
     tool_filters: Vec<ToolFilterRef>,
@@ -248,11 +245,10 @@ impl Loaded {
         &self.checks
     }
 
-    /// `(owner, export)` pairs for prompt contributions; multiple
-    /// contributions from one owner appear as successive pairs whose
-    /// first export is `prompt.contribute`.
-    pub fn contribution_exports(&self) -> &[(String, String)] {
-        &self.contribution_exports
+    /// Every prompt contribution, in registration order. Each is asked once
+    /// per agent step.
+    pub fn contributors(&self) -> &[PromptContributor] {
+        &self.contributors
     }
 
     /// Owners whose setup completed (their registrations are live).
@@ -1094,7 +1090,7 @@ struct PendingRegs {
     listeners: Vec<(String, Value)>,
     checks: Vec<(String, Value)>,
     candidates: Vec<String>,
-    contributions: Vec<(String, Value)>,
+    contributions: Vec<(PromptContributor, Value)>,
     tool_checks: Vec<(String, Value)>,
     tool_filters: Vec<Value>,
     reply_filters: Vec<Value>,
@@ -1787,8 +1783,7 @@ struct Shared {
     candidates: Mutex<BTreeMap<String, BTreeSet<String>>>,
     explicit: Mutex<BTreeMap<String, String>>,
     diagnostics: Mutex<Vec<Diagnostic>>,
-    contributor_owners: Mutex<Vec<String>>,
-    contribution_exports: Mutex<Vec<(String, String)>>,
+    contributors: Mutex<Vec<PromptContributor>>,
     committed_owners: Mutex<BTreeSet<String>>,
     tool_checks: Mutex<Vec<ToolCheckRef>>,
     tool_filters: Mutex<Vec<ToolFilterRef>>,
@@ -1866,8 +1861,7 @@ impl Shared {
             candidates: Mutex::new(BTreeMap::new()),
             explicit: Mutex::new(BTreeMap::new()),
             diagnostics: Mutex::new(Vec::new()),
-            contributor_owners: Mutex::new(Vec::new()),
-            contribution_exports: Mutex::new(Vec::new()),
+            contributors: Mutex::new(Vec::new()),
             committed_owners: Mutex::new(BTreeSet::new()),
             tool_checks: Mutex::new(Vec::new()),
             tool_filters: Mutex::new(Vec::new()),
@@ -1969,16 +1963,9 @@ impl Shared {
                 export,
             });
         }
-        for (export, value) in pending.contributions {
-            self.insert_callback(owner, &export, value);
-            self.contribution_exports
-                .lock()
-                .unwrap()
-                .push((owner.to_string(), export));
-            let mut owners = self.contributor_owners.lock().unwrap();
-            if !owners.iter().any(|existing| existing == owner) {
-                owners.push(owner.to_string());
-            }
+        for (contributor, value) in pending.contributions {
+            self.insert_callback(owner, &contributor.export, value);
+            self.contributors.lock().unwrap().push(contributor);
         }
         for (tool, value) in pending.tool_checks {
             let export = format!("tool-check:{tool}:{}", self.next_id());
@@ -2946,14 +2933,19 @@ impl PluginCtx {
         }
     }
 
-    fn add_contribution(&self, value: Value) {
+    fn add_contribution(&self, value: Value, section: Option<String>, tool: Option<String>) {
         let seq = self.contrib_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let export = if seq == 1 {
             "prompt.contribute".to_string()
         } else {
             format!("prompt.contribute#{seq}")
         };
-        self.register(|regs| regs.contributions.push((export, value)));
+        let contributor = PromptContributor {
+            section,
+            tool,
+            ..PromptContributor::new(self.owner.clone(), export)
+        };
+        self.register(|regs| regs.contributions.push((contributor, value)));
     }
 }
 
@@ -5578,8 +5570,7 @@ async fn load_inner(
 
     let diagnostics = shared.diagnostics.lock().unwrap().clone();
     let checks = shared.checks.lock().unwrap().clone();
-    let contribution_owners = shared.contributor_owners.lock().unwrap().clone();
-    let contribution_exports = shared.contribution_exports.lock().unwrap().clone();
+    let contributors = shared.contributors.lock().unwrap().clone();
     let owners: Vec<String> = shared
         .committed_owners
         .lock()
@@ -5607,10 +5598,9 @@ async fn load_inner(
     Ok(Loaded {
         host: handle,
         diagnostics,
-        contribution_owners,
         selected_roles,
         checks,
-        contribution_exports,
+        contributors,
         owners,
         tool_checks,
         tool_filters,
@@ -7942,6 +7932,25 @@ end }}"#
     }
 
     #[tokio::test]
+    async fn a_prompt_contributor_with_a_wrong_option_fails_the_setup() {
+        for (option, wanted) in [
+            (r#"sektion = "Team""#, r#"unknown option "sektion""#),
+            ("section = 5", "`section` must be a text"),
+            (r#"tool = " ""#, "`tool` must be a text"),
+        ] {
+            let source = format!(
+                r#"return {{ setup = function()
+    mote.prompt.register_contributor(function() end, {{ {option} }})
+end }}"#
+            );
+            let loaded = load(None, bundled(&[("faulty", &source)])).await.unwrap();
+            assert!(loaded.contributors().is_empty());
+            let problems = format!("{:?}", loaded.diagnostics);
+            assert!(problems.replace("\\", "").contains(wanted), "{problems}");
+        }
+    }
+
+    #[tokio::test]
     async fn tool_checks_and_definitions_accessible() {
         let loaded = load(
             None,
@@ -8995,7 +9004,7 @@ return {
             append = function() return nil end,
         })
         mote.prompt.register_builder(function(_ctx) return "built" end)
-        mote.prompt.register_contributor(function(_ctx) return "extra guidance" end)
+        mote.prompt.register_contributor(function(_ctx) return "extra guidance" end, { section = "Extra", tool = "read" })
     end,
 }
 "#,
@@ -9006,10 +9015,13 @@ return {
         assert_eq!(loaded.selected("context.manager"), Some("everything"));
         assert_eq!(loaded.selected("session.store"), Some("everything"));
         assert_eq!(loaded.selected("prompt.builder"), Some("everything"));
-        assert_eq!(loaded.contribution_owners, vec!["everything".to_string()]);
         assert_eq!(
-            loaded.contribution_exports(),
-            &[("everything".to_string(), "prompt.contribute".to_string())]
+            loaded.contributors(),
+            [PromptContributor {
+                section: Some("Extra".into()),
+                tool: Some("read".into()),
+                ..PromptContributor::new("everything", "prompt.contribute")
+            }]
         );
         // Empty Lua arrays read back as JSON arrays through the host.
         assert_eq!(

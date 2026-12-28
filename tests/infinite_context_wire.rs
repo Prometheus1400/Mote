@@ -116,7 +116,7 @@ async fn a_suggestion_is_the_last_user_message_on_every_wire_and_is_not_saved() 
     assert_eq!(of("function_call_output")["output"], content);
     let system = openai["instructions"].as_str().unwrap();
     assert!(
-        system.contains("Infinite context:") && !system.contains("Infinite context suggestion")
+        system.contains("# Infinite context\n") && !system.contains("Infinite context suggestion")
     );
     let before = encoded(
         OpenAiDecoder,

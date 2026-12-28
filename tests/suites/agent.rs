@@ -99,6 +99,8 @@ mod sqlite_bundled;
 mod sqlite_store;
 #[path = "../suite_layout.rs"]
 mod suite_layout;
+#[path = "../system_prompt.rs"]
+mod system_prompt;
 #[path = "../tracing_spans.rs"]
 mod tracing_spans;
 #[path = "../xdg_paths.rs"]

@@ -31,6 +31,8 @@ pub struct SessionRun {
     pub connection: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// Who its agent is, in place of what Mote says.
+    pub identity: Option<String>,
 }
 
 /// Works out the command line of a run.
@@ -118,6 +120,7 @@ async fn start(ctx: &Arc<PluginCtx>, lua: &Lua, spec: &Table) -> mlua::Result<Se
         connection: spec.get("connection")?,
         model: spec.get("model")?,
         effort: spec.get("effort")?,
+        identity: spec.get("identity")?,
         directory,
     };
     let generation = ctx.generation_for(lua);

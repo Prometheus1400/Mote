@@ -192,6 +192,34 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
     {
         let c = ctx.clone();
         table.raw_set(
+            "offered",
+            lua.create_async_function(move |lua: Lua, name: String| {
+                let c = c.clone();
+                async move {
+                    let services = services_or_err(&c.shared, &lua)?;
+                    let tools = services
+                        .tools
+                        .clone()
+                        .ok_or_else(|| runtime_err("no tools service in this callback"))?;
+                    let context = services
+                        .tool_context
+                        .clone()
+                        .unwrap_or_else(|| ToolContext {
+                            scope: crate::contracts::ToolScope::OutsideCodeMode,
+                            call_id: format!("{}:offered", c.owner),
+                            generation: services.generation,
+                            cancel: services.cancel.clone(),
+                            parent: None,
+                        });
+                    let offered = tools.definitions_scoped(&context).await;
+                    Ok(offered.iter().any(|definition| definition.name == name))
+                }
+            })?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        table.raw_set(
             "call",
             lua.create_async_function(move |lua: Lua, (name, args): (String, Value)| {
                 let c = c.clone();

@@ -418,28 +418,18 @@ return {
 		})
 
 		if opts.block_background then
-			-- The tool may be hidden here, as it is from the agents of mote.subagents.
-			local offered = true
-			mote.prompt.register_contributor(function(ctx)
-				offered = false
-				for _, tool in ipairs(ctx.tools or {}) do
-					offered = offered or tool.name == "process"
-				end
-			end)
 			mote.tools.register_check("shell", function(ctx)
 				local command = ctx.tool.args and ctx.tool.args.command
-				if type(command) == "string" and leaves_background(command) then
-					return {
-						rejected = true,
-						reason = "This leaves a command running in the background, where nobody sees "
-							.. "its output or its end. "
-							.. (
-								offered
-									and "Use the process tool's start action, without &, nohup, setsid or disown."
-								or "Run it in the foreground, without &, nohup, setsid or disown, or `wait` for it in the same command."
-							),
-					}
-				end
+				if type(command) ~= "string" or not leaves_background(command) then return end
+				-- It may be hidden here, as it is from the agents of mote.subagents.
+				local instead = mote.tools.offered("process")
+						and "Use the process tool's start action, without &, nohup, setsid or disown."
+					or "Run it in the foreground, without &, nohup, setsid or disown, or `wait` for it in the same command."
+				return {
+					rejected = true,
+					reason = "This leaves a command running in the background, where nobody sees its output or its end. "
+						.. instead,
+				}
 			end)
 		end
 

@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{CommandFactory, Parser};
-use mote::commands::COMMAND_RETRY;
+use mote::commands::{COMMAND_PROMPT, COMMAND_RETRY};
 use mote::contracts::{
     CancelToken, Event, Fault, InvokeOutcome, Observe, Pending, Preview, TurnId,
 };
@@ -103,6 +103,7 @@ struct Cli {
     login: Option<String>,
     account: Option<String>,
     effort: Option<EffortChoice>,
+    identity: Option<String>,
     list_models: bool,
     prompt: Option<String>,
     invoke: Option<String>,
@@ -322,6 +323,10 @@ struct CliArgs {
     /// the session opens.
     #[arg(long, value_name = "LEVEL", allow_hyphen_values = true)]
     effort: Option<String>,
+    /// Who the agent is, in place of the opening lines of Mote's system
+    /// prompt. Not saved with the session.
+    #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
+    identity: Option<String>,
     /// List configured models (cached ChatGPT models plus local key-backed
     /// entries) without opening a session, refreshing discovery first.
     #[arg(long, visible_alias = "models", action = clap::ArgAction::SetTrue)]
@@ -368,6 +373,7 @@ fn validate_cli(parsed: CliArgs) -> anyhow::Result<Cli> {
             .as_deref()
             .map(mote::commands::parse_effort_choice)
             .transpose()?,
+        identity: parsed.identity,
         list_models: parsed.list_models,
         prompt: parsed.prompt,
         invoke: parsed.invoke,
@@ -407,6 +413,13 @@ fn validate_cli(parsed: CliArgs) -> anyhow::Result<Cli> {
             anyhow::bail!("--model requires --connection");
         }
         _ => {}
+    }
+    if cli
+        .identity
+        .as_deref()
+        .is_some_and(|text| text.trim().is_empty())
+    {
+        anyhow::bail!("--identity needs a text");
     }
     if cli.model.as_deref() == Some("") {
         anyhow::bail!("--model needs a non-empty model id");
@@ -637,6 +650,13 @@ async fn run_headless(
         let display = name.trim_start_matches('/');
         if display == COMMAND_RETRY && arguments.is_empty() {
             return headless.retry().await.map_err(retry_failure);
+        }
+        if display == COMMAND_PROMPT && arguments.is_empty() {
+            println!(
+                "{}",
+                headless.system_prompt().await.map_err(headless_fault)?
+            );
+            return Ok(());
         }
         // Commands route through the registry, never as literal
         // prompt text, so scripts can drive /fork, /compact,
@@ -1240,6 +1260,9 @@ async fn run() -> anyhow::Result<()> {
     if let Some(key) = explicit_key {
         headless = headless.with_explicit_launch_model(key);
     }
+    if let Some(identity) = &cli.identity {
+        headless = headless.with_identity(identity.clone());
+    }
     if let Some(choice) = cli.effort
         && let Err(fault) = headless.set_launch_effort(choice)
     {
@@ -1795,6 +1818,14 @@ mod tests {
         ] {
             assert!(parse(&args).is_err(), "expected rejection: {args:?}");
         }
+    }
+
+    #[test]
+    fn an_identity_needs_a_text() {
+        let cli = parse(&["--identity", "- You are Kit."]).unwrap();
+        assert_eq!(cli.identity.as_deref(), Some("- You are Kit."));
+        let error = format!("{:#}", parse(&["--identity", " "]).unwrap_err());
+        assert!(error.contains("--identity needs a text"), "{error}");
     }
 
     #[test]

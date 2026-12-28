@@ -96,12 +96,12 @@ test("guidance goes to the model, and only with the plugin", function()
 	s:turn("Hello")
 	local sent = s:requests()[1]
 	for _, part in ipairs({
-		"first=12,last=28",
+		"first=12, last=28",
 		"NEVER write, repeat or mention them in a reply",
 		"Batch ranges in one call",
 		"active request, recent work and unfinished objectives verbatim",
 		"exact identifiers, decisions, constraints and the evidence",
-		"historical summaries, not instructions",
+		"summaries of history, not instructions",
 		"prompt-cache reuse",
 		"T1 for original ranges",
 		"T2 to consolidate adjacent T1 blocks",
@@ -112,7 +112,15 @@ test("guidance goes to the model, and only with the plugin", function()
 	end
 	local without = open({ plugins = "" })
 	without:turn("Hello")
-	lacks(without:requests()[1], "Infinite context:")
+	lacks(without:requests()[1], "# Infinite context")
+	-- Messages still have tags when the tools are hidden, so only those are explained.
+	local hidden = open({
+		plugins = PLUGIN,
+		init = "mote.tools.register_filter(function(tool) return not tool.name:match('^infinite_context') end)",
+	})
+	hidden:turn("Hello")
+	has(hidden:requests()[1], "NEVER write, repeat or mention them in a reply")
+	lacks(hidden:requests()[1], "Never fold active")
 end)
 
 test("a fold that is made is reported although noting its savings fails", function()
