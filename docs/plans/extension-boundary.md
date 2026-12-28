@@ -48,7 +48,9 @@ Keep look capture separate: only the presentation registrations allowed by [0090
 
 ### 3. View data and native replacements
 
-- [ ] **Stop dispatching on `queue` and `spinner`.** Add typed data subscriptions and a separate optional replacement to [`ViewRegistration`](../../src/contracts.rs). Carry both through registration parsing, pending views and look swaps. Example using the current registration name:
+**Done** in `b778d61`, with the offline suite passing. Tests: `ui` → `widgets_plugin`: `a_layout_moves_hides_and_limits_the_queue_like_any_view`, `the_wait_before_a_retry_is_a_view_too`, `views_get_the_data_they_ask_for_whatever_they_are_called`, `a_plugin_suggests_what_to_hide_and_the_layout_decides`, `a_look_hides_a_view_only_while_it_is_on`, `a_view_that_fails_shows_why_until_it_draws_again`, `a_running_turn_redraws_only_views_whose_data_changed`. Kaleb chose one widget model over `replaces` on 2026-12-27. [0113](../decisions/0113-one-widget-model.md) has the decision and waits for acceptance; the proposal below is what it replaced.
+
+- [x] **Stop dispatching on `queue` and `spinner`.** Add typed data subscriptions and a separate optional replacement to [`ViewRegistration`](../../src/contracts.rs). Carry both through registration parsing, pending views and look swaps. Example using the current registration name:
 
 ```lua
 mote.register_view({
