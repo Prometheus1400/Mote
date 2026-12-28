@@ -912,6 +912,7 @@ async fn appearance_matrix_invariants_across_sizes_all_bundled_themes_and_no_col
         14,
         "all bundled theme names participate in the matrix"
     );
+    let mut palettes = Vec::new();
     for theme in BUNDLED_THEME_NAMES {
         assert!(definitions.contains_key(theme), "{theme} loads");
         for capability in [
@@ -935,6 +936,7 @@ async fn appearance_matrix_invariants_across_sizes_all_bundled_themes_and_no_col
                 assert_capability_color(style.foreground, capability, &label, "foreground");
                 assert_capability_color(style.background, capability, &label, "background");
             }
+            palettes.push((theme, capability, session));
         }
     }
 
@@ -1117,43 +1119,28 @@ async fn appearance_matrix_invariants_across_sizes_all_bundled_themes_and_no_col
                 );
             }
 
-            for theme in BUNDLED_THEME_NAMES {
-                for capability in [
-                    ColorCapability::TrueColor,
-                    ColorCapability::Ansi256,
-                    ColorCapability::Ansi16,
-                    ColorCapability::NoColor,
-                ] {
-                    let session = ThemeSession::load(
-                        definitions.clone(),
-                        Some((*theme).to_string()),
-                        None,
-                        capability,
-                    );
-                    let cells = snapshot_cells(&run.frame, width as usize, session.palette());
+            for (theme, capability, session) in &palettes {
+                let capability = *capability;
+                let cells = snapshot_cells(&run.frame, width as usize, session.palette());
+                let label = format!(
+                    "{}/{}x{}/{theme}/{capability:?}/frame",
+                    scenario.name, width, height
+                );
+                assert_snapshot_cells(&cells, run.frame.len(), width, capability, &label);
+                if !run.committed_sample.is_empty() {
+                    let committed_cells =
+                        snapshot_cells(&run.committed_sample, width as usize, session.palette());
                     let label = format!(
-                        "{}/{}x{}/{theme}/{capability:?}/frame",
+                        "{}/{}x{}/{theme}/{capability:?}/committed sample",
                         scenario.name, width, height
                     );
-                    assert_snapshot_cells(&cells, run.frame.len(), width, capability, &label);
-                    if !run.committed_sample.is_empty() {
-                        let committed_cells = snapshot_cells(
-                            &run.committed_sample,
-                            width as usize,
-                            session.palette(),
-                        );
-                        let label = format!(
-                            "{}/{}x{}/{theme}/{capability:?}/committed sample",
-                            scenario.name, width, height
-                        );
-                        assert_snapshot_cells(
-                            &committed_cells,
-                            run.committed_sample.len(),
-                            width,
-                            capability,
-                            &label,
-                        );
-                    }
+                    assert_snapshot_cells(
+                        &committed_cells,
+                        run.committed_sample.len(),
+                        width,
+                        capability,
+                        &label,
+                    );
                 }
             }
         }
@@ -1195,7 +1182,7 @@ async fn representative_styled_cell_goldens() {
         } else {
             let expected = std::fs::read_to_string(&path).unwrap_or_else(|error| {
                 panic!(
-                    "missing golden {}: {error}; refresh with UPDATE_APPEARANCE_GOLDEN=1 cargo test --locked --test ui representative_styled_cell_goldens",
+                    "missing golden {}: {error}; refresh with UPDATE_APPEARANCE_GOLDEN=1 cargo test --locked --test plugins representative_styled_cell_goldens",
                     path.display()
                 )
             });
@@ -1262,7 +1249,7 @@ fn print_styled_frame(title: &str, cells: &[Vec<SnapshotCell>], color: bool) {
 }
 
 /// Repeatable scripted preview for visual review. Run with:
-/// `cargo test --locked --test ui -- --ignored --exact
+/// `cargo test --locked --test plugins -- --ignored --exact
 /// terminal_appearance::preview::interactive_appearance_preview --nocapture`
 ///
 /// It never waits for input unless `MOTE_APPEARANCE_PAUSE=1` is set while
