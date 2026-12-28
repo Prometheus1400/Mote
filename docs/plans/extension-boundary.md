@@ -159,7 +159,9 @@ Replace the global stale bit with coalesced invalidations for active requests. I
 
 ### 14. Store-specific model migration
 
-- [ ] **Blocked on Kaleb's decision.** [0084](../decisions/0084-host-owned-model-selection.md) explicitly requires the migration that [open work](../open-work.md#known-defects) flags under the no-compatibility rule. Ask whether to supersede that clause. Removing it means a choice stored only in old preferences will no longer be restored.
+**Done** in `674d69a`, with the offline suite passing. Kaleb chose removal on 2026-12-27 ([0112](../decisions/0112-no-model-choice-migration.md)). Test: `a_session_opens_with_the_first_model_choice_there_is_and_writes_none`.
+
+- [x] **Blocked on Kaleb's decision.** [0084](../decisions/0084-host-owned-model-selection.md) explicitly requires the migration that [open work](../open-work.md#known-defects) flags under the no-compatibility rule. Ask whether to supersede that clause. Removing it means a choice stored only in old preferences will no longer be restored.
 
 If approved, remove `legacy_jsonl` from `OpenedSession`, its constructors, the Lua type and [JSONL store](../../bundled/store/jsonl.lua). Remove migration-only lookup, append and cleanup from `restore_session_route`, the provider action trait, [`launcher/runtime.rs`](../../src/launcher/runtime.rs) and [catalog preferences](../../src/providers/catalog/management.rs). Keep JSONL itself and confirmed model switches. Update the design and close the existing open-work item.
 
