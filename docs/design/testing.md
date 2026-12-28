@@ -100,7 +100,7 @@ The `macos` job runs the same tests on macOS. There is no container there, so [`
 .github/offline_macos.sh 'cargo test --locked'
 ```
 
-The `ci` job passes when both have passed. It is the check to require for `main`, so jobs can be added or renamed without changing the repository settings. [`pr-title.yml`](../../.github/workflows/pr-title.yml) checks the [title of a pull request](../../AGENTS.md#pull-requests) on its own, so editing one does not run the tests again.
+The `ci` job passes when the Linux job has passed. It is the check to require for `main`, so jobs can be added or renamed without changing the repository settings. The `macos` job is optional on a pull request, because GitHub sometimes has no Mac to run it on. It also runs on `main` and each night, where a failure fails the run. [`pr-title.yml`](../../.github/workflows/pr-title.yml) checks the [title of a pull request](../../AGENTS.md#pull-requests) on its own, so editing one does not run the tests again.
 
 Each night the Linux job also repeats the tests that depend on timing, and runs the Lua tests and the spacing matrix on both stores. The same here:
 

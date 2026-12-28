@@ -100,7 +100,8 @@ jobs:
           .github/offline.sh 'cargo clean --locked -p mote'
           du -sh target
 
-  # No container here, so the script blocks the network itself.
+  # No container here, so the script blocks the network itself. `ci` does not
+  # wait for this: GitHub sometimes has no Mac to run it on.
   macos:
     runs-on: macos-latest
     timeout-minutes: 40
@@ -162,11 +163,11 @@ jobs:
   # skipped check as passed.
   ci:
     if: ${{ always() }}
-    needs: [test, macos]
+    needs: [test]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Every job passed
+      - name: Every required job passed
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
