@@ -128,17 +128,18 @@ fn a_relative_store_override_is_relative_to_the_launch_directory() {
 #[test]
 fn help_and_model_listing_do_not_open_a_store() {
     let root = TempDir::new().unwrap();
-    for flag in ["--help", "--list-models"] {
+    for flag in ["-h", "--help", "--list-models"] {
         let output = run_mote(&root, &[flag, "--dir", "unused"]);
         assert!(
             output.status.success(),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        if flag == "--help" {
-            assert!(
-                String::from_utf8_lossy(&output.stdout).contains("$XDG_DATA_HOME/mote/sessions")
-            );
+        if flag != "--list-models" {
+            assert!(output.stderr.is_empty(), "{:?}", output.stderr);
+            let help = String::from_utf8_lossy(&output.stdout);
+            assert!(help.contains("Usage: mote [OPTIONS]"), "{help}");
+            assert!(help.contains("$XDG_DATA_HOME/mote/sessions"), "{help}");
         }
         assert!(!root.path().join("data-home/mote/sessions").exists());
         assert!(!root.path().join("unused").exists());
