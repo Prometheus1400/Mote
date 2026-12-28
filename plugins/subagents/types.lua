@@ -85,7 +85,7 @@
 ---@field max_nested? integer how many one agent may have running
 ---@field prompt? fun(default: string, run: MoteSubagentLaunch): string what every agent is told first
 ---@field quiet_after? number seconds; 0 is never
----@field store? string folder of the agents' sessions, from the session's folder
+---@field store? string defaults to `agent-sessions` under `mote.store.root()`; overrides may be absolute, start with `~/`, or be relative to the open session's directory
 ---@field launch? fun(run: MoteSubagentLaunch): MoteSubagentLaunch|nil, string? change a run, or refuse it with a reason
 ---@field notify? MoteSubagentNotify
 ---@field widget? MoteSubagentsWidget|false `false` draws nothing above the composer

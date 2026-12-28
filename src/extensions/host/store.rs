@@ -26,6 +26,28 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
     {
         let c = ctx.clone();
         table.raw_set(
+            "root",
+            lua.create_function(move |lua, ()| {
+                let root = c
+                    .shared
+                    .services_for(lua)
+                    .and_then(|services| services.store_io.as_ref()?.root().map(Path::to_path_buf))
+                    .or_else(|| {
+                        c.shared
+                            .session_link
+                            .lock()
+                            .unwrap()
+                            .as_ref()?
+                            .store_root
+                            .clone()
+                    });
+                Ok(root.filter(|path| path.is_absolute()))
+            })?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        table.raw_set(
             "register",
             lua.create_function(move |lua, value: Value| {
                 let table = value.as_table().ok_or_else(|| {

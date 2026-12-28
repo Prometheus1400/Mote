@@ -2,6 +2,7 @@
 //! provider on loopback and the bundled SQLite store.
 
 use std::io::{Read, Write};
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -11,6 +12,8 @@ use tempfile::TempDir;
 
 use crate::fixture_provider;
 use fixture_provider::{FixtureProvider, SELECT};
+
+const DEFAULT_DATABASE: &str = "home/data/mote/sessions/sessions.sqlite3";
 
 /// Run one prompt with the fixture's model, which answers once.
 fn turn(provider: &FixtureProvider, root: &Path, dir: &str, args: &[&str]) -> Output {
@@ -31,6 +34,7 @@ fn command(root: &Path, dir: &str, args: &[&str]) -> Command {
     std::fs::create_dir_all(&home).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_mote"));
     command
+        .current_dir(root)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", &home)
@@ -40,8 +44,6 @@ fn command(root: &Path, dir: &str, args: &[&str]) -> Command {
         .arg("--headless")
         .arg("--dir")
         .arg(root.join(dir))
-        .arg("--store")
-        .arg(root.join("store"))
         .args(args);
     command
 }
@@ -105,7 +107,7 @@ fn an_older_database_is_refused_without_a_traceback() {
         .unwrap()
         .execute_batch("CREATE TABLE sessions(id TEXT PRIMARY KEY); PRAGMA user_version=1")
         .unwrap();
-    let refused = error(&mote(root, "a", &[]));
+    let refused = error(&mote(root, "a", &["--store", "store"]));
     assert!(refused.contains("made by an older Mote"), "{refused}");
     assert!(!refused.contains("traceback"), "{refused}");
 }
@@ -119,29 +121,45 @@ fn error(output: &Output) -> String {
 fn continue_opens_the_last_used_session_of_the_directory() {
     let temp = TempDir::new().unwrap();
     let root = temp.path();
-    let none = error(&mote(root, "a", &["--continue"]));
+    let work = "one/work";
+    let none = error(&mote(root, work, &["--continue"]));
     assert!(none.contains("no saved session for"), "{none}");
 
     let provider = FixtureProvider::start();
-    turn(&provider, root, "a", &["--new", "older", "--prompt", "one"]);
-    turn(&provider, root, "a", &["--new", "newer", "--prompt", "two"]);
     turn(
         &provider,
         root,
-        "b",
+        work,
+        &["--new", "older", "--prompt", "one"],
+    );
+    turn(
+        &provider,
+        root,
+        work,
+        &["--new", "newer", "--prompt", "two"],
+    );
+    turn(
+        &provider,
+        root,
+        "two/work",
         &["--new", "elsewhere", "--prompt", "three"],
     );
     // Opened but never used, like every launch that is closed again.
-    mote(root, "a", &["--new", "unused"]);
-    let continued = turn(&provider, root, "a", &["-c", "--prompt", "x"]);
+    mote(root, work, &["--new", "unused"]);
+    symlink(work, root.join("alias")).unwrap();
+    let continued = turn(&provider, root, "alias", &["-c", "--prompt", "x"]);
     assert_eq!(session(&continued), "newer");
     turn(
         &provider,
         root,
-        "a",
+        work,
         &["--session", "older", "--prompt", "again"],
     );
-    assert_eq!(session(&mote(root, "a", &["--continue"])), "older");
+    assert_eq!(session(&mote(root, work, &["--continue"])), "older");
+    assert_eq!(
+        session(&mote(root, "two/work", &["--continue"])),
+        "elsewhere"
+    );
     provider.check_exhausted();
 }
 
@@ -157,6 +175,21 @@ fn resume_takes_an_id_or_name_and_needs_one_without_a_terminal() {
         &["--new", "s1", "--prompt", "one"],
     ));
     assert_eq!(session(&mote(root, "b", &["--resume", "s1"])), "s1");
+    // An ID alone finds this session from the original process working directory.
+    let output = mote(root, ".", &["--session", "s1", "--json"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    let ready: serde_json::Value = serde_json::from_str(stdout.lines().next().unwrap()).unwrap();
+    assert_eq!(ready["ready"]["session"], "s1");
+    assert_eq!(
+        ready["ready"]["directory"],
+        json!(root.join("a").canonicalize().unwrap())
+    );
+    let taken = error(&mote(root, "b", &["--new", "s1"]));
+    assert!(
+        taken.contains("UNIQUE") || taken.contains("exists"),
+        "{taken}"
+    );
     let missing = error(&mote(root, "a", &["-r", "s2"]));
     assert!(missing.contains("no saved session has the ID or name"));
     let bare = error(&mote(root, "a", &["--resume"]));
@@ -174,7 +207,7 @@ fn opening_mote_without_a_prompt_saves_no_session() {
     let temp = TempDir::new().unwrap();
     let root = temp.path();
     let count = || -> i64 {
-        rusqlite::Connection::open(root.join("store/sessions.sqlite3"))
+        rusqlite::Connection::open(root.join(DEFAULT_DATABASE))
             .unwrap()
             .query_row("SELECT count(*) FROM sessions", [], |row| row.get(0))
             .unwrap()
@@ -206,7 +239,7 @@ fn a_prompt_without_a_model_fails_and_saves_nothing() {
         &["--new", "s1", "--prompt", "one"],
     ));
     std::fs::remove_file(root.join("home/cfg/mote/connections.json")).unwrap();
-    let database = rusqlite::Connection::open(root.join("store/sessions.sqlite3")).unwrap();
+    let database = rusqlite::Connection::open(root.join(DEFAULT_DATABASE)).unwrap();
     let count = |table: &str| -> i64 {
         database
             .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {

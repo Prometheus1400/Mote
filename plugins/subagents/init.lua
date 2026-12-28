@@ -22,7 +22,6 @@ local DEFAULTS = {
 	max_nested = 2,
 	prompt = nil,
 	quiet_after = 300,
-	store = ".mote/agent-sessions",
 	launch = nil,
 	notify = nil,
 	widget = {
@@ -494,8 +493,13 @@ return {
 		end
 
 		local function store_folder()
-			if opts.store:match("^~/") then return (mote.env.home() or "~") .. opts.store:sub(2) end
-			return opts.store
+			if opts.store ~= nil then
+				if opts.store:match("^~/") then return (mote.env.home() or "~") .. opts.store:sub(2) end
+				return opts.store
+			end
+			local root =
+				assert(mote.store.root(), "agent sessions need an active file store or an explicit store option")
+			return root .. "/agent-sessions"
 		end
 
 		-- Start the process of a run, which continues its session if it has one.

@@ -119,6 +119,7 @@ Only Kaleb accepts a record. Use the next number, and add it to this table.
 | [0111. Let the model read images from files](0111-images-are-read-from-files.md) | Accepted |
 | [0112. Do not migrate old model choices](0112-no-model-choice-migration.md) | Accepted; replaces the migration in [0084](0084-host-owned-model-selection.md) |
 | [0113. Treat Mote's own rows as widgets](0113-one-widget-model.md) | Accepted; completes [0025](0025-working-and-queue-widgets.md) |
+| [0114. Share one default session store across working directories](0114-central-session-storage.md) | Proposed; changes the default location in [0083](0083-bundled-sqlite-session-store.md) and [0102](0102-prompt-history-from-sessions.md) |
 
 Add one numbered file per settled architectural choice, for example `0001-vm-ownership.md`. Record the date, decision, rationale, alternatives, consequences, and links to research or experiments. Name who made the decision when recording an agreement.
 

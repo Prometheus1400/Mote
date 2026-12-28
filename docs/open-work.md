@@ -68,10 +68,10 @@
 
 Mote refuses a session database made before sessions had times, and does not convert it (agreed with Kaleb, 2026-12-26). Remove this section once existing stores are upgraded or set aside.
 
-To keep a store, quit Mote, copy the file, then run once per store:
+To keep a store, quit Mote, copy the file, then run once from each store directory:
 
 ```sh
-sqlite3 .mote/store/sessions.sqlite3 "BEGIN;
+sqlite3 sessions.sqlite3 "BEGIN;
 ALTER TABLE sessions ADD COLUMN created_at INTEGER;
 ALTER TABLE sessions ADD COLUMN updated_at INTEGER;
 PRAGMA user_version=2; COMMIT;"

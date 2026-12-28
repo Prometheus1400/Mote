@@ -98,7 +98,9 @@ Start a message with `!` to [run a shell command](docs/design/frontend.md#shell-
 
 Without a footer, Mote tells you once when the context passes 80% full. `/session` shows the number and the session's token counts at any time.
 
-Sessions are saved in `.mote/store` in the directory you start from. `mote --continue` opens the last one you used here. `mote --resume` or `/resume` lists them, and Mote prints the command to come back when you quit. `/name TEXT` names a session, and `/new` starts a fresh one. `/rewind` returns to an earlier prompt in a copy of the conversation, so you can change it and try again. Files on disk stay as they are.
+Mote saves sessions from all projects in one store, normally `~/.local/share/mote/sessions`. `/session` shows the exact path. Use `--store DIR` to keep a separate store.
+
+`mote --continue` opens the last session you used here. `mote --resume` or `/resume` lists sessions from this directory. Press Ctrl+A in the list to see every directory in the store. Mote prints the command to come back when you quit. `/name TEXT` names a session, and `/new` starts a fresh one. `/rewind` returns to an earlier prompt in a copy of the conversation, so you can change it and try again. Files on disk stay as they are.
 
 For scripts, use headless mode:
 
@@ -134,6 +136,7 @@ return {
 | --- | --- |
 | `init.lua`, `connections.json`, `settings.json`, `theme.json` | `$XDG_CONFIG_HOME/mote`, or `~/.config/mote` |
 | Accounts and keys | `$XDG_DATA_HOME/mote`, or `~/.local/share/mote` |
+| Sessions | `$XDG_DATA_HOME/mote/sessions`, or `~/.local/share/mote/sessions` |
 | Cached model lists | `$XDG_CACHE_HOME/mote`, or `~/.cache/mote` |
 
 Mote also reads `AGENTS.md` files and `.agents/skills` folders, in your home directory and from the project root down to the working directory.
