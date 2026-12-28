@@ -18,4 +18,4 @@ A manager that only honors `remaining_tokens` needs no change: `bundled.context`
 
 A low estimate costs one failed request instead of the turn. Recovery may lose detail from the model's view, never from history. The loop makes one attempt, so a much larger mismatch still fails.
 
-Checks: `provider_overflow_retries_once_with_a_smaller_request` and `default_manager_summarizes_after_a_provider_overflow` in `tests/infinite_context.rs`.
+Checks: `a request the provider found too long is made smaller and tried once more` in `plugins/infinite-context/tests/session.lua`, and `an_overflow_is_summarized_and_asked_again` in `tests/context_overflow.rs`.

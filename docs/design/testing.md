@@ -15,9 +15,9 @@ Code: `tests/`, `plugins/*/tests/` · Model rule: [0080](../decisions/0080-offli
 | The program from the outside: keys, the real screen, what is left after exit | `tests/program_terminal.rs`, or a Lua test with `launch` | `cargo test --locked --test agent program_terminal::` |
 | Speed | `tests/*.rs`, suite `bench`, ignored | [Performance](../performance.md) |
 
-`agent` and `ui` never load anything from `plugins/`, and `suite_layout` checks that. A plugin can change how it looks without breaking them. When a change to Mote breaks a plugin, `plugins` fails.
+`agent` and `ui` never load anything from `plugins/`. A plugin can change how it looks without breaking them. When a change to Mote breaks a plugin, `plugins` fails.
 
-The `plugins` suite runs the Lua tests and loads the [examples in the documentation](#examples-in-the-documentation). It also still has Rust tests of plugins, from before that rule; `suite_layout` lists them and fails when one is added. A change to a plugin should touch only its folder.
+The `plugins` suite runs the Lua tests and loads the [examples in the documentation](#examples-in-the-documentation). No Rust test names a first-party plugin, apart from measurements in `bench`, and `suite_layout` checks that. So a change to a plugin touches only its folder. A check of Mote that needs something drawn or provided uses a [fixture plugin](../../tests/fixtures).
 
 Each suite is one binary, so few binaries are linked. Each `tests/*.rs` file belongs to one file in `tests/suites/`.
 
@@ -74,9 +74,12 @@ Each case gets a Lua state of its own. `open` starts a real session, in which th
 | `store` | `"sqlite"` or `"jsonl"`. Left out, it is SQLite, or what `MOTE_TEST_STORE` says |
 | `files` | Files in the work folder, by name |
 | `inside` | The name of a plugin to run code as, with `s:inside(code, ...)`. For modules that need `mote` |
+| `limits` | `{ window, reserve, framing }` of the model, to fill its context |
 | `loopback` | `{}` or `{ model = ... }`. Sessions that plugins start in processes of their own run the real program, with a scripted model on loopback |
 
 A reply can be held with `s:expect({ ..., hold = true })` until the test releases it, and `s:eventually(check)` waits for what has no event to wait for. The model on loopback echoes the newest message; `HOLD` in it waits for `s:release_loopback()`, and `CALL tool {json}` makes it call that tool.
+
+A scripted reply can also stream `previews`, one at a time with `paced`, fail or be cut off. Besides running turns, a session shows what a test can't see from inside: its records, the results in a request, the rows of a group of tool calls, and what a surface's hook returns. A terminal over it has a size, keeps every write it made and, opened with `terminal_with_clock`, has a clock that only the test moves.
 
 [`lua_driver.rs`](../../tests/support/lua_driver.rs) lists the methods of a session and its terminal.
 

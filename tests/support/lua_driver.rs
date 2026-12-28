@@ -563,6 +563,17 @@ impl UserData for LuaSession {
             tokio::spawn(async move { headless.turn(text).await });
             Ok(())
         });
+        // Run a command as the user's `!command` or `!!command`, to its end.
+        methods.add_async_method("shell", |_, this, draft: String| async move {
+            let command = mote::user_shell::ShellCommand::parse(&draft);
+            let command = command.ok_or_else(|| Error::runtime("not a ! command"))?;
+            let ran = this.session.headless.run_shell(
+                command,
+                mote::contracts::CancelToken::new(),
+                Arc::new(|_| {}),
+            );
+            ran.await.map(|_| ()).map_err(problem)
+        });
         // Queue a message for after the running turn.
         methods.add_async_method("followup", |_, this, text: String| async move {
             let queued = this.session.headless.followup(text).await;

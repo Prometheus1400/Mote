@@ -1,4 +1,4 @@
--- Behaviour of the Vim plugin, run by tests/editor_plugins.rs.
+-- What keys do to the text of the composer in the Vim plugin.
 --
 -- `|` marks the cursor. In Normal mode it is on the character after the mark.
 -- Keys are typed as written; `<Esc>`, `<CR>`, `<C-r>` and other names in angle

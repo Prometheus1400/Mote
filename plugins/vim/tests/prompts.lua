@@ -2,13 +2,13 @@
 
 test("vim walks prompts from the first and last rows", function()
 	local s = open({ plugins = "'mote.vim'" })
-	local t = s:terminal()
+	-- Both turns are over before the terminal opens, so it takes its prompts from
+	-- the session.
 	s:expect_reply("one")
-	t:send("older")
-	t:printed("one")
+	s:run("older")
 	s:expect_reply("two-done")
-	t:paste("two\nrows")
-	t:press("enter")
+	s:run("two\nrows")
+	local t = s:terminal()
 	t:printed("two-done")
 	t:write("draft")
 	t:shows("draft")

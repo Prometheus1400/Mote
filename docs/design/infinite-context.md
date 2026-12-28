@@ -1,6 +1,6 @@
 # Infinite context
 
-Code: [`plugins/infinite-context/`](../../plugins/infinite-context) · Tests: `plugins/infinite-context/tests/`, `tests/infinite_context_wire.rs`, `tests/infinite_context.rs`
+Code: [`plugins/infinite-context/`](../../plugins/infinite-context) · Tests: `plugins/infinite-context/tests/`
 
 `mote.infinite-context` is a plugin that replaces the context manager. The model itself folds finished stretches of the conversation into summaries, and can get the exact originals back later. History is never changed. It follows the behaviour of `billion-context@0.1.219`, without a proxy or a second agent loop.
 
