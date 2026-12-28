@@ -589,10 +589,10 @@ async fn another_plugin_starts_an_agent_and_silence_is_reported() {
         (&json!("HOLD the line"), &json!(true))
     );
 
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    for request in host.take_after_requests() {
-        host.run_after(&request).await.unwrap();
-    }
+    // No terminal is attached: the runtime's clock alone gets here.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(1100)).await;
+    tokio::time::resume();
     let told = session.message("has shown no progress").await;
     assert!(
         told.ends_with("s: HOLD the line\nLast: nothing yet"),

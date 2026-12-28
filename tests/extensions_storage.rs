@@ -2879,6 +2879,73 @@ async fn notice_replay_cost() {
     }
 }
 
+/// `mote.timers.after` runs while a headless turn does, with the session's
+/// services. A reload or shutdown drops what is pending without waiting for it.
+#[tokio::test]
+async fn runtime_timers_run_headless_during_a_turn_and_end_with_the_session() {
+    let fx = Fixture::new();
+    fx.write(
+        "plugins/timers.lua",
+        r#"return { setup = function()
+    mote.on("turn_started", function()
+        mote.timers.after("check", 30000, function()
+            mote.ui.notify("history reaches " .. mote.history.bound())
+        end)
+        mote.ui.notify("armed")
+    end)
+end }"#,
+    );
+    let init = fx.write("plugins/init.lua", r#"return { "./timers.lua" }"#);
+    let model = QueueModel::new();
+    let (hold, release) = gate();
+    let (started, starting) = gate();
+    model.reply_gated("done", hold, starting, vec![]);
+    model.reply("again", vec![]);
+    let (headless, _r) = fx.headless(model, Some(init), big_limits(), events_log());
+    let headless = Arc::new(headless);
+    within(headless.create("s1")).await.unwrap();
+    let notice = async |host: &mote::extensions::host::Loaded| {
+        within(async {
+            loop {
+                if let Some(notice) = host.take_notices().pop() {
+                    return notice.text;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+    };
+    let skip = async |time: Duration| {
+        tokio::time::pause();
+        tokio::time::advance(time).await;
+        tokio::time::resume();
+    };
+
+    let turn = tokio::spawn({
+        let headless = Arc::clone(&headless);
+        async move { headless.turn("go".into()).await }
+    });
+    within(started.wait()).await;
+    let host = headless.ui_host().unwrap();
+    assert_eq!(notice(&host).await, "armed");
+    skip(Duration::from_secs(31)).await;
+    assert_eq!(notice(&host).await, "history reaches 1");
+    assert!(!turn.is_finished(), "the turn still waits for the model");
+    release.open();
+    within(turn).await.unwrap().unwrap();
+
+    turn_ok(&headless, "again").await;
+    assert_eq!(notice(&host).await, "armed");
+    within(headless.reload()).await.unwrap();
+    skip(Duration::from_secs(31)).await;
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert!(host.take_notices().is_empty(), "a reload drops it");
+    assert!(headless.ui_host().unwrap().take_notices().is_empty());
+    within(headless.shutdown()).await;
+}
+
 /// `mote.ui.after` through the real loop on the injected clock: the same key
 /// debounces, a failing callback becomes its owner's diagnostic, and a reload
 /// or shutdown cancels what is pending.

@@ -721,7 +721,7 @@ impl Loaded {
 
     /// Take the `mote.ui.after` requests made since the last call.
     pub fn take_after_requests(&self) -> Vec<AfterRequest> {
-        std::mem::take(&mut self.shared.after_timers.lock().unwrap().requests)
+        std::mem::take(&mut self.shared.ui_timers.lock().unwrap().requests)
     }
 
     /// Run the `mote.ui.after` callback of `request` now. A callback that was
@@ -732,17 +732,7 @@ impl Loaded {
         if self.host.generation() != request.generation {
             return Err(Fault::Cancelled);
         }
-        let factory = self.shared.action_services.lock().unwrap().clone();
-        let services = factory.map(|factory| factory());
-        self.invoke_with(
-            &request.owner,
-            &request.key,
-            CallbackKind::Timer,
-            vec![json!(request.id)],
-            services,
-        )
-        .await
-        .map(|_| ())
+        run_timer(&self.host, &self.shared, CallbackKind::UiTimer, request).await
     }
 
     /// Connect `mote.agent`, `mote.process` and `mote.session` to the open
@@ -1198,13 +1188,24 @@ pub struct RefreshTimer {
     pub delay_ms: u64,
 }
 
-/// Pending `mote.ui.after` callbacks one owner may hold.
+/// Callbacks one owner may have pending on each clock.
 pub const AFTER_LIMIT: usize = 32;
-/// Longest delay of `mote.ui.after` and `mote.ui.request_refresh`: one day.
+/// Longest delay of `mote.timers.after`, `mote.ui.after` and
+/// `mote.ui.request_refresh`: one day.
 pub const DELAY_MAX_MS: u64 = 24 * 60 * 60 * 1_000;
 
-/// A `mote.ui.after` request. The frontend keeps the clock; the host keeps
-/// the callback until it runs or is replaced.
+/// What a delayed callback waits on.
+#[derive(Clone, Copy)]
+enum Clock {
+    /// `mote.timers.after`: the runtime's, for as long as the plugins are
+    /// loaded.
+    Runtime,
+    /// `mote.ui.after`: the terminal's, which a test can move.
+    Frontend,
+}
+
+/// A request for a delayed callback. The host keeps the callback until it runs
+/// or is replaced.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AfterRequest {
     pub owner: String,
@@ -1216,13 +1217,82 @@ pub struct AfterRequest {
     pub generation: Generation,
 }
 
-/// The pending `mote.ui.after` callbacks of one host.
+/// The pending callbacks of one clock.
 #[derive(Default)]
-struct AfterTimers {
-    /// Requests the frontend has not taken yet.
+struct Timers {
+    /// Requests whose delay has not begun: the frontend has not taken them, or
+    /// the plugins are still loading.
     requests: Vec<AfterRequest>,
     /// Callback and registration id by (owner, key).
     callbacks: BTreeMap<(String, String), (u64, Value)>,
+    /// Tasks that wait on the runtime clock, by registration id.
+    waiting: BTreeMap<u64, tokio::task::AbortHandle>,
+}
+
+impl Timers {
+    /// Drop everything `owner` has pending.
+    fn forget(&mut self, owner: &str) {
+        self.requests.retain(|request| request.owner != owner);
+        self.callbacks.retain(|(by, _), _| by != owner);
+    }
+}
+
+/// Start the runtime-clock delays that have not begun. Each waits in a task of
+/// its own that keeps nothing alive.
+fn start_timers(shared: &Arc<Shared>) {
+    let handle = shared.handle.lock().unwrap().clone();
+    let Some(host) = handle.as_ref().and_then(Weak::upgrade) else {
+        return;
+    };
+    let mut timers = shared.timers.lock().unwrap();
+    for request in std::mem::take(&mut timers.requests) {
+        let id = request.id;
+        let retired = host.cancel_token();
+        let (host, shared) = (Arc::downgrade(&host), Arc::downgrade(shared));
+        let task = tokio::spawn(async move {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(request.delay_ms)) => {}
+                _ = retired.cancelled() => return,
+            }
+            let (Some(host), Some(shared)) = (host.upgrade(), shared.upgrade()) else {
+                return;
+            };
+            // From here on it cannot be stopped by the next use of the key,
+            // which its own callback may make.
+            shared.timers.lock().unwrap().waiting.remove(&request.id);
+            let ran = run_timer(&host, &shared, CallbackKind::Timer, &request).await;
+            if let Err(fault) = ran
+                && fault != Fault::Cancelled
+            {
+                let message = format!("callback for '{}' failed: {fault:?}", request.key);
+                shared.diagnostic(Some(&request.owner), message);
+            }
+        });
+        timers.waiting.insert(id, task.abort_handle());
+    }
+}
+
+/// Run a delayed callback now, with the session services of this moment. One
+/// that was replaced or has run does nothing.
+async fn run_timer(
+    host: &HostHandle,
+    shared: &Shared,
+    kind: CallbackKind,
+    timer: &AfterRequest,
+) -> ResultOf<()> {
+    let mut request = InvokeRequest::new(
+        timer.generation,
+        host.cancel_token(),
+        &timer.owner,
+        &timer.key,
+        kind,
+        vec![json!(timer.id)],
+    );
+    let factory = shared.action_services.lock().unwrap().clone();
+    if let Some(factory) = factory {
+        request = request.with_services(factory());
+    }
+    host.invoke(request).await.map(|_| ())
 }
 
 #[derive(Debug)]
@@ -1646,7 +1716,10 @@ struct Shared {
     refresh_queue: Mutex<Vec<RefreshRequest>>,
     /// Delayed refresh requests for the frontend to schedule.
     refresh_timers: Mutex<Vec<RefreshTimer>>,
-    after_timers: Mutex<AfterTimers>,
+    /// `mote.ui.after`, on the frontend clock.
+    ui_timers: Mutex<Timers>,
+    /// `mote.timers.after`, on the runtime clock.
+    timers: Mutex<Timers>,
     picks: Mutex<pick::Picks>,
     /// Notices from `mote.ui.notify`, drained by the frontend.
     notices: Mutex<Vec<PendingNotice>>,
@@ -1716,7 +1789,8 @@ impl Shared {
             autocomplete_rankers: Mutex::new(Vec::new()),
             refresh_queue: Mutex::new(Vec::new()),
             refresh_timers: Mutex::new(Vec::new()),
-            after_timers: Mutex::new(AfterTimers::default()),
+            ui_timers: Mutex::default(),
+            timers: Mutex::default(),
             picks: Mutex::default(),
             notices: Mutex::new(Vec::new()),
             notify_windows: Mutex::new(HashMap::new()),
@@ -2548,42 +2622,69 @@ impl PluginCtx {
         }
     }
 
-    /// Schedule `callback` to run after `delay_ms` (see `mote.ui.after`).
-    /// A later call with the same key replaces both the callback and the
-    /// pending time. An owner holds at most [`AFTER_LIMIT`] pending.
+    /// Schedule `callback` to run after `delay_ms` on `clock`. A later call
+    /// with the same key replaces both the callback and the pending time.
+    /// `api` names the Lua function in errors.
     fn after(
         &self,
-        key: String,
-        delay_ms: u64,
-        generation: Generation,
-        callback: Value,
-    ) -> Result<(), String> {
-        let id = self.shared.next_id();
-        let mut timers = self.shared.after_timers.lock().unwrap();
-        let slot = (self.owner.clone(), key.clone());
-        if !timers.callbacks.contains_key(&slot)
-            && timers
-                .callbacks
-                .keys()
-                .filter(|(owner, _)| *owner == self.owner)
-                .count()
-                >= AFTER_LIMIT
-        {
-            return Err(format!(
-                "mote.ui.after: {AFTER_LIMIT} callbacks are already pending"
-            ));
+        lua: &Lua,
+        clock: Clock,
+        api: &str,
+        (key, delay, callback): (Value, Value, Value),
+    ) -> mlua::Result<()> {
+        let fail = |message: String| Err(runtime_err(format!("{api}: {message}")));
+        let Value::String(key) = key else {
+            return fail("key must be a string".into());
+        };
+        let key = key.to_str()?.to_string();
+        if key.trim().is_empty() {
+            return fail("key must not be empty".into());
         }
-        timers.callbacks.insert(slot, (id, callback));
-        timers
-            .requests
-            .retain(|request| request.owner != self.owner || request.key != key);
-        timers.requests.push(AfterRequest {
+        let delay_ms = match delay {
+            Value::Integer(ms) if ms >= 0 => Some(ms as u64),
+            Value::Number(ms) if ms.is_finite() && ms >= 0.0 => Some(ms.round() as u64),
+            _ => None,
+        };
+        let Some(delay_ms) = delay_ms.filter(|ms| *ms <= DELAY_MAX_MS) else {
+            return fail(format!(
+                "delay must be a number of milliseconds from 0 to {DELAY_MAX_MS}"
+            ));
+        };
+        if !matches!(callback, Value::Function(_)) {
+            return fail("callback must be a function".into());
+        }
+        let timers = match clock {
+            Clock::Runtime => &self.shared.timers,
+            Clock::Frontend => &self.shared.ui_timers,
+        };
+        let request = AfterRequest {
             owner: self.owner.clone(),
-            key,
+            key: key.clone(),
             delay_ms,
-            id,
-            generation,
-        });
+            id: self.shared.next_id(),
+            generation: self.generation_for(lua),
+        };
+        {
+            let mut timers = timers.lock().unwrap();
+            let slot = (self.owner.clone(), key);
+            let owned = timers.callbacks.keys();
+            if !timers.callbacks.contains_key(&slot)
+                && owned.filter(|(owner, _)| *owner == self.owner).count() >= AFTER_LIMIT
+            {
+                return fail(format!("{AFTER_LIMIT} callbacks are already pending"));
+            }
+            let replaced = timers.callbacks.insert(slot, (request.id, callback));
+            if let Some((id, _)) = replaced {
+                timers.requests.retain(|request| request.id != id);
+                if let Some(task) = timers.waiting.remove(&id) {
+                    task.abort();
+                }
+            }
+            timers.requests.push(request);
+        }
+        if matches!(clock, Clock::Runtime) {
+            start_timers(&self.shared);
+        }
         Ok(())
     }
 
@@ -4373,33 +4474,19 @@ end"#,
         let c = ctx.clone();
         ui.raw_set(
             "after",
-            lua.create_function(move |lua: &Lua, (key, delay, callback): (Value, Value, Value)| {
-                let Value::String(key) = key else {
-                    return Err(runtime_err("mote.ui.after: key must be a string"));
-                };
-                let key = key.to_str()?.to_string();
-                if key.trim().is_empty() {
-                    return Err(runtime_err("mote.ui.after: key must not be empty"));
-                }
-                let delay_ms = match delay {
-                    Value::Integer(ms) if ms >= 0 => Some(ms as u64),
-                    Value::Number(ms) if ms.is_finite() && ms >= 0.0 => Some(ms.round() as u64),
-                    _ => None,
-                }
-                .filter(|ms| *ms <= DELAY_MAX_MS)
-                .ok_or_else(|| {
-                    runtime_err(format!(
-                        "mote.ui.after: delay must be a number of milliseconds from 0 to {DELAY_MAX_MS}"
-                    ))
-                })?;
-                let Value::Function(callback) = callback else {
-                    return Err(runtime_err("mote.ui.after: callback must be a function"));
-                };
-                let generation = c.generation_for(lua);
-                c.after(key, delay_ms, generation, Value::Function(callback))
-                    .map_err(runtime_err)
+            lua.create_function(move |lua: &Lua, args: (Value, Value, Value)| {
+                c.after(lua, Clock::Frontend, "mote.ui.after", args)
             })?,
         )?;
+        let timers = lua.create_table()?;
+        let c = ctx.clone();
+        timers.raw_set(
+            "after",
+            lua.create_function(move |lua: &Lua, args: (Value, Value, Value)| {
+                c.after(lua, Clock::Runtime, "mote.timers.after", args)
+            })?,
+        )?;
+        mote.raw_set("timers", timers)?;
         pick::install(lua, &ui, ctx)?;
         let c = ctx.clone();
         ui.raw_set(
@@ -6275,10 +6362,15 @@ impl VmOwner for LuaHostOwner {
         if req.generation != self.generation {
             return Box::pin(async move { Err(Fault::Cancelled) });
         }
-        let stored = if req.kind == CallbackKind::Timer {
+        let clock = match req.kind {
+            CallbackKind::Timer => Some(&self.shared.timers),
+            CallbackKind::UiTimer => Some(&self.shared.ui_timers),
+            _ => None,
+        };
+        let stored = if let Some(timers) = clock {
             // Taken as it starts, so the callback may arm the same key again.
             let id = req.args.first().and_then(JsonValue::as_u64);
-            let mut timers = self.shared.after_timers.lock().unwrap();
+            let mut timers = timers.lock().unwrap();
             let slot = (owner.clone(), export.clone());
             if timers.callbacks.get(&slot).map(|(id, _)| *id) != id {
                 return Box::pin(async { Ok(JsonValue::Null) });
@@ -6322,7 +6414,7 @@ impl VmOwner for LuaHostOwner {
             };
             let mut args = Vec::new();
             let passed = match kind {
-                CallbackKind::Timer => &[][..],
+                CallbackKind::Timer | CallbackKind::UiTimer => &[][..],
                 CallbackKind::Process | CallbackKind::Pick => &req.args[1..],
                 _ => &req.args[..],
             };
@@ -6748,6 +6840,8 @@ async fn load_inner(
             Ok(()) => ctx.commit(),
             Err(message) => {
                 shared.diagnostic(Some(&spec.owner), message);
+                shared.timers.lock().unwrap().forget(&spec.owner);
+                shared.ui_timers.lock().unwrap().forget(&spec.owner);
                 failed.insert(spec.owner.clone());
             }
         }
@@ -6891,6 +6985,7 @@ async fn load_inner(
     let handle_guard = Arc::new(handle.clone());
     *shared.handle.lock().unwrap() = Some(Arc::downgrade(&handle_guard));
     maybe_spawn_drain(&shared);
+    start_timers(&shared);
 
     Ok(Loaded {
         host: handle,
@@ -6940,7 +7035,7 @@ mote.register_export("api_probe", {
         local removed_ui = { "composer", "messages", "tools", "tool_detail", "tool_group", "startup", "status", "picker", "markdown" }
         for _, name in ipairs(removed_ui) do assert(mote.ui[name] == nil, "ui." .. name) end
         return has(mote.history.record_extension)
-           and has(mote.ui.request_refresh) and has(mote.ui.set_theme)
+           and has(mote.ui.request_refresh) and has(mote.ui.set_theme) and has(mote.timers.after)
            and has(mote.json.array)
            and has(mote.tokens.estimate) and has(mote.tokens.estimate_message)
            and mote.discovery.discover == nil and has(mote.discovery.project_dirs)
@@ -11674,6 +11769,107 @@ return {
         let pending = mine.iter().find(|r| r.key == "k2").unwrap();
         loaded.host.bump_generation();
         assert_eq!(loaded.run_after(pending).await, Err(Fault::Cancelled));
+    }
+
+    fn notice_texts(loaded: &Loaded) -> Vec<String> {
+        let notices = loaded.take_notices().into_iter();
+        notices.map(|notice| notice.text).collect()
+    }
+
+    /// `mote.timers.after` runs without a frontend. The clock is virtual:
+    /// waiting moves it.
+    #[tokio::test(start_paused = true)]
+    async fn runtime_timers_fire_by_owner_and_key_without_a_frontend() {
+        let source = r#"return { setup = function()
+            mote.timers.after("same", 10, function() mote.ui.notify("old") end)
+            mote.timers.after("same", 20, function() mote.ui.notify("new") end)
+            mote.ui.after("same", 5, function() mote.ui.notify("other clock") end)
+            mote.timers.after("broken", 0, function() error("boom") end)
+            local count = 0
+            local function again()
+                count = count + 1
+                mote.json.array()
+                mote.ui.notify("again " .. count)
+                if count < 3 then mote.timers.after("again", 100, again) end
+                mote.promise():wait(1)
+                mote.ui.notify("rest " .. count)
+            end
+            mote.timers.after("again", 100, again)
+            for i = 1, 29 do mote.timers.after("k" .. i, 5000, function() end) end
+            local over = pcall(mote.timers.after, "one too many", 1, function() end)
+            assert(not over and pcall(mote.timers.after, "k1", 5000, function() end), "the limit counts keys")
+            for _, wrong in ipairs({ { "", 1 }, { "x", -1 }, { "x", 1e30 }, { 7, 1 } }) do
+                assert(not pcall(mote.timers.after, wrong[1], wrong[2], function() end))
+            end
+            assert(not pcall(mote.timers.after, "x", 1, "no function"))
+        end }"#;
+        let other = r#"return { setup = function()
+            mote.timers.after("same", 15, function() mote.ui.notify("other owner") end)
+        end }"#;
+        let failing = r#"return { setup = function()
+            mote.timers.after("never", 1, function() mote.ui.notify("leaked") end)
+            mote.ui.after("never", 1, function() mote.ui.notify("leaked") end)
+            error("no")
+        end }"#;
+        let plugins = [("timed", source), ("other", other), ("failing", failing)];
+        let loaded = load(None, bundled(&plugins)).await.unwrap();
+        let frontend = loaded.take_after_requests();
+        assert_eq!(
+            frontend.len(),
+            1,
+            "a failed setup leaves none: {frontend:?}"
+        );
+
+        tokio::time::sleep(Duration::from_millis(12)).await;
+        assert!(notice_texts(&loaded).is_empty());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(notice_texts(&loaded), ["other owner"]);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(notice_texts(&loaded), ["new"]);
+        loaded.run_after(&frontend[0]).await.unwrap();
+        assert_eq!(notice_texts(&loaded), ["other clock"]);
+
+        // A callback may use its own key again, and still finish.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(
+            notice_texts(&loaded),
+            [
+                "again 1", "rest 1", "again 2", "rest 2", "again 3", "rest 3"
+            ]
+        );
+        let failures = loaded.live_diagnostics();
+        assert!(
+            failures.iter().any(|problem| {
+                problem.owner.as_deref() == Some("timed")
+                    && problem.message.contains("callback for 'broken' failed")
+            }),
+            "{failures:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn runtime_timers_end_with_their_generation() {
+        let source = r#"
+mote.register_export("probe", {
+    arm = function() mote.timers.after("late", 50, function() mote.ui.notify("late") end) end,
+})
+"#;
+        let loaded = load(None, bundled(&[("probe", source)])).await.unwrap();
+        probe(&loaded, "arm", vec![]).await;
+        assert_eq!(loaded.shared.timers.lock().unwrap().waiting.len(), 1);
+        loaded.host.bump_generation();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(notice_texts(&loaded).is_empty());
+
+        // Nothing a timer holds keeps closed plugins loaded.
+        let loaded = load(None, bundled(&[("probe", source)])).await.unwrap();
+        probe(&loaded, "arm", vec![]).await;
+        let shared = Arc::downgrade(&loaded.shared);
+        drop(loaded);
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert!(shared.upgrade().is_none());
     }
 
     // ---- Phase 6A: views, actions, editor, autocomplete ----

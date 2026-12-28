@@ -1178,6 +1178,23 @@ function mote.discovery.project_dirs(root) end
 ---@return MoteContextSkill[]
 function mote.discovery.list_skills(dir) end
 
+---@class MoteTimersApi
+mote.timers = {}
+
+---Run `callback` once after `delay_ms`, in the terminal and headless. A later
+---call with the same `key` replaces the pending one, which makes it a
+---debounce. The callback may use its own key again. Keys belong to your
+---extension, and it may have 32 callbacks pending; one more raises an error. A
+---delay set during setup starts once the plugins are loaded. A reload, another
+---session or shutdown cancels it, and it does not keep a headless run open. A
+---failing callback records a diagnostic for your extension. It has the services
+---an action has, such as `mote.history` and `mote.effort`.
+---@param key string
+---@param delay_ms integer  from 0 to 86400000 (one day)
+---@param callback fun()
+---@return nil
+function mote.timers.after(key, delay_ms, callback) end
+
 ---@class MoteEnvApi
 mote.env = {}
 
@@ -2010,13 +2027,10 @@ function mote.register_autocomplete_ranker(callback) end
 ---@return nil
 function mote.ui.request_refresh(view_id, delay_ms) end
 
---- Run `callback` once after `delay_ms` on the frontend clock. A later call
---- with the same `key` replaces the pending one, which makes it a debounce.
---- Keys belong to your extension, and it may have 32 callbacks pending; one
---- more raises an error. A reload or shutdown cancels pending callbacks. A
---- failing callback records a diagnostic for your extension and posts an
---- error notice. It needs the terminal frontend: nothing runs headless.
---- The callback has the services an action has, such as `mote.effort`.
+--- Like `mote.timers.after`, on the clock the terminal draws by. Use it for
+--- key timeouts and redraws. It needs the terminal: nothing runs headless. A
+--- failing callback also posts an error notice. Its keys and its limit are
+--- apart from those of `mote.timers.after`.
 ---@param key string
 ---@param delay_ms integer  from 0 to 86400000 (one day)
 ---@param callback fun()

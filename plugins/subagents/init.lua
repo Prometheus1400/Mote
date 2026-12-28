@@ -343,14 +343,13 @@ return {
 			return rest ~= nil
 		end
 
-		local function watch_silence(run, delay)
-			pcall(mote.ui.after, "quiet-" .. run.id, delay * 1000, function()
+		-- Every sign of life starts the wait again.
+		local function watch_silence(run)
+			if opts.quiet_after <= 0 or not live(run) then return end
+			pcall(mote.timers.after, "quiet-" .. run.id, opts.quiet_after * 1000, function()
 				if not live(run) or run.held > 0 then return end
-				local left = opts.quiet_after - (os.time() - run.heard)
-				if left > 0 then return watch_silence(run, left) end
-				run.quiet = true
 				tell(run, "quiet", ("Agent %s has shown no progress for %s: %s\nLast: %s"):format(
-					label(run), duration(os.time() - run.heard), run.title, run.log[#run.log] or "nothing yet"))
+					label(run), duration(opts.quiet_after), run.title, run.log[#run.log] or "nothing yet"))
 			end)
 		end
 
@@ -360,11 +359,7 @@ return {
 		end
 
 		local function on_event(run, event)
-			run.heard = os.time()
-			if run.quiet then
-				run.quiet = false
-				watch_silence(run, opts.quiet_after)
-			end
+			watch_silence(run)
 			local kind = event.type
 			-- Events come a little late, so one of a turn that is over says nothing.
 			if kind == "accepted" and event.turn > run.turn and not live(run) then
@@ -471,7 +466,7 @@ return {
 			if not open then run.handle = nil end
 			run.by_user = false
 			run.status, run.stopped_by, run.answer, run.error, run.ended = "starting", nil, nil, nil, nil
-			run.began, run.heard, run.quiet = os.time(), os.time(), false
+			run.began = os.time()
 			changed(run, "started")
 			local ok, err = pcall(function()
 				-- The process of an open conversation still takes messages.
@@ -493,7 +488,7 @@ return {
 			if run.session ~= run.handle.id then run.session, run.unsaved = run.handle.id, true end
 			save()
 			changed(run, "running")
-			if opts.quiet_after > 0 then watch_silence(run, opts.quiet_after) end
+			watch_silence(run)
 		end
 
 		-- Work a call waits for. When the turn is stopped, so is the run.

@@ -182,6 +182,8 @@ Only what a plugin passes to `register_export` is public. The functions it gives
 
 Callbacks take turns. One that waits for Rust, such as a tool call or a model request, [yields](../decisions/0017-cooperative-luau-callbacks.md) and lets others run. One that computes without yielding holds up every other plugin.
 
+To run something later, use `mote.timers.after(key, delay_ms, callback)`. The same key again replaces what is pending, and a reload, a session change or exit cancels it. It works headless, but does not keep a headless run open. `mote.ui.after` is the same on the terminal's clock, for key timeouts and redraws.
+
 A callback can also wait for another one. `mote.promise()` has `wait(timeout_ms)` and `resolve(value)`, so a tool can wait for a key press. When the user stops the turn, a waiting tool ends there: its `<close>` variables close, and nothing after the wait runs.
 
 `/reload` works [only between turns](../decisions/0015-idle-only-reload.md). It cancels idle plugin work and rebuilds everything in a new VM. Switching sessions does the same. Lua state is lost, so keep anything important in history or settings. A late result from the old VM cannot reach the new one.
