@@ -1,8 +1,8 @@
 # 0119. Use the terminal's own cursor
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-28
-Decision maker: Kaleb (chose the real cursor after trying a build of it; this record waits for his acceptance)
+Decision maker: Kaleb (chose the real cursor after trying a build of it)
 
 ## Context
 

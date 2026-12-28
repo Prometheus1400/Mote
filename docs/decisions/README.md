@@ -124,7 +124,7 @@ Only Kaleb accepts a record. Use the next number, and add it to this table.
 | [0116. Plugins follow the newest release that fits](0116-plugins-follow-releases.md) | Accepted; partly supersedes [0098](0098-git-plugin-manager.md) |
 | [0117. Look for a new release once a day](0117-daily-release-check.md) | Accepted |
 | [0118. Read MCP servers from files, and approve a project's](0118-mcp-config-files.md) | Accepted |
-| [0119. Use the terminal's own cursor](0119-terminal-cursor.md) | Proposed; changes the cursor in [0093](0093-editor-contract.md) |
+| [0119. Use the terminal's own cursor](0119-terminal-cursor.md) | Accepted; partly supersedes [0093](0093-editor-contract.md) |
 
 Add one numbered file per settled architectural choice, for example `0001-vm-ownership.md`. Record the date, decision, rationale, alternatives, consequences, and links to research or experiments. Name who made the decision when recording an agreement.
 

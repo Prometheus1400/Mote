@@ -1,6 +1,6 @@
 # 0093. Give composer editors turn, draft, row and presentation facts
 
-Status: Accepted
+Status: Accepted; partly superseded by [0119](0119-terminal-cursor.md)
 Date: 2026-12-26
 Decision maker: Kaleb (approved the plan and required that Rust not know the plugin; delegated the details below)
 
