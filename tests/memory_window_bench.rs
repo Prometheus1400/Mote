@@ -203,7 +203,7 @@ async fn window_latency() {
     *model.last_reply.lock().unwrap() = Some(Instant::now());
     client.turn("continue".into()).await.expect("turn");
     let gaps = model.gaps_us.lock().unwrap().clone();
-    assert_eq!(gaps.len(), STEPS + 1, "one request for each step");
+    assert_eq!(gaps.len(), STEPS, "one request for each step");
     let gaps: Vec<f64> = gaps.iter().map(|gap| *gap as f64 / 1e3).collect();
     println!("{records} records, {} items", *model.items.lock().unwrap());
     let name = format!("window {manager} {tokens} tokens");

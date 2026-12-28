@@ -32,6 +32,16 @@ impl Store {
     }
 }
 
+/// Plugins hear of events in order, but later than the session goes on. This
+/// one hears last and writes down which of the test's own events reached it.
+const LISTENER: &str = r#"{ name = "test.listener", setup = function()
+    mote.on("test.heard", function(event)
+        local file = assert(io.open(event.path, "w"))
+        file:write(event.number)
+        file:close()
+    end)
+end }"#;
+
 pub struct Session {
     _root: tempfile::TempDir,
     store: Store,
@@ -40,6 +50,7 @@ pub struct Session {
     pub model: Scripted,
     pub headless: Arc<PersistentHeadless>,
     calls: AtomicUsize,
+    events: AtomicUsize,
 }
 
 impl Session {
@@ -77,7 +88,7 @@ impl Session {
             std::fs::create_dir_all(path(dir)).unwrap();
         }
         let source = format!(
-            "{before}\nreturn {{ {entries} {{ dir = {:?}, plugins = {{ {plugins} }} }}, {after} }}",
+            "{before}\nreturn {{ {entries} {{ dir = {:?}, plugins = {{ {plugins} }} }}, {LISTENER}, {after} }}",
             env!("CARGO_MANIFEST_DIR")
         );
         std::fs::write(path("user.lua"), source).unwrap();
@@ -93,6 +104,7 @@ impl Session {
             model,
             headless,
             calls: Default::default(),
+            events: Default::default(),
         }
     }
 
@@ -161,10 +173,29 @@ impl Session {
         }
     }
 
-    /// Run a turn whose replies are queued, after the one before it.
+    /// Run a turn whose replies are queued, after the one before it. Plugins
+    /// have heard how it ended when this returns.
     pub async fn drive(&self, text: &str) -> ResultOf<()> {
         self.idle().await;
-        self.headless.turn(text.into()).await.map(|_| ())
+        let ended = self.headless.turn(text.into()).await.map(|_| ());
+        self.heard().await;
+        ended
+    }
+
+    /// Wait until plugins have heard every event published so far.
+    pub async fn heard(&self) {
+        let host = self.headless.ui_host().expect("no plugins are loaded");
+        let number = self.events.fetch_add(1, Ordering::SeqCst).to_string();
+        let path = self._root.path().join("heard");
+        let event = serde_json::json!({ "path": path, "number": number });
+        host.publish("test.heard", event);
+        for _ in 0..5000 {
+            if std::fs::read_to_string(&path).is_ok_and(|seen| seen == number) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        panic!("plugins did not hear event {number}");
     }
 
     /// Wait until no turn runs and the task that drove the last one has let go
@@ -229,7 +260,8 @@ impl Session {
     pub async fn settled_after(&self, count: usize) {
         for _ in 0..1000 {
             if self.model.attempts() >= count && !self.headless.is_busy() {
-                return self.idle().await;
+                self.idle().await;
+                return self.heard().await;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -243,6 +275,7 @@ impl Session {
         for _ in 0..800 {
             if let Some(found) = self.messages().iter().find(|m| m.contains(containing)) {
                 self.idle().await;
+                self.heard().await;
                 return found.clone();
             }
             tokio::time::sleep(Duration::from_millis(10)).await;

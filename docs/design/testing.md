@@ -105,4 +105,4 @@ Benchmarks have a [workflow of their own](../performance.md#on-github).
 
 ## Waiting
 
-Wait for the event itself: a request, a frame, a file, the end of the turn. Hold a turn with a command that waits for a file, and use `terminal_with_clock` or `ManualClock` for time. Don't sleep, and don't assume that a number of yields is enough.
+Wait for the event itself: a request, a frame, a file, the end of the turn. Hold a turn with a command that waits for a file, and use `terminal_with_clock` or `ManualClock` for time. Don't sleep, and don't assume that a number of yields is enough. Plugins hear of events a moment after the session goes on. The helpers that run a turn wait for that, and `heard` does it at any other time.

@@ -151,8 +151,12 @@ end)
 -- The rows for work in progress come from one place, whatever is installed.
 for _, look in ipairs({ "claude-code", "codex", "quiet", "mote" }) do
 	test("the working row is that of the activity plugin in the look " .. look, function()
-		local _, t = start("{}", (", 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = '%s' } }"):format(look))
+		local s, t = start("{}", (", 'mote.activity', 'mote.tools', { 'mote.ui.presets', opts = { preset = '%s' } }"):format(look))
 		t:send("idea")
+		t:shows("idea")
+		-- The row comes once the plugin has heard of the turn.
+		s:heard()
+		t:handled()
 		local live, working = t:shows("idea"), 0
 		for row in live:gmatch("[^\n]+") do
 			if not row:find("while [", 1, true) and (row:find("shell") or row:lower():find("working")) then working = working + 1 end

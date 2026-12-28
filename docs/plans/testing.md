@@ -101,6 +101,8 @@ Items 2, 3 and 8 can start independently. Capture CI timings before changing the
 
 The defect was seen once in 4,084 runs. The proposed cause is unconfirmed. [The look switch test](../../tests/looks.rs) attaches first and should keep testing that different ordering. If the gate doesn't reproduce it, record the ordering tested and leave the defect open.
 
+**Found on GitHub:** plugins hear of an event a moment after the session goes on, so a test that looked at a plugin right after a turn could see the time before it ended. `Session::heard` sends an event of its own behind the others and waits until that arrives. With each event held up by 10 ms, two tests still fail, and by 100 ms a third: `tool_result_accepted` doesn't wait in line, so it can reach a plugin before `reply_accepted` or `turn_started`. That is Mote's order and not the tests'. **Decision for Kaleb:** should it wait for the events before it?
+
 ## P1: Who owns each assertion
 
 ### 4. Separate core behaviour from plugin compatibility
@@ -173,7 +175,18 @@ Consolidate only checks that call the same code and prove the same thing:
 
 - [x] Apply those consolidations. Keep [picker arithmetic](../../src/frontend/picker.rs) and [asynchronous rendered selection](../../tests/terminal_controls/picker.rs) separate. Breaking the padding of wrapped rows, idle Escape, the converted user text and the argument string each still fails a unit test.
 
-**Measure:** compare repeated runs on the same machine and toolchain with warm dependencies, after a Rust test edit and after a Lua edit. Record target count, build and execution time separately. Don't infer savings from module counts or add parallel build times.
+**Measured** on one M3 Mac, the original code (`88c6638`) and this branch (`202cdd2`) in turns, while other programs ran (load 6 to 8):
+
+| | Before | After |
+| --- | ---: | ---: |
+| `cargo test --locked`, nothing to build, 4 runs | 29.5–34.0 s, and one that failed after 41.6 s | 21.2–22.1 s |
+| Tests alone, summed over the targets | 28.6–29.1 s | 20.3–20.8 s |
+| Build from nothing, 2 runs | 73.4, 77.5 s | 76.1, 77.8 s |
+| Build after a change to one UI test, 3 runs | 1.8–1.9 s | 1.5–2.7 s |
+| Build after a change to `src/lib.rs`, 3 runs | 4.9–6.8 s | 6.9–7.2 s |
+| Tests that passed | 1,695 | 1,626, of which one runs 471 Lua cases |
+
+Running the tests got faster. Building did not, and after a change to the core it is a little slower. The failure before was a timeout in `provider_management`.
 
 ### 8. Keep the spacing matrix without 1,800 terminal runs
 
@@ -211,10 +224,10 @@ Checked on macOS with the Rex installed there: six rounds without a failure and 
 
 ### 11. Make GitHub CI show which contract failed
 
-- [ ] **Run required checks once.** Written, **not yet run on GitHub**: one `cargo test --locked --no-fail-fast` in the offline container, and a [summary](../../.github/test_summary.py) by target and Lua case with the command to rerun each failure. Its own tests cover a failing target that hides no other, a Lua case, and a run that stopped early.
+- [x] **Run required checks once.** One `cargo test --locked --no-fail-fast` in the offline container, and a [summary](../../.github/test_summary.py) by target and Lua case with the command to rerun each failure. Seen on GitHub: in [one run](https://github.com/Prometheus1400/Mote/actions/runs/52213269344) a Lua case failed, `ui` still ran after it and the job failed. [Another](https://github.com/Prometheus1400/Mote/actions/runs/52213470594) of the same commit passed: 147 s to build and 51 s to run, with cached dependencies.
 - [ ] **Measure before splitting jobs.** The summary shows the build and test times. GitHub shows those of the other steps. The cache still holds dependencies only. Compare a cold and a warm run of one revision before changing the setup.
 - [ ] **Bound and diagnose failures.** Written, **not yet run on GitHub**: 20 minutes per run (earlier runs took 3 to 5), 60 at night, a new push ends the older run of the same pull request, and a failed run keeps its output. Pushes to a branch still run beside its pull request.
-- [ ] **Roll out coverage.** Every run has all suites, with the plugins and the terminal scenarios. At night, tests that depend on timing are repeated and both stores are used. **Still to show in Actions:** a Lua-only failure, a core-only failure and a clean run.
+- [ ] **Roll out coverage.** Every run has all suites, with the plugins and the terminal scenarios. At night, tests that depend on timing are repeated and both stores are used. A Lua-only failure and a clean run were seen in Actions. **Still to show:** a core-only failure and the nightly steps, which need the workflow on `main`.
 - [ ] **Decision for Kaleb:** should `main` require a green check and PRs? Confirm the merge workflow and stable check name before changing repository settings. Separately decide whether to fund macOS CI for native tests. Rex stays opt-in. Windows support was not evaluated.
 
 ### 12. Run benchmarks and extended coverage on GitHub
@@ -232,6 +245,8 @@ Keep the local correctness suite fast. GitHub runs it too, then provides additio
 - [ ] **Run an explicit list.** Written, **not yet run on GitHub**: [`run_benchmarks.py`](../../experiments/run_benchmarks.py) names every workload with its size, timeout and expected results, and [`benchmarks.yml`](../../.github/workflows/benchmarks.yml) runs a list offline with a release cache of its own. Checked here: the runner with stand-ins (crash, timeout, missing and doubled results, a filter without a test), and every exact test name against `--list --ignored`.
 - [ ] **Cover measurements outside `bench`.** In the nightly list, **not yet run on GitHub**. `suite_layout` fails for an ignored test that the runner doesn't name. The interactive appearance preview stays manual.
 - [ ] **Publish comparable results.** Written, **not yet run on GitHub**: raw samples, commit, compiler and machine in `results.json`, and a summary against the last good run on `main`, which says when there is none or it ran elsewhere. Kaleb decides on a regression threshold once repeated runs show the variance.
+
+The [first run](https://github.com/Prometheus1400/Mote/actions/runs/52213470678) on GitHub measured mentions and the memory resume, and failed for the window, whose new check expected 13 requests where the script makes 12.
 
 **Verify in Actions:** show a small run, a full scheduled-equivalent run via manual dispatch and a failure from a missing fixture. Confirm a PR reports results without updating the trusted baseline. Record job duration and artifact links before deciding whether to expand the PR workload. No benchmark was run during this audit.
 

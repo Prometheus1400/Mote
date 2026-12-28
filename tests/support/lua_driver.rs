@@ -298,6 +298,10 @@ impl UserData for LuaSession {
         methods.add_async_method("run", |_, this, text: String| async move {
             caught(this.session.drive(&text)).await?.map_err(problem)
         });
+        // Wait until plugins have heard every event so far.
+        methods.add_async_method("heard", |_, this, ()| async move {
+            caught(this.session.heard()).await
+        });
         methods.add_async_method("settled_after", |_, this, count: usize| async move {
             caught(this.session.settled_after(count)).await
         });
@@ -340,7 +344,8 @@ impl UserData for LuaSession {
             until(&format!("asked {count} times"), || asked() >= count).await
         });
         methods.add_async_method("idle", |_, this, ()| async move {
-            until("idle", || !this.session.headless.is_busy()).await
+            until("idle", || !this.session.headless.is_busy()).await?;
+            caught(this.session.heard()).await
         });
         // `{ level, text }` of the notices since the last call. Not with a
         // terminal, which takes them itself.
