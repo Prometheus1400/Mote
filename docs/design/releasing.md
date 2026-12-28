@@ -27,9 +27,17 @@ Use versions such as `0.2.0`. A plugin pin such as `v0.*` skips pre-releases suc
 | `licences` | The licence texts of the crates and the C code in them. Fails for a licence that is not in [`about.toml`](../../.github/release/about.toml) | No release |
 | `linux` | Builds for x86-64 and ARM on Ubuntu 22.04, then installs from the archive | No release |
 | `publish` | Makes the tag and the release, with archives and checksums | Run it again |
-| `macos` | Tests, builds for Apple silicon and adds that archive to the release | The release stays as it is. Run it again |
+| `macos` | Tests, builds for Apple silicon and adds that archive to the release | The release stays as it is. [Run it again](#when-there-is-no-mac) |
 
-A release never waits for macOS, because GitHub often has no Mac to run it on. Without that archive the installer tells people on a Mac to build from source. If the job finds no Mac, build the archive on one, from the tag and with a clean checkout:
+If a run fails before `publish`, fix the cause in a pull request. Merging that tries the same version again.
+
+### When there is no Mac
+
+A release never waits for macOS, because GitHub does not always have a Mac to run it on. It cancels the job after about 15 minutes. Until the archive is there, the installer tells people on a Mac to build from source.
+
+**Run the job again**, a few times over the day if needed: `gh run rerun RUN_ID --failed`. That is the normal way, so that every archive comes from the workflow.
+
+**Only if that keeps failing, and Kaleb agrees for that release**, build the archive on a Mac. Use a clean checkout of the tag and the current stable Rust, as the workflow does:
 
 ```sh
 .github/offline_macos.sh 'cargo test --locked'
@@ -38,8 +46,6 @@ A release never waits for macOS, because GitHub often has no Mac to run it on. W
 .github/release/test_install.sh 0.2.0
 gh release upload v0.2.0 dist/mote-v0.2.0-aarch64-apple-darwin.*
 ```
-
-If a run fails before `publish`, fix the cause in a pull request. Merging that tries the same version again.
 
 ## The installer
 
