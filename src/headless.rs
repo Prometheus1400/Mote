@@ -2024,8 +2024,6 @@ impl HeadlessCore {
                     "outcome": serde_json::to_value(OutcomeData::from(&outcome))
                         .unwrap_or(serde_json::Value::Null),
                     "name": call.name,
-                    "tool": call.name,
-                    "tool_name": call.name,
                     "status": status,
                     "pos": pos,
                 });

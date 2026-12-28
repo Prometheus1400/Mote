@@ -1850,6 +1850,14 @@ function mote.ui.split_span_lines(spans) end
 ---@field turn_usage? MoteUsage  the turn so far
 ---@field model? string
 
+---The turn waits for the listeners of this one. They may read the history up to
+---`pos`, record in it and call tools.
+---@class MoteToolResultAccepted
+---@field name string  the tool that was called
+---@field outcome MoteOutcomeData
+---@field status MoteOutcomeStatus  the same as `outcome.status`
+---@field pos integer
+
 ---@class MoteStepRetrying
 ---@field turn integer
 ---@field step integer
@@ -1870,6 +1878,7 @@ function mote.ui.split_span_lines(spans) end
 ---The queue of the open session, also while another one is on screen.
 ---@class MoteQueueChanged
 ---@field items MoteQueued[]
+---@overload fun(event: "tool_result_accepted", listener: fun(payload: MoteToolResultAccepted): nil)
 
 ---Listen for an event sent with `mote.emit`, or a session event.
 ---@param event string

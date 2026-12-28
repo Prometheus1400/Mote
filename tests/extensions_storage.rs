@@ -2879,6 +2879,46 @@ async fn notice_replay_cost() {
     }
 }
 
+/// What `tool_result_accepted` tells: one name for each fact, a position that
+/// can be read at once, to every listener, before the turn goes on.
+#[tokio::test]
+async fn an_accepted_result_reaches_every_listener_before_the_turn_goes_on() {
+    let fx = Fixture::new();
+    fx.write(
+        "plugins/results.lua",
+        r#"return { setup = function()
+    local seen = {}
+    mote.on("tool_result_accepted", function(result)
+        local keys = {}
+        for key in pairs(result) do keys[#keys + 1] = key end
+        table.sort(keys)
+        local record = mote.history.read(result.pos, result.pos)[1]
+        seen.first = table.concat(keys, " ") .. " | " .. result.name .. " " .. result.status
+            .. " " .. tostring(record.entry.outcome.id == result.outcome.id)
+        error("listener failed")
+    end)
+    mote.on("tool_result_accepted", function(result)
+        mote.promise():wait(20)
+        seen.second = result.outcome.status
+    end)
+    mote.register_prompt_contributor(function()
+        return "SEEN " .. (seen.first or "-") .. " / " .. (seen.second or "-")
+    end)
+end }"#,
+    );
+    let init = fx.write("plugins/init.lua", r#"return { "./results.lua" }"#);
+    let model = QueueModel::new();
+    model.reply("", vec![call("c1", "read", json!({ "path": "README.md" }))]);
+    model.reply("done", vec![]);
+    let (headless, _r) = fx.headless(model.clone(), Some(init), big_limits(), events_log());
+    within(headless.create("s1")).await.unwrap();
+    turn_ok(&headless, "go").await;
+    let requests = format!("{:?}", model.requests()[1].input);
+    let wanted = "SEEN name outcome pos status | read failed true / failed";
+    assert!(requests.contains(wanted), "{requests}");
+    within(headless.shutdown()).await;
+}
+
 /// `mote.timers.after` runs while a headless turn does, with the session's
 /// services. A reload or shutdown drops what is pending without waiting for it.
 #[tokio::test]
