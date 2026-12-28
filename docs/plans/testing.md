@@ -1,6 +1,6 @@
 # Testing Mote, its Lua plugins and GitHub CI
 
-**Audit complete · Implementation proposed · 2026-12-27** · `b0af240` · [Architecture](../design/architecture.md) · [Extension host](../design/extension-host.md) · [Offline tests](../decisions/0080-offline-model-tests.md)
+**Being implemented on `feat/testing` · 2026-12-27** · `b0af240` · [Architecture](../design/architecture.md) · [Extension host](../design/extension-host.md) · [Offline tests](../decisions/0080-offline-model-tests.md)
 
 A change to an optional look can break a test of provider sign-in. Meanwhile a plugin can make an extra model request and its test still passes. **Separate what the core promises from what each plugin does, and require both to pass in CI.** Start with the tests that can pass for the wrong reason. Keep the existing Cargo grouping until measurements justify changing it.
 
@@ -86,10 +86,10 @@ Items 2, 3 and 8 can start independently. Capture CI timings before changing the
 
 - [x] [Reflow scheduler](../../tests/reflow_scheduler.rs): `entries_have_tick` accepts a draft already visible before the 70 ms tick. Wait for an acknowledgement after that tick before advancing the clock. Assert no read at 70 ms and one new read at 75 ms for the latest size.
 - [x] [Replay source](../../tests/reflow_source.rs): `interrupted_preview_source_is_not_double_rendered` counts the same block twice. Count the partial tail exactly once instead. In `repeated_retries_bound_notices_and_stream_bytes`, replace the `000` or any-attempt check with exact markers for the newest retained attempt and an evicted early attempt. Keep the byte and row bounds.
-- [x] Replace readiness sleeps around `/reload` and Escape in [startup_dashboard.rs](../../tests/startup_dashboard.rs) with a new frame showing the expected menu or draft state. Use controlled time for the guard in [ask.lua](../../plugins/ask/tests/ask.lua) and pending callbacks in [widgets_plugin.rs](../../tests/widgets_plugin.rs). A timeout diagnoses a stall, not success.
-- [ ] [Subagent silence](../../tests/subagents_plugin.rs) sleeps 1.1 s and manually runs `take_after_requests()`. That proves the callback body, not headless scheduling. [The API](../../types/mote.lua) specifies that `ui.after` needs the frontend. Keep a terminal case. Coordinate a headless case with the runtime timer work for [watch_silence](../../plugins/subagents/init.lua). Drive a held turn without draining UI requests, observe one warning, then none after completion, reload or shutdown. Mark the headless case blocked until the runtime contract is agreed.
+- [x] Replace readiness sleeps around `/reload` and Escape in [startup_dashboard.rs](../../tests/startup_dashboard.rs) with a new frame showing the expected menu or draft state. Use controlled time for the guard in [ask.lua](../../plugins/ask/tests/ask.lua) and pending callbacks in [view_layout.rs](../../tests/view_layout.rs). A timeout diagnoses a stall, not success.
+- [x] [Subagent silence](../../tests/subagents_plugin.rs): without a terminal, on a clock the test moves, there is no warning after 50 of 60 s, one after the last sign of life, none while nothing changes and none after the agent ends.
 
-**Done, except the silence case.** Six more "drained, then yield once" waits in the reflow scheduler had the same weakness and use the same acknowledgement. Setting the scheduler to 75 ms, the ask guard to 600 ms, the widget wait to 50 ms, a second `partial` and a retained attempt in place of the evicted one each make their test fail. The dashboard's 100 ms sleep had also covered a turn that was still ending, which the test now waits for. It passed 40 repeats. The headless silence case is in `feat/extension-boundary` (`326c640`, runtime timers) and lands with that branch.
+**Done.** Six more "drained, then yield once" waits in the reflow scheduler had the same weakness and use the same acknowledgement. Setting the scheduler to 75 ms, the ask guard to 600 ms, the widget wait to 50 ms, a second `partial` and a retained attempt in place of the evicted one each make their test fail. The dashboard's 100 ms sleep had also covered a turn that was still ending, which the test now waits for. It passed 40 repeats. The silence test fails when the plugin warns twice or too early. That a timer ends with a reload is a contract of the host (`runtime_timers_end_with_their_generation`).
 
 **Verify:** run the affected modules serially and in parallel. Delay the producer deliberately and check that a stale frame can't satisfy the wait. Remove the corresponding [open test gaps](../open-work.md#tests-and-platforms) only after verification.
 
@@ -127,11 +127,13 @@ The contract was already covered by unit tests of the host with fixture plugins,
 - [x] Todo, stash, web search, line, queue, ask, history, processes and dock: all their tests are Lua now.
 - [x] Memory: policy, ledger, echo, blocks, projection, presentation and manager are tested in Lua. Modules that need `mote` run as `mote.memory` in a session. No Rust test embeds a plugin's source.
 - [x] Sessions use SQLite unless a test asks for JSONL. Todo, stash and memory run on both.
-- [ ] A write that fails is tested for memory only, where the fold is refused and nothing is saved. Todo and stash need a store that can be made to fail.
+- [x] A write that fails, a busy session and a closed one: [`plugin_saves`](../../tests/plugin_saves.rs) for todo and stash, Lua for memory.
 - [x] Every plugin has behaviour tests. [`plugin_manifest`](../../tests/plugin_manifest.rs) loads each entry alone.
-- [ ] After `feat/extension-boundary` lands, move the rules of widgets, subagents and tools that are still tested in Rust. That branch changes those files.
+- [x] The rules of `mote.widgets` are Lua cases. The rest of `widgets_plugin.rs` tested the layout hook, hidden views and native rows of Mote itself, so it is [`view_layout`](../../tests/view_layout.rs) in the core suite and loads no plugin. What is left of subagents and tools in Rust needs real agent processes or every look.
 
-**Found:** `/memory` showed nothing. The command returned its text, which Mote ignores for session commands, and the old test called the function through a table that stood in for `mote`. It posts a notice now.
+**Found:** a file that lists its cases with `pairs` has them in another order in each Lua state. The runner picked cases by position, so one could run twice and another never. It picks them by name now, and a test covers it. A reload also reported what the old plugins were drawing as their failure, which is fixed.
+
+`/memory` showed nothing. The command returned its text, which Mote ignores for session commands, and the old test called the function through a table that stood in for `mote`. It posts a notice now.
 
 What each plugin's Lua tests cover, and what stays in Rust:
 
@@ -142,7 +144,7 @@ What each plugin's Lua tests cover, and what stays in Rust:
 | dock | 1 | Lists, opens and stops processes | Agents in the dock (`subagents_plugin`) |
 | history | 4 | Search, scopes, both stores, beside the queue | |
 | line | 8 | Facts, items, widths, failures, looks | |
-| memory | 50 | All rules above, tools on both stores, guidance | Provider wires, compaction, overflow, forks |
+| memory | 55 | All rules above, bounds of a search, tools on both stores, guidance | Provider wires, compaction, overflow, forks |
 | presets | 8 | The command, saved choices, added looks | What each look draws |
 | processes | 6 | Messages, limits, shell check, `notify` | |
 | queue | 15 | Queue, steer, stop, edit, looks | |
@@ -151,15 +153,15 @@ What each plugin's Lua tests cover, and what stays in Rust:
 | todo | 21 | List, tool, reminder, widget, both stores | |
 | tools | 8 | Text and layout arithmetic | Rows in every look |
 | vim | 290 | Keys | The composer contract (`composer_editor_contract`) |
-| web-search | 3 | Sources, no search, another service | |
-| widgets | 7 | Order, gaps, sizes, looks | The hook, keys, clicks, low terminals |
+| web-search | 4 | Sources, no search, failures, another service | |
+| widgets | 22 | Order, gaps, sizes, hidden views, keys, looks, one margin for dock and line | |
 
 ### 7. Reduce repeated builds and duplicate coverage
 
-- [ ] Declare shared helpers once per [suite](../../tests/suites/ui.rs). UI files directly include `presets` 13 times, `jsonl` 11, `plugin_session` 8, `plugin_terminal` 6 and `scripted` and `wait` 5 each. Agent files include `fixture_provider` 6 times. Move conflicting local `impl Terminal` methods to file-local helpers before sharing the type. Check nested imports. Keep `editor_fixtures.rs`, which the composer imports.
-- [ ] Review the 28 `impl Model for` declarations under `tests/`. Share strict queues, gates, resolvers and temporary directories where semantics match. Keep specialised preview, metering and transport doubles. Don't build one configurable replacement for all 28.
-- [ ] Start with named plugin modules in existing targets. Measure a single `plugins` target if separate selection or Rust compile dependencies warrant another link. Never create a binary per plugin. Update [suite membership](../../tests/suite_layout.rs), [Cargo.toml](../../Cargo.toml) and [working instructions](../../AGENTS.md) together. Verify nested test discovery as well as top-level files.
-- [ ] Keep `bench` out of local `cargo test --locked` builds as well as execution. Give the target a non-default `required-features` entry in [Cargo.toml](../../Cargo.toml). Keep `#[ignore]` so enabling the feature alone never starts a measurement. Update [benchmark instructions](../performance.md) and experiment drivers together. Verify the default build omits the target. GitHub runs the probes in item 12.
+- [x] Each [suite](../../tests/suites/ui.rs) declares its helpers once, and test files use them from there (`9bd6023`).
+- [x] Session tests share one strict queue in [scripted.rs](../../tests/support/scripted.rs), with gates and a resolver. 16 of 28 `impl Model for` are left. Those outside `scripted.rs` measure (`bench`, `context_usage`), check provider wiring (`release_contracts`, `reasoning_effort`, `provider_management`, `provider_startup`), run in another process (`json_session`), answer by content (`reversible_memory`), refuse everything (`plugin_sessions`) or belong to item 8 (`transcript_spacing`).
+- [x] One `plugins` suite. [`suite_layout`](../../tests/suite_layout.rs) checks that every test file, nested module and helper is part of a suite, and that the core suites name no first-party plugin.
+- [x] `bench` needs the `bench` feature, so `cargo test --locked` neither builds nor runs it. Its tests stay ignored.
 
 Consolidate only checks that call the same code and prove the same thing:
 
@@ -169,14 +171,17 @@ Consolidate only checks that call the same code and prove the same thing:
 | [Keyboard appearance](../../tests/keyboard_appearance.rs) and [core.rs](../../src/frontend/core.rs) both call `TerminalCore::on_input` for idle Escape | Idle clearing in units, multiline input and picker cancellation in integration. Name the idle condition explicitly. |
 | `anthropic_conversion_and_translation_are_exact` in [release contracts](../../tests/release_contracts.rs) repeats [provider fixtures](../../src/providers/shared_crate.rs) | Add unique user text and exact argument checks to typed units. Drop debug-string matching. Keep real terminal and headless wiring. |
 
-- [ ] Apply those consolidations. Keep [picker arithmetic](../../src/frontend/picker.rs) and [asynchronous rendered selection](../../tests/terminal_controls/picker.rs) separate. Verify equivalent failure detection with a temporary wrong expectation at each retained layer.
+- [x] Apply those consolidations. Keep [picker arithmetic](../../src/frontend/picker.rs) and [asynchronous rendered selection](../../tests/terminal_controls/picker.rs) separate. Breaking the padding of wrapped rows, idle Escape, the converted user text and the argument string each still fails a unit test.
 
 **Measure:** compare repeated runs on the same machine and toolchain with warm dependencies, after a Rust test edit and after a Lua edit. Record target count, build and execution time separately. Don't infer savings from module counts or add parallel build times.
 
 ### 8. Keep the spacing matrix without 1,800 terminal runs
 
-- [ ] [separation_matrix_failures](../../tests/transcript_spacing.rs) runs four looks × three widths × 25 ordered block pairs × two expansion modes. Each of 600 cases creates a session and drives live, replay and resume. `drive_entries` clones committed rows until 200 quiet yields. First replace this heuristic with an observable completion and final frame. Measure again before reducing full-loop cases.
-- [ ] Run exhaustive placement, blank-row and width checks against rendered blocks and loaded looks. Keep representative three-path comparisons for each look and mode, including tool groups, failures, narrow wrapping and turn boundaries. Preserve the full matrix as an explicit parity check while comparing results. Add targeted notice, extension and interrupted-turn boundaries. Resolve the quiet and codex `EmptyReply` skips with Kaleb before fixing the expected composer movement.
+- [x] [Transcript spacing](../../tests/transcript_spacing.rs) waits for a signal instead of 200 quiet yields. The loop takes live events before input, so a draft typed after a turn is drawn only when the turn is.
+- [x] One session has all 25 ordered pairs of blocks, for each look, width and mode. That is 72 terminal runs instead of 1,800, with the same checks on live, replayed and resumed rows, and now also between the pairs. Sessions that end with a tool call or an unanswered prompt are separate, because replay draws a last group elsewhere. Notices, stopped turns and records without rows have a test of their own.
+- [ ] **Decision for Kaleb:** the composer test skips a reply without text in the quiet and codex looks, where the composer moves up a row when the turn ends. Should it move, or keep two blank rows?
+
+**Done.** Both matrices ran side by side on three changes to the code: a row too many after a tool group, no gap before a prompt, and a group that differs only in replay. Each change failed the same looks in both. The file took 13.5 s before and 5.1–5.7 s after (debug build, same Mac, three runs). The composer test went from 9.6 to 2.2–2.9 s.
 
 **Verify:** compare old and new outputs on the same inputs before retiring a path. Deliberately introduce a bad gap and a resume-only difference. Both must fail the default suite. Report wall time and summed durations separately.
 
