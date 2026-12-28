@@ -1874,16 +1874,19 @@ function mote.extensions.exports() end
 ---@return string[]
 function mote.extensions.owners() end
 
+---Only during setup; raises later.
 ---@param source string
 ---@param callback MoteCheckCallback
 ---@return nil
 function mote.register_check(source, callback) end
 
+---Only during setup; raises later.
 ---@param tool string
 ---@param callback MoteToolCheckCallback
 ---@return nil
 function mote.register_tool_check(tool, callback) end
 
+---Only during setup; raises later.
 ---@param callback MoteToolFilterCallback
 ---@return nil
 function mote.register_tool_filter(callback) end
@@ -1894,10 +1897,12 @@ function mote.register_tool_filter(callback) end
 
 ---Rewrite reply text while it streams, before the UI shows it or history keeps it.
 ---The factory runs once per model attempt. After an error the original text is kept.
+---Only during setup; raises later.
 ---@param factory fun(): MoteReplyFilter
 ---@return nil
 function mote.register_reply_filter(factory) end
 
+---Only during setup; raises later.
 ---@param name string
 ---@param execute MoteToolHandler
 ---@return nil
@@ -1920,6 +1925,7 @@ function mote.register_tool_display(name, display) end
 ---@return nil
 function mote.register_tool_detail(name, callback) end
 
+---Only during setup; raises later.
 ---@param name string
 ---@param handler MoteCommandHandler
 ---@return nil
@@ -1927,18 +1933,22 @@ function mote.register_tool_detail(name, callback) end
 ---@overload fun(spec: MoteCommandSpec): nil
 function mote.register_command(name, handler) end
 
+---Only during setup; raises later.
 ---@param spec MoteContextSpec
 ---@return nil
 function mote.register_context(spec) end
 
+---Only during setup; raises later.
 ---@param spec MoteStoreSpec
 ---@return nil
 function mote.register_store(spec) end
 
+---Only during setup; raises later.
 ---@param callback MotePromptBuildCallback
 ---@return nil
 function mote.register_prompt_builder(callback) end
 
+---Only during setup; raises later.
 ---@param callback MotePromptCallback
 ---@return nil
 function mote.register_prompt_contributor(callback) end
@@ -1951,11 +1961,13 @@ function mote.register_prompt_contributor(callback) end
 ---@overload fun(spec: MoteViewSpec|MoteViewTable, render: MoteViewRenderer): nil
 function mote.register_view(id, render) end
 
+---Only during setup; raises later.
 ---@param name string
 ---@param definition MoteThemeDefinition
 ---@return nil
 function mote.register_theme(name, definition) end
 
+---Only during setup; raises later.
 ---@param name string
 ---@return nil
 function mote.ui.set_theme(name) end
@@ -1974,6 +1986,7 @@ function mote.ui.set_theme(name) end
 ---@overload fun(spec: MoteActionSpec): nil
 function mote.register_action(name, handler) end
 
+---Only during setup; raises later.
 ---@param editor MoteEditorHandler|MoteEditorSpec
 ---@return nil
 function mote.register_editor(editor) end
@@ -1991,6 +2004,7 @@ function mote.register_autocomplete_contributor(source, callback, options) end
 ---@return nil
 function mote.register_autocomplete_filter(callback) end
 
+---Only during setup; raises later.
 ---@param callback MoteAutocompleteFilter
 ---@return nil
 function mote.register_autocomplete_ranker(callback) end
@@ -2126,6 +2140,7 @@ function mote.register_ui_shown(callback) end
 ---@return nil
 function mote.register_ui_views(callback) end
 
+---Only during setup; raises later.
 ---@param role string
 ---@param owner string
 ---@return nil

@@ -28,6 +28,8 @@ return {
 
 Setup should only register things. The session and other plugins may not be ready, so anything that needs them belongs in a callback.
 
+Tools, commands, themes, checks, filters, prompt contributions and [roles](#conflicts) are settled once the plugins are loaded. Registering one later raises an error that names it. Listeners, exports, views, actions, autocomplete contributors and filters, and UI hooks can also be registered from a callback.
+
 `init.lua` may also call `mote.register_*` [directly](../decisions/0041-inline-extensions.md). It is the right place for a one-line key binding.
 
 ## Which plugins load

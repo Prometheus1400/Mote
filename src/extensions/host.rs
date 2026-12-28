@@ -1114,29 +1114,40 @@ struct Looks {
     retired: BTreeMap<String, Vec<String>>,
 }
 
-/// `mote` functions that register something other than UI, which
-/// `mote.ui.set_look` refuses, as `(subtable, name)`.
-const NOT_IN_A_LOOK: [(&str, &str); 20] = [
-    ("", "on"),
-    ("", "register_export"),
-    ("", "register_check"),
-    ("", "register_tool_check"),
-    ("", "register_tool_filter"),
-    ("", "register_tool"),
-    ("", "register_command"),
-    ("", "register_context"),
-    ("", "register_store"),
-    ("", "register_prompt_builder"),
-    ("", "register_prompt_contributor"),
-    ("", "register_reply_filter"),
-    ("", "register_theme"),
-    ("", "register_action"),
-    ("", "register_editor"),
-    ("", "register_autocomplete_contributor"),
-    ("", "register_autocomplete_filter"),
-    ("", "register_autocomplete_ranker"),
-    ("ui", "set_theme"),
-    ("extensions", "use"),
+/// When a registration takes effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum When {
+    /// Read again each time it is needed, so a callback may register one.
+    Any,
+    /// Selected or copied once the plugins are loaded, so a later one would
+    /// be lost.
+    Setup,
+}
+
+/// `mote` functions that register something other than UI, as `(subtable,
+/// name)`. `mote.ui.set_look` refuses all of them. The presentation functions
+/// that are not here work at any time and inside a look.
+const REGISTRATIONS: [(&str, &str, When); 20] = [
+    ("", "on", When::Any),
+    ("", "register_export", When::Any),
+    ("", "register_action", When::Any),
+    ("", "register_autocomplete_contributor", When::Any),
+    ("", "register_autocomplete_filter", When::Any),
+    ("", "register_check", When::Setup),
+    ("", "register_tool_check", When::Setup),
+    ("", "register_tool_filter", When::Setup),
+    ("", "register_reply_filter", When::Setup),
+    ("", "register_tool", When::Setup),
+    ("", "register_command", When::Setup),
+    ("", "register_context", When::Setup),
+    ("", "register_store", When::Setup),
+    ("", "register_prompt_builder", When::Setup),
+    ("", "register_prompt_contributor", When::Setup),
+    ("", "register_editor", When::Setup),
+    ("", "register_autocomplete_ranker", When::Setup),
+    ("", "register_theme", When::Setup),
+    ("ui", "set_theme", When::Setup),
+    ("extensions", "use", When::Setup),
 ];
 
 /// Reserved refresh target that wakes the frontend after a look swap.
@@ -2373,72 +2384,16 @@ impl PluginCtx {
         self.committed.store(true, Ordering::SeqCst);
     }
 
-    fn add_exports(&self, exports: Vec<(String, Value)>) {
+    /// Collect a registration until setup succeeds, or apply it now.
+    fn register(&self, add: impl FnOnce(&mut PendingRegs)) {
         let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.exports.extend(exports),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        exports,
-                        ..PendingRegs::default()
-                    },
-                );
-            }
+        if let Some(pending) = &mut *pending {
+            return add(pending);
         }
-    }
-
-    fn add_callback(&self, key: String, value: Value) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.callbacks.push((key, value)),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        callbacks: vec![(key, value)],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn add_theme(&self, name: String, definition: JsonValue) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.themes.push((name, definition)),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        themes: vec![(name, definition)],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn select_theme(&self, name: String) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.selected_theme = Some(name),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        selected_theme: Some(name),
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
+        drop(pending);
+        let mut now = PendingRegs::default();
+        add(&mut now);
+        self.shared.apply_pending(&self.owner, now);
     }
 
     fn add_ui(&self, surface: String, value: Value) -> mlua::Result<()> {
@@ -2475,123 +2430,16 @@ impl PluginCtx {
             look.ui.push(registration);
             return Ok(());
         }
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.ui.push(registration),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        ui: vec![registration],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
+        self.register(|regs| regs.ui.push(registration));
         Ok(())
     }
 
-    fn add_listener(&self, event: String, value: Value) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.listeners.push((event, value)),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        listeners: vec![(event, value)],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
+    fn add_callback(&self, key: impl Into<String>, value: Value) {
+        self.register(|regs| regs.callbacks.push((key.into(), value)));
     }
 
-    fn add_check(&self, source: String, value: Value) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.checks.push((source, value)),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        checks: vec![(source, value)],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn add_candidate(&self, role: String) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.candidates.push(role),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        candidates: vec![role],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn add_tool_check(&self, tool: String, value: Value) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.tool_checks.push((tool, value)),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        tool_checks: vec![(tool, value)],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn add_tool_filter(&self, value: Value) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.tool_filters.push(value),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        tool_filters: vec![value],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn add_reply_filter(&self, value: Value) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.reply_filters.push(value),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        reply_filters: vec![value],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
+    fn add_candidate(&self, role: impl Into<String>) {
+        self.register(|regs| regs.candidates.push(role.into()));
     }
 
     fn add_tool_detail_default(&self, name: String, value: Value) {
@@ -2599,21 +2447,7 @@ impl PluginCtx {
             look.tool_detail_defaults.push((name, value));
             return;
         }
-        let registration = (name, value, self.ui_rank);
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.tool_detail_defaults.push(registration),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        tool_detail_defaults: vec![registration],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
+        self.register(|regs| regs.tool_detail_defaults.push((name, value, self.ui_rank)));
     }
 
     fn add_tool_display(
@@ -2632,185 +2466,16 @@ impl PluginCtx {
             look.tool_displays.push(registration);
             return;
         }
-        let registration = (registration, self.ui_rank);
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.tool_displays.push(registration),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        tool_displays: vec![registration],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn add_tool_def(&self, name: String, schema: String, availability: Availability) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.tool_defs.push((name, schema, availability)),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        tool_defs: vec![(name, schema, availability)],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn add_command(&self, command: PendingCommand) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.commands.push(command),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        commands: vec![command],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
+        self.register(|regs| regs.tool_displays.push((registration, self.ui_rank)));
     }
 
     fn add_view(&self, view_id: String, area: String, focusable: bool, value: Value) {
+        let view = (view_id, area, focusable, value);
         if let Some(look) = &mut *self.capture.lock().unwrap() {
-            look.views.push((view_id, area, focusable, value));
+            look.views.push(view);
             return;
         }
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.views.push((view_id, area, focusable, value)),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        views: vec![(view_id, area, focusable, value)],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn add_action(
-        &self,
-        action_name: String,
-        view_id: Option<String>,
-        scope: ActionScope,
-        shortcut: Option<String>,
-        priority: i64,
-        when: Vec<ActionCondition>,
-        value: Value,
-    ) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => {
-                pending
-                    .actions
-                    .push((action_name, view_id, scope, shortcut, priority, when, value))
-            }
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        actions: vec![(
-                            action_name,
-                            view_id,
-                            scope,
-                            shortcut,
-                            priority,
-                            when,
-                            value,
-                        )],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn add_editor(&self, value: Value) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.editors.push(value),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        editors: vec![value],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn add_autocomplete_contributor(&self, source: String, value: Value, trigger: Option<String>) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending
-                .autocomplete_contributors
-                .push((source, value, trigger)),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        autocomplete_contributors: vec![(source, value, trigger)],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn add_autocomplete_filter(&self, value: Value) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.autocomplete_filters.push(value),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        autocomplete_filters: vec![value],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
-    }
-
-    fn add_autocomplete_ranker(&self, value: Value) {
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.autocomplete_rankers.push(value),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        autocomplete_rankers: vec![value],
-                        candidates: vec![ROLE_AUTOCOMPLETE_RANKER.to_string()],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
+        self.register(|regs| regs.views.push(view));
     }
 
     /// The message of a settings failure. An unusable file is also recorded
@@ -3071,20 +2736,7 @@ impl PluginCtx {
         } else {
             format!("prompt.contribute#{seq}")
         };
-        let mut pending = self.pending.lock().unwrap();
-        match &mut *pending {
-            Some(pending) => pending.contributions.push((export, value)),
-            None => {
-                drop(pending);
-                self.shared.apply_pending(
-                    &self.owner,
-                    PendingRegs {
-                        contributions: vec![(export, value)],
-                        ..PendingRegs::default()
-                    },
-                );
-            }
-        }
+        self.register(|regs| regs.contributions.push((export, value)));
     }
 }
 
@@ -3678,7 +3330,7 @@ fn make_mote_table(
         mote.raw_set(
             "on",
             lua.create_function(move |_lua, (event, func): (String, Function)| {
-                c.add_listener(event, Value::Function(func));
+                c.register(|regs| regs.listeners.push((event, Value::Function(func))));
                 Ok(())
             })?,
         )?;
@@ -3743,7 +3395,7 @@ fn make_mote_table(
                     }
                 }
                 exports.push((name, value));
-                c.add_exports(exports);
+                c.register(|regs| regs.exports.extend(exports));
                 Ok(())
             })?,
         )?;
@@ -3752,7 +3404,7 @@ fn make_mote_table(
         let c = ctx.clone();
         let make_check = |c: Arc<PluginCtx>| {
             move |_lua: &Lua, (source, func): (String, Function)| {
-                c.add_check(source, Value::Function(func));
+                c.register(|regs| regs.checks.push((source, Value::Function(func))));
                 Ok(())
             }
         };
@@ -3765,7 +3417,7 @@ fn make_mote_table(
         let c = ctx.clone();
         let make_tool_check = |c: Arc<PluginCtx>| {
             move |_lua: &Lua, (tool, func): (String, Function)| {
-                c.add_tool_check(tool, Value::Function(func));
+                c.register(|regs| regs.tool_checks.push((tool, Value::Function(func))));
                 Ok(())
             }
         };
@@ -3779,7 +3431,7 @@ fn make_mote_table(
         mote.raw_set(
             "register_tool_filter",
             lua.create_function(move |_lua, func: Function| {
-                c.add_tool_filter(Value::Function(func));
+                c.register(|regs| regs.tool_filters.push(Value::Function(func)));
                 Ok(())
             })?,
         )?;
@@ -3811,7 +3463,7 @@ end"#,
                     )
                     .set_name("reply-filter")
                     .call(factory)?;
-                c.add_reply_filter(Value::Function(dispatch));
+                c.register(|regs| regs.reply_filters.push(Value::Function(dispatch)));
                 Ok(())
             })?,
         )?;
@@ -3911,7 +3563,7 @@ end"#,
                     c.add_tool_display(name.clone(), display, false);
                 }
                 c.add_callback(format!("tool.{name}"), Value::Function(func));
-                c.add_tool_def(name.clone(), schema, availability);
+                c.register(|regs| regs.tool_defs.push((name.clone(), schema, availability)));
                 c.add_candidate(format!("tool.{name}"));
                 Ok(())
             })?,
@@ -3923,7 +3575,7 @@ end"#,
             move |_lua: &Lua, args: MultiValue| {
                 let values: Vec<Value> = args.into_iter().collect();
                 let call = command_call_from_values(&values)?;
-                c.add_command(PendingCommand {
+                let command = PendingCommand {
                     name: call.name,
                     description: call.description,
                     target: call.target,
@@ -3931,7 +3583,8 @@ end"#,
                     completions: call.completions,
                     handler: call.handler,
                     complete: call.complete,
-                });
+                };
+                c.register(|regs| regs.commands.push(command));
                 Ok(())
             }
         };
@@ -4147,7 +3800,7 @@ end"#,
                         return Err(runtime_err("register_theme: colors must be a table"));
                     }
                 }
-                c.add_theme(name, json);
+                c.register(|regs| regs.themes.push((name, json)));
                 Ok(())
             })?,
         )?;
@@ -4160,7 +3813,7 @@ end"#,
                 if name.is_empty() {
                     return Err(runtime_err("theme: theme name must not be empty"));
                 }
-                c.select_theme(name);
+                c.register(|regs| regs.selected_theme = Some(name));
                 Ok(())
             })?,
         )?;
@@ -4587,7 +4240,8 @@ end"#,
                 if name.is_empty() {
                     return Err(runtime_err("register_action: action name must not be empty"));
                 }
-                c.add_action(name, view_id, scope, shortcut, priority, when, Value::Function(func));
+                let action = (name, view_id, scope, shortcut, priority, when, Value::Function(func));
+                c.register(|regs| regs.actions.push(action));
                 Ok(())
             })?,
         )?;
@@ -4617,7 +4271,7 @@ end"#,
                     }
                 };
                 c.add_candidate(ROLE_COMPOSER_EDITOR.to_string());
-                c.add_editor(Value::Function(func));
+                c.register(|regs| regs.editors.push(Value::Function(func)));
                 Ok(())
             }
         };
@@ -4634,7 +4288,8 @@ end"#,
                     Some(opts) => opts.get::<Option<String>>("trigger")?,
                     None => None,
                 };
-                c.add_autocomplete_contributor(source, Value::Function(func), trigger);
+                let contributor = (source, Value::Function(func), trigger);
+                c.register(|regs| regs.autocomplete_contributors.push(contributor));
                 Ok(())
             }
         };
@@ -4647,7 +4302,7 @@ end"#,
         let c = ctx.clone();
         let make_filter = |c: Arc<PluginCtx>| {
             move |_lua: &Lua, func: Function| {
-                c.add_autocomplete_filter(Value::Function(func));
+                c.register(|regs| regs.autocomplete_filters.push(Value::Function(func)));
                 Ok(())
             }
         };
@@ -4661,7 +4316,7 @@ end"#,
         let make_ranker = |c: Arc<PluginCtx>| {
             move |_lua: &Lua, func: Function| {
                 c.add_candidate(ROLE_AUTOCOMPLETE_RANKER.to_string());
-                c.add_autocomplete_ranker(Value::Function(func));
+                c.register(|regs| regs.autocomplete_rankers.push(Value::Function(func)));
                 Ok(())
             }
         };
@@ -5467,21 +5122,28 @@ end"#,
         )?;
     }
     install_settings(lua, &mote, ctx)?;
-    for (table, name) in NOT_IN_A_LOOK {
+    for (table, name, when) in REGISTRATIONS {
         let target = match table {
             "" => mote.clone(),
             table => mote.raw_get::<Table>(table)?,
         };
         let inner: Function = target.raw_get(name)?;
         let c = ctx.clone();
+        let dot = if table.is_empty() { "" } else { "." };
+        let shown = format!("mote.{table}{dot}{name}");
         target.raw_set(
             name,
             lua.create_function(move |_lua, args: MultiValue| {
                 if c.in_look() {
-                    let dot = if table.is_empty() { "" } else { "." };
                     return Err(runtime_err(format!(
-                        "mote.{table}{dot}{name} is not allowed inside mote.ui.set_look: \
+                        "{shown} is not allowed inside mote.ui.set_look: \
                          only UI registrations are"
+                    )));
+                }
+                if when == When::Setup && c.is_committed() {
+                    return Err(runtime_err(format!(
+                        "{shown} only works during setup: what it registers is \
+                         settled once the plugins are loaded"
                     )));
                 }
                 inner.call::<MultiValue>(args)
@@ -7633,7 +7295,7 @@ mote.register_export("probe", {
     check = function()
         local refused = { { mote, "on" }, { mote.ui, "set_theme" }, { mote.extensions, "use" } }
         -- Deny by default: a new register_* function has to be added to
-        -- NOT_IN_A_LOOK or named here as presentation.
+        -- REGISTRATIONS or named here as presentation.
         local presentation = { register_view = true, register_tool_detail = true, register_tool_display = true }
         for name, value in pairs(mote) do
             if type(value) == "function" and name:match("^register_")
@@ -7672,8 +7334,105 @@ mote.register_export("probe", {
         .unwrap();
         assert_eq!(
             probe(&loaded, "check", vec![]).await,
-            json!(format!(" refused={}", NOT_IN_A_LOOK.len()))
+            json!(format!(" refused={}", REGISTRATIONS.len()))
         );
+    }
+
+    /// Selection and the lists the session copies are settled at load, so a
+    /// later registration of one of them would do nothing.
+    #[tokio::test]
+    async fn registrations_that_come_too_late_are_refused_whole() {
+        let loaded = load(
+            None,
+            bundled(&[(
+                "probe",
+                r#"
+mote.register_export("probe", {
+    check = function()
+        local late = { { mote.ui, "set_theme" }, { mote.extensions, "use" } }
+        -- Deny by default: a new register_* function has to be setup only or
+        -- named here as one that works at any time.
+        local live = {
+            register_export = true, register_view = true, register_action = true,
+            register_tool_detail = true, register_tool_display = true,
+            register_autocomplete_contributor = true, register_autocomplete_filter = true,
+        }
+        for name, value in pairs(mote) do
+            if type(value) == "function" and name:match("^register_")
+                and not name:match("^register_ui_") and not live[name] then
+                late[#late + 1] = { mote, name }
+            end
+        end
+        local failures = {}
+        for _, entry in ipairs(late) do
+            local ok, err = pcall(entry[1][entry[2]], { name = "late", execute = function() end, display = { label = "Late" } })
+            if ok or not tostring(err):find(entry[2] .. " only works during setup", 1, true) then
+                failures[#failures + 1] = entry[2] .. ": " .. tostring(err)
+            end
+        end
+        return failures[1] and table.concat(failures, "; ") or #late
+    end,
+})
+"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        let before = loaded.callbacks_of("probe");
+        let settled = REGISTRATIONS
+            .iter()
+            .filter(|(_, _, when)| *when == When::Setup);
+        assert_eq!(
+            probe(&loaded, "check", vec![]).await,
+            json!(settled.count())
+        );
+        assert_eq!(loaded.callbacks_of("probe"), before);
+        assert_eq!(loaded.tool_display("late"), None);
+        assert!(loaded.command_registrations().is_empty());
+    }
+
+    #[tokio::test]
+    async fn live_registrations_from_a_callback_take_effect() {
+        let loaded = load(
+            None,
+            bundled(&[(
+                "probe",
+                r#"
+local heard = 0
+mote.register_export("probe", {
+    add = function()
+        mote.on("ping", function() heard = heard + 1 end)
+        mote.register_view("late", function() return "view" end)
+        mote.register_action("late", function() return "action" end)
+        mote.register_autocomplete_contributor("late", function() return { "one" } end)
+        mote.register_autocomplete_filter(function(items) return items end)
+        mote.register_export("late", function() return "export" end)
+        mote.register_tool_display("late", { label = "Late" })
+        mote.register_ui_status(function() return { "status" } end)
+    end,
+    heard = function() return heard end,
+})
+"#,
+            )]),
+        )
+        .await
+        .unwrap();
+        let revision = loaded.ui_revision();
+        probe(&loaded, "add", vec![]).await;
+        loaded.dispatch_event("ping", json!({}), None).await;
+        assert_eq!(probe(&loaded, "heard", vec![]).await, json!(1));
+        let view = loaded.refresh_view("probe", "late", vec![], None).await;
+        assert_eq!(view.unwrap().tree, json!("view"));
+        let action = loaded.invoke_action("probe", "late", vec![], None).await;
+        assert_eq!(action.unwrap(), json!("action"));
+        assert_eq!(loaded.autocomplete_contributors().len(), 1);
+        assert_eq!(loaded.autocomplete_filters().len(), 1);
+        let export = call_ok(&loaded, "probe", "late", CallbackKind::Export, vec![]).await;
+        assert_eq!(export, json!("export"));
+        assert!(loaded.tool_display("late").is_some());
+        assert!(loaded.ui_component("status").is_some());
+        // The terminal reads its hooks again when this changes.
+        assert!(loaded.ui_revision() > revision);
     }
 
     async fn shown(loaded: &Loaded, surface: &str) -> String {
