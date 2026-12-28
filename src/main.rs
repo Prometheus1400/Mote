@@ -20,7 +20,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use mote::commands::COMMAND_RETRY;
 use mote::contracts::{
     CancelToken, Event, Fault, InvokeOutcome, Observe, Pending, Preview, TurnId,
@@ -52,107 +52,6 @@ mod launcher;
 #[cfg(test)]
 #[path = "launcher/tests.rs"]
 mod launcher_tests;
-
-const USAGE: &str = "\
-mote — persistent session client
-
-Usage:
-  mote [options]
-  mote --headless [--prompt TEXT]
-  mote --headless --json [--prompt TEXT]
-  mote --headless --invoke NAME [--arg ARG ...]
-  mote --connection api-key --model ID [options]
-  mote --connection chatgpt --model ID [--account ID] [options]
-  mote --connection anthropic --model ID [options]
-  mote --connection opencode-go --model ID [options]
-  mote plugins [list|check|install|update [REPO]|restore|clean]
-  mote --list-models
-  mote --models
-  mote --login chatgpt [--account ID]
-
-Options:
-  --interactive        Run the interactive terminal (default).
-  --headless           Read literal prompts from stdin, one turn per
-                       non-empty line; '/quit' exits. With --prompt,
-                       run a single turn and exit.
-  --prompt TEXT        Headless only: run TEXT as one turn, then exit.
-  --json               Headless only: read requests from stdin and write
-                       answers and live events to stdout, one JSON object
-                       per line. With --prompt, only write the events.
-  --invoke NAME        Headless only: invoke command NAME through the
-                       registry (separate from literal --prompt turns)
-                       and exit. NAME may be given with or without
-                       the leading '/'.
-  --arg ARG            One argument for --invoke; repeatable.
-  -c, --continue       Resume the most recently used session of the
-                       working directory.
-  -r, --resume [NAME]  Choose a saved session from a list, or resume
-                       the one with this ID or name. With --headless,
-                       NAME is required.
-  --session ID         Resume session ID from the store.
-  --new ID             Create a new session with this ID.
-                       (Default: create a generated `s-<pid>-<time>` ID.)
-  --store DIR          Session store root (default:
-                       $XDG_DATA_HOME/mote/sessions or
-                       ~/.local/share/mote/sessions).
-  --dir DIR            Working directory recorded for new sessions,
-                       resolved to an absolute path (created if
-                       needed; default: current directory).
-  --init PATH          Plugin init file (Lua { \"./plugin.lua\", ... }).
-                       Defaults to $XDG_CONFIG_HOME/mote/init.lua
-                       (~/.config/mote/init.lua) when present.
-  --home DIR           Plugin home directory.
-  --mcp NAME=[\"program\",\"arg\",...]
-                       Configure an MCP server over stdio;
-                       repeatable. The JSON array is the command
-                       argv (no shell parsing). NAME must be
-                       non-empty, unique, contain no \"__\", and
-                       not end in '_'.
-  --hide-tool NAME     Hide the named tool from the model;
-                       repeatable.
-  --connection NAME    Production provider route: api-key, chatgpt,
-                       anthropic, opencode-go, or a name from
-                       connections.json. Requires --model ID; there is
-                       no fallback to another route. Without
-                       --connection, a resumed session's saved model
-                       choice or the saved default is used. With neither,
-                       connect one with /login; a headless prompt then
-                       fails. api-key, anthropic and opencode-go
-                       read their stored key or the matching
-                       environment variable. chatgpt never reads
-                       either API key.
-  --model ID           Provider model id for --connection. For
-                       chatgpt the id must be discovered for the
-                       signed-in account.
-  --login chatgpt      Browser sign-in for ChatGPT (siwc). The
-                       credential is stored in the per-user data
-                       directory ($XDG_DATA_HOME/mote or
-                       ~/.local/share/mote), independent of this
-                       project. Exits after sign-in unless
-                       --connection/--model or --list-models are also
-                       given.
-  --account ID         Pin this run/login to the stored ChatGPT
-                       account ID (chatgpt routes only).
-  --effort LEVEL       Launch-only reasoning effort for the initial
-                       session activation: off, minimal, low, medium,
-                       high, xhigh, max, or default. Not saved, and
-                       not applied to a later resume or fork. An
-                       unsupported level fails before the session opens.
-  --list-models        List configured models (cached ChatGPT models
-                       plus local key-backed entries) without
-                       opening a session, refreshing discovery first.
-                       --models is an alias.
-  -h, --help           Print this usage and exit.
-
-Per-user files:
-  config  $XDG_CONFIG_HOME/mote or ~/.config/mote
-          settings.json, theme.json, init.lua, and connections.json
-          for your own OpenAI- or Anthropic-compatible endpoints
-  data    $XDG_DATA_HOME/mote or ~/.local/share/mote
-          saved sessions, ChatGPT accounts, and private API-key credentials
-  cache   $XDG_CACHE_HOME/mote or ~/.cache/mote
-          cached model catalogs
-";
 
 /// An explicit production provider route ([`Cli::connection`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -220,29 +119,29 @@ struct Cli {
 /// in `_`, so a qualified `<server>__<tool>` name always splits
 /// unambiguously.
 fn parse_mcp_spec(value: &str, existing: &[McpServerConfig]) -> anyhow::Result<McpServerConfig> {
-    let (name, argv_json) = value.split_once('=').with_context(|| {
-        format!("--mcp needs NAME=[\"program\",\"arg\",...], got {value:?}\n\n{USAGE}")
-    })?;
+    let (name, argv_json) = value
+        .split_once('=')
+        .with_context(|| format!("--mcp needs NAME=[\"program\",\"arg\",...], got {value:?}"))?;
     if name.is_empty() || name.contains("__") || name.ends_with('_') {
         anyhow::bail!(
             "ambiguous mcp server name {name:?}: must be non-empty, \
-             contain no \"__\", and not end with '_'\n\n{USAGE}"
+             contain no \"__\", and not end with '_'"
         );
     }
     if existing.iter().any(|config| config.name == name) {
-        anyhow::bail!("duplicate mcp server name {name:?}\n\n{USAGE}");
+        anyhow::bail!("duplicate mcp server name {name:?}");
     }
     let argv: Vec<String> = serde_json::from_str(argv_json).map_err(|error| {
         anyhow::anyhow!(
             "--mcp for server {name:?} needs a JSON array of strings \
-             ([\"program\",\"arg\",...]): {error}\n\n{USAGE}"
+             ([\"program\",\"arg\",...]): {error}"
         )
     })?;
-    let (command, args) = argv.split_first().with_context(|| {
-        format!("--mcp for server {name:?} needs a non-empty command\n\n{USAGE}")
-    })?;
+    let (command, args) = argv
+        .split_first()
+        .with_context(|| format!("--mcp for server {name:?} needs a non-empty command"))?;
     if command.is_empty() {
-        anyhow::bail!("--mcp for server {name:?} needs a non-empty command\n\n{USAGE}");
+        anyhow::bail!("--mcp for server {name:?} needs a non-empty command");
     }
     Ok(McpServerConfig {
         name: name.to_string(),
@@ -290,79 +189,164 @@ fn parse_cli() -> anyhow::Result<Option<Cli>> {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "mote", disable_version_flag = true, override_help = USAGE, args_override_self = true)]
+#[command(
+    name = "mote",
+    about = "Persistent session client",
+    disable_version_flag = true,
+    args_override_self = true,
+    after_help = "\
+Plugin repositories:
+  Run `mote plugins --help` to list, check, install, update, restore or clean plugins.
+
+Per-user files:
+  config  $XDG_CONFIG_HOME/mote or ~/.config/mote
+          settings.json, theme.json, init.lua, and connections.json
+          for your own OpenAI- or Anthropic-compatible endpoints
+  data    $XDG_DATA_HOME/mote or ~/.local/share/mote
+          saved sessions, ChatGPT accounts, and private API-key credentials
+  cache   $XDG_CACHE_HOME/mote or ~/.cache/mote
+          cached model catalogs"
+)]
 struct CliArgs {
+    /// Run the interactive terminal (default).
     #[arg(long, action = clap::ArgAction::SetTrue, overrides_with = "headless")]
     interactive: bool,
+    /// Read literal prompts from stdin, one turn per non-empty line; '/quit' exits.
+    /// With --prompt, run a single turn and exit.
     #[arg(long, action = clap::ArgAction::SetTrue, overrides_with = "interactive")]
     headless: bool,
+    /// Headless only: read requests from stdin and write answers and live events
+    /// to stdout, one JSON object per line. With --prompt, only write the events.
     #[arg(long, action = clap::ArgAction::SetTrue, conflicts_with = "invoke")]
     json: bool,
-    #[arg(long, allow_hyphen_values = true)]
+    /// Session store root (default: $XDG_DATA_HOME/mote/sessions or
+    /// ~/.local/share/mote/sessions).
+    #[arg(long, value_name = "DIR", allow_hyphen_values = true)]
     store: Option<PathBuf>,
-    #[arg(long, allow_hyphen_values = true)]
+    /// Working directory recorded for new sessions, resolved to an absolute path
+    /// (created if needed; default: current directory).
+    #[arg(long, value_name = "DIR", allow_hyphen_values = true)]
     dir: Option<PathBuf>,
-    #[arg(long, allow_hyphen_values = true)]
+    /// Plugin init file (Lua { "./plugin.lua", ... }). Defaults to
+    /// $XDG_CONFIG_HOME/mote/init.lua (~/.config/mote/init.lua) when present.
+    #[arg(long, value_name = "PATH", allow_hyphen_values = true)]
     init: Option<PathBuf>,
-    #[arg(long, allow_hyphen_values = true)]
+    /// Plugin home directory.
+    #[arg(long, value_name = "DIR", allow_hyphen_values = true)]
     home: Option<PathBuf>,
-    #[arg(long, allow_hyphen_values = true, conflicts_with = "new")]
+    /// Resume session ID from the store.
+    #[arg(
+        long,
+        value_name = "ID",
+        allow_hyphen_values = true,
+        conflicts_with = "new"
+    )]
     session: Option<String>,
-    #[arg(long, allow_hyphen_values = true, conflicts_with = "session")]
+    /// Create a new session with this ID (default: generate an s-<pid>-<time> ID).
+    #[arg(
+        long,
+        value_name = "ID",
+        allow_hyphen_values = true,
+        conflicts_with = "session"
+    )]
     new: Option<String>,
+    /// Resume the most recently used session of the working directory.
     #[arg(long = "continue", short = 'c', action = clap::ArgAction::SetTrue,
         conflicts_with_all = ["session", "new", "resume"])]
     continue_latest: bool,
-    #[arg(long, short = 'r', num_args = 0..=1, default_missing_value = "",
+    /// Choose a saved session from a list, or resume the one with this ID or name.
+    /// With --headless, NAME is required.
+    #[arg(long, short = 'r', value_name = "NAME", num_args = 0..=1, default_missing_value = "",
         conflicts_with_all = ["session", "new"])]
     resume: Option<String>,
-    #[arg(long, allow_hyphen_values = true, conflicts_with = "invoke")]
+    /// Headless only: run TEXT as one turn, then exit.
+    #[arg(
+        long,
+        value_name = "TEXT",
+        allow_hyphen_values = true,
+        conflicts_with = "invoke"
+    )]
     prompt: Option<String>,
-    #[arg(long, allow_hyphen_values = true)]
+    /// Headless only: invoke command NAME through the registry (separate from
+    /// literal --prompt turns) and exit. NAME may include the leading '/'.
+    #[arg(long, value_name = "NAME", allow_hyphen_values = true)]
     invoke: Option<String>,
+    /// One argument for --invoke; repeatable.
     #[arg(long, allow_hyphen_values = true, requires = "invoke", action = clap::ArgAction::Append)]
     arg: Vec<String>,
-    #[arg(long, allow_hyphen_values = true, action = clap::ArgAction::Append)]
+    /// Configure an MCP server over stdio; repeatable. The JSON array is the
+    /// command argv (no shell parsing). NAME must be non-empty, unique, contain
+    /// no "__", and not end in '_'.
+    #[arg(long, value_name = "NAME=[\"program\",\"arg\",...]", allow_hyphen_values = true,
+        action = clap::ArgAction::Append)]
     mcp: Vec<String>,
-    #[arg(long, allow_hyphen_values = true, action = clap::ArgAction::Append)]
+    /// Hide the named tool from the model; repeatable.
+    #[arg(long, value_name = "NAME", allow_hyphen_values = true, action = clap::ArgAction::Append)]
     hide_tool: Vec<String>,
-    #[arg(long, allow_hyphen_values = true, requires = "model")]
+    /// Production provider route: api-key, chatgpt, anthropic, opencode-go, or a
+    /// name from connections.json. Requires --model ID; there is no fallback to
+    /// another route. Without --connection, a resumed session's saved model
+    /// choice or the saved default is used. With neither, connect one with
+    /// /login; a headless prompt then fails. api-key, anthropic and opencode-go
+    /// read their stored key or the matching environment variable. chatgpt never
+    /// reads either API key.
+    #[arg(
+        long,
+        value_name = "NAME",
+        allow_hyphen_values = true,
+        requires = "model"
+    )]
     connection: Option<String>,
-    #[arg(long, allow_hyphen_values = true, requires = "connection")]
+    /// Provider model ID for --connection. For chatgpt the ID must be discovered
+    /// for the signed-in account.
+    #[arg(
+        long,
+        value_name = "ID",
+        allow_hyphen_values = true,
+        requires = "connection"
+    )]
     model: Option<String>,
-    #[arg(long, allow_hyphen_values = true)]
+    /// Browser sign-in for ChatGPT (siwc). The credential is stored in the
+    /// per-user data directory ($XDG_DATA_HOME/mote or ~/.local/share/mote),
+    /// independent of this project. Exits after sign-in unless
+    /// --connection/--model or --list-models are also given.
+    #[arg(long, value_name = "chatgpt", allow_hyphen_values = true)]
     login: Option<String>,
-    #[arg(long, allow_hyphen_values = true)]
+    /// Pin this run/login to the stored ChatGPT account ID (chatgpt routes only).
+    #[arg(long, value_name = "ID", allow_hyphen_values = true)]
     account: Option<String>,
-    #[arg(long, allow_hyphen_values = true)]
+    /// Launch-only reasoning effort for the initial session activation: off,
+    /// minimal, low, medium, high, xhigh, max, or default. Not saved, and not
+    /// applied to a later resume or fork. An unsupported level fails before
+    /// the session opens.
+    #[arg(long, value_name = "LEVEL", allow_hyphen_values = true)]
     effort: Option<String>,
-    #[arg(long, alias = "models", action = clap::ArgAction::SetTrue)]
+    /// List configured models (cached ChatGPT models plus local key-backed
+    /// entries) without opening a session, refreshing discovery first.
+    #[arg(long, visible_alias = "models", action = clap::ArgAction::SetTrue)]
     list_models: bool,
 }
 
 fn parse_cli_from(args: impl Iterator<Item = String>) -> anyhow::Result<Option<Cli>> {
     let parsed = match CliArgs::try_parse_from(std::iter::once("mote".to_string()).chain(args)) {
         Ok(parsed) => parsed,
-        Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => return Ok(None),
-        Err(error) => {
-            let message = error.to_string();
-            let first_line = message.lines().next().unwrap_or("invalid arguments");
-            let message = match error.kind() {
-                clap::error::ErrorKind::UnknownArgument => first_line
-                    .split_once("unexpected argument '")
-                    .and_then(|(_, tail)| tail.split_once("' found"))
-                    .map(|(argument, _)| format!("unknown option {argument}"))
-                    .unwrap_or_else(|| first_line.to_string()),
-                _ if first_line.contains("value is required for '") => first_line
-                    .split_once("for '")
-                    .and_then(|(_, tail)| tail.split_once(" <"))
-                    .map(|(argument, _)| format!("{argument} needs a value"))
-                    .unwrap_or_else(|| first_line.to_string()),
-                _ => first_line.to_string(),
-            };
-            anyhow::bail!("{message}\n\n{USAGE}");
+        Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => {
+            error.print()?;
+            return Ok(None);
         }
+        Err(error) => return Err(error.into()),
     };
+    validate_cli(parsed).map(Some).map_err(|error| {
+        CliArgs::command()
+            .error(
+                clap::error::ErrorKind::ValueValidation,
+                format!("{error:#}"),
+            )
+            .into()
+    })
+}
+
+fn validate_cli(parsed: CliArgs) -> anyhow::Result<Cli> {
     let mut cli = Cli {
         store: parsed.store,
         dir: parsed.dir.unwrap_or_else(|| PathBuf::from(".")),
@@ -382,8 +366,7 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> anyhow::Result<Option<C
             .effort
             .as_deref()
             .map(mote::commands::parse_effort_choice)
-            .transpose()
-            .map_err(|error| anyhow::anyhow!("{error:#}\n\n{USAGE}"))?,
+            .transpose()?,
         list_models: parsed.list_models,
         prompt: parsed.prompt,
         invoke: parsed.invoke,
@@ -397,65 +380,65 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> anyhow::Result<Option<C
     }
     for value in &cli.hide_tools {
         if value.trim().is_empty() {
-            anyhow::bail!("--hide-tool needs a tool name\n\n{USAGE}");
+            anyhow::bail!("--hide-tool needs a tool name");
         }
     }
     if cli.prompt.is_some() && !cli.headless {
-        anyhow::bail!("--prompt is only valid with --headless\n\n{USAGE}");
+        anyhow::bail!("--prompt is only valid with --headless");
     }
     if cli.json && !cli.headless {
-        anyhow::bail!("--json is only valid with --headless\n\n{USAGE}");
+        anyhow::bail!("--json is only valid with --headless");
     }
     if cli.invoke.is_some() && !cli.headless {
-        anyhow::bail!("--invoke is only valid with --headless\n\n{USAGE}");
+        anyhow::bail!("--invoke is only valid with --headless");
     }
     if cli.invoke.is_none() && !cli.invoke_args.is_empty() {
-        anyhow::bail!("--arg requires --invoke\n\n{USAGE}");
+        anyhow::bail!("--arg requires --invoke");
     }
     if cli.prompt.is_some() && cli.invoke.is_some() {
-        anyhow::bail!("--prompt and --invoke cannot be combined\n\n{USAGE}");
+        anyhow::bail!("--prompt and --invoke cannot be combined");
     }
     match (&cli.connection, cli.model.is_some()) {
         (Some(_), false) => {
-            anyhow::bail!("--model is required with --connection\n\n{USAGE}");
+            anyhow::bail!("--model is required with --connection");
         }
         (None, true) => {
-            anyhow::bail!("--model requires --connection\n\n{USAGE}");
+            anyhow::bail!("--model requires --connection");
         }
         _ => {}
     }
     if cli.model.as_deref() == Some("") {
-        anyhow::bail!("--model needs a non-empty model id\n\n{USAGE}");
+        anyhow::bail!("--model needs a non-empty model id");
     }
     if let Some(login) = &cli.login {
         if login != "chatgpt" {
-            anyhow::bail!("--login only supports chatgpt\n\n{USAGE}");
+            anyhow::bail!("--login only supports chatgpt");
         }
         if let Some(connection) = &cli.connection
             && *connection != ConnectionArg::ChatGpt
         {
             anyhow::bail!(
-                "--login chatgpt cannot be combined with --connection {}\n\n{USAGE}",
+                "--login chatgpt cannot be combined with --connection {}",
                 connection.connection_id()
             );
         }
     }
     if cli.account.as_deref() == Some("") {
-        anyhow::bail!("--account needs a non-empty account id\n\n{USAGE}");
+        anyhow::bail!("--account needs a non-empty account id");
     }
     if cli.account.is_some()
         && cli.connection != Some(ConnectionArg::ChatGpt)
         && cli.login.is_none()
     {
-        anyhow::bail!("--account is only valid with --connection chatgpt\n\n{USAGE}");
+        anyhow::bail!("--account is only valid with --connection chatgpt");
     }
     if cli.session.is_some() && cli.new.is_some() {
-        anyhow::bail!("--session and --new cannot be combined\n\n{USAGE}");
+        anyhow::bail!("--session and --new cannot be combined");
     }
     if cli.headless && cli.resume.as_deref() == Some("") {
-        anyhow::bail!("--resume needs a session ID or name with --headless\n\n{USAGE}");
+        anyhow::bail!("--resume needs a session ID or name with --headless");
     }
-    Ok(Some(cli))
+    Ok(cli)
 }
 
 fn siwc_backend(data_root: &Path) -> anyhow::Result<Arc<SiwcBackend>> {
@@ -1102,10 +1085,7 @@ async fn run() -> anyhow::Result<()> {
     }
     let cli = match parse_cli()? {
         Some(cli) => cli,
-        None => {
-            print!("{USAGE}");
-            return Ok(());
-        }
+        None => return Ok(()),
     };
     let paths = AppPaths::resolve()?;
     // `--login chatgpt` runs before listing or any session work; with
@@ -1610,6 +1590,67 @@ mod tests {
     }
 
     #[test]
+    fn clap_help_describes_every_option() {
+        CliArgs::command().debug_assert();
+        let mut command = CliArgs::command();
+        let help = command.render_long_help().to_string();
+        for arg in command.get_arguments() {
+            assert!(
+                arg.get_help().is_some(),
+                "missing help for {}",
+                arg.get_id()
+            );
+            if let Some(long) = arg.get_long() {
+                assert!(help.contains(&format!("--{long}")), "{help}");
+            }
+        }
+        for text in [
+            "Usage: mote [OPTIONS]",
+            "--prompt <TEXT>",
+            "--resume [<NAME>]",
+            "--models",
+            "mote plugins --help",
+            "$XDG_DATA_HOME/mote/sessions",
+            "Per-user files:",
+        ] {
+            assert!(help.contains(text), "missing {text:?}: {help}");
+        }
+    }
+
+    #[test]
+    fn cli_errors_use_clap_diagnostics() {
+        for (args, kind) in [
+            (
+                vec!["--not-a-flag"],
+                clap::error::ErrorKind::UnknownArgument,
+            ),
+            (vec!["--prompt"], clap::error::ErrorKind::InvalidValue),
+            (
+                vec!["--model", "gpt-x"],
+                clap::error::ErrorKind::MissingRequiredArgument,
+            ),
+            (
+                vec!["--effort", "turbo"],
+                clap::error::ErrorKind::ValueValidation,
+            ),
+            (
+                vec!["--mcp", "github=[]"],
+                clap::error::ErrorKind::ValueValidation,
+            ),
+        ] {
+            let error = parse(&args).unwrap_err();
+            let error = error.downcast_ref::<clap::Error>().unwrap();
+            assert_eq!(error.kind(), kind, "{error}");
+            let message = error.to_string();
+            assert!(message.starts_with("error:"), "{message}");
+            if kind == clap::error::ErrorKind::ValueValidation {
+                assert!(message.contains("Usage:"), "{message}");
+            }
+            assert!(message.contains("--help"), "{message}");
+        }
+    }
+
+    #[test]
     fn clap_cli_preserves_help_alias_repeats_and_hyphenated_values() {
         assert!(
             parse_cli_from(["--help".to_string()].into_iter())
@@ -1620,13 +1661,13 @@ mod tests {
             parse_cli_from(["--not-a-flag".to_string()].into_iter())
                 .unwrap_err()
                 .to_string()
-                .contains("unknown option --not-a-flag")
+                .contains("unexpected argument '--not-a-flag'")
         );
         assert!(
             parse_cli_from(["--prompt".to_string()].into_iter())
                 .unwrap_err()
                 .to_string()
-                .contains("--prompt needs a value")
+                .contains("a value is required for '--prompt <TEXT>'")
         );
 
         let cli = parse(&["--headless", "--prompt", "-literal"]).unwrap();
@@ -1748,8 +1789,6 @@ mod tests {
 
     #[test]
     fn parses_mcp_and_hide_tool_options() {
-        assert!(USAGE.contains("--mcp"));
-        assert!(USAGE.contains("--hide-tool"));
         let cli = parse(&[]).unwrap();
         assert!(cli.mcp_servers.is_empty());
         assert!(cli.hide_tools.is_empty());
