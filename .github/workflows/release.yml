@@ -126,7 +126,6 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
-          cargo build --release --locked
           .github/release/package.sh "$VERSION" "$TARGET" licences/THIRD_PARTY_LICENSES.txt
       - name: Install it
         run: .github/release/test_install.sh "$VERSION"
@@ -185,7 +184,6 @@ jobs:
           rustup default stable
           cargo fetch --locked
           .github/offline_macos.sh 'cargo test --locked'
-          cargo build --release --locked
           .github/release/package.sh "$VERSION" aarch64-apple-darwin licences/THIRD_PARTY_LICENSES.txt
           .github/release/test_install.sh "$VERSION"
       - name: Add it to the release

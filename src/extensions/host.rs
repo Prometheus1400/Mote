@@ -766,6 +766,10 @@ impl Loaded {
             level: level.to_string(),
             persist: false,
         });
+        // An idle terminal draws only when something asks for it.
+        let generation = self.host.generation();
+        self.shared
+            .queue_refresh("", NOTICE_REFRESH_TARGET, generation);
     }
 
     /// Take the `mote.ui.after` requests made since the last call.
@@ -1219,6 +1223,7 @@ const REGISTRATIONS: [(&str, &str, When); 20] = [
 /// Reserved refresh target that wakes the frontend after a look swap.
 const LOOK_REFRESH_TARGET: &str = "<look>";
 const SHOWN_REFRESH_TARGET: &str = "<shown>";
+const NOTICE_REFRESH_TARGET: &str = "<notice>";
 
 /// Surface names a UI hook can replace. These are the fields of
 /// `mote.ui` that accept components; `display_width` is a helper.

@@ -1,6 +1,7 @@
 //! The built program in a real terminal: keys, screen, exit and what is saved.
 //! Everything between them has tests of its own, so few scenarios are enough.
 
+use std::io::Write as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -82,6 +83,35 @@ fn a_turn_streams_is_interrupted_and_is_there_after_a_resume() {
         ]
     );
     provider.check_exhausted();
+}
+
+/// The answer comes while nothing else happens, so it must wake the terminal.
+#[test]
+fn an_idle_terminal_says_that_there_is_a_new_release() {
+    let root = tempfile::tempdir().unwrap();
+    let provider = FixtureProvider::start();
+    let github = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let releases = format!("http://{}/releases", github.local_addr().unwrap());
+    let mote = Program::launch_with(
+        root.path(),
+        &provider,
+        Plugins::default(),
+        &["--new", "s1"],
+        (80, 24),
+        ("MOTE_RELEASES", &releases),
+    );
+    let (mut stream, _) = github.accept().unwrap();
+    mote.idle();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!mote.all().contains("is available"));
+    stream
+        .write_all(
+            b"HTTP/1.1 302 Found\r\nLocation: https://example.invalid/releases/tag/v999.0.0\r\n\
+              Content-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .unwrap();
+    mote.shows("Mote 999.0.0 is available · run `mote update`");
+    mote.quit();
 }
 
 #[test]
