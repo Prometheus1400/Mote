@@ -58,8 +58,9 @@ impl Composer {
         loaded: &Loaded,
         definitions: Option<&[CommandDefinition]>,
     ) -> Option<AutocompleteOutcome> {
-        let (draft, cursor) = self.menu.anchor.as_ref()?;
-        if *draft != self.draft || *cursor != self.cursor {
+        let anchor = self.menu.anchor.as_ref();
+        if !anchor.is_some_and(|(draft, cursor)| *draft == self.draft && *cursor == self.cursor) {
+            loaded.supersede_suggestions();
             return None;
         }
         let chosen = self

@@ -1329,6 +1329,7 @@ impl Composer {
             "menu_open": self.menu.open,
         });
         let line = menu::line_before_cursor(&self.draft, self.cursor);
+        loaded.supersede_suggestions();
         for contributor in loaded.autocomplete_contributors() {
             if let Some(trigger) = &contributor.trigger
                 && !line.contains(trigger.as_str())
@@ -4123,6 +4124,57 @@ end }
         assert_eq!(accepted.label, "alpine");
         assert_eq!(c.draft(), "alpine");
         assert!(!c.menu().open);
+    }
+
+    /// A contributor whose words arrive after it has answered.
+    #[tokio::test]
+    async fn a_late_answer_fills_the_menu_unless_the_user_moved_on() {
+        const LATE: &str = r#"
+local words, token = {}, nil
+mote.register_autocomplete_contributor("late", function(ctx)
+    token = ctx.refresh
+    return words
+end)
+mote.register_export("arrive", function(word)
+    words = { word }
+    mote.autocomplete.refresh(token)
+end)
+"#;
+        let loaded = load_plugins(&[("late", LATE)]).await;
+        let arrive = async |word: &str| {
+            let host = &loaded.host;
+            let request = crate::runtime::InvokeRequest::new(
+                host.generation(),
+                host.cancel_token(),
+                "late",
+                "arrive",
+                crate::runtime::CallbackKind::Export,
+                vec![json!(word)],
+            );
+            host.invoke(request).await.unwrap();
+            loaded.take_suggestion_refresh()
+        };
+        let mut c = Composer::new();
+        c.load_draft("a", 1);
+        c.refresh_suggestions(&loaded).await;
+        assert!(labels(&c).is_empty(), "no matches yet");
+        assert!(arrive("alpha").await);
+        assert!(c.refresh_late_suggestions(&loaded, None).await.is_some());
+        assert_eq!(labels(&c), ["alpha"]);
+
+        // Closed: the answer does not open the menu again, nor does the next.
+        c.dismiss_menu();
+        assert!(arrive("almond").await);
+        assert!(c.refresh_late_suggestions(&loaded, None).await.is_none());
+        assert!(!c.menu().open);
+        assert!(!arrive("apple").await);
+
+        // Typed on before the answer.
+        c.load_draft("al", 2);
+        c.refresh_suggestions(&loaded).await;
+        c.load_draft("alm", 3);
+        assert!(arrive("almost").await);
+        assert!(c.refresh_late_suggestions(&loaded, None).await.is_none());
     }
 
     #[tokio::test]

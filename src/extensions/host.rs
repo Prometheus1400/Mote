@@ -51,7 +51,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, Instant};
@@ -104,6 +104,7 @@ mod promise;
 mod prompts;
 mod queue;
 mod sessions;
+mod suggestions;
 pub use sessions::{SessionPrograms, SessionRun};
 
 /// Owner attributed to inline registrations made directly by `init.lua`.
@@ -826,7 +827,7 @@ impl Loaded {
                 return false;
             }
             if self.has_refresh(generation)
-                || self.shared.suggestions_stale.load(Ordering::SeqCst)
+                || self.shared.suggestions.stale()
                 || self.shared.picks.lock().unwrap().waiting()
             {
                 return true;
@@ -963,9 +964,10 @@ impl Loaded {
     pub async fn invoke_autocomplete_contributor(
         &self,
         contributor: &AutocompleteContributorRef,
-        args: Vec<JsonValue>,
+        mut args: Vec<JsonValue>,
         services: Option<HostServices>,
     ) -> ResultOf<JsonValue> {
+        self.add_refresh_token(&contributor.owner, &mut args);
         self.invoke_with(
             &contributor.owner,
             &contributor.export,
@@ -1736,7 +1738,7 @@ struct Shared {
     /// missed.
     refresh_notify: tokio::sync::Notify,
     /// Set when autocomplete suggestions already given are out of date.
-    suggestions_stale: AtomicBool,
+    suggestions: suggestions::Suggestions,
     files: files::SessionFiles,
     view_revisions: Mutex<BTreeMap<(String, String), u64>>,
     ui_revision: AtomicU64,
@@ -1800,7 +1802,7 @@ impl Shared {
             notices: Mutex::new(Vec::new()),
             notify_windows: Mutex::new(HashMap::new()),
             refresh_notify: tokio::sync::Notify::new(),
-            suggestions_stale: AtomicBool::new(false),
+            suggestions: Default::default(),
             files: files::SessionFiles::default(),
             view_revisions: Mutex::new(BTreeMap::new()),
             ui_revision: AtomicU64::new(0),
@@ -5162,7 +5164,8 @@ end"#,
         None => std::env::var_os("HOME").map(PathBuf::from),
         Some(home) => home.clone(),
     };
-    files::install(lua, &mote, &ctx.shared, home)?;
+    files::install(lua, &mote, ctx, home)?;
+    suggestions::install(lua, &mote, ctx)?;
 
     // --- looks and settings (decision 0090) ---
     {
@@ -7012,7 +7015,7 @@ mote.register_export("api_probe", {
         for _, name in ipairs(removed_ui) do assert(mote.ui[name] == nil, "ui." .. name) end
         return has(mote.history.record_extension)
            and has(mote.ui.request_refresh) and has(mote.ui.set_theme) and has(mote.timers.after)
-           and has(mote.errors.of)
+           and has(mote.errors.of) and has(mote.autocomplete.refresh)
            and has(mote.json.array)
            and has(mote.tokens.estimate) and has(mote.tokens.estimate_message)
            and mote.discovery.discover == nil and has(mote.discovery.project_dirs)

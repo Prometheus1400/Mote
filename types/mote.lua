@@ -839,6 +839,7 @@
 ---@field token MoteEditorToken
 ---@field menu_open boolean
 ---@field source string
+---@field refresh integer names this request, for `mote.autocomplete.refresh` and `mote.fs.search`
 
 ---@class MoteAutocompleteFilterContext
 ---@field draft string
@@ -1209,6 +1210,17 @@ mote.timers = {}
 ---@return nil
 function mote.timers.after(key, delay_ms, callback) end
 
+---@class MoteAutocompleteApi
+mote.autocomplete = {}
+
+---Ask for suggestions again because what your contributor answered has changed
+---since. `token` is the `ctx.refresh` of that call. Nothing happens once the user
+---has typed on or closed the menu, so keep only the newest token. Call it when
+---something has changed and not while you answer, which would never end.
+---@param token integer
+---@return nil
+function mote.autocomplete.refresh(token) end
+
 ---@class MoteEnvApi
 mote.env = {}
 
@@ -1236,7 +1248,7 @@ mote.fs = {}
 ---first call starts the walk and does not wait for a large tree. In the home
 ---directory or a filesystem root only the directory the query names is listed.
 ---@param query string
----@param opts? { limit?: integer } 20 results by default, at most 1000
+---@param opts? { limit?: integer, refresh?: integer } 20 results by default, at most 1000. With a contributor's `ctx.refresh`, the suggestions are asked for again when the walk finds more
 ---@return MoteFileSearchResult
 function mote.fs.search(query, opts) end
 

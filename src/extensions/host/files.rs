@@ -2,13 +2,13 @@
 
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex, Weak, atomic::Ordering},
+    sync::{Arc, Mutex, Weak},
 };
 
 use mlua::{Lua, Table};
 use serde_json::json;
 
-use super::{Loaded, Shared, json_to_lua};
+use super::{Loaded, PluginCtx, Shared, json_to_lua};
 use crate::file_index::{FileIndex, Options};
 
 const DEFAULT_LIMIT: usize = 20;
@@ -43,8 +43,7 @@ impl SessionFiles {
             Options::default(),
             Box::new(move || {
                 if let Some(shared) = shared.upgrade() {
-                    shared.suggestions_stale.store(true, Ordering::SeqCst);
-                    shared.refresh_notify.notify_waiters();
+                    shared.suggested_files_changed();
                 }
             }),
         ));
@@ -62,38 +61,35 @@ impl Loaded {
             state.index = None;
         }
     }
-
-    /// Whether autocomplete suggestions given earlier are now out of date,
-    /// because a search they came from has found more. Asking clears it.
-    pub fn take_suggestion_refresh(&self) -> bool {
-        self.shared.suggestions_stale.swap(false, Ordering::SeqCst)
-    }
 }
 
 /// Add `search` to the `mote.fs` table.
 pub(super) fn install(
     lua: &Lua,
     mote: &Table,
-    shared: &Arc<Shared>,
+    ctx: &PluginCtx,
     home: Option<PathBuf>,
 ) -> mlua::Result<()> {
-    shared.files.0.lock().unwrap().home = home;
-    let shared = Arc::downgrade(shared);
+    ctx.shared.files.0.lock().unwrap().home = home;
+    let shared = Arc::downgrade(&ctx.shared);
+    let owner = ctx.owner.clone();
     let search =
         lua.create_async_function(move |lua: Lua, (query, opts): (String, Option<Table>)| {
-            let shared = shared.clone();
+            let (shared, owner) = (shared.clone(), owner.clone());
             async move {
-                let limit = match &opts {
-                    Some(opts) => opts.get::<Option<usize>>("limit")?,
-                    None => None,
-                }
-                .unwrap_or(DEFAULT_LIMIT)
-                .clamp(1, MAX_LIMIT);
+                let (limit, refresh) = match &opts {
+                    Some(opts) => (opts.get("limit")?, opts.get("refresh")?),
+                    None => (None, None),
+                };
+                let limit = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
                 let Some(files) = shared.upgrade() else {
                     return Err(mlua::Error::RuntimeError(
                         "mote.fs.search: the extension host has closed".to_string(),
                     ));
                 };
+                if let Some(token) = refresh {
+                    files.suggestions.watch_files(&owner, token);
+                }
                 let index = files.files.index(shared.clone());
                 drop(files);
                 let found = index.search(&query, limit).await;

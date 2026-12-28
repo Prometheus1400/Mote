@@ -174,7 +174,7 @@ The model receives the mention as text. No file is attached: the model reads it 
 - `.git` and what Git ignores are left out, and hidden files are kept. Outside a repository, only `.gitignore` files inside the directory apply.
 - Symbolic links are listed but never walked into, so a search cannot leave the directory or loop. Names with control characters are left out.
 - Matches in the file name come first, then shorter names and shallower paths. Letters may be spread out, as in `sfc.rs` for `src/frontend/core.rs`. An empty query lists the top level.
-- The walk runs in the background, starting with the first search, so startup costs nothing. Only the key that starts it waits, at most 30 ms. After that the menu shows what has been found, says it is still indexing, and fills in. A walk older than five seconds (or ten times as long as it took) is redone behind the old answers.
+- The walk runs in the background, starting with the first search, so startup costs nothing. Only the key that starts it waits, at most 30 ms. After that the menu shows what has been found, says it is still indexing, and fills in. A walk older than five seconds (or ten times as long as it took) is redone behind the old answers. Only suggestions whose contributor passed its `ctx.refresh` to the search are asked for again.
 - At most 200,000 entries are indexed. In your home directory or a filesystem root nothing is walked: only the directory the query names is listed.
 
 [Measurements](../../experiments/08-file-mentions/README.md) show the cost in a large tree.

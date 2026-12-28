@@ -1058,7 +1058,11 @@ fn header_context_contains_exactly_the_bounded_display_fields() {
             "nested": false
         })
     );
-    assert!(!header_json(&context).to_string().contains("not-for-context"));
+    assert!(
+        !header_json(&context)
+            .to_string()
+            .contains("not-for-context")
+    );
 }
 
 #[test]

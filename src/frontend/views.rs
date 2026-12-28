@@ -2840,7 +2840,9 @@ mod tests {
                 &mut out,
             );
             let targets = out.lines.iter().flat_map(|line| line.targets.iter());
-            targets.map(|target| target.action.clone()).collect::<Vec<_>>()
+            targets
+                .map(|target| target.action.clone())
+                .collect::<Vec<_>>()
         };
         assert_eq!(row("action"), [Some("inspect".to_string())]);
         for field in ["activate", "on_activate", "onActivate"] {
