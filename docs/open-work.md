@@ -6,12 +6,9 @@
 
 Agreed with Kaleb on 2026-12-28. Mote and its plugins get one version, one tag and one set of notes.
 
-- **Repository settings**, once the `ci` check is on `main`: squash merges only, with the title and description of the pull request as the commit; delete merged branches; require a pull request, `ci` and `title` for `main`, with no approvals; refuse force pushes.
 - **Plugin pin.** A plugin repository without a pin follows the newest commit on `main`, which may need a newer Mote. It should follow the newest release whose manifest has this Mote's API number. This changes [0098](decisions/0098-git-plugin-manager.md), so it needs a decision record.
 - **API number.** It is still 1 after many changes to `types/mote.lua`. Raise it once per release in which the API changed, and check that in CI.
-- **`mote --version`** is an error today.
-- **Licence.** Add Apache-2.0 for Mote. Binaries also have to carry the notices in `third_party/`.
-- **Release workflow.** A pull request raises the version and adds notes made with `git-cliff`. Merging it tests on Linux and macOS, both required here although macOS is optional on pull requests, builds for both, tags and publishes with checksums. Use `v0.1.0`, not `v0.1.0-beta.1`: a pin such as `v0.*` skips pre-releases.
+- **Release workflow.** A pull request raises the version and adds notes made with `git-cliff`. Merging it tests on Linux and macOS, both required here although macOS is optional on pull requests, builds for both, tags and publishes with checksums. Each archive has `LICENSE`, `NOTICE`, `third_party/` and the licence texts of the Rust crates. Use `v0.1.0`, not `v0.1.0-beta.1`: a pin such as `v0.*` skips pre-releases.
 - **Homebrew.** `brew install prometheus1400/tap/mote`, from a `homebrew-tap` repository of its own that the release workflow updates. That needs the repository and a token that can write to it. Add the command to the README, above building from source, in the change that makes it work.
 - **Before `v0.1.0`:** try every provider by hand, as [below](#unverified-against-real-services), and write the first notes by hand, because earlier commits have no types.
 

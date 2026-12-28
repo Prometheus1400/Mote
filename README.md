@@ -160,7 +160,7 @@ Mote also reads `AGENTS.md` files and `.agents/skills` folders, in your home dir
 [Open an issue](https://github.com/Prometheus1400/Mote/issues) with:
 
 - What you did, what you expected and what happened.
-- Your system and terminal, and the commit you built: `git rev-parse --short HEAD` in the clone.
+- What `mote --version` prints, your system and your terminal.
 - The provider and model, without keys.
 - Whether it also happens without your plugins: `mote --init /dev/null`.
 - The log of a run with `RUST_LOG=mote=debug mote`, from `~/.local/share/mote/logs/mote.log`. Read it before you post it.
@@ -172,3 +172,7 @@ Mote records warnings and errors to private log files in debug and release build
 ## Work on Mote
 
 [AGENTS.md](AGENTS.md) has the code map, commands and rules. The [architecture](docs/design/architecture.md) explains how the parts fit together, and the [documentation index](docs/README.md) lists the rest.
+
+## Licence
+
+[Apache License 2.0](LICENSE). [NOTICE](NOTICE) lists the code and data that come from other projects.
