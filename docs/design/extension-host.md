@@ -209,6 +209,8 @@ Only what a plugin passes to `mote.extensions.export` is public. The functions i
 
 Callbacks take turns. One that waits for Rust, such as a tool call or a model request, [yields](../decisions/0017-cooperative-luau-callbacks.md) and lets others run. One that computes without yielding holds up every other plugin.
 
+Each invocation carries its caller's [diagnostic span](diagnostics.md) across the VM queue. The owner restores it both when constructing the callback and on every poll, so interleaved callbacks and nested tools keep their own turn and call ancestry.
+
 To run something later, use `mote.timers.after(key, delay_ms, callback)`. The same key again replaces what is pending, and a reload, a session change or exit cancels it. It works headless, but does not keep a headless run open. `mote.ui.after` is the same on the terminal's clock, for key timeouts and redraws.
 
 Host calls that reach the session, a model or another process raise a failure with a readable text. `mote.errors.of(err)` gives its category, such as `busy`, `save` or `model`, and the provider's code. Match on those and not on the text. Only `busy` and `stale_turn` are worth another try. A callback whose session has closed gets `cancelled`.

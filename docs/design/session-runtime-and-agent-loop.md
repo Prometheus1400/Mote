@@ -4,7 +4,7 @@ Code: [`src/session.rs`](../../src/session.rs), [`src/agent_loop.rs`](../../src/
 
 The session owns the conversation. The loop runs one step at a time for it. Only the session accepts history and [ends a turn](../decisions/0007-session-turn-ownership.md).
 
-[One Tokio task](../decisions/0034-session-task.md) owns each open session and handles its messages in order. Commands from the client and reports from the loop share that inbox, so the session can accept a correction or a cancel while a tool runs. Saving happens on a separate writer and reports back.
+[One Tokio task](../decisions/0034-session-task.md) owns each open session and handles its messages in order. Commands from the client and reports from the loop share that inbox, so the session can accept a correction or a cancel while a tool runs. Saving happens on a separate writer and reports back. [Diagnostic spans](diagnostics.md) follow the session and turn through that acknowledgement; loop completion and persisted completion are separate events.
 
 ## What a client can send
 

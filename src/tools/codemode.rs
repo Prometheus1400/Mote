@@ -58,6 +58,7 @@ use rquickjs::{
     CatchResultExt, CaughtError, Ctx, Function, Object, Promise, Type, Value as JsValue,
 };
 use serde_json::{Value, json};
+use tracing::Instrument;
 
 use crate::contracts::{
     Availability, Call, CancelToken, Definition, Fault, Outcome, OutcomeData, Pending, ResultOf,
@@ -267,6 +268,7 @@ async fn run_script(
     // child task down with it.
     let blocking_token = token.clone();
     let blocking_stop = stop_token.clone();
+    let caller_span = tracing::Span::current();
     let blocking = tokio::task::spawn_blocking(move || {
         let local = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -280,14 +282,17 @@ async fn run_script(
                 );
             }
         };
-        local.block_on(run_on_blocking_thread(
-            tools,
-            inside,
-            def_names,
-            code,
-            blocking_token,
-            blocking_stop,
-        ))
+        local.block_on(
+            run_on_blocking_thread(
+                tools,
+                inside,
+                def_names,
+                code,
+                blocking_token,
+                blocking_stop,
+            )
+            .instrument(caller_span),
+        )
     });
 
     let (scripted, outputs) = blocking
@@ -381,13 +386,16 @@ impl<'js> ToolBinding<'js> {
         let name = self.name.clone();
         let completion_tx = self.completion_tx.clone();
         let tools = Arc::clone(&self.tools);
-        self.joinset.lock().unwrap().spawn(async move {
-            let outcome = tools.invoke_child(inside, name, args_string).await;
-            let _ = completion_tx.send(Completion {
-                seq,
-                data: OutcomeData::from(&outcome),
-            });
-        });
+        self.joinset.lock().unwrap().spawn(
+            async move {
+                let outcome = tools.invoke_child(inside, name, args_string).await;
+                let _ = completion_tx.send(Completion {
+                    seq,
+                    data: OutcomeData::from(&outcome),
+                });
+            }
+            .in_current_span(),
+        );
         Ok(promise)
     }
 }
@@ -1476,5 +1484,71 @@ mod tests {
         let next = run_codemode(tools, CancelToken::new(), "return 'still works';").await;
         assert_eq!(next.status, Status::Succeeded);
         assert_eq!(next.content, "still works");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn codemode_children_keep_caller_turn_and_tool_ancestry() {
+        let capture = crate::runtime::test_capture::global();
+        let turn = tracing::info_span!("turn", codemode_test = "turn");
+        let tool = turn.in_scope(|| tracing::info_span!("tool", codemode_test = "tool"));
+        let handler: Handler = Arc::new(|call: Call, _ctx: ToolContext| {
+            Box::pin(async move {
+                tracing::info!(
+                    code_mode_test = "child_before_yield",
+                    tool_name = %call.name
+                );
+                tokio::task::yield_now().await;
+                tracing::info!(
+                    code_mode_test = "child_after_yield",
+                    tool_name = %call.name
+                );
+                Outcome::new(call.id, Status::Succeeded, "child-ok")
+            })
+        });
+        let (tools, _dispatched) = fake_tools(handler);
+        let ctx = test_ctx(CancelToken::new());
+        let call = test_call("const r = await tools.read({path:'a'}); return r.content;");
+        let outcome = execute(&QuickJsEngine, tools, &ctx, &call)
+            .instrument(tool.clone())
+            .await;
+        assert_eq!(outcome.status, Status::Succeeded, "{}", outcome.content);
+        assert_eq!(outcome.content, "child-ok");
+
+        let mut seen = Vec::new();
+        for event in capture.events() {
+            let Some(marker) = event.fields.get("code_mode_test") else {
+                continue;
+            };
+            if !matches!(marker.as_str(), "child_before_yield" | "child_after_yield")
+                || event.fields.get("tool_name").map(String::as_str) != Some("read")
+            {
+                continue;
+            }
+            seen.push(marker.clone());
+            let turn_span = event
+                .ancestry
+                .iter()
+                .find(|span| {
+                    span.name == "turn"
+                        && span.fields.get("codemode_test").map(String::as_str) == Some("turn")
+                })
+                .expect("turn ancestor");
+            let tool_span = event
+                .ancestry
+                .iter()
+                .find(|span| {
+                    span.name == "tool"
+                        && span.fields.get("codemode_test").map(String::as_str) == Some("tool")
+                })
+                .expect("tool ancestor");
+            assert!(
+                event.ancestry.iter().position(|span| span == turn_span)
+                    < event.ancestry.iter().position(|span| span == tool_span)
+            );
+            assert_eq!(turn_span.fields.get("codemode_test").unwrap(), "turn");
+            assert_eq!(tool_span.fields.get("codemode_test").unwrap(), "tool");
+        }
+        seen.sort();
+        assert_eq!(seen, vec!["child_after_yield", "child_before_yield"]);
     }
 }

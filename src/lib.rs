@@ -8,6 +8,7 @@ pub mod extensions;
 pub mod file_index;
 pub mod headless;
 pub mod images;
+pub mod logging;
 pub mod paths;
 pub mod plugins;
 pub mod prepare;
