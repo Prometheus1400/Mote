@@ -3261,7 +3261,7 @@ mod tests {
                     rows[#rows + 1] = { key = job.key, label = job.label }
                 end
                 rows[#rows + 1] = { label = "last=" .. last }
-                return { type = "column", activate = "inspect", rows = rows }
+                return { type = "column", action = "inspect", rows = rows }
             end })
         mote.register_action("inspect", function(arg)
             last = tostring(arg and arg.target_id)

@@ -32,7 +32,7 @@
 //! `children` / `items` / `rows` / `content` containers, a
 //! `text`/`label`/`title`/`heading` line (with an optional `status`
 //! suffix), `type` hints (`heading`, `row`, `blank`, ...), a
-//! `selected` key, an inherited `activate`/`action` name, and
+//! `selected` key, an inherited `action` name, and
 //! per-node `id`/`key`/`target_id` identity. A node with identity
 //! that produces rows becomes a pointer target on its first row.
 //!
@@ -260,7 +260,7 @@ impl ViewFrameInput {
 pub struct PointerTarget {
     pub view: ViewKey,
     pub target_id: String,
-    /// Named action the row activates (`activate`/`action`), if any.
+    /// Named action the row runs, if any.
     pub action: Option<String>,
     /// Row index within the view's displayed (wrapped/clipped) rows.
     pub row: usize,
@@ -1562,9 +1562,7 @@ fn walk(
                 .map(str::to_string);
             }
             let own_id = object_str(object, &["target_id", "key", "id"]).map(str::to_string);
-            let own_action = ["action", "activate", "on_activate", "onActivate"]
-                .iter()
-                .find_map(|key| object.get(*key).and_then(action_name));
+            let own_action = object.get("action").and_then(action_name);
             let action_ctx = own_action.clone().or_else(|| inherited_action.clone());
             let child_parent = own_id.as_deref().or(parent_id);
             let kind = object_str(object, &["type", "kind"]).unwrap_or_default();
@@ -2811,7 +2809,7 @@ mod tests {
                     rows[#rows + 1] = { key = job.key, label = job.label, status = job.status }
                 end
                 return { type = "column", heading = "Work Dock",
-                    selected = (arg.data or {}).selected, activate = "inspect", rows = rows }
+                    selected = (arg.data or {}).selected, action = "inspect", rows = rows }
             end })
         mote.register_action("inspect", function(arg)
             inspect_calls = inspect_calls + 1
@@ -2830,6 +2828,25 @@ mod tests {
             return { inspected = inspected, calls = inspect_calls, last_target = last_arg and last_arg.target_id }
         end, { scope = "global" })
     end }"#;
+
+    #[test]
+    fn a_row_runs_only_what_its_action_field_names() {
+        let row = |field: &str| {
+            let mut out = Interpreted::default();
+            walk(
+                &json!({ field: "inspect", "rows": [{ "key": "a", "label": "A" }] }),
+                None,
+                None,
+                &mut out,
+            );
+            let targets = out.lines.iter().flat_map(|line| line.targets.iter());
+            targets.map(|target| target.action.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(row("action"), [Some("inspect".to_string())]);
+        for field in ["activate", "on_activate", "onActivate"] {
+            assert_eq!(row(field), [None], "{field}");
+        }
+    }
 
     async fn dock_state(loaded: &Loaded) -> JsonValue {
         loaded

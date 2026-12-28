@@ -253,7 +253,7 @@ const BELOW: &str = "plugin('me.dock', function()
     mote.register_view({ id = 'dock', area = 'below-composer', focusable = true, render = function(ctx)
         local rows = {}
         for i = 1, 3 do rows[i] = { key = 'k' .. i, label = 'job ' .. i .. ' ' .. pressed } end
-        return { type = 'column', activate = 'press', rows = rows }
+        return { type = 'column', action = 'press', rows = rows }
     end })
     mote.register_action('press', function(arg) pressed = arg.target_id mote.ui.request_refresh('dock') end, { view = 'dock' })
     mote.register_ui_status(function() return { text = 'the footer' } end)

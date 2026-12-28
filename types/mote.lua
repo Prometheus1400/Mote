@@ -583,9 +583,6 @@
 ---@field key? string
 ---@field id? string
 ---@field action? MoteViewAction
----@field activate? MoteViewAction
----@field on_activate? MoteViewAction
----@field onActivate? MoteViewAction
 
 ---@alias MoteUiValue MoteViewNode|string|number|MoteUiValue[]
 ---@alias MoteUiReturn MoteUiValue|nil
