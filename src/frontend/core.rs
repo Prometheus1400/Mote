@@ -2680,7 +2680,12 @@ impl TerminalCore {
             && retained_printed.is_none()
             && (!tracked_consumed || self.printed_source == 0)
         {
-            let rows = render_thinking(&reply.thinking, width, &self.thinking_prefix);
+            let rows = render_thinking(
+                &reply.thinking,
+                width,
+                &self.markdown_style,
+                &self.thinking_prefix,
+            );
             effects.push(self.emit_block(BlockKind::Thinking, rows));
         }
         if let Some(lines) = pre_rendered.filter(|_| !streamed_suffix) {
@@ -4338,7 +4343,7 @@ impl TerminalCore {
             let rows = self.thinking_live.get_or_init(|| {
                 let text = bounded_tail(&self.partial_thinking, LIVE_THINKING_TAIL_BYTES);
                 keep_live_tail(
-                    render_thinking(text, width, &self.thinking_prefix),
+                    render_thinking(text, width, &self.markdown_style, &self.thinking_prefix),
                     self.height(),
                 )
             });

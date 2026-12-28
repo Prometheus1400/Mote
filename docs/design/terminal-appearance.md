@@ -221,7 +221,7 @@ return {
 
 Mote resolves each hook independently. Direct calls in `init.lua` take priority over user plugins, which take priority over Mote's own. The presets are a user plugin here. Within a tier, the last successful registration wins, so list your plugin after them. Failed setup publishes nothing. A broken callback produces a diagnostic and a readable fallback for that surface. Independent widgets, custom tool views and editor replacements keep working.
 
-The `messages` callback receives `role = "thinking"` only when thinking is shown. Return prefix rows to change the label or `nil` for the native **Thinking** label. The body is wrapped text in `message.thinking`; a look does not receive the thinking text through this hook.
+The `messages` callback receives `role = "thinking"` only when thinking is shown. Return prefix rows to change the label or `nil` for the native **Thinking** label. The label and body share the native indentation. The body renders Markdown with its text and code kept in `message.thinking`; a look does not receive the thinking text through this hook.
 
 The `composer` callback can set `background` to a theme token and `padding` to a table with `left`, `right`, `top` and `bottom` cell counts. Set `border = false` and `prompt = ""` for a band without rules or a prompt marker.
 

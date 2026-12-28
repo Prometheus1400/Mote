@@ -601,7 +601,12 @@ async fn render_replay_rows(
             && let Entry::Assistant(reply) = &record.entry
             && !reply.thinking.trim().is_empty()
         {
-            let rows = render_thinking(&reply.thinking, width, &snapshot.thinking_prefix);
+            let rows = render_thinking(
+                &reply.thinking,
+                width,
+                &snapshot.markdown_style,
+                &snapshot.thinking_prefix,
+            );
             events.push((record.pos, 0, record.pos, BlockKind::Thinking, rows));
         }
         let rows = rows_by_pos.remove(&record.pos).unwrap_or_default();
