@@ -19,17 +19,23 @@ Mote is in beta. Know this first:
 
 ## Install
 
-You need the current stable [Rust](https://rustup.rs) and a C compiler. Plugins also need `git`.
-
 ```sh
-git clone https://github.com/Prometheus1400/Mote.git
-cd Mote
-cargo install --locked --path .
+curl -fsSL https://raw.githubusercontent.com/Prometheus1400/Mote/main/install.sh | sh
 ```
 
-Then run `mote` in a project directory. To update, run `git pull` in the clone and install again, then `mote plugins update` if you use plugins. **Update both together:** during the beta, plugins and Mote from different releases may not work with each other.
+This puts the newest [release](https://github.com/Prometheus1400/Mote/releases) in `~/.local/bin`, or in `MOTE_INSTALL_DIR`. It works on Macs with Apple silicon, and on Linux with glibc 2.35 or newer, such as Ubuntu 22.04 and Debian 12. Then run `mote` in a project directory. Plugins also need `git`.
+
+**To update, run `mote update`.** It installs the newest release and updates your plugins with it, because during the beta, plugins and Mote from different releases may not work with each other. The [release notes](CHANGELOG.md) say what breaks.
 
 Mote asks GitHub once a day for the newest release and tells you when yours is older. The request says nothing about you or your project, and nothing is installed until you run `mote update`. Set `MOTE_UPDATE_CHECK=off` to stop the check.
+
+**From source**, for other systems or the newest changes, with the current stable [Rust](https://rustup.rs) and a C compiler:
+
+```sh
+cargo install --locked --git https://github.com/Prometheus1400/Mote
+```
+
+Plugins without a pin follow releases. With a Mote that is newer than the last one, set [`branch = "main"`](docs/design/extension-host.md#which-plugins-load) for Mote's.
 
 ## Connect a model
 

@@ -6,9 +6,8 @@
 
 Agreed with Kaleb on 2026-12-28. Mote and its plugins get one version, one tag and one set of notes.
 
-- **First release.** [The workflow](design/releasing.md) has not published anything yet.
 - **Homebrew**, later: the [tap](https://github.com/Prometheus1400/homebrew-tap) has no formula. `install.sh` covers macOS and Linux for now.
-- **Before `v0.1.0`:** try every provider by hand, as [below](#unverified-against-real-services), and write the first notes by hand, because earlier commits have no types.
+- **Try every provider by hand**, as [below](#unverified-against-real-services).
 
 **Before the beta ends:** give the plugin API number a meaning ([decision 0116](decisions/0116-plugins-follow-releases.md)). It is 1 now, whatever changes. Mote should name the newest number it has and the oldest it still works with. An addition raises the first, a breaking change both, and CI compares `types/mote.lua` with the last release.
 
