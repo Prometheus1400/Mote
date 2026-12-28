@@ -71,20 +71,6 @@ where
     run_real_with_writer_and_startup_lines(port, io::stdout(), config, &startup_lines).await
 }
 
-/// [`run_real`] over an explicit writer, kept separate so tests can
-/// inject a capturing writer without a TTY.
-pub async fn run_real_with_writer<P, W>(
-    port: Arc<P>,
-    writer: W,
-    config: LoopConfig,
-) -> crate::contracts::ResultOf<()>
-where
-    P: SessionPort + 'static,
-    W: Write + Send + 'static,
-{
-    run_real_with_writer_and_startup_lines(port, writer, config, &[]).await
-}
-
 pub async fn run_real_with_writer_and_startup_lines<P, W>(
     port: Arc<P>,
     writer: W,

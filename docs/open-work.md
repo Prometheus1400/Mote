@@ -22,6 +22,7 @@ Agreed with Kaleb on 2026-12-28. Mote and its plugins get one version, one tag a
 
 - No live request has been made through any provider adapter: OpenAI, ChatGPT, Anthropic or OpenCode Go. Tests use recorded formats.
 - [Configured endpoints](design/providers.md#configured-endpoints) have not been tried with a real server such as Ollama, vLLM or LiteLLM. The accepted format differences come from knowledge of those servers, not from recordings.
+- [`mote.web-search`](../plugins/web-search/README.md) has not been tried with a real provider.
 - OpenCode Go: whether the gateway accepts `thinking` and `reasoning_content`, and `deepseek-v4.1-flash` over a long session. See [routing and billing](research/opencode-go.md).
 
 - Token counts: compare `/session` with the provider's own usage for one session on each connection. Only recorded shapes are tested.
@@ -29,10 +30,12 @@ Agreed with Kaleb on 2026-12-28. Mote and its plugins get one version, one tag a
 ## Known defects
 
 - **A shell command cancelled while running is recorded as cancelled** (found by reading, not reproduced). [Decision 0032](decisions/0032-cancellation-grace-period.md) says work that may have had effects should be recorded as unknown.
-- `StepBuilder` in `src/prepare.rs` has no callers.
 
 ## Gaps
 
+- [Writing an extension](writing-extensions.md): nothing outside a clone of Mote can run a plugin's Lua tests. A plugin that `init.lua` loads by path cannot be given a name, so its exports are found under that path. `mote --headless --invoke` does not print the notices of a plugin's command.
+- `mote plugins update` moves to the newest release that a `tag` pattern matches, also when that needs another API number. Mote then skips its plugins. The [pin for the beta](#next-beta-releases) has the same question.
+- [`mote.subagents`](../plugins/subagents/README.md) does not show progress inside its tool call, how many agents an agent has started, or permission prompts from an agent.
 
 - [Model sizes](design/providers.md#context-windows) have to be refreshed by hand, and nothing says when the list is old. ChatGPT sizes are copied from Pi's list.
 - Plugins are not told when the effort level changes.

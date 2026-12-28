@@ -35,7 +35,7 @@ use crate::contracts::{CancelToken, Pending};
 
 use siwc::store::{EntryName, Store as _};
 
-use super::{AuthError, ConnectionKind, Credential, CredentialSource};
+use super::{AuthError, Credential, CredentialSource};
 
 // ---------------------------------------------------------------------------
 // Typed failures.
@@ -662,10 +662,6 @@ pub struct SiwcBackend {
 }
 
 impl SiwcBackend {
-    pub fn with_client(client: siwc::Client) -> SiwcBackend {
-        SiwcBackend { client }
-    }
-
     pub fn client(&self) -> &siwc::Client {
         &self.client
     }
@@ -915,17 +911,6 @@ impl CredentialSource for SiwcCredentialSource {
     }
 }
 
-/// Connection kind for a canonical CLI connection id, if known.
-pub fn kind_for_connection(connection_id: &str) -> Option<ConnectionKind> {
-    match connection_id {
-        super::catalog::CHATGPT_CONNECTION_ID => Some(ConnectionKind::ChatGptSubscription),
-        super::catalog::API_KEY_CONNECTION_ID
-        | super::ANTHROPIC_CONNECTION_ID
-        | super::catalog::OPENCODE_GO_CONNECTION_ID => Some(ConnectionKind::ApiKey),
-        _ => None,
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Fake seams: test entry points for 4E (no network, no credentials).
 // ---------------------------------------------------------------------------
@@ -1156,6 +1141,7 @@ impl ModelDiscovery for FakeModelDiscovery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::ConnectionKind;
     use crate::providers::catalog::CHATGPT_CONNECTION_ID;
 
     const CHAT: &str = CHATGPT_CONNECTION_ID;

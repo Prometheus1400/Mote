@@ -2,7 +2,7 @@
 
 Code: [`src/frontend/`](../../src/frontend), [`plugins/presets/`](../../plugins/presets), [`bundled/themes/`](../../bundled/themes) · [Frontend](frontend.md#views-from-plugins) · [Plugin guide](../../plugins/README.md)
 
-A **preset**, or look, is one Lua file that makes UI calls and returns options for the plugins that draw the rest, such as [`mote.tools`](../../plugins/tools/README.md) and [`mote.line`](../../plugins/line/README.md). Mote's own look is native Rust and needs no preset ([visual language](visual-language.md)). The plugin `mote.ui.presets` ships three more, and `/preset` switches between them and [your own](../../plugins/README.md#make-your-own). You can make the same calls directly in `init.lua`. Use `/theme` to choose among 14 first-party color themes without changing the layout. Load policy is in [decision 0086](../decisions/0086-required-components-and-plugins.md); the [plugin guide](../../plugins/README.md) gives the setup steps.
+A **preset**, or look, is one Lua file that makes UI calls and returns options for the plugins that draw the rest, such as [`mote.tools`](../../plugins/tools/README.md) and [`mote.line`](../../plugins/line/README.md). Mote's own look is native Rust and needs no preset ([visual language](visual-language.md)). The plugin `mote.ui.presets` ships three more, and `/preset` switches between them and [your own](../../plugins/presets/README.md#make-your-own). You can make the same calls directly in `init.lua`. Use `/theme` to choose among 14 first-party color themes without changing the layout. Load policy is in [decision 0086](../decisions/0086-required-components-and-plugins.md); the [plugin guide](../../plugins/README.md) gives the setup steps.
 
 ## The quiet preset
 

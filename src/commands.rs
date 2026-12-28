@@ -597,13 +597,6 @@ pub struct HelpReport {
 }
 
 impl HelpReport {
-    pub fn contextual_actions(&self) -> Vec<&HelpAction> {
-        self.actions
-            .iter()
-            .filter(|action| action.contextual)
-            .collect()
-    }
-
     /// Plain lines for transcript/commit output. Styled presentation is
     /// layered by the frontend from these role-free strings.
     pub fn lines(&self) -> Vec<String> {

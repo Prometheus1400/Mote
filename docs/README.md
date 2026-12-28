@@ -1,6 +1,6 @@
 # Documentation
 
-Start with the [architecture](design/architecture.md). Using Mote is covered in the [README](../README.md) and the [plugin guide](../plugins/README.md).
+Start with the [architecture](design/architecture.md). Using Mote is covered in the [README](../README.md) and the [plugin guide](../plugins/README.md). [Write an extension](writing-extensions.md) teaches the Lua API by example.
 
 ## Design: how Mote works now
 

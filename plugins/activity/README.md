@@ -11,7 +11,7 @@ One row above the composer. While a turn runs it shows what Mote is doing. When 
 { "Prometheus1400/Mote", plugins = { "mote.activity" } }
 ```
 
-The looks of [`mote.ui.presets`](../README.md#looks) have no working row of their own, only options for this one.
+The looks of [`mote.ui.presets`](../presets/README.md) have no working row of their own, only options for this one.
 
 ## Change how it looks
 

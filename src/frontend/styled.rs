@@ -154,26 +154,6 @@ impl Attributes {
         }
     }
 
-    pub const fn with_bold(mut self, value: bool) -> Attributes {
-        self.bold = value;
-        self
-    }
-
-    pub const fn with_dim(mut self, value: bool) -> Attributes {
-        self.dim = value;
-        self
-    }
-
-    pub const fn with_italic(mut self, value: bool) -> Attributes {
-        self.italic = value;
-        self
-    }
-
-    pub const fn with_underline(mut self, value: bool) -> Attributes {
-        self.underline = value;
-        self
-    }
-
     pub const fn merge(self, other: Attributes) -> Attributes {
         Attributes {
             bold: self.bold || other.bold,

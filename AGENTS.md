@@ -2,6 +2,8 @@
 
 Mote is a terminal coding agent: a Rust core with Lua 5.4 extensions. Read the [architecture](docs/design/architecture.md) before changing how components interact, and the matching [design doc](docs/README.md) before changing one of them. [Open work](docs/open-work.md) lists what is left to do.
 
+**Before you change files in one of these folders, read its own rules:** [`plugins/`](plugins/AGENTS.md), [`bundled/`](bundled/AGENTS.md), [`tests/`](tests/AGENTS.md), [`src/frontend/`](src/frontend/AGENTS.md). An agent that starts at the root, such as Mote itself, is not given them.
+
 ## Where things are
 
 | Path | Contents |
@@ -17,7 +19,8 @@ Mote is a terminal coding agent: a Rust core with Lua 5.4 extensions. Read the [
 | `src/main.rs`, `src/launcher.rs`, `src/headless.rs`, `src/remote.rs`, `src/remote/`, `src/commands.rs` | Command line, startup, headless client, its JSON mode with a client for it, and slash commands |
 | `bundled/` | Lua that Mote needs or ships as a component: context, store, themes and the effort key |
 | `plugins/` | First-party plugins with their Lua tests, built only on the public API and installed from git. List each in `mote-plugins.json` |
-| `types/mote.lua` | The public Lua API. Update it with every API change |
+| `types/mote.lua` | The public Lua API. Update it with every API change, and [the guide](docs/writing-extensions.md) when an example changes |
+| `examples/` | A session store in Lua, tested by the `agent` suite |
 | `tests/` | Integration tests, grouped by `tests/suites/` |
 | `experiments/` | Prototypes and benchmarks, with their results |
 | `.github/` | CI: the offline test and benchmark workflows, the check of pull request titles, and their scripts |
@@ -35,7 +38,7 @@ cargo test --locked                         # everything; run before merging
 cargo run --locked --                       # opens Mote; connect a model with /login
 ```
 
-Test files compile into four suites, so few binaries are linked: `agent` and `ui` for the core, `plugins` for everything that needs a first-party plugin, and `bench`. List each new `tests/*.rs` file in one `tests/suites/*.rs` file. A plugin's own tests are Lua files in `plugins/NAME/tests/`, which need no listing and no compiling. [Testing](docs/design/testing.md) says what goes where. Tests need a C compiler and the SQLite 3 development library.
+[Testing](docs/design/testing.md) says what goes where. Tests need a C compiler and the SQLite 3 development library.
 
 ## Rules
 
@@ -45,7 +48,6 @@ Test files compile into four suites, so few binaries are linked: `agent` and `ui
 - **Rust provides capabilities and enforces invariants. Lua decides how those capabilities become features.** Rust owns execution, cancellation and the terminal. You should be able to explain a new extension API in terms of Mote even if you delete the plugin that motivated it.
 - **Errors are `anyhow::Error`, or a `thiserror` type where code tells them apart.** Do not return a `String` as an error. Print an `anyhow::Error` with `{error:#}`, because `{error}` leaves out its causes. A library error whose text already has its cause, such as one from `mlua` or `image`, goes in as text, or the cause shows twice.
 - **Rust must not name a plugin** beyond its entry in `src/extensions/assets.rs`.
-- **Core tests must pass without optional plugins.** Test the engine and public API contracts in Rust, using fixture Lua where needed. Test plugin behaviour in Lua. Use integration and end-to-end tests to verify that real plugins work with Mote and each other.
 - **Keep native scrollback.** Finished output leaves the live area, and routine redraws never revisit it.
 - **Imported code keeps its attribution.** Record the commit, paths and changes under `third_party/`, with the licence. Codex is the first place to look for terminal code, and Pi for extension design.
 - **Keep `FEEDBACK.md` in the main checkout up to date.** Move relevant items from Open Items to In Progress when work starts and to Closed Items once verified. Never commit this local file.

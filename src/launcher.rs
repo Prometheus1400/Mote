@@ -378,20 +378,6 @@ async fn choose_chatgpt_account_typed(
     }
 }
 
-/// Choose the ChatGPT account for this run: the explicit `--account`
-/// selection when given (it must be a stored, signed-in account),
-/// otherwise the single signed-in account. Zero or several signed-in
-/// accounts is an error — an account is never picked silently across
-/// accounts, and the choice is pinned before discovery/use.
-#[allow(dead_code)]
-pub async fn choose_chatgpt_account(
-    accounts: &dyn AccountSource,
-    explicit: Option<&str>,
-    cancel: CancelToken,
-) -> anyhow::Result<AccountRecord> {
-    Ok(choose_chatgpt_account_typed(accounts, explicit, cancel).await?)
-}
-
 /// Build the ChatGPT route for exactly `model_id`: pin the account,
 /// discover that account's models through the injected seam, require
 /// the chosen model to be among them, and build the catalog from the
