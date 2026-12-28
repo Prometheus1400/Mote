@@ -29,43 +29,7 @@ Several plans change the same files. Have one person or agent change a file at a
 
 ## F1: Action conditions and results
 
-**Problem.** A global Lua action can bind a key, but it runs in every state and its result can only move the focus (`src/frontend/ui.rs` `after_action`). A plugin therefore cannot say "Esc interrupts only while a turn runs" or change the draft.
-
-**Done:** `when` conditions, and `focus` in the result ([frontend](../design/frontend.md#who-gets-a-key-press)). The rest below is open.
-
-**Change.** Actions gain conditions, a fuller context and a result table. A plain string result is posted as a notice.
-
-```lua
----@alias MoteActionCondition "turn_active"|"idle"|"draft_empty"|"draft_present"|"queue_present"
----@class MoteActionOptions            -- existing class, one new field
----@field when? MoteActionCondition[]  -- all must hold
-
----@class MoteActionContext            -- existing class, new fields
----@field draft string
----@field cursor integer               -- Unicode scalar offset
----@field turn_active boolean
----@field queued integer
----@field since_last_ms integer|nil    -- time since this action last ran
-
----@class MoteActionResult
----@field notice? string               -- one line, sanitised
----@field draft? string                -- replaces the draft as one undo step
----@field cursor? integer              -- defaults to the end of the new draft
----@field edit? string                 -- a named composer edit
----@field command? string              -- "/name args", run as if submitted
-
----@alias MoteActionHandler fun(ctx: MoteActionContext): MoteActionResult|string|nil
-```
-
-Rust side:
-
-- `ActionCondition` and `when: Vec<ActionCondition>` on `ViewActionRegistration` (`src/contracts.rs:1969`), with serde default empty. Unknown names fail registration with a clear diagnostic.
-- `ActionState { turn_active, draft_empty, queue_present }` in `RouteContext`. `resolve_global_shortcut` (`src/frontend/composer.rs:1232`) drops registrations whose conditions fail **before** it checks for ties, so two actions can share Esc without a warning.
-- `ActionResult::from_json` in `src/frontend/ui.rs`. Apply fields in this order: `draft`, `edit`, `notice`, `command`. If the draft changed while the handler ran, drop `draft` and `edit` and post a notice saying so.
-- A key whose conditions all fail falls through to Mote's default behaviour.
-- `edit` accepts the names defined in [editing keys](composer-editing-keys.md#named-edits). Until that lands, reject it as unknown.
-
-**Tests** in `tests/ui_hooks.rs`: `conditions_filter_before_shortcut_ties`, `action_result_replaces_draft_as_one_undo_step`, `stale_action_result_never_overwrites_newer_typing`, `string_result_posts_a_notice`, `unknown_condition_is_a_load_diagnostic`.
+**Done:** `when` conditions, `draft`, `focus` and `submit` in the result ([frontend](../design/frontend.md#who-gets-a-key-press)), tested in [`action_conditions.rs`](../../tests/action_conditions.rs). Still open: a plain string result posted as a notice, `cursor`, `edit` and `command` in the result, and a fuller action context (`cursor`, `turn_active`, `queued`, `since_last_ms`).
 
 ## List picker
 
@@ -75,6 +39,6 @@ Built with sessions: [`src/frontend/list_picker.rs`](../../src/frontend/list_pic
 
 - Tests use scripted models only ([0080](../decisions/0080-offline-model-tests.md)).
 - Line numbers were read on 2026-12-26 and have moved since. Trust the function name.
-- Tests and checks named in these plans are **unrun** until someone records a result.
+- Tests and checks named in these plans are **unrun** until someone records a result; the ones listed under F1 that shipped are in [`action_conditions.rs`](../../tests/action_conditions.rs).
 - "Open decisions" need Kaleb's answer where they change accepted behaviour. Each states a recommendation so work can be prepared.
 - Codex links are pinned to `f8cc658`. Pi paths refer to the 1.10.0 npm package. Claude Code pages were read on 2026-12-26.

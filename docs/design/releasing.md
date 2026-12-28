@@ -51,7 +51,7 @@ gh release upload v0.2.0 dist/mote-v0.2.0-aarch64-apple-darwin.*
 
 `install.sh` takes the archive for the system from the newest release, compares its checksum, runs it once and renames it into `~/.local/bin`. It never uses `sudo` or edits a shell's files. The checksum comes from the same release, so it finds a damaged download, not a forged one. `MOTE_VERSION` installs another version, and `MOTE_INSTALL_DIR` another folder.
 
-The Linux archives need glibc 2.35 or newer, as in Ubuntu 22.04 and Debian 12. There are none for Alpine, Intel Macs or Windows.
+The Linux archives need x86-64 or ARM (aarch64) and glibc 2.35 or newer, as in Ubuntu 22.04 and Debian 12. There are none for Alpine, Intel Macs or Windows. An archive has the program, licences and README only: `package.sh` points the README's links to `docs/`, `plugins/`, `AGENTS.md` and `CHANGELOG.md` at the release tag on GitHub.
 
 ## Updates
 

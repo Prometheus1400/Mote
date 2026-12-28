@@ -6,7 +6,7 @@
 
 ## Status
 
-The default keys are built. [Frontend design](../design/frontend.md#composer) lists them, and [0105](../decisions/0105-editing-key-choices.md) records the choice of Ctrl+W and redo keys. What is left lets Lua ask for an edit by name, which nothing needs until F1 is built.
+The default keys are built. [Frontend design](../design/frontend.md#composer) lists them, and [0105](../decisions/0105-editing-key-choices.md) records the choice of Ctrl+W and redo keys. What is left lets Lua ask for an edit by name.
 
 ## Remaining work
 

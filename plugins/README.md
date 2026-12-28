@@ -4,6 +4,8 @@
 
 These are Mote's own plugins. They use the public API, so your `init.lua` can do everything they do. To write a plugin, start with [Write an extension](../docs/writing-extensions.md). Mote does not contain them: you install the ones you want from this repository. The pieces a session needs (context, prompt, session store), the colour themes and the Shift+Tab effort key are in [`bundled/`](../bundled) and ship with Mote.
 
+Links here that end in `#name` go to a heading in another file in this repository (for example `../docs/design/extension-host.md#which-plugins-load`); they resolve only in the repository, not in a checkout of the installed plugin.
+
 ## What is here
 
 | Path | Plugin | What it does |
@@ -12,7 +14,7 @@ These are Mote's own plugins. They use the public API, so your `init.lua` can do
 | `ask/` | `mote.ask` | The model asks you something while it works. See [its README](ask/README.md) |
 | `dashboard/` | `mote.dashboard` | What a new session shows before the first message. See [its README](dashboard/README.md) |
 | `dock/` | `mote.dock` | Running work from any plugin below the composer, to look at or stop. See [its README](dock/README.md) |
-| `history/` | `mote.history` | Searches what you wrote before, from an empty composer. See [its README](history/README.md) |
+| `history/` | `mote.history` | Searches what you wrote before, from an empty composer. Its optional command defaults to off because `/history` is Mote's own. See [its README](history/README.md) |
 | `line/` | `mote.line` | The footer, with items from any plugin. See [its README](line/README.md) |
 | `infinite-context/` | `mote.infinite-context` | The model folds finished work into summaries and can read the originals back. See [its README](infinite-context/README.md) |
 | `processes/` | `mote.processes` | Background commands that tell the agent when they end. See [its README](processes/README.md) |
@@ -42,7 +44,9 @@ return {
 }
 ```
 
-Then run `mote plugins install`, and `/reload` if Mote is open. `mote plugins check` shows what is new, `mote plugins update` moves to it, and `mote plugins restore` goes back to the ones in `plugins.lock.json`. Add `tag = "v1.*"` to follow releases, or pin a `branch`, `tag` or `commit` ([pins](../docs/design/extension-host.md#which-plugins-load)). To use a checkout you are editing, write `dir = "~/path/to/Mote"` in place of the repository name.
+Then run `mote plugins install`, and `/reload` if Mote is open. `mote plugins check` shows what is new and `mote plugins update` moves to it: a repository without a pin follows its newest release that fits this Mote, and does not move when none fits (it says why). While a repository has no release it follows the default branch; add `branch = "main"` to keep getting unreleased commits after the first release. `mote plugins restore` goes back to the commits in `plugins.lock.json`. Other pins are a `branch`, a `tag` pattern such as `v1.*` (which skips releases that do not fit and pre-releases), one exact `tag`, or a `commit` ([decision 0116](../docs/decisions/0116-plugins-follow-releases.md), [pins](../docs/design/extension-host.md#which-plugins-load)). To use a checkout you are editing, write `dir = "~/path/to/Mote"` in place of the repository name.
+
+**Plugins are trusted code.** They run in Mote's process with full access to your files, commands and sign-ins; the lockfile makes an update visible, not safe ([0098](../docs/decisions/0098-git-plugin-manager.md)). Install only what you trust.
 
 ## Looks
 

@@ -8,7 +8,7 @@
 
 ## Status on 2026-12-26
 
-Checked by reading `main` at `96ed416`. The evidence table below is the older snapshot.
+Checked by reading `main` at `96ed416`. The evidence table below is the older snapshot. F1 now has `when`, `draft`, `focus` and `submit`; the rest of F1 and the named composer edits from Lua are still open.
 
 | Gap | State |
 | --- | --- |
