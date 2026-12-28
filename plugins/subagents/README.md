@@ -158,6 +158,7 @@ These are the defaults. Give only what you want to change.
     },
     dock = {
         singular = "agent", plural = "agents",
+        icon = nil,           -- instead of the state's icon in the dock
         tokens = { starting = "accent", running = "accent", stopping = "warning" },
         row = nil,               -- function(run, default) changes a row, or drops it by returning nil
     },

@@ -5,6 +5,8 @@
 ---@class MoteDockRow
 ---@field id string stable, and unique within your plugin
 ---@field label string
+---@field state? string which of the dock's `icons` it gets and in what colour: `running` (the default), `starting`, `stopping`, `waiting`, `succeeded`, `failed`, `stopped` or one you add there
+---@field icon? string|string[] your own icon instead of the state's; a list is the frames of a moving one. The state still gives the colour
 ---@field status? string
 ---@field token? MoteSemanticToken colour of the status
 ---@field label_token? MoteSemanticToken colour of the label
@@ -19,6 +21,7 @@
 
 ---@class MoteDockDetails
 ---@field title? string the label of the row by default
+---@field state? string the state now, for the icon by the title
 ---@field status? string
 ---@field token? MoteSemanticToken colour of the status
 ---@field facts? string[] a row of details under the title
@@ -32,6 +35,9 @@
 
 ---@class MoteDockTokens
 ---@field summary? MoteSemanticToken
+---@field heading? MoteSemanticToken
+---@field rail? MoteSemanticToken
+---@field icons? table<string, MoteSemanticToken> by state; a state without one has the colour of the row's status
 ---@field hint? MoteSemanticToken
 ---@field label? MoteSemanticToken
 ---@field selected? MoteSemanticToken
@@ -61,6 +67,11 @@
 ---@field separator? string
 ---@field marker? string
 ---@field main? string label of the row that goes back to the main conversation
+---@field heading? string a row above the open list; `""` for none
+---@field rail? { row?: string, last?: string } before each row of the open list, and before the last one
+---@field parts? ("label"|"status"|"shown"|"detail")[] what a row shows, in this order; a narrow row is cut at its end
+---@field icons? table<string, string|string[]>|false by state of the row; a list is the frames of a moving icon, `""` is none, `false` turns all off
+---@field interval_ms? integer how long each frame of a moving icon stays
 ---@field output? { first?: string, rest?: string } before the first line of output, and before the others
 ---@field words? { to_open?: string, open?: string, look?: string, stop?: string, back?: string, shown?: string, scroll?: string, empty?: string, lines?: string } in the hints, after a row that is on screen, and in what Enter shows
 ---@field hints? boolean

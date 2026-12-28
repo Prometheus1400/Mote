@@ -1080,23 +1080,23 @@ async fn plugin_rows(look: &str, plugin: &str, view: &str, width: usize) -> Vec<
 #[tokio::test]
 async fn each_look_styles_the_working_row_and_the_dock() {
     for (look, working, dock) in [
-        ("mote", "⠋ working", "› server · npm run dev"),
-        ("quiet", "⠋ working", "› server · npm run dev"),
+        ("mote", "⠋ working", &["› • server · npm run dev"][..]),
+        ("quiet", "⠋ working", &["› server"]),
         (
             "codex",
             "• Working (ctrl+c to interrupt)",
-            "› server · npm run dev",
+            &["Background tasks", "› • server · npm run dev"],
         ),
         (
             "claude-code",
             "✻ Working… (ctrl+c to interrupt)",
-            "❯ server · npm run dev",
+            &["Background tasks", "❯ ⏺ server · npm run dev"],
         ),
     ] {
         let rows = plugin_rows(look, "mote.activity", "activity", 80).await;
         assert_eq!(rows, [working], "{look}");
         let rows = plugin_rows(look, "mote.dock", "dock", 80).await;
-        assert_eq!(rows[0], dock, "{look}");
+        assert_eq!(&rows[..dock.len()], dock, "{look}");
         let rows = plugin_rows(look, "mote.activity", "activity", 12).await;
         assert!(rows[0].chars().count() <= 12, "{look}: {rows:?}");
     }
