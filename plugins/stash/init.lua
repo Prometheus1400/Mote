@@ -35,7 +35,9 @@ return {
 		opts = with_defaults(DEFAULTS, opts)
 		local style = opts.line
 		-- `stashed` is known once it was read or set.
-		local stashed, known, unsaved = nil, false, false
+		local stashed, known = nil, false
+		-- The newest change and the newest one that needs no more saving.
+		local revision, written, reported = 0, 0, false
 
 		local function get()
 			if not known then
@@ -48,21 +50,29 @@ return {
 			return stashed
 		end
 
-		-- The history takes nothing from here while a turn runs, so this tries
-		-- again until it does.
+		-- Save the newest stash. Outside a tool call the history takes nothing while
+		-- a turn runs, so this tries again until it does. Any other failure stays.
 		local function save()
-			if not unsaved then return end
-			unsaved = false
-			if not pcall(mote.history.record_extension, "stash", { draft = stashed or false }) then
-				unsaved = true
-				mote.ui.after("save", RETRY_MS, save)
+			if written >= revision then return end
+			local this = revision
+			local ok, err = pcall(mote.history.record_extension, "stash", { draft = stashed or false })
+			local failure = not ok and mote.errors.of(err)
+			local category = failure and failure.category
+			if category == "busy" or category == "stale_turn" then
+				mote.timers.after("save", RETRY_MS, save)
+			elseif category ~= "cancelled" then
+				written = math.max(written, this)
+				if not ok and not reported then
+					mote.ui.notify("The stash is not saved: " .. (failure and failure.message or tostring(err)), { level = "error" })
+				end
+				reported = not ok
 			end
 		end
 
 		local function set(text)
 			if blank(text) then text = nil end
 			if get() == text then return end
-			stashed, unsaved = text, true
+			stashed, revision = text, revision + 1
 			save()
 			mote.emit("line.changed", {})
 			mote.emit("stash.changed", { present = stashed ~= nil })
@@ -77,7 +87,7 @@ return {
 		end
 
 		mote.on("turn_ended", function()
-			if unsaved then mote.ui.after("save", 0, save) end
+			if written < revision then mote.timers.after("save", 0, save) end
 		end)
 
 		-- The footer is drawn without the history, so it shows what is known by then.

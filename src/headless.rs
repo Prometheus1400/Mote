@@ -1734,8 +1734,9 @@ impl HeadlessCore {
     // -- turns --------------------------------------------------------
 
     /// Idle appender bound to one session epoch: after a switch it
-    /// refuses (`Fault::Busy`) rather than appending into the new
-    /// session through a stale adapter.
+    /// refuses (`Fault::Cancelled`) rather than appending into the new
+    /// session through a stale adapter. `Fault::Busy` means only that a turn
+    /// runs, so the append may be tried again.
     fn idle_appender(&self, epoch: u64, tracker: Option<AppendTracker>) -> Arc<dyn Appender> {
         let cell = Arc::clone(&self.session_cell);
         fn_appender(move |entry| {
@@ -1746,7 +1747,7 @@ impl HeadlessCore {
                     let guard = cell.lock().unwrap();
                     match guard.as_ref() {
                         Some((cell_epoch, session)) if *cell_epoch == epoch => Arc::clone(session),
-                        _ => return Err(Fault::Busy),
+                        _ => return Err(Fault::Cancelled),
                     }
                 };
                 let pos = session.append_entry(entry).await?;

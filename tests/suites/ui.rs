@@ -39,6 +39,8 @@ mod markdown_stream;
 mod markdown_terminal;
 #[path = "../plugin_picker.rs"]
 mod plugin_picker;
+#[path = "../plugin_saves.rs"]
+mod plugin_saves;
 #[path = "../processes_plugin.rs"]
 mod processes_plugin;
 #[path = "../queue_plugin.rs"]

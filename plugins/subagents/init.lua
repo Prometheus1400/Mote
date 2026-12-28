@@ -9,6 +9,7 @@ local widget = require("./widget.lua")
 local duration, short = text.duration, text.short
 
 local OWNER = "mote.subagents"
+local RETRY_MS = 1000
 
 local DEFAULTS = {
 	dirs = { "~/.agents/agents", ".agents/agents" },
@@ -253,12 +254,14 @@ return {
 		end
 
 		-- The history keeps what is needed to continue a run after a restart. It
-		-- takes nothing from a callback while a turn runs, so this may be retried.
+		-- takes nothing from a callback while a turn runs, so this tries again
+		-- until it does. Any other failure stays, and is reported once.
+		local reported = false
 		local function save()
 			for _, run in ipairs(runs) do
 				if run.unsaved and run.session then
 					run.unsaved = false
-					local ok = pcall(mote.history.record_extension, "run", {
+					local ok, err = pcall(mote.history.record_extension, "run", {
 						count = newest,
 						[run.id] = {
 							agent = run.agent, title = run.title, task = run.task, session = run.session, cwd = run.cwd,
@@ -266,7 +269,20 @@ return {
 							prompt = run.prompt, tools = run.tools,
 						},
 					})
-					if not ok then run.unsaved = true end
+					local failure = not ok and mote.errors.of(err)
+					local category = failure and failure.category
+					if category == "busy" or category == "stale_turn" then
+						run.unsaved = true
+						mote.timers.after("save", RETRY_MS, save)
+						return
+					elseif category == "cancelled" then
+						run.unsaved = true
+						return
+					elseif not ok and not reported then
+						mote.ui.notify(("Agent %s cannot be continued after a restart. It is not saved: %s"):format(
+							label(run), failure and failure.message or tostring(err)), { level = "error" })
+					end
+					reported = not ok
 				end
 			end
 		end

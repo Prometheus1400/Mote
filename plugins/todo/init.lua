@@ -116,7 +116,9 @@ return {
 	setup = function(given)
 		local opts = with_defaults(DEFAULTS, given)
 		-- `known` once the list was read or changed.
-		local list, known, unsaved = List.new(), false, false
+		local list, known = List.new(), false
+		-- The newest change and the newest one that needs no more saving.
+		local revision, written, reported = 0, 0, false
 		-- A finished list stays until the next turn starts.
 		local seen_finished = false
 		local collapsed = nil
@@ -148,20 +150,28 @@ return {
 
 		local function refresh() mote.ui.request_refresh(VIEW) end
 
-		-- Outside a tool call, the history takes nothing while a turn runs, so
-		-- this tries again until it does.
+		-- Save the newest list. Outside a tool call the history takes nothing while
+		-- a turn runs, so this tries again until it does. Any other failure stays.
 		local function save()
-			if not unsaved then return end
-			unsaved = false
-			if not pcall(mote.history.record_extension, "todo", { todo = list }) then
-				unsaved = true
-				mote.ui.after("save", RETRY_MS, save)
+			if written >= revision then return end
+			local this = revision
+			local ok, err = pcall(mote.history.record_extension, "todo", { todo = list })
+			local failure = not ok and mote.errors.of(err)
+			local category = failure and failure.category
+			if category == "busy" or category == "stale_turn" then
+				mote.timers.after("save", RETRY_MS, save)
+			elseif category ~= "cancelled" then
+				written = math.max(written, this)
+				if not ok and not reported then
+					mote.ui.notify("The todo list is not saved: " .. (failure and failure.message or tostring(err)), { level = "error" })
+				end
+				reported = not ok
 			end
 		end
 
 		local function change(changes)
 			local now, touched = List.changed(current(), changes)
-			list, unsaved, seen_finished = now, true, false
+			list, revision, seen_finished = now, revision + 1, false
 			save()
 			refresh()
 			mote.emit("todo.changed", public())
@@ -191,7 +201,7 @@ return {
 			end
 		end)
 		mote.on("turn_ended", function()
-			if unsaved then mote.ui.after("save", 0, save) end
+			if written < revision then mote.timers.after("save", 0, save) end
 		end)
 
 		if opts.remind then
