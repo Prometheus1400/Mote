@@ -23,6 +23,16 @@ local function unquoted(text)
 	return trim((text:gsub("%s#.*$", "")))
 end
 
+local function tool_list(text)
+	local out = {}
+	for item in (text:match("^%[(.*)%]$") or text):gmatch("[^,\n]+") do
+		item = unquoted(item)
+		if item ~= "" then out[#out + 1] = item end
+	end
+	if #out == 0 then return nil, "must name at least one tool" end
+	return out
+end
+
 local function word(text)
 	if not text:match("^[%w][%w_.-]*$") then return nil, "must be one word of letters, digits, `-`, `_` and `.`" end
 	return text
@@ -57,15 +67,8 @@ local FIELDS = {
 		if text ~= "true" and text ~= "false" then return nil, "must be `true` or `false`" end
 		return text == "true"
 	end,
-	tools = function(text)
-		local out = {}
-		for item in (text:match("^%[(.*)%]$") or text):gmatch("[^,\n]+") do
-			item = unquoted(item)
-			if item ~= "" then out[#out + 1] = item end
-		end
-		if #out == 0 then return nil, "must name at least one tool" end
-		return out
-	end,
+	tools = tool_list,
+	hide = tool_list,
 }
 
 -- The fields of a header: one line each, or continued on indented lines, as a

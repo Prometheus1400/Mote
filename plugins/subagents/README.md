@@ -49,13 +49,37 @@ Review only the diff you are given. For each bug, give the file, the line and an
 | --- | --- | --- |
 | `name` | What the agent calls it | The file's name |
 | `description` | When to use it. The agent reads this | Required |
-| `tools` | The only tools it gets. `mcp__github__*` means all that start so | All except `hide` |
+| `tools` | The only tools it gets. `mcp__github__*` means all that start so | All that are not hidden |
+| `hide` | Tools it does not get, written the same way. They go before `tools` | None |
 | `model` | What it runs on: a model of `/model`, a name from `models`, or `inherit` for the model of the agent that starts it | None: each call has to name one |
 | `effort` | How hard it thinks, such as `high` | That of the model |
 | `color` | The colour of its name above the composer and in the dock: `accent`, `success`, `warning`, `error`, `text.primary`, `text.secondary` or `text.muted` | None |
 | `hidden` | `true`: only plugins can start it | `false` |
 
 Files are read from `~/.agents/agents`, then from `.agents/agents` in each folder from the repository's root down to yours. The nearest one with a name wins. The plugin brings one, [`general`](general.md), and your own `general.md` replaces it. A file with a mistake is named in a notice, and the others still load. Use `/reload` after a change.
+
+`hide` adds to the [option](#options) of that name, which is for every agent. The agents that this one starts do not get these tools either. A name that no tool has hides nothing and is no mistake, so check the spelling. An agent that has `shell` can still change files without `edit` and `write`.
+
+## Choose its plugins
+
+An agent loads your `init.lua`, with all its plugins. Hiding a plugin's tools leaves its checks and prompts in place. To leave out the whole plugin, look at `MOTE_SUBAGENT`, which is set only in an agent:
+
+```lua
+{ "mote.todo", enabled = os.getenv("MOTE_SUBAGENT") == nil },
+```
+
+It holds JSON, in which `agent` is the agent's name and `depth` is 1 for an agent of the main one and 2 for an agent of that. To choose by name, read it at the top of `init.lua`:
+
+```lua
+local text = os.getenv("MOTE_SUBAGENT")
+local agent = text and mote.json.decode(text).agent -- nil in your own session
+```
+
+```lua
+{ "mote.todo", enabled = agent ~= "reviewer" },
+```
+
+Leave `mote.subagents` on: it gives the agent its prompt and hides its tools.
 
 ## Choose its model
 
