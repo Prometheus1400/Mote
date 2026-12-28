@@ -12,7 +12,9 @@ local SEEN = [[{ name = "me.seen", setup = function()
 	end)
 	mote.ui.register_view({ id = "seen", area = "above-composer", render = function()
 		local turn = mote.extensions.get("mote.activity", "get")()
-		return { text = mote.json.encode({ tools = tools, turn = turn }) }
+		-- Its own field, because the order of keys in JSON is not fixed.
+		local between = turn ~= nil and turn.step == 1 and #turn.running == 0
+		return { text = mote.json.encode({ tools = tools, turn = turn, between = between }) }
 	end })
 end },]]
 
@@ -54,9 +56,8 @@ test("the numbers and the time of a turn while it runs and after it", function()
 	eq(row(s, 0), "")
 	s:start("go")
 	s:eventually(function()
-		has(seen(s), '"step":1')
+		has(seen(s), '"between":true')
 		has(seen(s), '"tools":["read"]')
-		lacks(seen(s), '"text":{"tools"')
 	end)
 	eq(row(s, 1000), "⠋ working · 0s · 200 out")
 	eq(row(s, 63300), "⠸ working · 1m 02s · 200 out")
