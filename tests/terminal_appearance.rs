@@ -1137,14 +1137,9 @@ async fn pointer_geometry_maps_multispan_wrapped_rows_to_semantic_targets() {
     );
     let calls = capture_calls.lock().unwrap().clone();
     assert_eq!(
-        calls.first(),
-        Some(&true),
-        "focusable view enables pointer capture"
-    );
-    assert_eq!(
-        calls.last(),
-        Some(&false),
-        "pointer capture released on exit"
+        calls,
+        [true, false],
+        "the click that focused the view captured the pointer, and exit released it"
     );
     let trace = plain_trace.lock().unwrap();
     let lives: Vec<&TraceEntry> = trace

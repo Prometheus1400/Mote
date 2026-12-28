@@ -9,6 +9,7 @@ The frontend owns the draft, focus and what has been printed. It shows what the 
 Mote draws inline, not on a separate screen. The bottom few rows are the **live area**: running tools, the unfinished reply, widgets and the composer. Everything above is ordinary terminal scrollback.
 
 - Finished output is printed once, then belongs to the terminal.
+- The wheel scrolls the terminal. Mote captures the mouse only while a view has focus, because a terminal that reports clicks reports the wheel too and stops scrolling. So a click reaches a view only while a view has the keys, and a view needs a key that opens it.
 - Routine redraws touch only the live area, and never walk the transcript. A spinner costs the same after ten messages or ten thousand.
 - A resize, `/reload`, a session switch, a theme change and Ctrl+O [rebuild the transcript](../decisions/0081-rebuildable-terminal-output.md) from history. Resizes wait 75 ms to settle. The new output is prepared first. Then Mote clears the screen and scrollback and prints it again. This also removes shell output from before Mote started.
 

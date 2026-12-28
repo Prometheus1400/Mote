@@ -103,8 +103,7 @@ pub trait OutputSink: Send {
     }
     /// Enable or disable pointer (mouse) capture. Off by
     /// default so native terminal scrollback/selection keeps
-    /// working; the loop enables it only while the host has
-    /// registered interactive (focusable) views.
+    /// working; the loop enables it only while a view has focus.
     fn set_pointer_capture(&mut self, _enabled: bool) -> io::Result<()> {
         Ok(())
     }

@@ -641,7 +641,7 @@
 
 ---@class MoteViewOpts
 ---@field area? MoteViewArea
----@field focusable? boolean
+---@field focusable? boolean can have the keys. The mouse is captured only while a view has them
 ---@field data? MoteViewDataName[]  what it gets as `ctx.data`; it is drawn again when that changes
 
 ---@class MoteViewTable
