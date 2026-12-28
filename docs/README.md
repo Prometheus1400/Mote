@@ -18,6 +18,7 @@ Start with the [architecture](design/architecture.md). Using Mote is covered in 
 | [Visual language](design/visual-language.md) | The look Mote draws with no plugin |
 | [Diagnostics](design/diagnostics.md) | Bounded file logs, filtering, trace context and privacy |
 | [Testing](design/testing.md) | Which test goes where, the scripted model and Lua tests |
+| [Releasing](design/releasing.md) | How a version gets out, its archives and the installer |
 
 ## Everything else
 

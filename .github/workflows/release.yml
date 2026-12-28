@@ -1,0 +1,194 @@
+name: Release
+
+# A version in Cargo.toml that has no tag yet is released when it reaches `main`.
+# A pull request that changes the notes or this process builds the archives and
+# publishes nothing.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - CHANGELOG.md
+      - install.sh
+      - .github/release/**
+      - .github/workflows/release.yml
+
+permissions:
+  contents: read
+
+# Never two releases at once, and never one that is stopped halfway.
+concurrency:
+  group: release-${{ github.event.pull_request.number || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      build: ${{ steps.plan.outputs.build }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Decide what to do
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          [ -n "$version" ]
+          tag=$(git ls-remote --tags origin "refs/tags/v$version")
+          publish=false
+          if [ "$version" != 0.0.0 ] && [ -z "$tag" ]; then
+            .github/release/notes.sh "$version" | tee -a "$GITHUB_STEP_SUMMARY"
+            if [ "$EVENT" = push ]; then publish=true; fi
+          fi
+          build=$publish
+          if [ "$EVENT" = pull_request ]; then build=true; fi
+          printf '%s\n' "version=$version" "build=$build" "publish=$publish" | tee -a "$GITHUB_OUTPUT"
+
+  # A pull request has these tests already.
+  test:
+    needs: plan
+    if: ${{ needs.plan.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/offline-rust
+        with:
+          cache: deps
+      - name: Run the tests
+        run: .github/offline.sh 'cargo test --locked' --tmpfs /tmp:exec
+
+  licences:
+    needs: plan
+    if: ${{ needs.plan.outputs.build == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ABOUT: cargo-about-0.9.3-x86_64-unknown-linux-musl
+      ABOUT_SHA256: 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Write the licences of what Mote contains
+        run: |
+          mkdir -p "$RUNNER_TEMP/about"
+          curl -fsSLo "$RUNNER_TEMP/about.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/$ABOUT.tar.gz"
+          echo "$ABOUT_SHA256  $RUNNER_TEMP/about.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/about.tar.gz" -C "$RUNNER_TEMP/about" --strip-components 1
+          cargo fetch --locked
+          PATH="$RUNNER_TEMP/about:$PATH" .github/release/licences.sh > THIRD_PARTY_LICENSES.txt
+          wc THIRD_PARTY_LICENSES.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: licences
+          path: THIRD_PARTY_LICENSES.txt
+          if-no-files-found: error
+
+  # On the oldest Ubuntu there is: a program does not start with a C library
+  # older than the one it was built with.
+  linux:
+    needs: [plan, licences]
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: licences
+          path: licences
+      - name: Build
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          cargo build --release --locked
+          .github/release/package.sh "$VERSION" "$TARGET" licences/THIRD_PARTY_LICENSES.txt
+      - name: Install it
+        run: .github/release/test_install.sh "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, test, linux]
+    if: ${{ needs.plan.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: archive-*
+          path: dist
+          merge-multiple: true
+      - name: Tag and publish
+        run: |
+          (cd dist && sha256sum -c ./*.sha256)
+          .github/release/notes.sh "$VERSION" > notes.md
+          gh release create "v$VERSION" dist/* --target "$GITHUB_SHA" --title "Mote $VERSION" --notes-file notes.md
+
+  # After the release, which never waits for it: GitHub often has no Mac to run
+  # this on. It can be run again until it finds one.
+  macos:
+    needs: [plan, licences, publish]
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: licences
+          path: licences
+      - name: Test and build
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          cargo fetch --locked
+          .github/offline_macos.sh 'cargo test --locked'
+          cargo build --release --locked
+          .github/release/package.sh "$VERSION" aarch64-apple-darwin licences/THIRD_PARTY_LICENSES.txt
+          .github/release/test_install.sh "$VERSION"
+      - name: Add it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "v$VERSION" dist/* --clobber
