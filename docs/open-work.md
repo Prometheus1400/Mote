@@ -38,7 +38,7 @@
 - [Images](design/tool-system.md#images): Ctrl+V does not take an image from the clipboard, as it does in Pi, so the terminal has to turn it into a path. The terminal does not say when the current model is not sent images. Nothing deletes old image files.
 - A draft cleared with Esc or Ctrl+C is not among the [earlier prompts](design/frontend.md#earlier-prompts). Record it there if undoing the clear turns out not to be enough.
 
-## Memory
+## Infinite context
 
 - Failures while saving a fold, or during a reload, are only partly tested.
 - Check that a model keeps working on an unfinished task, with exact paths and IDs, after several folds. [Alma's postmortems](https://github.com/yetone/alma/tree/e54f42c267d4672a7503aa1df685b94606b93a99/postmortem) report this failing (357, 358), and also one oversized turn that compaction could not shrink (248).
@@ -68,10 +68,10 @@
 
 Mote refuses a session database made before sessions had times, and does not convert it (agreed with Kaleb, 2026-12-26). Remove this section once existing stores are upgraded or set aside.
 
-To keep a store, quit Mote, copy the file, then run once per store:
+To keep a store, quit Mote, copy the file, then run once from each store directory:
 
 ```sh
-sqlite3 .mote/store/sessions.sqlite3 "BEGIN;
+sqlite3 sessions.sqlite3 "BEGIN;
 ALTER TABLE sessions ADD COLUMN created_at INTEGER;
 ALTER TABLE sessions ADD COLUMN updated_at INTEGER;
 PRAGMA user_version=2; COMMIT;"

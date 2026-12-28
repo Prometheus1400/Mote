@@ -1715,6 +1715,8 @@ pub type ServicesFactory = Arc<dyn Fn() -> HostServices + Send + Sync>;
 pub struct SessionLink {
     /// The session's folder, where relative process folders start.
     pub directory: PathBuf,
+    /// The file store of the open session, when one is available.
+    pub store_root: Option<PathBuf>,
     /// Hand the agent a message. True lets it start or prolong a turn.
     pub send: Arc<dyn Fn(crate::contracts::AgentMessage, bool) + Send + Sync>,
     /// The messages the user wrote that wait to be sent.
@@ -8855,13 +8857,16 @@ return {
 return {
     setup = function()
         mote.extensions.export("probe", {
-            run = function(dir)
+            has_no_root = function() return mote.store.root() == nil end,
+            run = function()
+                local dir = assert(mote.store.root())
                 local handle = mote.store.io.create_exclusive(dir .. "/sub/data.bin")
                 local confirmed = mote.store.io.append(handle, 0, "a\0b\n")
                 local stale = mote.store.io.append(handle, 0, "x")
                 local bytes = mote.store.io.read_at(handle, 0, 4)
                 local listed = mote.store.io.list(dir .. "/sub")
                 return {
+                    root = dir,
                     confirmed = confirmed,
                     stale_is_nil = stale == nil,
                     len = #bytes,
@@ -8884,18 +8889,30 @@ return {
             Arc::new(CharEstimator),
         );
         services.store_io = Some(store);
-        let invoke = InvokeRequest::new(
-            loaded.host.generation(),
-            loaded.host.cancel_token(),
-            "store-probe",
-            "probe.run",
-            CallbackKind::Export,
-            vec![json!(
-                std::fs::canonicalize(dir.path()).unwrap().to_str().unwrap()
-            )],
-        )
-        .with_services(services);
-        let result = loaded.host.invoke(invoke).await.unwrap();
+        let invoke = |export| {
+            InvokeRequest::new(
+                loaded.host.generation(),
+                loaded.host.cancel_token(),
+                "store-probe",
+                export,
+                CallbackKind::Export,
+                vec![],
+            )
+        };
+        assert_eq!(
+            loaded
+                .host
+                .invoke(invoke("probe.has_no_root"))
+                .await
+                .unwrap(),
+            json!(true)
+        );
+        let result = loaded
+            .host
+            .invoke(invoke("probe.run").with_services(services))
+            .await
+            .unwrap();
+        assert_eq!(result["root"], json!(dir.path().canonicalize().unwrap()));
         assert_eq!(result["confirmed"], json!(4));
         assert_eq!(result["stale_is_nil"], json!(true));
         assert_eq!(result["len"], json!(4));

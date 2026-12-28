@@ -51,15 +51,15 @@ def mentions(files, timeout):
 
 
 def window(manager, tokens=100000):
-    return test("bench", "memory_window_bench::window_latency",
+    return test("bench", "infinite_context_window_bench::window_latency",
                 [f"window {manager} {tokens} tokens: {one}" for one in ("first request", "later requests")],
                 300, MOTE_MANAGER=manager, MOTE_WINDOW_TOKENS=str(tokens))
 
 
-def memory(mib, timeout):
+def infinite_context(mib, timeout):
     what = ["open", "first request", "second request", "search, then request", "recall, then request"]
-    return test("bench", "memory_bench::benchmark_memory_resume_sizes",
-                [f"memory resume {mib} MiB: {one}" for one in what], timeout, MOTE_MEMORY_BENCH_MIB=str(mib))
+    return test("bench", "infinite_context_bench::benchmark_infinite_context_resume_sizes",
+                [f"infinite-context resume {mib} MiB: {one}" for one in what], timeout, MOTE_INFINITE_CONTEXT_BENCH_MIB=str(mib))
 
 
 def storage(mib, timeout):
@@ -89,11 +89,11 @@ def startup():
                   expect, 900)
 
 
-PR = [mentions(20000, 300), window("memory"), memory(10, 300)]
+PR = [mentions(20000, 300), window("infinite-context"), infinite_context(10, 300)]
 NIGHTLY = PR + [
     mentions(200000, 900),
     window("default"),
-    memory(100, 900),
+    infinite_context(100, 900),
     test("bench", "session_resume_bench::benchmark_session_resume_storage", [], 300),
     storage(10, 600),
     storage(100, 1800),
@@ -111,7 +111,7 @@ NIGHTLY = PR + [
     test("plugins", "tools_in_looks::cost_of_a_redraw", ["redraw of 10 calls: "], 600),
 ]
 # Needs about 10 GiB of disk under TMPDIR, and time.
-STRESS = [memory(1000, 5400), storage(1000, 7200), terminal(1000, ["sqlite"], 5400)]
+STRESS = [infinite_context(1000, 5400), storage(1000, 7200), terminal(1000, ["sqlite"], 5400)]
 TIERS = {"pr": PR, "nightly": NIGHTLY, "stress": STRESS}
 
 

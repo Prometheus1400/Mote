@@ -20,7 +20,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 MOTE = REPO / "target/release/mote"
 RUNS, WARM_UP, TOGETHER = 15, 2, 4
-PLUGINS = ["mote.subagents", "mote.processes", "mote.dock", "mote.activity", "mote.stash", "mote.memory"]
+PLUGINS = ["mote.subagents", "mote.processes", "mote.dock", "mote.activity", "mote.stash", "mote.infinite-context"]
 
 asked, tools, release = {}, set(), threading.Event()
 
@@ -119,7 +119,7 @@ def main():
                 agent = Agent(root, f"one{run}-{len(plugins)}")
                 took = agent.request()
                 held, rss = footprint(agent.process.pid), resident(agent.process.pid)
-                assert ({"agent", "process", "memory_recall"} <= tools) == bool(plugins), tools
+                assert ({"agent", "process", "infinite_context_recall"} <= tools) == bool(plugins), tools
                 release.set()
                 ended = agent.finish()
                 if run >= WARM_UP:

@@ -19,7 +19,7 @@ async fn look(name: &str) -> Arc<Loaded> {
         name => format!(", 'mote.tools', {{ 'mote.ui.presets', opts = {{ preset = '{name}' }} }}"),
     };
     let source = format!(
-        "return {{ {{ dir = {:?}, plugins = {{ 'mote.processes', 'mote.memory', 'mote.subagents', 'mote.todo', 'mote.ask', 'mote.web-search'{preset} }} }} }}",
+        "return {{ {{ dir = {:?}, plugins = {{ 'mote.processes', 'mote.infinite-context', 'mote.subagents', 'mote.todo', 'mote.ask', 'mote.web-search'{preset} }} }} }}",
         env!("CARGO_MANIFEST_DIR")
     );
     std::fs::write(&init, source).unwrap();
@@ -186,37 +186,37 @@ fn cases() -> Vec<Case> {
             ok("a1  reviewer  running, 4s  Check the diff"),
         ),
         (
-            "memory_compress",
+            "infinite_context_compress",
             json!({"ranges": [{"first": 1, "last": 9, "topic": "retry fix", "summary": "s"}]}),
             None,
         ),
         (
-            "memory_compress",
+            "infinite_context_compress",
             json!({"ranges": [{"first": 1, "last": 9, "topic": "retry fix", "summary": "s"}]}),
             ok("Compressed blocks:\nb1 [1–9] retry fix"),
         ),
         (
-            "memory_compress",
+            "infinite_context_compress",
             json!({"ranges": [{"first": 1, "last": 9, "topic": "retry fix", "summary": "s"}]}),
             ok("Compression failed: overlaps b1"),
         ),
         (
-            "memory_recall",
+            "infinite_context_recall",
             json!({"block_id": "b1"}),
             ok("Evidence page offset=0; items=1; total_items=3\nposition 1 (user): hi"),
         ),
         (
-            "memory_search",
+            "infinite_context_search",
             json!({"query": "retry"}),
             ok("Search results:\nposition 4, block b1\nretry twice"),
         ),
         (
-            "memory_status",
+            "infinite_context_status",
             json!({}),
-            ok("Memory status: scope=uncompressed; view=ranges\nBudget: a\nb\nc"),
+            ok("Infinite context status: scope=uncompressed; view=ranges\nBudget: a\nb\nc"),
         ),
         (
-            "memory_cache",
+            "infinite_context_cache",
             json!({}),
             ok(
                 "Cache report: partial=false input=10 cached=9 output=1 hit_pct=90.0 new=1 repay=0 unknown=0\nx",
@@ -332,9 +332,9 @@ async fn the_native_look_uses_the_tools_words() {
             " • could not fold 1 range · retry fix",
             "   Compression failed: overlaps b1",
             " • recalled block b1 · 1 of 3 items",
-            " • searched memory for retry · 1 match",
-            " • checked memory",
-            " • checked the memory cache · 90% cached",
+            " • searched infinite-context for retry · 1 match",
+            " • checked infinite-context",
+            " • checked the infinite-context cache · 90% cached",
             " · updating todos",
             " • finished Read the parser · now Write tests",
             " • added 2 todos",
@@ -378,8 +378,8 @@ async fn codex_uses_the_tools_words() {
             "• Could not fold 1 range (retry fix)",
             "  └ Compression failed: overlaps b1",
             "• Recalled block b1 (1 of 3 items)",
-            "• Searched memory for retry (1 match)",
-            "• Checked the memory cache (90% cached)",
+            "• Searched infinite-context for retry (1 match)",
+            "• Checked the infinite-context cache (90% cached)",
             "• Finished Read the parser (now Write tests)",
             "• Added 2 todos",
             "• Asked Which cache? (In memory)",
@@ -410,12 +410,12 @@ async fn claude_code_names_the_tool_and_says_what_it_did_below() {
             "  ⎿  Asked reviewer (Check the diff)",
             "     One bug in web.rs",
             "  ⎿  Listed 1 agent",
-            "⏺ Memory(1 range)",
+            "⏺ Infinite-context(1 range)",
             "  ⎿  Folding 1 range…",
             "  ⎿  Folded 1 range (retry fix)",
-            "  ⎿  Searched memory for retry (1 match)",
-            "⏺ Memory",
-            "  ⎿  Checked the memory cache (90% cached)",
+            "  ⎿  Searched infinite-context for retry (1 match)",
+            "⏺ Infinite-context",
+            "  ⎿  Checked the infinite-context cache (90% cached)",
             "⏺ Todo(Read the parser)",
             "  ⎿  Finished Read the parser (now Write tests)",
             "  ⎿  Added 2 todos",
@@ -440,8 +440,8 @@ async fn quiet_keeps_one_row_per_call_and_groups_by_plugin() {
         "asked reviewer · Check the diff",
         "told reviewer · also web.rs",
         "folded 1 range · retry fix",
-        "searched memory for retry · 1 match",
-        "checked memory",
+        "searched infinite-context for retry · 1 match",
+        "checked infinite-context",
         "updating todos",
         "could not update todos",
         "asked Which cache? · In memory",
@@ -450,12 +450,18 @@ async fn quiet_keeps_one_row_per_call_and_groups_by_plugin() {
     ] {
         assert!(shown.contains(text), "no {text:?} in\n{shown}");
     }
-    let together = draw(&loaded, 100, false, &cases()[1..]).await;
+    let together = draw(&loaded, 120, false, &cases()[1..]).await;
     let first = together.lines().next().unwrap();
     assert!(
-        ["process 7", "agent 8", "memory 7", "todo 2", "ask 5"]
-            .iter()
-            .all(|count| first.contains(count)),
+        [
+            "process 7",
+            "agent 8",
+            "infinite-context 7",
+            "todo 2",
+            "ask 5"
+        ]
+        .iter()
+        .all(|count| first.contains(count)),
         "{together}"
     );
     assert!(
@@ -471,7 +477,7 @@ async fn every_call_fits_and_names_its_subject_at_every_width() {
         let loaded = look(name).await;
         for width in [20, 40, 100] {
             let shown = all(&loaded, width).await;
-            for text in ["web", "memory"] {
+            for text in ["web", "infinite"] {
                 let found = shown.to_lowercase().contains(text);
                 assert!(found, "{name} at {width} lost {text}:\n{shown}");
             }

@@ -1,5 +1,5 @@
 -- What may be folded and how it is saved, in a real session. The code in the
--- long strings runs as `mote.memory`, with the `mote` that plugins get.
+-- long strings runs as `mote.infinite-context`, with the `mote` that plugins get.
 
 local CODE = 'fn refresh() {\n\tlet token = "refresh_token";\n\tassert_eq!(token, expected);\n}\n'
 
@@ -8,7 +8,7 @@ local CODE = 'fn refresh() {\n\tlet token = "refresh_token";\n\tassert_eq!(token
 local function history()
 	local s = open({
 		plugins = "",
-		inside = "mote.memory",
+		inside = "mote.infinite-context",
 		files = { ["code.rs"] = CODE, ["long.txt"] = ("oversized-evidence-"):rep(80) },
 	})
 	s:expect_calls({ { "read", { path = "code.rs" } }, { "read", { path = "long.txt" } } })
@@ -244,7 +244,7 @@ inside(
 	local function status(through, session)
 		runtime.snapshot = { session_id = "s1", through = through, decision = { action = "hold", reason = "quiet" },
 			refs = { { pos = 3, kind = "tool", tokens = 10, tagged = false } } }
-		return tools.memory_status({ session_id = session, args = {} })
+		return tools.infinite_context_status({ session_id = session, args = {} })
 	end
 	local now = status(7)
 	has(now, "Last preparation snapshot (historical): bound=7 session=s1 action=hold reason=quiet")

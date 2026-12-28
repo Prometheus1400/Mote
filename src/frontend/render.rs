@@ -920,7 +920,7 @@ mod tests {
             (crate::contracts::EFFORT_OWNER, "selected"),
             (crate::contracts::MODEL_OWNER, "selected"),
             ("ext.plugin", "selected"),
-            ("mote.memory", "policy"),
+            ("fixture.context", "policy"),
         ] {
             assert!(
                 render_record(&record(owner, kind), 40).is_empty(),

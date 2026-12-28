@@ -129,15 +129,15 @@ The contract was already covered by unit tests of the host with fixture plugins,
 ### 6. Move plugin rules to Lua tests and retain integration coverage
 
 - [x] Todo, stash, web search, line, queue, ask, history, processes and dock: all their tests are Lua now.
-- [x] Memory: policy, ledger, echo, blocks, projection, presentation and manager are tested in Lua. Modules that need `mote` run as `mote.memory` in a session. No Rust test embeds a plugin's source.
-- [x] Sessions use SQLite unless a test asks for JSONL. Todo, stash and memory run on both.
-- [x] A write that fails, a busy session and a closed one: [`plugin_saves`](../../tests/plugin_saves.rs) for todo and stash, Lua for memory.
+- [x] Infinite context: policy, ledger, echo, blocks, projection, presentation and manager are tested in Lua. Modules that need `mote` run as `mote.infinite-context` in a session. No Rust test embeds a plugin's source.
+- [x] Sessions use SQLite unless a test asks for JSONL. Todo, stash and infinite context run on both.
+- [x] A write that fails, a busy session and a closed one: [`plugin_saves`](../../tests/plugin_saves.rs) for todo and stash, Lua for infinite context.
 - [x] Every plugin has behaviour tests. [`plugin_manifest`](../../tests/plugin_manifest.rs) loads each entry alone.
 - [x] The rules of `mote.widgets` are Lua cases. The rest of `widgets_plugin.rs` tested the layout hook, hidden views and native rows of Mote itself, so it is [`view_layout`](../../tests/view_layout.rs) in the core suite and loads no plugin. What is left of subagents and tools in Rust needs real agent processes or every look.
 
 **Found:** a file that lists its cases with `pairs` has them in another order in each Lua state. The runner picked cases by position, so one could run twice and another never. It picks them by name now, and a test covers it. A reload also reported what the old plugins were drawing as their failure, which is fixed.
 
-`/memory` showed nothing. The command returned its text, which Mote ignores for session commands, and the old test called the function through a table that stood in for `mote`. It posts a notice now.
+`/infinite-context` showed nothing. The command returned its text, which Mote ignores for session commands, and the old test called the function through a table that stood in for `mote`. It posts a notice now.
 
 What each plugin's Lua tests cover, and what stays in Rust:
 
@@ -148,7 +148,7 @@ What each plugin's Lua tests cover, and what stays in Rust:
 | dock | 1 | Lists, opens and stops processes | Agents in the dock (`subagents_plugin`) |
 | history | 4 | Search, scopes, both stores, beside the queue | |
 | line | 8 | Facts, items, widths, failures, looks | |
-| memory | 55 | All rules above, bounds of a search, tools on both stores, guidance | Provider wires, compaction, overflow, forks |
+| infinite-context | 55 | All rules above, bounds of a search, tools on both stores, guidance | Provider wires, compaction, overflow, forks |
 | presets | 8 | The command, saved choices, added looks | What each look draws |
 | processes | 6 | Messages, limits, shell check, `notify` | |
 | queue | 15 | Queue, steer, stop, edit, looks | |
@@ -163,7 +163,7 @@ What each plugin's Lua tests cover, and what stays in Rust:
 ### 7. Reduce repeated builds and duplicate coverage
 
 - [x] Each [suite](../../tests/suites/ui.rs) declares its helpers once, and test files use them from there (`9bd6023`).
-- [x] Session tests share one strict queue in [scripted.rs](../../tests/support/scripted.rs), with gates and a resolver. 16 of 28 `impl Model for` are left. Those outside `scripted.rs` measure (`bench`, `context_usage`), check provider wiring (`release_contracts`, `reasoning_effort`, `provider_management`, `provider_startup`), run in another process (`json_session`), answer by content (`reversible_memory`), refuse everything (`plugin_sessions`) or belong to item 8 (`transcript_spacing`).
+- [x] Session tests share one strict queue in [scripted.rs](../../tests/support/scripted.rs), with gates and a resolver. 16 of 28 `impl Model for` are left. Those outside `scripted.rs` measure (`bench`, `context_usage`), check provider wiring (`release_contracts`, `reasoning_effort`, `provider_management`, `provider_startup`), run in another process (`json_session`), answer by content (`infinite_context`), refuse everything (`plugin_sessions`) or belong to item 8 (`transcript_spacing`).
 - [x] One `plugins` suite. [`suite_layout`](../../tests/suite_layout.rs) checks that every test file, nested module and helper is part of a suite, and that the core suites name no first-party plugin.
 - [x] `bench` needs the `bench` feature, so `cargo test --locked` neither builds nor runs it. Its tests stay ignored.
 
@@ -239,7 +239,7 @@ Keep the local correctness suite fast. GitHub runs it too, then provides additio
 | Trigger | Additional work |
 | --- | --- |
 | Local `cargo test --locked` | None. No benchmark target, release build, large fixtures or Rex dependency. |
-| Pull request and push to `main` | Separate release job. Run file mentions on a fixed tree, memory window latency and 10 MiB memory resume. Report results even for Lua-only changes. |
+| Pull request and push to `main` | Separate release job. Run file mentions on a fixed tree, infinite-context window latency and 10 MiB infinite-context resume. Report results even for Lua-only changes. |
 | Nightly on `main` | Run all [bench probes](../../tests/suites/bench.rs), including both PTY drivers. Run the full spacing parity matrix from item 8, both stores and repeated race checks in a separate correctness step. |
 | Manual GitHub `workflow_dispatch` | Select a named workload for investigation or request the 1,000 MiB stress cases. Bound time, disk and memory separately from nightly runs. |
 
@@ -248,7 +248,7 @@ Keep the local correctness suite fast. GitHub runs it too, then provides additio
 - [x] **Cover measurements outside `bench`.** They are in the nightly list. [The first run](https://github.com/Prometheus1400/Mote/actions/runs/52216937605) showed that the look switch still loaded the looks from the folder they had left. [Repaired](https://github.com/Prometheus1400/Mote/actions/runs/52218183747), it passes. `suite_layout` fails for an ignored test that the runner doesn't name. The interactive appearance preview stays manual.
 - [ ] **Publish comparable results.** `results.json` has the raw samples, commit, compiler and machine. The summary compares with the last good run on `main`, and says when there is none or it ran elsewhere. The short list has a baseline since the first run on `main`, the nightly one not yet. **Still to show:** a comparison. Kaleb decides on a regression threshold once repeated runs show the variance.
 
-The [first run](https://github.com/Prometheus1400/Mote/actions/runs/52213470678) on GitHub measured mentions and the memory resume, and failed for the window, whose new check expected 13 requests where the script makes 12. The [second](https://github.com/Prometheus1400/Mote/actions/runs/52215143224) passed with all three.
+The [first run](https://github.com/Prometheus1400/Mote/actions/runs/52213470678) on GitHub measured mentions and the infinite-context resume, and failed for the window, whose new check expected 13 requests where the script makes 12. The [second](https://github.com/Prometheus1400/Mote/actions/runs/52215143224) passed with all three.
 
 **Verify in Actions:** show a small run, a full scheduled-equivalent run via manual dispatch and a failure from a missing fixture. Confirm a PR reports results without updating the trusted baseline. Record job duration and artifact links before deciding whether to expand the PR workload. No benchmark was run during this audit.
 

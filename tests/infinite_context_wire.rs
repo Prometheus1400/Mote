@@ -1,4 +1,4 @@
-//! A suggestion of the memory plugin as each provider gets it.
+//! A suggestion of the infinite-context plugin as each provider gets it.
 
 use mote::contracts::{Call, Entry, Limits, Message, ProviderMetadata, Reply, Request, Usage};
 use mote::providers::{
@@ -47,7 +47,7 @@ fn measured(text: &str, calls: Vec<Call>, input: u64) -> Reply {
 }
 
 fn suggestion(message: &Message) -> bool {
-    matches!(message, Message::Conversation(Entry::User(text)) if text.starts_with("Memory suggestion"))
+    matches!(message, Message::Conversation(Entry::User(text)) if text.starts_with("Infinite context suggestion"))
 }
 
 fn encoded(decoder: impl ProviderDecoder, model: ResolvedModel, request: &Request) -> Value {
@@ -62,7 +62,7 @@ fn encoded(decoder: impl ProviderDecoder, model: ResolvedModel, request: &Reques
 #[tokio::test]
 async fn a_suggestion_is_the_last_user_message_on_every_wire_and_is_not_saved() {
     let session = Session::open(
-        r#"{ "mote.memory", opts = { preserve_recent_messages = 0, preserve_recent_tokens = 0 } }"#,
+        r#"{ "mote.infinite-context", opts = { preserve_recent_messages = 0, preserve_recent_tokens = 0 } }"#,
         |root, headless| {
             std::fs::write(root.join("work/weather.txt"), "sunny in Paris").unwrap();
             headless
@@ -106,7 +106,7 @@ async fn a_suggestion_is_the_last_user_message_on_every_wire_and_is_not_saved() 
         last["content"]
             .as_str()
             .unwrap()
-            .contains("Memory suggestion")
+            .contains("Infinite context suggestion")
     );
     let of = |kind: &str| input.iter().find(|item| item["type"] == kind).unwrap();
     assert_eq!(of("function_call")["call_id"], "call_tail");
@@ -114,7 +114,9 @@ async fn a_suggestion_is_the_last_user_message_on_every_wire_and_is_not_saved() 
     assert_eq!(of("function_call_output")["call_id"], "call_tail");
     assert_eq!(of("function_call_output")["output"], content);
     let system = openai["instructions"].as_str().unwrap();
-    assert!(system.contains("Reversible memory:") && !system.contains("Memory suggestion"));
+    assert!(
+        system.contains("Infinite context:") && !system.contains("Infinite context suggestion")
+    );
     let before = encoded(
         OpenAiDecoder,
         resolved("openai", "api-key", "test-model"),
@@ -168,5 +170,5 @@ async fn a_suggestion_is_the_last_user_message_on_every_wire_and_is_not_saved() 
         saved.push_str(&String::from_utf8_lossy(&bytes));
     }
     assert!(saved.contains("What is the weather?"), "the store is read");
-    assert!(!saved.contains("Memory suggestion"));
+    assert!(!saved.contains("Infinite context suggestion"));
 }

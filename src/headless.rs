@@ -75,11 +75,6 @@ use crate::tools::{CheckedTools, NativeTools, ToolOptions};
 use crate::user_shell::{ShellCommand, ShellDone, ShellOutputSink, ShellRecord};
 
 mod retry;
-
-/// Where sessions are kept, relative to the launch directory, unless
-/// `--store` says otherwise.
-pub const DEFAULT_STORE_ROOT: &str = ".mote/store";
-
 mod shell;
 
 pub async fn run_once(text: String, services: Services, observe: Observe) -> ResultOf<()> {
@@ -436,6 +431,7 @@ struct State {
     loaded: Option<Arc<Loaded>>,
     backend: Option<Arc<LuaSessionBackend>>,
     byte_store: Option<Arc<FileByteStore>>,
+    default_store: bool,
     direct_model: Option<Arc<dyn DirectModel>>,
     tools: Option<CheckedTools>,
     session: Option<Arc<Session>>,
@@ -520,6 +516,7 @@ impl PersistentHeadless {
                 loaded: None,
                 backend: None,
                 byte_store: None,
+                default_store: false,
                 direct_model: None,
                 tools: None,
                 session: None,
@@ -588,6 +585,13 @@ impl PersistentHeadless {
     /// `program`. Its options are those that hold for every session.
     pub fn with_program(self, program: Program) -> PersistentHeadless {
         self.core.state.lock().unwrap().program = Some(program);
+        self
+    }
+
+    /// The configured store is the CLI's default, so resume commands need no
+    /// `--store` argument.
+    pub fn with_default_store(self) -> PersistentHeadless {
+        self.core.state.lock().unwrap().default_store = true;
         self
     }
 
@@ -1542,9 +1546,8 @@ impl HeadlessCore {
         Ok(record.as_ref().and_then(title_of))
     }
 
-    /// The command that opens this session again from the same directory, or
-    /// the original of a rewound session nothing is saved in. `None` when
-    /// there is nothing saved to come back to.
+    /// The command that opens this session again, or opens the original of an
+    /// unsaved rewind. `None` when there is nothing saved to come back to.
     pub fn resume_command(&self) -> Option<String> {
         let open = self.open_now()?;
         let id = match open.unsaved.lock().unwrap().as_ref() {
@@ -1552,7 +1555,7 @@ impl HeadlessCore {
             None => open.id,
         };
         let mut command = format!("mote --session {}", shell_word(&id));
-        if self.cfg.store_root != std::path::Path::new(DEFAULT_STORE_ROOT) {
+        if !self.state.lock().unwrap().default_store {
             command.push_str(" --store ");
             command.push_str(&shell_word(&self.cfg.store_root.to_string_lossy()));
         }
@@ -2324,6 +2327,7 @@ impl HeadlessCore {
         };
         loaded.set_session_link(SessionLink {
             directory,
+            store_root: self.byte_store().map(|store| store.root().to_path_buf()),
             queue: Arc::new(queue),
             change_queue: Arc::new(change_queue),
             prompts: Arc::new(prompts),

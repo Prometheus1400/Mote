@@ -22,12 +22,12 @@ mod seeded_store;
 
 #[path = "../file_mentions_bench.rs"]
 mod file_mentions_bench;
+#[path = "../infinite_context_bench.rs"]
+mod infinite_context_bench;
+#[path = "../infinite_context_window_bench.rs"]
+mod infinite_context_window_bench;
 #[path = "../interactive_resume_bench.rs"]
 mod interactive_resume_bench;
-#[path = "../memory_bench.rs"]
-mod memory_bench;
-#[path = "../memory_window_bench.rs"]
-mod memory_window_bench;
 #[path = "../notice_replay_bench.rs"]
 mod notice_replay_bench;
 #[path = "../provider_startup.rs"]

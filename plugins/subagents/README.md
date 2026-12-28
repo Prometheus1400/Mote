@@ -71,7 +71,7 @@ These are the defaults. Give only what you want to change.
     max_nested = 2,              -- how many one agent may have running
     prompt = nil,                -- function(default, run) returns what every agent is told first
     quiet_after = 300,           -- seconds without progress before the agent is told; 0 is never
-    store = ".mote/agent-sessions",
+    store = nil,                 -- defaults to agent-sessions under the open session's store
     launch = nil,                -- function(run) changes a run, or refuses it: return nil, "why"
     notify = nil,                -- function(run, event) decides what the agent hears
     widget = {                   -- the list above the composer; false for none
@@ -97,6 +97,8 @@ These are the defaults. Give only what you want to change.
     },
 } }
 ```
+
+Agents save their conversations in a separate `agent-sessions` folder under the store shown by `/session`. They stay out of your session picker even when they work in the same directory. To choose another folder, set `store` to an absolute path, a path starting with `~/`, or a path relative to the open session's working directory.
 
 Let the agent choose between two models:
 

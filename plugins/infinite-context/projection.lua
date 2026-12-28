@@ -1,11 +1,11 @@
--- Pure projection of a bounded memory view into host request items.
+-- Pure projection of a bounded infinite-context view into host request items.
 --
 -- Records stay history references: the host adds the tag and reads the text.
 -- Only the few messages whose content changes are sent as new messages.
 local M = {}
 
 local FEEDBACK_KIND = "workflow.feedback"
-local COMPRESS = "memory_compress"
+local COMPRESS = "infinite_context_compress"
 local CLIPPED_SUMMARY = 200
 local KEEP_HEAD, KEEP_TAIL, MIN_SHORTEN_TOKENS = 2000, 2000, 1000
 

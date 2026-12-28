@@ -17,7 +17,7 @@ local function safe_prefix(text, limit)
 end
 
 function M.blocks(mote, blocks)
-	local out = { "Memory blocks:" }
+	local out = { "Infinite context blocks:" }
 	local bytes, count, cap, limit = #out[1], 0, 80, 10000
 	local omitted = false
 	local function add(block, depth)
@@ -79,7 +79,7 @@ function M.receipt(mote, result)
 	return table.concat(out, "\n")
 end
 
--- A command the user ran is conversation: memory reads its record as the user
+-- A command the user ran is conversation: infinite-context reads its record as the user
 -- message a request carries for it (`ShellRecord::model_text`). `shell` keeps
 -- it from counting as the prompt that opens a turn.
 function M.conversation(records)
@@ -146,7 +146,7 @@ function M.status(snapshot, status, args)
 	local scope = args.scope == "compressed" and "compressed" or "uncompressed"
 	local view = args.view == "messages" and "messages" or "ranges"
 	local first, limit = page_bounds(args.first, args.limit)
-	local out = { "Memory status: scope=" .. scope .. "; view=" .. view }
+	local out = { "Infinite context status: scope=" .. scope .. "; view=" .. view }
 	out[#out + 1] = string.format(
 		"Budget: available=%s; protected=%s; foldable=%s; estimated_savings=%s",
 		clean(status.available_tokens),

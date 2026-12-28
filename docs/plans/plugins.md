@@ -25,7 +25,7 @@ Tool calls in Kaleb's 225 Pi sessions touched in the 30 days before 2026-12-26:
 ```lua
 return {
     { "Prometheus1400/Mote", plugins = {
-        "mote.memory",
+        "mote.infinite-context",
         "mote.dock",
         { "mote.processes", opts = { max_running = 8 } },
     } },

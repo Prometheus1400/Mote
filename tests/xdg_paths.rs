@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 
 use tempfile::TempDir;
@@ -9,17 +9,10 @@ use fixture_provider::{FixtureProvider, SELECT};
 fn run_mote(root: &TempDir, extra_args: &[&str]) -> std::process::Output {
     let work = root.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
-    let sessions = root.path().join("sessions");
-    let mut args = vec![
-        "--headless",
-        "--store",
-        sessions.to_str().unwrap(),
-        "--dir",
-        work.to_str().unwrap(),
-    ];
-    args.extend_from_slice(extra_args);
     Command::new(env!("CARGO_BIN_EXE_mote"))
-        .args(args)
+        .current_dir(root.path())
+        .args(["--headless", "--dir", "work"])
+        .args(extra_args)
         .env("XDG_CONFIG_HOME", root.path().join("config-home"))
         .env("XDG_DATA_HOME", root.path().join("data-home"))
         .env("XDG_CACHE_HOME", root.path().join("cache-home"))
@@ -81,7 +74,7 @@ fn explicit_init_overrides_existing_default_config_init() {
 }
 
 #[test]
-fn launch_writes_only_session_store_and_leaves_xdg_data_private() {
+fn launch_saves_sessions_under_private_xdg_data() {
     let root = TempDir::new().unwrap();
     let provider = FixtureProvider::start();
     provider.connect(&root.path().join("config-home"));
@@ -94,8 +87,13 @@ fn launch_writes_only_session_store_and_leaves_xdg_data_private() {
     );
     provider.check_exhausted();
     let data = root.path().join("data-home/mote");
-    assert!(data.is_dir());
-    assert!(root.path().join("sessions").exists());
+    assert_eq!(
+        std::fs::metadata(&data).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert!(data.join("sessions/sessions.sqlite3").is_file());
+    assert!(!root.path().join("work/.mote").exists());
+    assert!(!root.path().join(".mote").exists());
     assert!(!root.path().join("config-home/mote/settings.json").exists());
     assert!(
         !root
@@ -104,7 +102,45 @@ fn launch_writes_only_session_store_and_leaves_xdg_data_private() {
             .exists()
     );
     assert!(
-        !Path::new(&data).join("settings.json").exists(),
+        !data.join("settings.json").exists(),
         "config must not live under data"
     );
+}
+
+#[test]
+fn a_relative_store_override_is_relative_to_the_launch_directory() {
+    let root = TempDir::new().unwrap();
+    let output = run_mote(&root, &["--store", "other sessions", "--new", "s1"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        root.path()
+            .join("other sessions/sessions.sqlite3")
+            .is_file()
+    );
+    assert!(!root.path().join("work/other sessions").exists());
+    assert!(!root.path().join("data-home/mote/sessions").exists());
+}
+
+#[test]
+fn help_and_model_listing_do_not_open_a_store() {
+    let root = TempDir::new().unwrap();
+    for flag in ["--help", "--list-models"] {
+        let output = run_mote(&root, &[flag, "--dir", "unused"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if flag == "--help" {
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("$XDG_DATA_HOME/mote/sessions")
+            );
+        }
+        assert!(!root.path().join("data-home/mote/sessions").exists());
+        assert!(!root.path().join("unused").exists());
+    }
 }

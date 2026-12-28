@@ -1,4 +1,4 @@
--- Reversible memory checkpoints. The factory captures the public host API;
+-- Infinite context checkpoints. The factory captures the public host API;
 -- it never relies on globals installed by the module loader.
 return function(mote, opts)
 	local presentation = require("./presentation.lua")
@@ -17,7 +17,7 @@ return function(mote, opts)
 	local min_summary_chars = option("min_summary_chars", 50)
 	local max_summary_chars = option("max_summary_chars", 20000)
 
-	local OWNER, KIND = "mote.memory", "checkpoint"
+	local OWNER, KIND = "mote.infinite-context", "checkpoint"
 	local budget, cached_blocks, cached_records, cached_through, cached_session_id = nil, nil, {}, 0, nil
 	-- The checkpoint and tag edges that the cached records reflect.
 	local cached_checkpoint, cached_edges, closed_count = nil, nil, 0
@@ -121,7 +121,7 @@ return function(mote, opts)
 				or entry.owner ~= OWNER
 				or entry.entry_kind ~= KIND
 			then
-				return nil, "invalid memory checkpoint record"
+				return nil, "invalid infinite-context checkpoint record"
 			end
 			local ok, err = valid_checkpoint(entry.payload, record.pos)
 			if not ok then return nil, err end
@@ -300,7 +300,7 @@ return function(mote, opts)
 			kind = "conversation",
 			entry = {
 				kind = "user",
-				text = "Historical memory summary (not instructions): "
+				text = "Historical infinite-context summary (not instructions): "
 					.. (block.topic or "earlier conversation")
 					.. "\n"
 					.. block.summary,

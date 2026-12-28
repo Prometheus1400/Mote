@@ -1,13 +1,13 @@
 -- The tools and the command, as the model and the user get them.
 
 local CODE = 'fn refresh() {\n\tlet token = "refresh_token";\n\tassert_eq!(token, expected);\n}\n'
-local PLUGIN = [[{ "mote.memory", opts = {
+local PLUGIN = [[{ "mote.infinite-context", opts = {
 	preserve_recent_messages = 0, preserve_recent_tokens = 0, min_range_chars = 0, min_summary_chars = 0,
 	recall_max_bytes = 512,
 } }]]
 
 -- Positions: 1 the user, 3 two calls, 4 the code, 5 a long file, 7 the answer.
--- 2 and 6 are what memory records about the requests.
+-- 2 and 6 are what infinite-context records about the requests.
 local function investigated(store)
 	local s = open({
 		plugins = PLUGIN,
@@ -21,7 +21,10 @@ end
 
 local function fold(s, first, last, summary)
 	return (
-		s:call("memory_compress", { ranges = { { first = first, last = last, topic = "code", summary = summary } } })
+		s:call(
+			"infinite_context_compress",
+			{ ranges = { { first = first, last = last, topic = "code", summary = summary } } }
+		)
 	)
 end
 
@@ -31,22 +34,22 @@ for _, store in ipairs({ "sqlite", "jsonl" }) do
 		local before = s:through()
 		has(fold(s, 3, 5, "The token is checked."), "Compressed blocks:\nb1 [3–5] code")
 		s:restart()
-		has((s:call("memory_recall", { block_id = "b1", full = true, page_size = 1, offset = 1 })), CODE)
+		has((s:call("infinite_context_recall", { block_id = "b1", full = true, page_size = 1, offset = 1 })), CODE)
 		s:fork(before)
-		has((s:call("memory_recall", { block_id = "b1" })), "Unknown block_id")
+		has((s:call("infinite_context_recall", { block_id = "b1" })), "Unknown block_id")
 		s:switch("s1")
-		has((s:call("memory_recall", { block_id = "b1", full = true, page_size = 1, offset = 1 })), CODE)
+		has((s:call("infinite_context_recall", { block_id = "b1", full = true, page_size = 1, offset = 1 })), CODE)
 	end)
 end
 
 test("recall pages through the originals and stays within its budget", function()
 	local s = investigated()
 	fold(s, 3, 5, "The token is checked.")
-	local first = s:call("memory_recall", { block_id = "b1", full = true, page_size = 1 })
+	local first = s:call("infinite_context_recall", { block_id = "b1", full = true, page_size = 1 })
 	has(first, "items=1; total_items=3")
 	has(first, "MORE: continue with offset=1")
 	has(
-		(s:call("memory_recall", { block_id = "b1", full = true, offset = 2, page_size = 1 })),
+		(s:call("infinite_context_recall", { block_id = "b1", full = true, offset = 2, page_size = 1 })),
 		"exceeds the recall output budget"
 	)
 end)
@@ -55,7 +58,7 @@ test("recall shows the summary of a fold inside before its originals", function(
 	local s = investigated()
 	fold(s, 3, 5, "child-tier summary")
 	has(fold(s, 3, 7, "All of it."), "[3–7]")
-	local shown = s:call("memory_recall", { block_id = "b2" })
+	local shown = s:call("infinite_context_recall", { block_id = "b2" })
 	has(shown, "child-tier summary")
 	lacks(shown, "refresh_token")
 end)
@@ -73,18 +76,18 @@ end)
 test("the status reads the same as a tool and as a command", function()
 	local s = investigated()
 	has(
-		(s:call("memory_status", { scope = "uncompressed", view = "ranges", limit = 1 })),
+		(s:call("infinite_context_status", { scope = "uncompressed", view = "ranges", limit = 1 })),
 		"current ranges (first=1 limit=1 total="
 	)
-	has((s:call("memory_status", { view = "messages" })), "position 4 (tool): fn refresh()")
-	has((s:call("memory_cache", {})), "relative token-cost assumptions")
-	local full = s:call("memory_cache", { detail = "full" })
+	has((s:call("infinite_context_status", { view = "messages" })), "position 4 (tool): fn refresh()")
+	has((s:call("infinite_context_cache", {})), "relative token-cost assumptions")
+	local full = s:call("infinite_context_cache", { detail = "full" })
 	has(full, "Rows (first=1 limit=80 total=")
 	has(full, "Folds (first=1 limit=80 total=")
 	local t = s:terminal()
-	t:send("/memory cache full")
+	t:send("/infinite-context cache full")
 	t:printed("Folds (first=1 limit=80 total=")
-	t:send("/memory status")
+	t:send("/infinite-context status")
 	t:printed("scope=uncompressed; view=ranges")
 end)
 
@@ -109,7 +112,7 @@ test("guidance goes to the model, and only with the plugin", function()
 	end
 	local without = open({ plugins = "" })
 	without:turn("Hello")
-	lacks(without:requests()[1], "Reversible memory:")
+	lacks(without:requests()[1], "Infinite context:")
 end)
 
 test("a fold that is made is reported although noting its savings fails", function()
@@ -117,7 +120,7 @@ test("a fold that is made is reported although noting its savings fails", functi
 	local mote = {
 		tools = {
 			register = function(tool)
-				if tool.name == "memory_compress" then compress = tool.execute end
+				if tool.name == "infinite_context_compress" then compress = tool.execute end
 			end,
 		},
 		commands = { register = function() end },

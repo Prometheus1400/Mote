@@ -662,14 +662,32 @@ async fn the_readme_gives_each_run_its_own_worktree() {
         let (status, text) = session.call("agent", waiting(task)).await;
         assert_eq!(status, Status::Succeeded, "{text}");
     }
-    let (_, listed) = session
-        .call(
-            "shell",
-            json!({ "command": "git worktree list | grep -c general-; ls .mote/agent-sessions" }),
-        )
-        .await;
-    assert!(listed.starts_with("2\n"), "{listed}");
-    // Both sessions are saved with the main folder, and not in a worktree.
+    let work = session.work().canonicalize().unwrap();
+    let saved = session
+        .headless
+        .byte_store()
+        .unwrap()
+        .root()
+        .join("agent-sessions/sessions.sqlite3");
+    assert!(saved.is_file());
+    let db = rusqlite::Connection::open(saved).unwrap();
+    let mut statement = db.prepare("SELECT directory FROM sessions").unwrap();
+    let folders = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(folders.len(), 2);
+    assert_ne!(folders[0], folders[1]);
+    for folder in &folders {
+        assert!(
+            Path::new(folder).starts_with(work.join(".worktrees")),
+            "{folder}"
+        );
+        assert!(!Path::new(folder).join(".mote").exists());
+    }
+    assert!(!work.join(".mote").exists());
+    // Both sessions can be reopened from the main session's store.
     let (_, text) = session
         .call(
             "agent",
@@ -677,6 +695,23 @@ async fn the_readme_gives_each_run_its_own_worktree() {
         )
         .await;
     assert!(text.ends_with("answer to more"), "{text}");
+}
+
+#[tokio::test]
+async fn a_store_override_accepts_session_relative_and_home_paths() {
+    let endpoint = Endpoint::start();
+    for (option, expected) in [
+        ("custom agents", "work/custom agents"),
+        ("~/custom agents", "home/custom agents"),
+    ] {
+        let session = open(&endpoint, &format!("store = {option:?},"), &[]).await;
+        let (status, text) = session.call("agent", waiting("where is this saved?")).await;
+        assert_eq!(status, Status::Succeeded, "{text}");
+        let work = session.work();
+        let root = work.parent().unwrap();
+        assert!(root.join(expected).join("sessions.sqlite3").is_file());
+        assert!(!root.join("store/agent-sessions").exists());
+    }
 }
 
 const BACK: &str = "esc to go back";

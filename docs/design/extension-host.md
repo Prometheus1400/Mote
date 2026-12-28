@@ -178,6 +178,7 @@ local answer = session:wait()            -- { state = "completed", text = "...",
 session:stop()
 ```
 
+- **Store:** the child uses the open session's store, even with a different `cwd`. Set `store` to choose another folder. A relative path starts at the open session's working directory. `mote.store.root()` returns the absolute path of the [store directory](context-and-session-store.md#the-store), or `nil` if none is available.
 - **Steering:** `prompt`, `follow_up`, `steer` and `interrupt` do what the user's keys do. `read(first, last)` returns records, as `mote.history.read` does.
 - **Model:** the connection, account, model and effort of the open session, unless `spec` names a model. The account never reaches Lua. A continued session (`session = id`) gets them again too: they are not saved with it.
 - **Ending:** `finish()` lets it complete what it was asked, and `stop()` interrupts it. Both leave it saved. It has 10 seconds to stop, so that it can stop sessions of its own.

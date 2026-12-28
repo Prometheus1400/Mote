@@ -1657,6 +1657,10 @@ function mote.sqlite.open(relative_filename) end
 ---@class MoteStoreApi
 mote.store = {}
 
+---The absolute root of the active file store, or nil when unavailable.
+---@return string|nil
+function mote.store.root() end
+
 ---@param record MoteRecordData
 ---@return string
 function mote.store.encode_record(record) end

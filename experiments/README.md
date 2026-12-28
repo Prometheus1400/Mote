@@ -8,7 +8,7 @@ Prototypes and benchmarks, with what they showed. Measurements describe the vers
 | [03 Inline rendering](03-inline-terminal-rendering/README.md) | What does one changing row cost? | Pi visits every retained component. Mote's own [startup and resize results](03-inline-terminal-rendering/release-reflow.md) are here too |
 | [04 Rust reuse](04-rust-reuse/README.md) | Do the chosen crates and two Codex utilities build together? | Yes, in isolation. [Edit matching](04-rust-reuse/edit-matching.md) compares ways to find text |
 | [05 Session loop](05-session-loop/README.md) | Can one task order steering, saving and closing a turn? | Yes, with scripted reports. Mote's session works this way |
-| [06 Session resume](06-session-resume/README.md) | How do SQLite and JSONL compare as sessions grow? | Led to SQLite as the default. Also [interactive resume](06-session-resume/interactive/README.md) and [memory](06-session-resume/memory.md) |
+| [06 Session resume](06-session-resume/README.md) | How do SQLite and JSONL compare as sessions grow? | Led to SQLite as the default. Also [interactive resume](06-session-resume/interactive/README.md) and [infinite-context](06-session-resume/infinite-context.md) |
 | [07 Vim editor contract](07-vim-editor-contract/README.md) | Can a Lua editor support Vim motions? | Partly at first. The gaps led to [decision 0093](../docs/decisions/0093-editor-contract.md) |
 | [08 File mentions](08-file-mentions/README.md) | Does `@` stay quick in a large tree, without an MPL matcher? | A few milliseconds a key at 200,000 files, and close to `nucleo-matcher` on 20 queries |
 | [09 Agent processes](09-agent-processes/README.md) | What does a process per agent cost? | About 16 ms to start and 7 MiB each, with six plugins and no MCP servers |

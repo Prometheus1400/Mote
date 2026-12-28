@@ -37,9 +37,13 @@ It keeps recent messages word for word and [summarises older ones](../decisions/
 
 A summary is saved as an [extension entry](../decisions/0043-bundled-context-summaries.md) that says which records it covers. The originals stay readable. A failed or cancelled summary is never saved. Only one context operation runs at a time.
 
-[Reversible memory](memory.md) is the alternative, installed as a plugin.
+[Infinite context](infinite-context.md) is the alternative, installed as a plugin.
 
 ## The store
+
+All working directories [share one default store](../decisions/0114-central-session-storage.md) at `$XDG_DATA_HOME/mote/sessions` (normally `~/.local/share/mote/sessions`). `/session` shows the path. `--store DIR` selects a different store. A relative `DIR` starts at the process's working directory, even with `--dir`. [Images](tool-system.md#images) and databases opened with relative paths through `mote.sqlite` live under the selected store too.
+
+`--continue`, the session picker and prompt recall default to the current directory. Ctrl+A in either picker searches every directory in the selected store. An explicit session ID or name also searches the whole store. IDs must be unique within a store.
 
 A store implements `create`, `open`, `list`, `read`, `append` and `fork`. It confirms the highest position up to which everything is saved. An optional `latest` finds an extension's newest entry quickly. Without it, Rust reads backwards 64 records at a time.
 

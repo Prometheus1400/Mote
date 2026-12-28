@@ -1,4 +1,4 @@
--- What each memory tool call does, for every look to draw in its own style.
+-- What each infinite-context tool call does, for every look to draw in its own style.
 -- The tools report most problems as an ordinary result, so the text of the
 -- result decides whether a call worked.
 
@@ -51,8 +51,13 @@ end
 ---@param call MoteDescribeCall
 ---@return MoteToolDescription
 function M.search(call)
-	local text, worked =
-		verb(call, "Search results:", "Searching memory for", "Searched memory for", "Could not search memory for")
+	local text, worked = verb(
+		call,
+		"Search results:",
+		"Searching infinite-context for",
+		"Searched infinite-context for",
+		"Could not search infinite-context for"
+	)
 	local out = { verb = text, subject = one_line(call.args.query) }
 	if worked then
 		-- At the start of a line, so that text inside an excerpt is not counted.
@@ -66,7 +71,13 @@ end
 ---@param call MoteDescribeCall
 ---@return MoteToolDescription
 function M.status(call)
-	local text, worked = verb(call, "Memory status:", "Checking memory", "Checked memory", "Could not check memory")
+	local text, worked = verb(
+		call,
+		"Infinite context status:",
+		"Checking infinite-context",
+		"Checked infinite-context",
+		"Could not check infinite-context"
+	)
 	return done({ verb = text }, worked)
 end
 
@@ -76,9 +87,9 @@ function M.cache(call)
 	local text, worked = verb(
 		call,
 		"Cache report:",
-		"Checking the memory cache",
-		"Checked the memory cache",
-		"Could not check the memory cache"
+		"Checking the infinite-context cache",
+		"Checked the infinite-context cache",
+		"Could not check the infinite-context cache"
 	)
 	local hit = worked and tonumber(call.output:match("hit_pct=(%S+)"))
 	return done({ verb = text, detail = hit and ("%.0f%% cached"):format(hit) or nil }, worked)
