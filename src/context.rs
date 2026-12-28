@@ -1784,9 +1784,10 @@ mod tests {
     fn project_guidance_is_bounded_per_file_and_in_files() {
         let h = harness(vec![], vec![]);
         let dir = tempfile::tempdir().unwrap();
-        write_file(dir.path(), "AGENTS.md", &"x".repeat(64 * 1024 + 100));
+        // The text also has the path, in which a letter can turn up by chance.
+        write_file(dir.path(), "AGENTS.md", &"!".repeat(64 * 1024 + 100));
         let text = guidance(&h, BUNDLED_PROJECT_GUIDANCE_OWNER, dir.path()).unwrap();
-        assert_eq!(text.matches('x').count(), 64 * 1024);
+        assert_eq!(text.matches('!').count(), 64 * 1024);
 
         let root = tempfile::tempdir().unwrap();
         write_file(root.path(), ".git", "");

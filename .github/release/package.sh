@@ -4,7 +4,12 @@
 set -eu -o pipefail
 version=$1 target=$2 licences=$3
 # So that `mote update` knows it may replace this program.
-MOTE_READY_MADE=1 cargo build --release --locked
+# Panic messages name source files: not in the home folder of whoever builds it.
+MOTE_READY_MADE=1 RUSTFLAGS="--remap-path-prefix=$HOME=~" cargo build --release --locked
+if grep -qaF "$HOME/" target/release/mote; then
+  echo "the program names files in $HOME" >&2
+  exit 1
+fi
 program=target/release/mote
 shown=$("$program" --version)
 case $shown in

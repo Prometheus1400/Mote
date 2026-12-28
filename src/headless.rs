@@ -980,7 +980,15 @@ impl HeadlessCore {
     /// Load-time diagnostics plus the callbacks that failed in a turn since,
     /// each once (attributed by owner; a thrown check never becomes feedback).
     pub fn diagnostics(&self) -> Vec<Diagnostic> {
-        self.state.lock().unwrap().diagnostics.clone()
+        // A turn that has just ended may not have handed over its own yet.
+        let state = self.state.lock().unwrap();
+        let new = self.turn_diagnostics.lock().unwrap();
+        state
+            .diagnostics
+            .iter()
+            .chain(new.iter())
+            .cloned()
+            .collect()
     }
 
     pub fn host(&self) -> Option<HostHandle> {
@@ -1836,7 +1844,7 @@ impl HeadlessCore {
     }
 
     /// For callbacks that fail while the turn goes on: the user hears of each
-    /// failure once, and [`Self::diagnostics`] has it when the turn is over.
+    /// failure once, and [`Self::diagnostics`] has it from then on.
     fn failure_report(&self, loaded: &Arc<Loaded>) -> ReportFailure {
         let loaded = Arc::clone(loaded);
         let new = Arc::clone(&self.turn_diagnostics);
@@ -4107,6 +4115,32 @@ mod tests {
         // Fresh VM: cache rebuilt from disk, so v2 (not cached v1).
         assert!(seen[2].contains("guides-v2-token"), "{}", seen[2]);
         assert!(!seen[2].contains("guides-v1-token"), "{}", seen[2]);
+        hl.shutdown().await;
+    }
+
+    /// Clients read the failures once they see that a turn has ended, which is
+    /// a moment before [`PersistentHeadless::turn`] returns.
+    #[tokio::test]
+    async fn a_failed_callback_is_known_before_its_turn_returns() {
+        let root = tempfile::tempdir().unwrap();
+        let hl = PersistentHeadless::new(PersistentConfig {
+            init: None,
+            home: None,
+            store_root: root.path().join("store"),
+            directory: root.path().to_path_buf(),
+            route: None,
+            model_alias: None,
+            observe: Arc::new(|_, _| {}),
+        });
+        hl.create("s1").await.unwrap();
+        let before = hl.diagnostics().len();
+        let report = hl.failure_report(&hl.ui_host().unwrap());
+        report("a.plugin", "no guidance today".to_string());
+        report("a.plugin", "no guidance today".to_string());
+        let known = hl.diagnostics();
+        assert_eq!(known.len(), before + 1, "{known:?}");
+        assert_eq!(known[before].owner.as_deref(), Some("a.plugin"));
+        assert_eq!(known[before].message, "no guidance today");
         hl.shutdown().await;
     }
 }

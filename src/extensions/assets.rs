@@ -175,11 +175,10 @@ pub struct BundledSources {
 impl BundledSources {
     /// The build's default: disk in debug, embedded in release.
     pub fn default_mode() -> BundledSources {
-        if cfg!(debug_assertions) {
-            BundledSources::from_manifest()
-        } else {
-            BundledSources::embedded_only()
-        }
+        #[cfg(debug_assertions)]
+        return BundledSources::from_manifest();
+        #[cfg(not(debug_assertions))]
+        BundledSources::embedded_only()
     }
 
     /// Embedded-only loader (release semantics, any build).
@@ -189,7 +188,9 @@ impl BundledSources {
         }
     }
 
-    /// Disk loader rooted at the repository.
+    /// Disk loader rooted at the repository. Not in a release, which would
+    /// otherwise name the folder it was built in.
+    #[cfg(debug_assertions)]
     pub fn from_manifest() -> BundledSources {
         BundledSources::with_disk_root(Path::new(env!("CARGO_MANIFEST_DIR")))
     }
