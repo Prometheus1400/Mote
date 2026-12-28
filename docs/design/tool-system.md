@@ -53,7 +53,7 @@ An image reaches the model as [a file it reads](../decisions/0111-images-are-rea
 
 ## Controlling tools
 
-- **Checks** (`mote.agent.register_check`, `mote.tools.register_check`) run before each call. Any one can block it. This is where approval prompts belong.
+- **Checks** (`mote.tools.register_check`) run before each call. Any one can block it. This is where approval prompts belong. `mote.agent.register_check` is a different thing: it reads the reply that would end a turn, and can send the agent back to work.
 - **Filters** (`mote.tools.register_filter`, `--hide-tool`) decide which tools exist, for every source. They apply when tools are listed and again when one is called.
 - **Availability** limits a tool to scripts or to direct calls. The default is [both](../decisions/0012-tool-availability.md).
 - **Replacement** swaps the schema the model sees together with the code that runs. Checks and listeners stay.

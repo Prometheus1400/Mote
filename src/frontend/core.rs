@@ -684,7 +684,7 @@ pub struct TerminalCore {
     /// Notices posted from paths that cannot return effects. Drained by
     /// [`TerminalCore::take_notice_effects`] on the live step.
     pending_notices: Vec<Notice>,
-    /// True while a `register_ui_notice` notifier is active: the loop then
+    /// True while a `mote.ui.register_notice` notifier is active: the loop then
     /// renders each notice through it before committing.
     notifier_active: bool,
     /// Orders of `persist = true` notices waiting to be saved with the

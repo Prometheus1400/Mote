@@ -30,7 +30,20 @@ Setup should only register things. The session and other plugins may not be read
 
 Tools, commands, themes, checks, filters, prompt contributions and [roles](#conflicts) are settled once the plugins are loaded. Registering one later raises an error that names it. Listeners, exports, views, actions, autocomplete contributors and filters, and UI hooks can also be registered from a callback.
 
-`init.lua` may also call `mote.register_*` [directly](../decisions/0041-inline-extensions.md). It is the right place for a one-line key binding.
+The API is grouped by what a function is about, not by who may call it:
+
+| Table | What registers there |
+| --- | --- |
+| `mote.tools` | Tools, checks and filters around their calls, and a tool's own detail |
+| `mote.commands`, `mote.autocomplete` | Slash commands, and what is suggested while typing |
+| `mote.agent`, `mote.prompt` | Checks on a finished turn, reply filters, and the system prompt |
+| `mote.context`, `mote.store` | The [roles](#conflicts) that choose what the model sees and keep the session |
+| `mote.ui` | Views, keys, the editor, themes, and what a look puts in place of Mote's own parts |
+| `mote.extensions` | Exports |
+
+`mote.on`, `mote.emit` and `mote.promise` belong to no single one and stay at the root. The table does not say when a function may be called. A tool's default detail is `mote.tools.register_detail`. A look replaces it with `mote.ui.register_tool_detail`.
+
+`init.lua` may also register things [directly](../decisions/0041-inline-extensions.md). It is the right place for a one-line key binding.
 
 ## Which plugins load
 

@@ -171,7 +171,9 @@ If approved, remove `legacy_jsonl` from `OpenedSession`, its constructors, the L
 
 ### 15. Namespace and binding layout
 
-- [ ] **Agree the public names with Kaleb after the contract changes.** The audit counted 33 root `register_*` functions. The current locations are intentional and tested. Decide whether tool-owned defaults and look overrides should be distinguished by namespace. Proposed map, omitting the `mote.` prefix:
+**Done** in `025e5e3`, `4907448`, `c85cda9`, `386ebdb`, `3e7cee1`, `f7c7efd`, `82adbc9`, `3e1c493`, with the offline suite passing. Tests: `set_look_accepts_ui_registrations_only` and `registrations_that_come_too_late_are_refused_whole` (now over every table, with each function they let through named), `lua_api_uses_canonical_locations_only` (nothing named `register*` is left at the root), `tool_detail_defaults_are_transactional_and_ranked_without_tool_owner`, `failed_plugin_setup_discards_its_ui_hooks_and_reports_owner`. Kaleb approved the map on 2026-12-27. `register_hidden_view`, new in item 3, is `ui.register_hidden_view`. Listeners stay at the root with `on`.
+
+- [x] **Agree the public names with Kaleb after the contract changes.** The audit counted 33 root `register_*` functions. The current locations are intentional and tested. Decide whether tool-owned defaults and look overrides should be distinguished by namespace. Proposed map, omitting the `mote.` prefix:
 
 | Today | Proposed |
 | --- | --- |
@@ -185,7 +187,7 @@ If approved, remove `legacy_jsonl` from `OpenedSession`, its constructors, the L
 | `register_view`, `register_ui_views` | `ui.register_view`, `ui.register_layout` |
 | `register_theme`, `register_action`, `register_editor`, remaining `register_ui_*` | `ui.register_theme`, `ui.register_action`, `ui.register_editor`, `ui.register_*` |
 
-- [ ] **If approved, move one domain at a time.** Extract its bindings from `make_mote_table` following [`host/sessions.rs`](../../src/extensions/host/sessions.rs). Keep `on`, `emit` and `promise` at the root. Update `NOT_IN_A_LOOK` and the guard test that currently scans only root `register_*` names. Namespace alone does not determine whether a registration is legal inside a look. Update bundled Lua, plugins, examples, type declarations, embedded test scripts and `lua_api_uses_canonical_locations_only` in the same change as each domain.
+- [x] **If approved, move one domain at a time.** Extract its bindings from `make_mote_table` following [`host/sessions.rs`](../../src/extensions/host/sessions.rs). Keep `on`, `emit` and `promise` at the root. Update `NOT_IN_A_LOOK` and the guard test that currently scans only root `register_*` names. Namespace alone does not determine whether a registration is legal inside a look. Update bundled Lua, plugins, examples, type declarations, embedded test scripts and `lua_api_uses_canonical_locations_only` in the same change as each domain.
 
 **Verify:** exercise both allowed and refused registrations inside `ui.set_look`. Check setup rollback, tool-owner defaults versus look overrides, and that no caller uses a retired name. Run the full offline suite before merging.
 

@@ -42,7 +42,7 @@ pub enum BlockKind {
     Shell,
 }
 
-/// Parse a `register_ui_transcript` value. Both fields are optional
+/// Parse a `mote.ui.register_transcript` value. Both fields are optional
 /// integers; gap 0-3 and gutter 0-8.
 pub fn parse_transcript_style(value: &JsonValue) -> Result<TranscriptStyle, String> {
     let object = value
