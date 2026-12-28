@@ -1,6 +1,6 @@
 # 0102. Read earlier prompts from saved sessions
 
-Status: Accepted (2026-12-27)
+Status: Accepted (2026-12-27); [0114](0114-central-session-storage.md) proposes a different default store location
 Date: 2026-12-27
 Decision maker: Kaleb
 

@@ -1,6 +1,6 @@
 # 0083. Bundle SQLite as the default session store
 
-Status: Accepted
+Status: Accepted; [0114](0114-central-session-storage.md) proposes a different default store location
 Date: 2026-12-24
 Decision maker: Kaleb
 

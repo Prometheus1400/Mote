@@ -1,8 +1,8 @@
 //! Per-user XDG roots for Mote's persistent files.
 //!
 //! Config holds settings, the theme preference and the default init
-//! file; data holds private credentials and ChatGPT accounts; cache
-//! holds non-secret model catalogs. Every path is resolved from an
+//! file; data holds sessions, private credentials and ChatGPT accounts;
+//! cache holds non-secret model catalogs. Every path is resolved from an
 //! explicit absolute base with no project-local fallback.
 
 use anyhow::Context as _;

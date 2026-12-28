@@ -26,7 +26,7 @@ use mote::contracts::{
     CancelToken, Event, Fault, InvokeOutcome, Observe, Pending, Preview, TurnId,
 };
 use mote::effort::EffortChoice;
-use mote::headless::{DEFAULT_STORE_ROOT, PersistentConfig, PersistentHeadless, ProviderActions};
+use mote::headless::{PersistentConfig, PersistentHeadless, ProviderActions};
 use mote::paths::AppPaths;
 use mote::providers::auth::{AuthFailure, SiwcBackend};
 use mote::providers::catalog::management::ModelKey;
@@ -92,7 +92,9 @@ Options:
   --session ID         Resume session ID from the store.
   --new ID             Create a new session with this ID.
                        (Default: create a generated `s-<pid>-<time>` ID.)
-  --store DIR          Session store root (default: .mote/store).
+  --store DIR          Session store root (default:
+                       $XDG_DATA_HOME/mote/sessions or
+                       ~/.local/share/mote/sessions).
   --dir DIR            Working directory recorded for new sessions,
                        resolved to an absolute path (created if
                        needed; default: current directory).
@@ -147,7 +149,7 @@ Per-user files:
           settings.json, theme.json, init.lua, and connections.json
           for your own OpenAI- or Anthropic-compatible endpoints
   data    $XDG_DATA_HOME/mote or ~/.local/share/mote
-          ChatGPT accounts and private API-key credentials
+          saved sessions, ChatGPT accounts, and private API-key credentials
   cache   $XDG_CACHE_HOME/mote or ~/.cache/mote
           cached model catalogs
 ";
@@ -186,7 +188,7 @@ impl ConnectionArg {
 
 #[derive(Debug, Default)]
 struct Cli {
-    store: PathBuf,
+    store: Option<PathBuf>,
     dir: PathBuf,
     init: Option<PathBuf>,
     home: Option<PathBuf>,
@@ -362,9 +364,7 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> anyhow::Result<Option<C
         }
     };
     let mut cli = Cli {
-        store: parsed
-            .store
-            .unwrap_or_else(|| PathBuf::from(DEFAULT_STORE_ROOT)),
+        store: parsed.store,
         dir: parsed.dir.unwrap_or_else(|| PathBuf::from(".")),
         init: parsed.init,
         home: parsed.home,
@@ -1154,8 +1154,10 @@ async fn run() -> anyhow::Result<()> {
         runtime.close().await;
         return Ok(());
     }
-    std::fs::create_dir_all(&cli.store)
-        .with_context(|| format!("cannot create store {}", cli.store.display()))?;
+    let store_root = cli
+        .store
+        .clone()
+        .unwrap_or_else(|| paths.data.join("sessions"));
     let directory = absolute_dir(&cli.dir)?;
     // Before anything can print: plugins and the programs they start must not
     // write between the JSON lines.
@@ -1169,6 +1171,8 @@ async fn run() -> anyhow::Result<()> {
     // The runtime learns the session's own identity when one opens.
     let conversation = launcher::runtime::Runtime::conversation_id(&directory, "");
     let terminal_settings_root = paths.config.clone();
+    // Opening the runtime creates the private data directory before the
+    // session backend creates its store underneath it.
     let runtime = open_production_runtime(&paths, conversation, cli.headless)?;
     if let Some(connection) = &cli.connection
         && !runtime.knows_connection(connection.connection_id())
@@ -1223,7 +1227,7 @@ async fn run() -> anyhow::Result<()> {
         PersistentConfig {
             init,
             home: cli.home.clone(),
-            store_root: cli.store.clone(),
+            store_root,
             directory,
             route,
             model_alias: explicit_key.as_ref().map(|key| key.model.clone()),
@@ -1234,6 +1238,9 @@ async fn run() -> anyhow::Result<()> {
     .with_provider_actions(runtime.clone())
     .with_settings_root(paths.config.clone())
     .with_plugin_paths(paths.plugins(cli.init.as_deref()));
+    if cli.store.is_none() {
+        headless = headless.with_default_store();
+    }
     match same_program(&cli) {
         Ok(program) => headless = headless.with_program(program),
         // Only plugins that run sessions miss it, and they say so.
