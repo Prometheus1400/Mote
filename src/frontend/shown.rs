@@ -286,6 +286,10 @@ impl<P: SessionPort + 'static> SessionPort for Stage<P> {
         self.open.mcp_overview()
     }
 
+    fn mcp_overview_after(&self, seen: McpOverview) -> Pending<'_, ResultOf<McpOverview>> {
+        self.open.mcp_overview_after(seen)
+    }
+
     fn mcp_action(
         &self,
         action: McpAction,

@@ -122,6 +122,10 @@ pub trait SessionPort: Send + Sync {
         Box::pin(async { Err(Fault::Invalid("MCP servers are not managed here".into())) })
     }
 
+    /// The overview once it differs from `seen`.
+    fn mcp_overview_after(&self, _seen: McpOverview) -> Pending<'_, ResultOf<McpOverview>> {
+        Box::pin(async { Err(Fault::Invalid("MCP servers are not managed here".into())) })
+    }
     fn mcp_action(
         &self,
         _action: McpAction,

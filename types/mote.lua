@@ -1718,7 +1718,8 @@ function mote.tools.register_filter(callback) end
 ---@return nil
 function mote.tools.register_detail(name, callback) end
 
----Every tool, also those that a filter hides from the model.
+---Every tool, also those that a filter hides from the model. Those of an MCP
+---server are there once it has connected.
 ---@return MoteDefinition[]
 function mote.tools.definitions() end
 

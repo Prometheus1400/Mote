@@ -123,4 +123,8 @@ Mote registers itself with the sign-in server. For one that does not allow that,
 
 All four are optional. The redirect address is `http://127.0.0.1:PORT/callback`.
 
-[Failures stay contained](../decisions/0095-mcp-failures.md). Servers start together. One that does not start, or does not list its tools within 10 seconds, is left out and named in a `mote: skipped:` line. One that crashes later is restarted on the next call. Images and other binary results reach the model as a short note about their type and size.
+[Failures stay contained](../decisions/0095-mcp-failures.md). Servers start together, each with 10 seconds to initialize and 10 to list its tools. One that fails is left out and named in a `skipped:` line.
+
+The terminal [does not wait for them](../decisions/0122-background-mcp-connections.md). It opens at once, `/mcp` shows a server as connecting, and what was skipped is told as a warning once none is. A step waits for every connecting server before it lists its tools, so the model's first request has them all. Cancelling the turn ends the wait and leaves the servers connecting. `/reload`, a switch to another directory and `/mcp` connect the same way. A headless run waits before it does anything else, and prints `mote: skipped:` lines. Until a server is connected, its tools are not in `mote.tools.definitions()` and cannot be called. Quitting stops the servers that still connect.
+
+One that crashes later is restarted on the next call. Images and other binary results reach the model as a short note about their type and size.

@@ -17,12 +17,15 @@ pub(super) struct McpPicker {
     id: u64,
     list: ListPicker,
     servers: Vec<ServerStatus>,
+    /// The overview on screen.
+    seen: Option<Overview>,
     menu: Option<ActionMenu>,
     busy: bool,
 }
 
 struct ActionMenu {
-    server: usize,
+    /// `None` for the menu of a configuration error.
+    server: Option<usize>,
     list: ListPicker,
     actions: Vec<Option<Action>>,
 }
@@ -32,11 +35,35 @@ impl McpPicker {
         self.menu.as_ref().map_or(&self.list, |menu| &menu.list)
     }
 
+    /// Show what changed by itself, keeping an open menu over its server.
+    fn refresh(&mut self, overview: Overview) {
+        let menu = self.menu.take();
+        let before = std::mem::take(&mut self.servers);
+        self.show_overview(overview);
+        self.menu = menu.and_then(|mut menu| {
+            let Some(index) = menu.server else {
+                return Some(menu);
+            };
+            let old = &before[index];
+            let index = self
+                .servers
+                .iter()
+                .position(|server| server.name == old.name)?;
+            let new = &self.servers[index];
+            if new.state != old.state {
+                return Some(ActionMenu::new(index, new));
+            }
+            menu.server = Some(index);
+            Some(menu)
+        });
+    }
+
     fn show_overview(&mut self, mut overview: Overview) {
+        self.seen = Some(overview.clone());
         let selected = self.list.selected_row().map(|row| row.id.clone());
         overview.servers.sort_by_key(|server| match server.state {
             State::Unapproved | State::NeedsSignIn | State::Failed(_) => 0,
-            State::Connected => 1,
+            State::Connecting | State::Connected => 1,
             State::Disabled => 2,
         });
         let rows = overview
@@ -72,7 +99,7 @@ impl McpPicker {
         };
         let Some(server) = self.servers.iter().position(|server| server.name == row.id) else {
             self.menu = Some(ActionMenu {
-                server: 0,
+                server: None,
                 list: menu("Configuration error", [("Details", row.preview.clone())]),
                 actions: vec![None],
             });
@@ -97,6 +124,7 @@ fn source_and_target(server: &ServerStatus) -> String {
 
 fn server_row(server: &ServerStatus) -> ListRow {
     let detail = match &server.state {
+        State::Connecting => "Connecting…".into(),
         State::Connected => {
             let count = server.tools.len();
             format!(
@@ -154,7 +182,7 @@ impl ActionMenu {
                 ("Reconnect", Action::Reconnect),
                 ("Disable", Action::Disable),
             ],
-            State::Failed(_) | State::Connected => &[
+            State::Connecting | State::Failed(_) | State::Connected => &[
                 ("Reconnect", Action::Reconnect),
                 ("Disable", Action::Disable),
             ],
@@ -186,7 +214,7 @@ impl ActionMenu {
             rows.push(("Tools", info.tools.join("\n")));
         }
         Self {
-            server,
+            server: Some(server),
             list: menu(&info.name, rows),
             actions: actions
                 .into_iter()
@@ -211,6 +239,7 @@ impl TerminalCore {
                 String::new(),
             ),
             servers: Vec::new(),
+            seen: None,
             menu: None,
             busy: true,
         });
@@ -237,6 +266,30 @@ impl TerminalCore {
             }
         }
         vec![self.live()]
+    }
+
+    /// The open picker and what it shows, while a server on it connects.
+    pub fn mcp_picker_connecting(&self) -> Option<(u64, Overview)> {
+        let picker = self.mcp_picker.as_ref().filter(|picker| !picker.busy)?;
+        let seen = picker.seen.as_ref()?;
+        seen.servers
+            .iter()
+            .any(|server| server.state == State::Connecting)
+            .then(|| (picker.id, seen.clone()))
+    }
+
+    pub fn on_mcp_picker_change(&mut self, id: u64, overview: ResultOf<Overview>) -> Vec<Effect> {
+        let picker = self
+            .mcp_picker
+            .as_mut()
+            .filter(|picker| picker.id == id && !picker.busy);
+        match (picker, overview) {
+            (Some(picker), Ok(overview)) => {
+                picker.refresh(overview);
+                vec![self.live()]
+            }
+            _ => Vec::new(),
+        }
     }
 
     pub(super) fn on_mcp_picker_input(&mut self, input: InputEvent) -> Vec<Effect> {
@@ -283,7 +336,10 @@ impl TerminalCore {
                     let Some(action) = action else {
                         return Vec::new();
                     };
-                    let server = &picker.servers[menu.server];
+                    let Some(index) = menu.server else {
+                        return Vec::new();
+                    };
+                    let server = &picker.servers[index];
                     let request = ServerAction {
                         action,
                         name: server.name.clone(),

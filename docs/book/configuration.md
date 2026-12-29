@@ -262,8 +262,13 @@ saves an approval. For one launch, `--mcp 'github=["my-server","--stdio"]'`
 adds a local server without a file.
 
 A server's tool `edit` is named `github__edit` after its server, so it cannot
-replace Mote's own. A server that does not start and list its tools within 10
-seconds is skipped and named. [MCP servers](../../docs/design/tool-system.md#mcp-servers)
+replace Mote's own.
+
+The terminal opens without waiting for your servers. A prompt you send before
+they are connected waits for them, so the model gets all their tools, and
+Escape cancels that wait. A headless run waits for them before it starts. A
+server that takes more than 10 seconds to start, or then more than 10 to list
+its tools, is skipped and named. [MCP servers](../../docs/design/tool-system.md#mcp-servers)
 has the details.
 
 ## Hide or check tools

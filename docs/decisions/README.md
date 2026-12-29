@@ -127,6 +127,7 @@ Only Kaleb accepts a record. Use the next number, and add it to this table.
 | [0119. Use the terminal's own cursor](0119-terminal-cursor.md) | Accepted; partly supersedes [0093](0093-editor-contract.md) |
 | [0120. Refuse to fork or reload while messages are queued](0120-refuse-fork-and-reload-with-a-queue.md) | Accepted; settles a point that [0005](0005-queued-follow-ups.md) left open |
 | [0121. Get a configured endpoint's key from a command](0121-key-commands.md) | Accepted |
+| [0122. Connect MCP servers behind the terminal](0122-background-mcp-connections.md) | Proposed |
 
 Add one numbered file per settled architectural choice, for example `0001-vm-ownership.md`. Record the date, decision, rationale, alternatives, consequences, and links to research or experiments. Name who made the decision when recording an agreement.
 

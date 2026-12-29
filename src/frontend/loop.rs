@@ -79,6 +79,24 @@ enum ProviderJobReply {
 
 type ProviderJob = Pending<'static, ProviderJobReply>;
 type McpJob = Pending<'static, (u64, ResultOf<()>, ResultOf<McpOverview>)>;
+type McpWatch = Pending<'static, (u64, ResultOf<McpOverview>)>;
+
+/// Watch for the next change while the picker shows a server connecting.
+/// Only the latest watch is kept.
+fn watch_mcp<P: SessionPort + 'static>(
+    core: &TerminalCore,
+    port: &Arc<P>,
+    watch: &mut FuturesUnordered<McpWatch>,
+) {
+    let Some((id, seen)) = core.mcp_picker_connecting() else {
+        return;
+    };
+    let port = Arc::clone(port);
+    watch.clear();
+    watch.push(Box::pin(async move {
+        (id, port.mcp_overview_after(seen).await)
+    }));
+}
 
 type ShellJob = Pending<'static, ResultOf<ShellDone>>;
 /// A read of saved prompts, which must not hold up typing.
@@ -760,6 +778,7 @@ where
     let mut overview_jobs: FuturesUnordered<OverviewReply> = FuturesUnordered::new();
     let mut provider_jobs: FuturesUnordered<ProviderJob> = FuturesUnordered::new();
     let mut mcp_jobs: FuturesUnordered<McpJob> = FuturesUnordered::new();
+    let mut mcp_watch: FuturesUnordered<McpWatch> = FuturesUnordered::new();
     // Dropping a job kills its command, so none outlives the terminal.
     let mut shell_jobs: FuturesUnordered<ShellJob> = FuturesUnordered::new();
     let mut shell_cancel = CancelToken::new();
@@ -1908,6 +1927,11 @@ where
             }
             Some((id, action, overview)) = mcp_jobs.next(), if !mcp_jobs.is_empty() => {
                 pending_effects.extend(core.on_mcp_picker_reply(id, action, overview));
+                watch_mcp(&core, &port, &mut mcp_watch);
+            }
+            Some((id, overview)) = mcp_watch.next(), if !mcp_watch.is_empty() => {
+                pending_effects.extend(core.on_mcp_picker_change(id, overview));
+                watch_mcp(&core, &port, &mut mcp_watch);
             }
             Some(job) = provider_jobs.next(), if !provider_jobs.is_empty() => {
                 match job {

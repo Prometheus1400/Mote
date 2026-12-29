@@ -9,11 +9,14 @@ use std::time::Duration;
 use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
+use tokio::task::AbortHandle;
 
 use super::config::{self, Declared, Source};
 use super::oauth::{self, TokenStore};
-use super::{McpClient, McpServerConfig, McpTransport, NativeMcpClient, has_authorization};
+use super::{
+    DiscoveredTool, McpClient, McpServerConfig, McpTransport, NativeMcpClient, has_authorization,
+};
 use crate::contracts::{Fault, Pending};
 use crate::tools::{McpServerEntry, McpServers};
 
@@ -52,6 +55,7 @@ pub struct Reply {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
+    Connecting,
     Connected,
     Failed(String),
     Disabled,
@@ -100,6 +104,16 @@ struct Server {
     config: Option<McpServerConfig>,
     state: State,
     connected: Option<Arc<McpServerEntry>>,
+    /// The connection being made, while `Connecting`.
+    attempt: Option<Attempt>,
+}
+
+/// One server's connection in the making, in a task of its own.
+struct Attempt {
+    client: Arc<NativeMcpClient>,
+    task: AbortHandle,
+    /// Closes once the task has ended and its result is applied.
+    done: watch::Receiver<()>,
 }
 
 #[derive(Default)]
@@ -110,6 +124,8 @@ struct Inner {
     problems: Vec<String>,
     /// `--mcp` servers disabled for this run.
     disabled_flags: BTreeSet<String>,
+    /// How often the files were read.
+    reads: u64,
 }
 
 /// Owns the connections to every configured server.
@@ -154,15 +170,21 @@ impl McpHub {
     }
 
     /// Read the files for `directory` and bring the connections in line:
-    /// changed and removed servers are stopped, new ones start together.
-    /// Returns what the user should be told.
+    /// changed and removed servers are stopped, and new ones start to
+    /// connect, without waiting for them. The returned future ends once no
+    /// server is connecting, with what the user should be told. It says
+    /// nothing if the files were read again meanwhile.
     ///
     /// Nothing happens for the directory already read, unless `retry` asks
     /// to read the files again and try the servers that failed.
-    pub async fn sync(&self, directory: &Path, retry: bool) -> Vec<String> {
+    pub async fn sync(
+        self: &Arc<Self>,
+        directory: &Path,
+        retry: bool,
+    ) -> Pending<'static, Vec<String>> {
         let mut inner = self.inner.lock().await;
         if !retry && inner.directory.as_deref() == Some(directory) {
-            return Vec::new();
+            return Box::pin(async { Vec::new() });
         }
         let mut found = config::read(&self.files.user, directory);
         for flag in &self.flags {
@@ -184,11 +206,13 @@ impl McpHub {
         for (name, declared) in found.servers {
             let mut server = self.plan(declared, directory, &choices, &inner.disabled_flags);
             if let Some(previous) = old.remove(&name) {
-                let kept = matches!(server.state, State::Connected)
+                let kept = matches!(server.state, State::Connecting)
                     && previous.config == server.config
-                    && previous.connected.is_some();
+                    && (previous.connected.is_some() || previous.attempt.is_some());
                 if kept {
+                    server.state = previous.state;
                     server.connected = previous.connected;
+                    server.attempt = previous.attempt;
                 } else {
                     stop(previous).await;
                 }
@@ -198,16 +222,33 @@ impl McpHub {
         for previous in old.into_values() {
             stop(previous).await;
         }
-        futures_util::future::join_all(servers.values_mut().map(|server| self.connect(server)))
-            .await;
+        for (name, server) in &mut servers {
+            self.connect(name, server);
+        }
         inner.servers = servers;
         inner.problems = found.problems;
         inner.directory = Some(directory.to_path_buf());
+        inner.reads += 1;
+        let read = inner.reads;
         self.publish(&inner);
-        notes(&inner)
+        let hub = Arc::clone(self);
+        Box::pin(async move {
+            hub.settled().await;
+            let inner = hub.inner.lock().await;
+            if inner.reads == read {
+                notes(&inner)
+            } else {
+                Vec::new()
+            }
+        })
     }
 
-    /// What one declaration should do. `Connected` means "connect it".
+    /// Wait until no server is connecting.
+    pub async fn settled(&self) {
+        self.published.settled().await;
+    }
+
+    /// What one declaration should do. `Connecting` means "connect it".
     fn plan(
         &self,
         declared: Declared,
@@ -241,7 +282,7 @@ impl McpHub {
             // Before the entry is judged: an unapproved file says nothing
             // about the user's environment.
             _ if !approved => (None, State::Unapproved),
-            Ok(config) => (Some(config), State::Connected),
+            Ok(config) => (Some(config), State::Connecting),
             Err(error) => (
                 None,
                 State::Failed(format!("mcp server {:?}: {error:#}", declared.name)),
@@ -252,11 +293,17 @@ impl McpHub {
             config,
             state,
             connected: None,
+            attempt: None,
         }
     }
 
-    async fn connect(&self, server: &mut Server) {
-        if !matches!(server.state, State::Connected) || server.connected.is_some() {
+    /// Start to connect a server that is `Connecting` and has no connection
+    /// or attempt yet.
+    fn connect(self: &Arc<Self>, name: &str, server: &mut Server) {
+        if !matches!(server.state, State::Connecting)
+            || server.connected.is_some()
+            || server.attempt.is_some()
+        {
             return;
         }
         let Some(config) = server.config.clone() else {
@@ -272,8 +319,50 @@ impl McpHub {
             clients.retain(|client| client.strong_count() > 0);
             clients.push(Arc::downgrade(&client));
         }
-        match client.discover(&config).await {
+        let (finished, done) = watch::channel(());
+        let task = tokio::spawn({
+            let hub = Arc::clone(self);
+            let client = Arc::clone(&client);
+            let name = name.to_string();
+            async move {
+                let _finished = finished;
+                let found = client.discover(&config).await;
+                if found.is_err() {
+                    client.kill_spawned();
+                    client.close().await;
+                }
+                hub.connected(&name, config, client, found).await;
+            }
+        });
+        server.attempt = Some(Attempt {
+            client,
+            task: task.abort_handle(),
+            done,
+        });
+    }
+
+    /// Apply what an attempt found, unless the server was stopped or
+    /// replaced meanwhile.
+    async fn connected(
+        &self,
+        name: &str,
+        config: McpServerConfig,
+        client: Arc<NativeMcpClient>,
+        found: Result<Vec<DiscoveredTool>, Fault>,
+    ) {
+        let mut inner = self.inner.lock().await;
+        let Some(server) = inner.servers.get_mut(name).filter(|server| {
+            server
+                .attempt
+                .as_ref()
+                .is_some_and(|attempt| Arc::ptr_eq(&attempt.client, &client))
+        }) else {
+            return;
+        };
+        server.attempt = None;
+        match found {
             Ok(tools) => {
+                server.state = State::Connected;
                 server.connected = Some(Arc::new(McpServerEntry {
                     config,
                     client,
@@ -281,8 +370,6 @@ impl McpHub {
                 }));
             }
             Err(fault) => {
-                client.kill_spawned();
-                client.close().await;
                 let reason = one_line(&fault);
                 server.state = if signs_in(&config) && wants_sign_in(&reason) {
                     State::NeedsSignIn
@@ -291,6 +378,19 @@ impl McpHub {
                 };
             }
         }
+        self.publish(&inner);
+    }
+
+    /// Give up on the servers still connecting, and stop their processes.
+    pub async fn stop_connecting(&self) {
+        let mut inner = self.inner.lock().await;
+        for server in inner.servers.values_mut() {
+            if let Some(attempt) = server.attempt.take() {
+                server.state = State::Failed("stopped before it connected".to_string());
+                abandon(attempt).await;
+            }
+        }
+        self.publish(&inner);
     }
 
     fn publish(&self, inner: &Inner) {
@@ -300,7 +400,22 @@ impl McpHub {
                 .values()
                 .filter_map(|server| server.connected.clone())
                 .collect(),
+            inner
+                .servers
+                .values()
+                .any(|server| server.attempt.is_some()),
         );
+    }
+
+    /// The overview once it differs from `seen`.
+    pub async fn overview_after(&self, seen: &Overview) -> Overview {
+        let mut changes = self.published.changes();
+        loop {
+            let overview = self.overview().await;
+            if overview != *seen || changes.changed().await.is_err() {
+                return overview;
+            }
+        }
     }
 
     /// SIGKILL every local server started, without waiting. For a signal
@@ -351,13 +466,7 @@ impl McpHub {
         if action == Action::Login {
             return self.login(name).await;
         }
-        let mut inner = self.inner.lock().await;
-        if let Some(review) = review
-            && inner.servers.get(name).map(|server| &server.declared) != Some(&review.0)
-        {
-            anyhow::bail!("mcp server {name:?} changed; review its current configuration");
-        }
-        let text = self.act(&mut inner, action, name).await?;
+        let text = self.act(action, name, review).await?;
         Ok(Reply { text, later: None })
     }
 
@@ -436,8 +545,7 @@ impl McpHub {
                 return format!("{name}: sign-in failed: {error:#}");
             }
             hub.logins.lock().unwrap().remove(&name);
-            let mut inner = hub.inner.lock().await;
-            match hub.act(&mut inner, Action::Reconnect, &name).await {
+            match hub.act(Action::Reconnect, &name, None).await {
                 Ok(status) => status,
                 Err(error) => format!("{name}: {error:#}"),
             }
@@ -448,7 +556,20 @@ impl McpHub {
         })
     }
 
-    async fn act(&self, inner: &mut Inner, action: Action, name: &str) -> anyhow::Result<String> {
+    /// Apply a local action and wait for the connection it starts. Others
+    /// can read and change the hub meanwhile.
+    async fn act(
+        self: &Arc<Self>,
+        action: Action,
+        name: &str,
+        review: Option<&Review>,
+    ) -> anyhow::Result<String> {
+        let mut inner = self.inner.lock().await;
+        if let Some(review) = review
+            && inner.servers.get(name).map(|server| &server.declared) != Some(&review.0)
+        {
+            anyhow::bail!("mcp server {name:?} changed; review its current configuration");
+        }
         let directory = inner
             .directory
             .clone()
@@ -499,9 +620,18 @@ impl McpHub {
             stop(previous).await;
         }
         let server = inner.servers.entry(name.to_string()).or_insert(next);
-        self.connect(server).await;
-        let status = status(server);
-        self.publish(inner);
+        self.connect(name, server);
+        let done = server.attempt.as_ref().map(|attempt| attempt.done.clone());
+        self.publish(&inner);
+        drop(inner);
+        if let Some(mut done) = done {
+            while done.changed().await.is_ok() {}
+        }
+        let inner = self.inner.lock().await;
+        let status = inner
+            .servers
+            .get(name)
+            .map_or_else(|| "removed".to_string(), status);
         Ok(format!("{name}: {status}"))
     }
 
@@ -597,7 +727,18 @@ fn choice<'a>(choices: &'a mut Choices, declared: &Declared) -> &'a mut Choice {
         .or_default()
 }
 
+async fn abandon(mut attempt: Attempt) {
+    attempt.task.abort();
+    // Only an ended task has recorded every process it started.
+    while attempt.done.changed().await.is_ok() {}
+    attempt.client.kill_spawned();
+    attempt.client.close().await;
+}
+
 async fn stop(server: Server) {
+    if let Some(attempt) = server.attempt {
+        abandon(attempt).await;
+    }
     if let Some(entry) = server.connected {
         entry.client.close().await;
     }
@@ -627,7 +768,7 @@ fn notes(inner: &Inner) -> Vec<String> {
             State::NeedsSignIn => notes.push(format!(
                 "mcp server {name:?} needs sign-in; type /mcp login {name}"
             )),
-            State::Connected | State::Disabled => {}
+            State::Connecting | State::Connected | State::Disabled => {}
         }
     }
     notes
@@ -635,6 +776,7 @@ fn notes(inner: &Inner) -> Vec<String> {
 
 fn status(server: &Server) -> String {
     match &server.state {
+        State::Connecting => "connecting".to_string(),
         State::Connected => {
             let count = server
                 .connected
@@ -754,6 +896,11 @@ mod tests {
         std::fs::write(path, json!({"mcpServers": servers}).to_string()).unwrap();
     }
 
+    /// Read the files and wait for every server, for what the user is told.
+    async fn synced(hub: &Arc<McpHub>, directory: &Path, retry: bool) -> Vec<String> {
+        hub.sync(directory, retry).await.await
+    }
+
     fn connected(hub: &McpHub) -> Vec<String> {
         let entries = hub.servers().snapshot();
         entries
@@ -790,8 +937,12 @@ mod tests {
                 cwd: None,
             },
         });
-        let hub = McpHub::new(files(dir.path()), flags, Duration::from_millis(500));
-        let notes = hub.sync(dir.path(), false).await;
+        let hub = Arc::new(McpHub::new(
+            files(dir.path()),
+            flags,
+            Duration::from_millis(500),
+        ));
+        let notes = synced(&hub, dir.path(), false).await;
         assert_eq!(connected(&hub), ["a-first", "f-second"]);
         let want = [
             ("b-exits", "initialize"),
@@ -818,9 +969,9 @@ mod tests {
             flag(dir.path(), "slow-b", "hang-list"),
         ];
         let bound = Duration::from_secs(1);
-        let hub = McpHub::new(files(dir.path()), flags, bound);
+        let hub = Arc::new(McpHub::new(files(dir.path()), flags, bound));
         let started = std::time::Instant::now();
-        assert_eq!(hub.sync(dir.path(), false).await.len(), 2);
+        assert_eq!(synced(&hub, dir.path(), false).await.len(), 2);
         assert!(
             started.elapsed() < bound * 3 / 2,
             "took {:?}",
@@ -829,12 +980,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reading_the_files_does_not_wait_for_servers() {
+        let dir = tempfile::tempdir().unwrap();
+        let flags = vec![
+            flag(dir.path(), "good", "ok"),
+            flag(dir.path(), "slow", "gated"),
+        ];
+        let hub = Arc::new(McpHub::new(files(dir.path()), flags, BOUND));
+        let told = hub.sync(dir.path(), false).await;
+        let before = hub.overview().await;
+        let states = |overview: &Overview| -> Vec<State> {
+            overview.servers.iter().map(|s| s.state.clone()).collect()
+        };
+        assert_eq!(states(&before)[1], State::Connecting);
+        // Another server can be changed while one still connects.
+        assert!(command(&hub, "disable", "good").await.contains("disabled"));
+        std::fs::write(dir.path().join("slow.calls.go"), "").unwrap();
+        assert!(told.await.is_empty());
+        assert_eq!(connected(&hub), ["slow"]);
+        let after = hub.overview_after(&before).await;
+        assert_eq!(states(&after), [State::Disabled, State::Connected]);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_is_stopped_while_it_connects_stays_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let flags = vec![flag(dir.path(), "slow", "gated")];
+        let hub = Arc::new(McpHub::new(files(dir.path()), flags, BOUND));
+        let told = hub.sync(dir.path(), false).await;
+        assert!(command(&hub, "disable", "slow").await.contains("disabled"));
+        assert!(told.await.is_empty());
+        assert!(connected(&hub).is_empty());
+
+        let told = hub.sync(&dir.path().join("elsewhere"), false).await;
+        hub.stop_connecting().await;
+        assert!(told.await.is_empty());
+        assert!(connected(&hub).is_empty());
+    }
+
+    #[tokio::test]
     async fn a_project_server_starts_only_as_approved() {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join(PROJECT_FILE);
         write(&project, json!({"docs": fake(dir.path(), "docs", "ok")}));
         let hub = Arc::new(McpHub::new(files(dir.path()), Vec::new(), BOUND));
-        let notes = hub.sync(dir.path(), false).await;
+        let notes = synced(&hub, dir.path(), false).await;
         assert!(notes[0].contains("is not approved"), "{notes:?}");
         assert!(connected(&hub).is_empty());
         assert!(!dir.path().join("docs.calls").exists(), "it was started");
@@ -845,13 +1035,13 @@ mod tests {
         assert!(command(&hub, "approve", "docs").await.contains("connected"));
         assert_eq!(connected(&hub), ["docs"]);
         let again = Arc::new(McpHub::new(files(dir.path()), Vec::new(), BOUND));
-        assert!(again.sync(dir.path(), false).await.is_empty());
+        assert!(synced(&again, dir.path(), false).await.is_empty());
         assert_eq!(connected(&again), ["docs"]);
 
         let mut changed = fake(dir.path(), "docs", "ok");
         changed["env"] = json!({"EXTRA": "1"});
         write(&project, json!({"docs": changed}));
-        let notes = again.sync(dir.path(), true).await;
+        let notes = synced(&again, dir.path(), true).await;
         assert!(notes[0].contains("is not approved"), "{notes:?}");
         assert!(connected(&again).is_empty());
     }
@@ -863,14 +1053,14 @@ mod tests {
         let original = fake(dir.path(), "docs", "ok");
         write(&project, json!({"docs": original}));
         let hub = Arc::new(McpHub::new(files(dir.path()), Vec::new(), BOUND));
-        hub.sync(dir.path(), false).await;
+        synced(&hub, dir.path(), false).await;
         let overview = hub.overview().await;
         let old_review = overview.servers[0].review.as_ref().unwrap();
 
         let mut changed = original;
         changed["env"] = json!({"EXTRA": "1"});
         write(&project, json!({"docs": changed}));
-        hub.sync(dir.path(), true).await;
+        synced(&hub, dir.path(), true).await;
         let error = hub
             .run_action(Action::Approve, "docs", Some(old_review))
             .await
@@ -900,14 +1090,14 @@ mod tests {
             json!({"on": fake(dir.path(), "on", "ok"), "off": off}),
         );
         let hub = Arc::new(McpHub::new(files(dir.path()), Vec::new(), BOUND));
-        assert!(hub.sync(dir.path(), false).await.is_empty());
+        assert!(synced(&hub, dir.path(), false).await.is_empty());
         assert_eq!(connected(&hub), ["on"]);
 
         command(&hub, "disable", "on").await;
         command(&hub, "enable", "off").await;
         assert_eq!(connected(&hub), ["off"]);
         let again = Arc::new(McpHub::new(files(dir.path()), Vec::new(), BOUND));
-        again.sync(dir.path(), false).await;
+        synced(&again, dir.path(), false).await;
         assert_eq!(connected(&again), ["off"]);
     }
 
@@ -1068,7 +1258,7 @@ mod tests {
             json!({"docs": {"url": fake.url}}),
         );
         let hub = Arc::new(McpHub::new(files(dir.path()), Vec::new(), BOUND));
-        let notes = hub.sync(dir.path(), false).await;
+        let notes = synced(&hub, dir.path(), false).await;
         assert_eq!(
             notes,
             ["mcp server \"docs\" needs sign-in; type /mcp login docs"]
@@ -1093,7 +1283,7 @@ mod tests {
 
         // Another run uses the saved sign-in.
         let again = Arc::new(McpHub::new(files(dir.path()), Vec::new(), BOUND));
-        assert!(again.sync(dir.path(), false).await.is_empty());
+        assert!(synced(&again, dir.path(), false).await.is_empty());
         assert_eq!(connected(&again), ["docs"]);
 
         assert_eq!(
@@ -1113,7 +1303,7 @@ mod tests {
             json!({"docs": {"url": fake.url}}),
         );
         let hub = Arc::new(McpHub::new(files(dir.path()), Vec::new(), BOUND));
-        hub.sync(dir.path(), false).await;
+        synced(&hub, dir.path(), false).await;
         let arguments = ["login".to_string(), "docs".to_string()];
         let reply = hub.command(&arguments).await.unwrap();
         let waiting = tokio::spawn(reply.later.unwrap());
@@ -1138,7 +1328,7 @@ mod tests {
             }),
         );
         let hub = Arc::new(McpHub::new(files(dir.path()), Vec::new(), BOUND));
-        let notes = hub.sync(dir.path(), false).await;
+        let notes = synced(&hub, dir.path(), false).await;
         assert_eq!(connected(&hub), ["good"], "{notes:?}");
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(notes[0].contains("\"refused\""), "{notes:?}");

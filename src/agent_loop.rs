@@ -559,6 +559,13 @@ async fn run_inner(
                 return fail_or_interrupt(turn, cancel, Vec::new(), fault).await;
             }
         };
+        // A step offers the tools of every MCP server, also the first one
+        // of a launch, which may come while servers still connect.
+        if let Raced::Cancelled = race_cancel(tools.ready(), cancel).await {
+            prepare_trace.finish("cancelled");
+            step_trace.finish("cancelled");
+            return interrupt_turn(turn, Vec::new()).await;
+        }
         // Scoped async listing (availability + configured
         // restrictions + dynamic filters) inside the same
         // cancellation race as preparation itself.
