@@ -1,8 +1,8 @@
-# Release notes from the titles of pull requests, for prepare.sh.
+# Release notes from the titles of pull requests, and from the `BREAKING CHANGE:`
+# footers of their descriptions, for prepare.sh.
 [changelog]
 header = """
 # Release notes
-
 """
 body = """
 ## {{ version }} ({{ timestamp | date(format="%Y-%m-%d") }})
@@ -19,9 +19,18 @@ body = """
 {% endfor %}
 {% macro line(commit) %}\
 - {% if commit.scope %}**{{ commit.scope }}:** {% endif %}{{ commit.message | split(pat="\n") | first | upper_first }}
+{% if commit.breaking and commit.breaking_description != commit.message %}
+  {{ commit.breaking_description | trim | split(pat="\n") | join(sep="\n  ") }}
+
+{% endif %}\
 {% endmacro line %}\
 """
-trim = true
+postprocessors = [
+  { pattern = '\n\n\n+', replace = "\n\n" },
+  { pattern = '\n+$', replace = "\n" },
+]
+# Trimming would take the indent that keeps a footer inside its entry.
+trim = false
 
 [git]
 conventional_commits = true
@@ -30,6 +39,10 @@ protect_breaking_commits = true
 tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
 sort_commits = "oldest"
 commit_preprocessors = [
+  # GitHub ends lines with both, and the last line of a description would
+  # else be part of its footer.
+  { pattern = '\r', replace = "" },
+  { pattern = '(?m)^🤖 Generated with .*$', replace = "" },
   { pattern = '\(#(\d+)\)', replace = "([#${1}](https://github.com/Prometheus1400/Mote/pull/${1}))" },
 ]
 commit_parsers = [

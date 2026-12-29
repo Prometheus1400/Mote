@@ -75,7 +75,14 @@ Every change reaches `main` through a pull request that is squashed into one com
 | `refactor`, `docs`, `test`, `ci`, `build`, `chore`, `revert` | Everything else | No |
 
 - For a change to one plugin, the scope is its folder in `plugins/`: `feat(vim): Add text objects`.
-- `!` before the colon marks a change that breaks a plugin, a configuration, a command or saved sessions: `feat!: Rename mote.ui.row`. It is always in the notes. Say in the description what the user has to do.
+- `!` before the colon marks a change that breaks a plugin, a configuration, a command or saved sessions: `feat!: Rename mote.ui.row`. It is always in the notes.
+- **End the description of such a pull request with a `BREAKING CHANGE:` footer** that says what the user has to do. It goes into the notes word for word, under the title, so write it for someone who uses Mote, and nobody edits it at the release. Only the "Generated with" line may follow. A line in it that starts like `Note: ` ends the footer, so use bullets:
+
+  ```text
+  BREAKING CHANGE: If you restyle `mote.dock`:
+
+  - Rename `facts` to `fields` in what `inspect` returns.
+  ```
 - Commits on the branch can have any message.
 
 Never change the repository's settings, rules or secrets, or publish a release, unless Kaleb asks for that. You use Kaleb's GitHub login, so GitHub will not stop you.

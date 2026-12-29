@@ -1,6 +1,7 @@
 name: Pull request title
 
 # The title becomes the commit on `main`, and release notes are made from those.
+# A title with `!` also needs the footer that says in them what to do.
 # Apart from the tests, so that editing a title does not run them again.
 on:
   pull_request:
@@ -20,9 +21,15 @@ jobs:
       - name: Check the title
         env:
           TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
         run: |
           types='feat|fix|perf|refactor|docs|test|ci|build|chore|revert'
           if ! printf '%s\n' "$TITLE" | grep -qE "^($types)(\([a-z0-9-]+\))?!?: [^ ]"; then
             echo "::error::Write the title as 'type: What changed' or 'type(scope): What changed', with one of $types. See AGENTS.md."
+            exit 1
+          fi
+          if printf '%s\n' "$TITLE" | grep -qE "^($types)(\([a-z0-9-]+\))?!:" &&
+            ! printf '%s\n' "$BODY" | grep -qE '^BREAKING CHANGE: [^[:space:]]'; then
+            echo "::error::A title with '!' needs a description that ends with 'BREAKING CHANGE: what to do'. See AGENTS.md."
             exit 1
           fi

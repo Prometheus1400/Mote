@@ -10,8 +10,8 @@ Mote and the plugins in `plugins/` are released together: one version, one tag, 
 
 Only when Kaleb asks for one.
 
-1. In a new worktree from `origin/main`, run `.github/release/prepare.sh 0.2.0`. It raises the version and adds the notes to `CHANGELOG.md`, made with [git-cliff](https://git-cliff.org) from the [titles of the pull requests](../../AGENTS.md#pull-requests) since the last release.
-2. Edit the notes for someone who uses Mote. Under **What breaks**, say what to do about each change. Its pull request has that.
+1. In a new worktree from `origin/main`, run `.github/release/prepare.sh 0.2.0`. It raises the version and adds the notes to `CHANGELOG.md`, made with [git-cliff](https://git-cliff.org) from the [titles of the pull requests](../../AGENTS.md#pull-requests) since the last release and their `BREAKING CHANGE:` footers.
+2. Read the notes, and leave them as they are. To change what they say from the next release on, change what goes into them: the titles and the footers.
 3. Open a pull request called `chore: Release v0.2.0`. It builds the archives and installs from them, but publishes nothing.
 4. **Kaleb decides when to merge it.**
 5. Watch the run on `main`, then run the installer.
