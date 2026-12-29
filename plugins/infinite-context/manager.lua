@@ -7,6 +7,21 @@ local MAX_REPORT_ROWS = 512
 local MAX_COMPACT_BYTES = 32768
 -- Share of the window at which old large messages are shortened.
 local PRESSURE_PERCENT = 95
+local REMINDER_TOOLS = {
+	infinite_context_compress = true,
+	infinite_context_recall = true,
+	infinite_context_search = true,
+	infinite_context_status = true,
+	infinite_context_cache = true,
+}
+
+-- ReplyData carries only text and calls as visible output; usage.output_tokens
+-- may be nil or 0 even when text was produced, and cancelled streams save no reply.
+local function meaningful_reply(reply)
+	if type(reply) ~= "table" then return false end
+	return (type(reply.text) == "string" and reply.text:find("%S") ~= nil)
+		or (type(reply.calls) == "table" and #reply.calls > 0)
+end
 
 local function route_for(ctx)
 	local model = ctx.model or {}
@@ -90,8 +105,7 @@ local function setup(mote, opts, blocks, runtime)
 			if record.pos >= first and record.pos <= ctx.through then delta[#delta + 1] = record end
 		end
 		local names = call_names(delta)
-		local activity, fold_seen, fold_applied, failure_seen, latest_reply, latest_meter_reply =
-			false, false, false, false, nil, nil
+		local fold_applied, latest_meter_reply = false, nil
 		local fold_evidence_calls = {}
 		local evidence_route = report_replayed and prior_route or nil
 		for _, record in ipairs(delta) do
@@ -104,11 +118,8 @@ local function setup(mote, opts, blocks, runtime)
 				end
 			end
 			if entry.kind == "assistant" and entry.reply then
-				if is_new then
-					latest_reply = record
-					if not route_changed and route_for_reply(record) == current_route then
-						latest_meter_reply = record
-					end
+				if is_new and not route_changed and route_for_reply(record) == current_route then
+					latest_meter_reply = record
 				end
 				local usage = entry.reply.usage
 				local report_route = route_for_reply(record) or evidence_route
@@ -173,39 +184,27 @@ local function setup(mote, opts, blocks, runtime)
 						state.reclaimed_pending = (tonumber(state.reclaimed_pending) or 0) + saved
 						fold_applied = true
 					end
-					fold_seen = true
 					if #folds > MAX_REPORT_ROWS then
 						table.remove(folds, 1)
 						report_partial = true
 					end
 				end
 			elseif entry.kind == "tool" then
-				local name = names[(entry.outcome or {}).id]
-				local content = (entry.outcome or {}).content or ""
-				if is_new and name == "infinite_context_compress" then
-					activity = true
+				local outcome = entry.outcome or {}
+				local name = names[outcome.id]
+				local content = outcome.content or ""
+				local finished = outcome.status ~= "cancelled" and outcome.status ~= "unresolved"
+				if is_new and finished and name == "infinite_context_compress" then
 					if content:match("^Compressed blocks:") then
-						if not fold_evidence_calls[(entry.outcome or {}).id] then
+						if not fold_evidence_calls[outcome.id] then
 							report_partial = true
 							state =
 								policy.observe(state, { id = record.pos, kind = "activity", now_ms = os.time() * 1000 })
 						end
-					elseif content:match("^Nothing folded:") then
-						state = policy.observe(state, { id = record.pos, kind = "activity", now_ms = os.time() * 1000 })
-					else
-						failure_seen = true
+					elseif content:match("^Compression failed:") then
 						state = policy.observe(state, { id = record.pos, kind = "failure", now_ms = os.time() * 1000 })
 					end
-				elseif
-					is_new
-					and (
-						name == "infinite_context_recall"
-						or name == "infinite_context_search"
-						or name == "infinite_context_status"
-						or name == "infinite_context_cache"
-					)
-				then
-					activity = true
+				elseif is_new and finished and REMINDER_TOOLS[name] then
 					state = policy.observe(state, { id = record.pos, kind = "activity", now_ms = os.time() * 1000 })
 				end
 			end
@@ -216,9 +215,31 @@ local function setup(mote, opts, blocks, runtime)
 			state = policy.observe(state, { kind = "scale", now_ms = os.time() * 1000, used = 0 })
 		end
 		local pending = state.pending_delivery
-		if latest_reply and pending and latest_reply.pos > (pending.through or 0) then
-			if not activity and not failure_seen and not fold_seen then
-				state = policy.observe(state, { id = latest_reply.pos, kind = "ignored", now_ms = os.time() * 1000 })
+		if pending then
+			local threshold = pending.through or 0
+			local answer_pos, engaged = nil, false
+			for _, record in ipairs(delta) do
+				if record.pos > threshold and record.pos > cursor then
+					local entry = record.entry or {}
+					if entry.kind == "user" then
+						break
+					elseif entry.kind == "tool" and entry.outcome then
+						local status = entry.outcome.status
+						if status == "cancelled" or status == "unresolved" then
+							answer_pos = nil
+							break
+						end
+					elseif entry.kind == "assistant" and meaningful_reply(entry.reply) then
+						if answer_pos then break end
+						answer_pos = record.pos
+						for _, call in ipairs(entry.reply.calls or {}) do
+							if REMINDER_TOOLS[call.name] then engaged = true end
+						end
+					end
+				end
+			end
+			if answer_pos ~= nil and not engaged then
+				state = policy.observe(state, { id = answer_pos, kind = "ignored", now_ms = os.time() * 1000 })
 			end
 			state.pending_delivery = nil
 		end
@@ -230,7 +251,7 @@ local function setup(mote, opts, blocks, runtime)
 		end
 		state_through = ctx.through
 		report_replayed = true
-		return delta, latest_reply, latest_meter_reply, route_changed
+		return latest_meter_reply, route_changed
 	end
 
 	local function persist(ctx, current_route, decision_value)
@@ -438,7 +459,7 @@ local function setup(mote, opts, blocks, runtime)
 		view, err = blocks.view()
 		if not view then error(err) end
 		local current_route = route_for(ctx)
-		local _delta, latest_reply, latest_meter_reply, route_changed = observe_records(view, ctx, current_route)
+		local latest_meter_reply, route_changed = observe_records(view, ctx, current_route)
 		local candidates = blocks.candidates(view)
 		local clips = clip_set(view)
 		local output, refs, cost = projection.build(mote, blocks, view, ctx.guidance, clips)
@@ -466,8 +487,6 @@ local function setup(mote, opts, blocks, runtime)
 			if definition.name then available[definition.name] = true end
 		end
 		local tools_ready = available.infinite_context_compress == true
-			and available.infinite_context_recall == true
-			and available.infinite_context_search == true
 		-- Near the limit, shorten old large messages instead of asking a model
 		-- for a summary. The meter keeps the size from before, so a fold is
 		-- still suggested.
@@ -518,7 +537,7 @@ local function setup(mote, opts, blocks, runtime)
 		}
 		local decision = policy.decide(state, facts)
 		-- While the failure breaker is armed or tripped, failed calls must not push retry alternatives.
-		runtime.suppress_retry_hints = (state.failures or 0) >= 3
+		runtime.suppress_retry_hints = policy.breaker_armed(state, facts.now_ms)
 		local final_decision = decision
 		if decision.action == "send" then
 			local message = { kind = "conversation", entry = { kind = "user", text = decision.text } }
@@ -539,14 +558,15 @@ local function setup(mote, opts, blocks, runtime)
 			-- An overflow retry has a lowered allowance, so its estimate cannot
 			-- calibrate the next one.
 			state.last_estimate = not ctx.overflow and estimate or nil
-			if ctx.overflow then state.pending_delivery = nil end
+			if ctx.overflow or final_decision.action ~= "send" then
+				state.pending_delivery = nil
+			else
+				state.pending_delivery = { step = next_step, through = ctx.through }
+			end
 			state.clipped = clip_list(clips)
 			state.route = current_route
 			if new_usage and state.folded_since_sample and latest_meter_reply.pos > (state.last_fold_pos or 0) then
 				state.reclaimed_pending, state.folded_since_sample, state.last_fold_pos = 0, false, nil
-			end
-			if final_decision.action == "send" then
-				state.pending_delivery = { step = next_step, through = ctx.through }
 			end
 			route = current_route
 			announce(ctx, shortened_count, shortened_tokens, final_decision)

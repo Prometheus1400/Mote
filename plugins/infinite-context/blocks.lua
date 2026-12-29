@@ -491,6 +491,9 @@ return function(mote, opts)
 		end
 		if boundary or U.edges[first - 1] ~= true or U.edges[last] ~= true then return nil, BOUNDARY_ERR, false end
 		if protected_group then return nil, "range touches protected recent work", false end
+		for _, child in ipairs(children) do
+			if block_depth(child) >= 3 then return nil, "maximum fold depth is 3", false end
+		end
 		return { children = children, source = source, chars = chars }, nil, false
 	end
 
