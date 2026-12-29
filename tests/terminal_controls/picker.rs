@@ -451,6 +451,178 @@ async fn history_selection_restores_on_reload_and_fork_but_cli_override_wins() {
     within(explicit.shutdown()).await;
 }
 
+/// A prompt goes to `model`, the route of `key`.
+async fn answered_by(hl: &PersistentHeadless, model: &QueueModel, key: &ModelKey) {
+    assert_eq!(hl.active_model_key().as_ref(), Some(key));
+    model.reply("ok", vec![]);
+    turn_ok(hl, "next").await;
+}
+
+async fn rewind_to_the_start(hl: &PersistentHeadless) {
+    let first = within(hl.rewind_targets()).await.unwrap()[0].prompt;
+    within(hl.rewind(first)).await.unwrap();
+}
+
+fn launched(hl: Arc<PersistentHeadless>, key: &ModelKey) -> Arc<PersistentHeadless> {
+    let hl = Arc::into_inner(hl).expect("not shared yet");
+    Arc::new(hl.with_explicit_launch_model(key.clone()))
+}
+
+#[tokio::test]
+async fn the_launch_model_holds_until_a_model_is_picked() {
+    let fx = Fixture::new();
+    let [launch, picked, chosen, default, broken] = [
+        "gpt-launch",
+        "gpt-picked",
+        "gpt-chosen",
+        "gpt-default",
+        "gpt-broken",
+    ]
+    .map(|id| key("api-key", None, id));
+    let [a, b, c, d] = [(); 4].map(|()| QueueModel::new());
+    // `gpt-broken` is listed, but its route cannot be prepared.
+    let actions = ScriptedActions::new(
+        [&launch, &picked, &chosen, &default, &broken]
+            .map(|key| entry("api-key", None, None, &key.model, true))
+            .into(),
+        vec![
+            (launch.clone(), Arc::clone(&a)),
+            (picked.clone(), Arc::clone(&b)),
+            (chosen.clone(), Arc::clone(&c)),
+            (default.clone(), Arc::clone(&d)),
+        ],
+        Some(default.clone()),
+    );
+    let open = || headless_with_actions(&fx, Arc::clone(&a), Arc::clone(&actions) as _);
+
+    // One session without a choice of its own, and one with.
+    let hl = open();
+    within(hl.create("plain")).await.unwrap();
+    answered_by(&hl, &d, &default).await;
+    within(hl.create("chosen")).await.unwrap();
+    within(hl.provider_select(chosen.clone(), false))
+        .await
+        .unwrap();
+    answered_by(&hl, &c, &chosen).await;
+    within(hl.shutdown()).await;
+
+    let hl = launched(open(), &launch);
+    within(hl.create("main")).await.unwrap();
+    answered_by(&hl, &a, &launch).await;
+    within(hl.reload()).await.unwrap();
+    answered_by(&hl, &a, &launch).await;
+    rewind_to_the_start(&hl).await;
+    answered_by(&hl, &a, &launch).await;
+    within(hl.new_session(None)).await.unwrap();
+    answered_by(&hl, &a, &launch).await;
+    for id in ["chosen", "plain", "main"] {
+        within(hl.switch_session(id)).await.unwrap();
+        answered_by(&hl, &a, &launch).await;
+    }
+
+    let unlisted = key("api-key", None, "gpt-unlisted");
+    for refused in [&broken, &unlisted] {
+        within(hl.provider_select(refused.clone(), false))
+            .await
+            .unwrap_err();
+    }
+    within(hl.reload()).await.unwrap();
+    answered_by(&hl, &a, &launch).await;
+    within(hl.new_session(None)).await.unwrap();
+    answered_by(&hl, &a, &launch).await;
+
+    within(hl.switch_session("main")).await.unwrap();
+    within(hl.provider_select(picked.clone(), false))
+        .await
+        .unwrap();
+    answered_by(&hl, &b, &picked).await;
+    within(hl.reload()).await.unwrap();
+    answered_by(&hl, &b, &picked).await;
+    // Before the first prompt the history has no choice: it is carried over.
+    rewind_to_the_start(&hl).await;
+    answered_by(&hl, &b, &picked).await;
+    within(hl.new_session(None)).await.unwrap();
+    answered_by(&hl, &d, &default).await;
+    within(hl.switch_session("chosen")).await.unwrap();
+    answered_by(&hl, &c, &chosen).await;
+    within(hl.switch_session("plain")).await.unwrap();
+    answered_by(&hl, &d, &default).await;
+    within(hl.switch_session("main")).await.unwrap();
+    answered_by(&hl, &b, &picked).await;
+    within(hl.shutdown()).await;
+}
+
+#[tokio::test]
+async fn picking_the_launch_model_is_a_pick_too() {
+    let fx = Fixture::new();
+    let [launch, default] = ["gpt-launch", "gpt-default"].map(|id| key("api-key", None, id));
+    let [a, d] = [(); 2].map(|()| QueueModel::new());
+    let actions = ScriptedActions::new(
+        [&launch, &default]
+            .map(|key| entry("api-key", None, None, &key.model, true))
+            .into(),
+        vec![
+            (launch.clone(), Arc::clone(&a)),
+            (default.clone(), Arc::clone(&d)),
+        ],
+        Some(default.clone()),
+    );
+    let hl = launched(
+        headless_with_actions(&fx, Arc::clone(&a), actions as _),
+        &launch,
+    );
+    within(hl.create("main")).await.unwrap();
+    within(hl.provider_select(launch.clone(), false))
+        .await
+        .unwrap();
+    answered_by(&hl, &a, &launch).await;
+    within(hl.new_session(None)).await.unwrap();
+    answered_by(&hl, &d, &default).await;
+    within(hl.shutdown()).await;
+}
+
+#[tokio::test]
+async fn nothing_stands_in_for_a_picked_model() {
+    let fx = Fixture::new();
+    let [launch, picked] = ["gpt-launch", "gpt-picked"].map(|id| key("api-key", None, id));
+    let [a, b] = [(); 2].map(|()| QueueModel::new());
+    let actions = ScriptedActions::new(
+        [&launch, &picked]
+            .map(|key| entry("api-key", None, None, &key.model, true))
+            .into(),
+        vec![
+            (launch.clone(), Arc::clone(&a)),
+            (picked.clone(), Arc::clone(&b)),
+        ],
+        None,
+    );
+    let hl = launched(
+        headless_with_actions(&fx, Arc::clone(&a), Arc::clone(&actions) as _),
+        &launch,
+    );
+    within(hl.create("main")).await.unwrap();
+    within(hl.provider_select(picked.clone(), false))
+        .await
+        .unwrap();
+    answered_by(&hl, &b, &picked).await;
+
+    // Without a saved default a new session has no model.
+    within(hl.new_session(None)).await.unwrap();
+    assert_eq!(hl.active_model_key(), None);
+    let refused = within(hl.turn("new".into())).await;
+    assert!(matches!(refused, Err(Fault::NoModel(_))), "{refused:?}");
+
+    within(hl.switch_session("main")).await.unwrap();
+    actions.routes.lock().unwrap().remove(&picked);
+    within(hl.reload()).await.unwrap();
+    assert_eq!(hl.active_model_key(), None);
+    let missing = hl.model_missing().unwrap();
+    assert!(missing.contains("gpt-picked"), "{missing}");
+    let refused = within(hl.turn("after reload".into())).await;
+    assert!(matches!(refused, Err(Fault::NoModel(_))), "{refused:?}");
+    within(hl.shutdown()).await;
+}
+
 /// With either store, a session opens with the model given at launch, else the
 /// one chosen in it, else the default, else none. Opening writes nothing, and a
 /// choice that cannot be used changes nothing.

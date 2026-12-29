@@ -98,9 +98,9 @@ connections are below.
 | Anthropic API | `/login anthropic` | `ANTHROPIC_API_KEY` | `mote`, then `/model anthropic:MODEL_ID` |
 
 Pick a model in `/models` to use it now and make it the default for new
-sessions. `mote --connection NAME --model MODEL_ID` chooses a route for one
-launch. Mote never switches to another provider or to paid API billing by
-itself. A configured endpoint can be added in
+sessions. `mote --connection NAME --model MODEL_ID` chooses the model for one
+run, until you pick another in it. Mote never switches to another provider or to
+paid API billing by itself. A configured endpoint can be added in
 [Providers and models](providers.md#your-own-endpoint).
 
 ## Your first prompt
