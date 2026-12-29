@@ -956,7 +956,7 @@ mod tests {
         use std::task::Waker;
 
         let cancel = CancelToken::new();
-        let mut body = Box::pin(CancellableBody::new(
+        let mut body = std::pin::pin!(CancellableBody::new(
             Box::pin(futures_util::stream::pending::<
                 Result<Vec<u8>, TransportError>,
             >()),
