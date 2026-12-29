@@ -697,6 +697,8 @@
 ---`view_visible` holds while the `view` of the action has rows on screen.
 ---@alias MoteActionCondition "turn_active"|"idle"|"draft_empty"|"draft_present"|"queue_present"|"queue_empty"|"main"|"shown"|"view_visible"
 
+---What a key action or a picker's `on_choose` returns. Another field, or a wrong
+---value, shows a warning, and nothing of it takes effect.
 ---@class MoteActionResult
 ---@field draft? string  put this in the composer instead of its text, as one step that can be undone
 ---@field submit? "send"|"follow_up"  then send what is in the composer, as Enter or Alt+Enter would: commands run

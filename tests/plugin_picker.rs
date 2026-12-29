@@ -159,6 +159,30 @@ async fn tabs_ask_for_their_rows_and_keep_what_was_typed() {
 }
 
 #[tokio::test]
+async fn a_choice_with_a_mistake_leaves_the_draft_unsent() {
+    let body = r#"
+        mote.ui.pick({
+            title = "Fruit", rows = { { title = "apple" } },
+            on_choose = function() return { drfat = "apple", submit = "send" } end,
+        })
+    "#;
+    let (_session, terminal) = open(body, "").await;
+    terminal.write("/help");
+    press(&terminal, "ctrl+x");
+    shows(&terminal, &["Fruit", "apple"], &[]).await;
+    press(&terminal, "enter");
+    terminal
+        .until("said why", |transcript, live| {
+            words(transcript).contains(r#"unknown field "drfat""#) && !live.contains("Fruit")
+        })
+        .await;
+    terminal.handled().await;
+    let (transcript, live) = terminal.screen();
+    assert!(live.contains("/help‸"), "{live}");
+    assert!(!transcript.contains("Commands"), "{transcript}");
+}
+
+#[tokio::test]
 async fn mistakes_are_reported() {
     for (body, message) in [
         (

@@ -5,6 +5,7 @@
 //! supplies the production [`SessionPort`] over its headless core
 //! and owns `main`/the real-binary event loop.
 
+pub(crate) mod action_reply;
 pub mod clock;
 pub mod composer;
 pub mod composer_elements;

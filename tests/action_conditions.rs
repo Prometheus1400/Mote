@@ -145,6 +145,94 @@ async fn an_action_reads_the_draft_and_can_replace_it() {
 }
 
 #[tokio::test]
+async fn a_reply_with_a_mistake_changes_nothing() {
+    for (reply, warning) in [
+        (
+            r#"{ drfat = "Explain this", submit = "send" }"#,
+            "unknown field \\\"drfat\\\"",
+        ),
+        (r#"{ "send" }"#, "not a list"),
+        (
+            r#"{ draft = "Other", submit = "later" }"#,
+            r#"submit is \"send\" or \"follow_up\", not \"later\""#,
+        ),
+        (
+            r#"{ draft = 7, submit = "send" }"#,
+            "draft is not a text: 7",
+        ),
+        (
+            r#"{ draft = "Other", focus = 7, submit = "send" }"#,
+            "focus is not a text: 7",
+        ),
+        (
+            r#"{ draft = "Other", focus = "nowhere", submit = "send" }"#,
+            "no focusable view nowhere",
+        ),
+        (
+            r#"{ draft = "Other", focus = "plain", submit = "send" }"#,
+            "no focusable view plain",
+        ),
+        (
+            r#"{ focus = "panel", submit = true }"#,
+            r#"submit is \"send\" or \"follow_up\", not true"#,
+        ),
+    ] {
+        let source = format!(
+            r#"return {{ setup = function()
+            mote.ui.register_action("faulty", function() return {reply} end,
+                {{ scope = "global", shortcut = "ctrl+t" }})
+            mote.ui.register_view({{ id = "panel", area = "above-composer", focusable = true,
+                render = function(ctx) return ctx.focused and "panel has keys" or "panel idle" end }})
+            mote.ui.register_view({{ id = "plain", area = "above-composer", render = function() return "plain" end }})
+        end }}"#
+        );
+        let mut screen = Screen::new(Arc::new(plugin(&source).await)).await;
+        screen.core.composer_mut().replace_draft("/help");
+        let event = InputEvent::Key(KeyStroke::new("ctrl+t"));
+        let effects = screen.bridge.route_input(&mut screen.core, &event).await;
+        let effects = format!("{effects:?}");
+        assert!(effects.contains(warning), "{reply}: {effects}");
+        assert!(!effects.contains("Command"), "{reply}: {effects}");
+        assert!(!effects.contains("Invoke"), "{reply}: {effects}");
+        assert_eq!(screen.core.composer().draft(), "/help", "{reply}");
+        let shown = screen.press("shift+f12").await;
+        assert!(shown.contains("panel idle"), "{reply}: {shown}");
+    }
+}
+
+#[tokio::test]
+async fn a_reply_that_is_no_table_is_ignored() {
+    let source = r#"return { setup = function()
+        for key, reply in pairs({ ["ctrl+t"] = "send", ["ctrl+r"] = true, ["ctrl+x"] = 7, ["ctrl+p"] = {} }) do
+            mote.ui.register_action(key, function() return reply end, { scope = "global", shortcut = key })
+        end
+    end }"#;
+    let mut screen = Screen::new(Arc::new(plugin(source).await)).await;
+    screen.core.composer_mut().replace_draft("/help");
+    for key in ["ctrl+t", "ctrl+r", "ctrl+x", "ctrl+p"] {
+        let event = InputEvent::Key(KeyStroke::new(key));
+        let effects = screen.bridge.route_input(&mut screen.core, &event).await;
+        let effects = format!("{effects:?}");
+        assert!(!effects.contains("action"), "{key}: {effects}");
+        assert_eq!(screen.core.composer().draft(), "/help", "{key}");
+    }
+}
+
+#[tokio::test]
+async fn an_action_can_hand_the_keys_to_a_view_it_has_just_registered() {
+    let source = r#"return { setup = function()
+        mote.ui.register_action("open", function()
+            mote.ui.register_view({ id = "late", area = "above-composer", focusable = true,
+                render = function(ctx) return ctx.focused and "late has keys" or "late idle" end })
+            return { focus = "late" }
+        end, { scope = "global", shortcut = "ctrl+t" })
+    end }"#;
+    let mut screen = Screen::new(Arc::new(plugin(source).await)).await;
+    let shown = screen.press("ctrl+t").await;
+    assert!(shown.contains("late has keys"), "{shown}");
+}
+
+#[tokio::test]
 async fn a_shortcut_can_depend_on_a_view_that_has_rows() {
     let source = r#"return { setup = function()
         local rows, hits = 0, 0

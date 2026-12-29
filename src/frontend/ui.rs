@@ -45,6 +45,7 @@ use std::time::Instant;
 
 use serde_json::json;
 
+use super::action_reply::ActionReply;
 use super::clock::{Clock, SystemClock};
 use super::composer::{
     EditorPresentation, KeyStroke, RouteContext, RouteOutcome, ShortcutResolution,
@@ -2084,35 +2085,30 @@ impl UiBridge {
         let warn = |core: &mut TerminalCore, message: String| {
             Some(core.notify_text(NoticeLevel::Warning, format!("{name}: {message}")))
         };
-        match result.get("draft") {
-            None | Some(serde_json::Value::Null) => {}
-            Some(serde_json::Value::String(text)) => {
-                core.composer_mut().replace_draft(text);
-            }
-            Some(other) => return warn(core, format!("draft is not a text: {other}")),
-        }
-        match result.get("focus").and_then(serde_json::Value::as_str) {
+        let reply = match ActionReply::from_json(result) {
+            Ok(reply) => reply,
+            Err(error) => return warn(core, format!("{error:#}")),
+        };
+        // The focus comes first, as the one part that can still fail.
+        match reply.focus.as_deref() {
             None => {}
             Some("composer") => self.views.set_focus_composer(),
-            // A guard should not move the focus.
-            #[allow(clippy::collapsible_match)]
             Some(view) => {
+                // The callback may have registered the view just now.
+                if let Some(loaded) = &self.host {
+                    self.views.sync_registrations(&all_views(loaded));
+                }
                 if !self.views.set_focus_view(ViewKey::new(owner, view)) {
                     return warn(core, format!("no focusable view {view}"));
                 }
             }
         }
-        match result.get("submit") {
-            None | Some(serde_json::Value::Null) => None,
-            Some(how) => match how.as_str() {
-                Some("send") => Some(core.submit_composer(false)),
-                Some("follow_up") => Some(core.submit_composer(true)),
-                _ => warn(
-                    core,
-                    format!("submit is \"send\" or \"follow_up\", not {how}"),
-                ),
-            },
+        if let Some(text) = &reply.draft {
+            core.composer_mut().replace_draft(text);
         }
+        reply
+            .submit
+            .map(|follow_up| core.submit_composer(follow_up))
     }
 
     /// Redo the suggestions when a contributor's earlier answer has changed.
