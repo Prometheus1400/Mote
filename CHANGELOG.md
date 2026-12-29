@@ -1,5 +1,62 @@
 # Release notes
 
+## v0.3.0 (2026-12-29)
+
+Mote's Lua API now uses one name for everything, MCP servers connect while the terminal opens, and there are new looks and connection options. This release breaks plugins and `init.lua` files written for earlier versions.
+
+Run `mote update`. It updates Mote and your plugins together.
+
+### What breaks
+
+Most setups need changes only if you wrote a plugin or an `init.lua`, or saved the `quiet` preset.
+
+- **Give everything in the Lua API one name** ([#37](https://github.com/Prometheus1400/Mote/pull/37)). If you have plugins or an `init.lua` of your own, use the one name that is left. Mote's errors say where, and which names there are.
+  - Tools: `handler`, not `execute`, `run` or `call`.
+  - Commands: `handler`, `required_args` (not `min_args`), `completions` (not `complete` or `completion`), and the target `"frontend"` (not `"ui"` or `"composer"`). A result has `draft`, not `replacement_draft`. A completer reads `arguments`, not `preceding`.
+  - Keys: `name`, `handler`, `view` and `shortcut`, not `action`, `execute`, `run`, `fn`, `view_id` or `key`.
+  - Views: `id` and `render`, not `view_id`, `name`, `draw`, `view` or `handler`.
+  - Rows: `text`, `lines`, `id`, `selected`, `type`, `token`, `background` and `alignment`, not `label`, `title`, `heading`, `children`, `items`, `rows`, `content`, `key`, `target_id`, `selected_key`, `selected_id`, `selected_target`, `kind`, `role`, `background_token` or `align`. The type `"spacer"` is `"blank"`. An action in a table has `name`.
+  - Styled text: `text`, `token` and `background`, not `content`, `label`, `role` or `background_token`.
+  - Rows for `mote.ui.format_diff_rows`: `text`, not `code`.
+  - Checks of tool calls: the reason is `content`, not `reason`, `message` or `error`. To allow or refuse, use `allowed` or `rejected`, not `ok`.
+  - Editors: `handler`, not `input`, `handle`, `handle_input` or `on_input`. A reply has `handled`, `ops`, `menu`, `submit`, `undo_group` and `presentation`. For `defer = true` write `handled = false`, for `dismiss_menu` and `accept_suggestion` write `menu = "dismiss"` and `menu = "accept"`, and for `begin_group`, `end_group` and `group_undo` write `undo_group = "begin"`, `"end"` and `"begin_end"`.
+  - Edit operations: `op`, `text`, `at`, `start`, `end`, `delta`, `anchor`, `head` and `cursor`. `set_cursor` takes `at`, not `index`. The operations are `insert`, `replace_range`, `delete_range`, `move_cursor` and `set_selection`, not `insert_text`, `replace`, `delete`, `move` and `select_range`.
+  - Suggestions: `label`, `insert_text`, `detail` and `replace_range`, not `text`, `value`, `name`, `insert`, `edit`, `replacement`, `annotation`, `description` or `range`. A table around the list has `suggestions`, not `items` or `candidates`.
+  - Themes: `fg` and `bg`, not `color`, `foreground` or `background`.
+  - Plugin entries: `opts`, not `options`, and the name of the plugin first or in `name`, not in `path` or `source`. A plugin returns `setup`, not `register`.
+- **Refuse mistakes in what a plugin gives Mote** ([#50](https://github.com/Prometheus1400/Mote/pull/50)). A key action or picker reply is now checked as a whole, and one with a mistake changes and sends nothing. If you write plugins:
+  - Return only `draft`, `submit` and `focus` from a key action or a picker's `on_choose`. With any other field, Mote shows a warning and does nothing.
+  - Take an item out of a JSON array with `table.remove`, or set it to `mote.null`. `mote.json.encode` refuses an array with a gap or a named key.
+  - `mote.json.decode` refuses integers above 9223372036854775807.
+- **Remove the `quiet` preset** ([#56](https://github.com/Prometheus1400/Mote/pull/56)). If `init.lua` sets `preset = "quiet"`, change it to `mote`, `mote-minimal`, `codex`, or `claude-code`. If `quiet` was saved with `/preset`, Mote starts with its native look. Run `/preset` to list the available presets and choose one to save your new selection. You can then switch back with `/preset mote`.
+
+### New
+
+- **Browse MCP servers in a searchable picker** ([#55](https://github.com/Prometheus1400/Mote/pull/55)). Bare `/mcp` opens a picker with one row per server, with servers that need approval, sign-in or attention first. Select a server to see its source and connection target, inspect its tools, or choose an action. [Connect MCP servers](https://prometheus1400.github.io/Mote/configuration.html#connect-mcp-servers).
+- **Connect MCP servers in the background** ([#61](https://github.com/Prometheus1400/Mote/pull/61)). The terminal now opens at once instead of waiting for every server to connect or fail. A prompt sent early waits for connecting servers before its first request, and Escape cancels the wait. `/mcp` shows a server as connecting and updates by itself.
+- **A compact `mote-minimal` look with folded tool summary lines** ([#54](https://github.com/Prometheus1400/Mote/pull/54), [#67](https://github.com/Prometheus1400/Mote/pull/67)). `mote-minimal` groups consecutive tool calls into one-line summaries under `explored`, `edited` and `ran`, and Ctrl+O shows the detail. Its composer sits on the plain terminal background, and its footer, activity row and widgets are smaller. The Codex and Claude Code looks also align plugin rows with the transcript gutter and carry their selection styles into the ask, queue and dock widgets. [Looks, themes and tools](https://prometheus1400.github.io/Mote/configuration.html#looks-themes-and-tools).
+- **Get a custom connection's key from a command** ([#58](https://github.com/Prometheus1400/Mote/pull/58)). A connection in `connections.json` can name `key_command`, which Mote runs before each request to get the key. It uses no shell and keeps nothing. [Keys from a command](https://prometheus1400.github.io/Mote/providers.html#keys-from-a-command).
+- **List effort levels for custom connections** ([#63](https://github.com/Prometheus1400/Mote/pull/63)). A model in `connections.json` can list `efforts`, so Shift+Tab, `/effort` and `--effort` work with it. [Effort on your own endpoint](https://prometheus1400.github.io/Mote/providers.html#effort-on-your-own-endpoint).
+- **Let plugins show labelled links** ([#60](https://github.com/Prometheus1400/Mote/pull/60)). A span can have a `url`, and Mote writes the OSC 8 hyperlink itself. Span text is still sanitized and URLs are checked.
+
+### Fixed
+
+- **Correct the from-source install command and say which Rust it needs** ([#30](https://github.com/Prometheus1400/Mote/pull/30)). The README, manual, installer and `mote update` now name the `mote` package.
+- **Keep both changes when parallel edits touch one file** ([#39](https://github.com/Prometheus1400/Mote/pull/39)). Two edits of one file could both pass the conflict check and the later one dropped the earlier change; `edit` and `write` now share one lock.
+- **Keep the session usable when a plugin wakes it without a model** ([#40](https://github.com/Prometheus1400/Mote/pull/40)). With no model connected, `mote.agent.send` left the session busy and refused every prompt; its message now waits for the next turn.
+- **Refuse a process command list with a gap instead of crashing** ([#41](https://github.com/Prometheus1400/Mote/pull/41)). A nil in the middle of `mote.process.spawn`'s command list is now an error that says where the gap is.
+- **Keep unpublished commits when cleaning plugin checkouts** ([#42](https://github.com/Prometheus1400/Mote/pull/42)). `mote plugins clean` now keeps a checkout whose HEAD, a local branch or the stash has a commit that no remote branch or tag has.
+- **Refuse to reload while messages are queued** ([#43](https://github.com/Prometheus1400/Mote/pull/43)). `/reload` now refuses while messages are queued, as `/new` and `/resume` do, and puts the command back in the composer.
+- **Refuse to fork while messages are queued** ([#44](https://github.com/Prometheus1400/Mote/pull/44)). `/fork` now refuses before it creates a session.
+- **Keep the effort and wait for old plugin processes when entering a session** ([#47](https://github.com/Prometheus1400/Mote/pull/47)). `/new` and `/rewind` wait for the old session's plugin processes to end, and `/reload` keeps an `--effort` value.
+- **Deliver plugin messages in the order they were sent** ([#48](https://github.com/Prometheus1400/Mote/pull/48)). Two `mote.agent.send` calls now reach the agent and are saved in the order they were sent.
+- **Say that a stopped shell command may have taken effect** ([#49](https://github.com/Prometheus1400/Mote/pull/49)). A command stopped while it ran is now recorded as `unresolved`, with the output so far, and a command that had already exited keeps its exit status and output.
+- **Keep local commits when updating or restoring plugins** ([#51](https://github.com/Prometheus1400/Mote/pull/51)). `mote plugins update` and `restore` leave a checkout alone when HEAD is a commit you made without a branch, and say how to put it on one.
+- **Keep the model you pick after starting with `--model`** ([#52](https://github.com/Prometheus1400/Mote/pull/52)). A model picked in `/models` now lasts across `/reload`, `/rewind`, `/new` and `/resume`.
+- **Send the selected effort with conversation turns** ([#62](https://github.com/Prometheus1400/Mote/pull/62)). The effort chosen with Shift+Tab, `/effort` or `--effort` was shown in the footer but never sent; it now goes with the request.
+- **Keep tool rows in order when you steer a turn** ([#65](https://github.com/Prometheus1400/Mote/pull/65)). A steer message or a plugin's message no longer moves the calls made before it or loses their paths and commands.
+- **Save plugin notices posted during a turn** ([#66](https://github.com/Prometheus1400/Mote/pull/66)). A `persist = true` notice posted while a turn ran was lost on resume and fork; it is now saved.
+
 ## v0.2.0 (2026-12-28)
 
 Mote now reads MCP servers from a file and signs in to remote ones, the process dock is easier to read, and there is a [manual online](https://prometheus1400.github.io/Mote/).
