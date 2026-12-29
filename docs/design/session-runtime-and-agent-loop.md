@@ -68,6 +68,8 @@ A client attaches by getting [the current state and a subscription together](../
 | The step failed | Reports the failure, returns undelivered steering and holds the queue |
 | The turn was cancelled | Saves what happened, then reports the interruption |
 
+A turn that was accepted but cannot be set up, for example because no model is connected any more, never reaches the loop. The client that drives the session ends it as a failed step.
+
 ## Asking for another step
 
 Before a turn finishes, extensions can run [completion checks](../decisions/0053-independent-completion-checks.md). Each one stays silent or gives a reason to go on, such as "two tests still fail". All reasons go into the next step together. A check decides for itself [when to stop asking](../decisions/0054-extension-stopping-rules.md), and Mote sets no limit. A check that throws is [reported by name](../decisions/0055-completion-check-errors.md) and does not block the others.

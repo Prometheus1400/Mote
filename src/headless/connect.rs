@@ -12,6 +12,7 @@ use super::{HeadlessCore, ProviderActions};
 use crate::contracts::{Fault, ResultOf};
 use crate::effort::EffortChoice;
 use crate::providers::catalog::management::ModelKey;
+use crate::session::Session;
 use crate::terminal::frontend::picker::{ProviderActionReply, model_label};
 use crate::terminal::frontend::render::fault_label;
 
@@ -56,6 +57,40 @@ impl HeadlessCore {
                 .map(|unconnected| unconnected.reason.clone())
                 .unwrap_or_else(|| NO_MODEL.to_string()),
         )
+    }
+
+    /// Tell the user that a message from the plugin `from` could not wake the
+    /// agent of `session`: once per session until a model is connected again.
+    pub(super) fn tell_waiting(
+        &self,
+        session: &Arc<Session>,
+        epoch: u64,
+        from: &str,
+        fault: &Fault,
+    ) {
+        let loaded = {
+            let mut state = self.state.lock().unwrap();
+            // Another session has other plugins, and its user sent nothing.
+            let current = state.session.as_ref();
+            if state.shutting_down
+                || !current.is_some_and(|current| Arc::ptr_eq(current, session))
+                || state.told_waiting.replace(epoch) == Some(epoch)
+            {
+                return;
+            }
+            state.loaded.clone()
+        };
+        let mut text = format!(
+            "a message from {from} waits for the next turn · {}",
+            fault_label(fault)
+        );
+        // Some reasons already say what to type.
+        if matches!(fault, Fault::NoModel(_)) && !text.contains("/login") {
+            text.push_str(" · type /login to connect one");
+        }
+        if let Some(loaded) = loaded {
+            loaded.notice(text, "error");
+        }
     }
 
     fn disconnect(&self, key: ModelKey, reason: String) -> Fault {

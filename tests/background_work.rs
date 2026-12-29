@@ -1,13 +1,18 @@
 //! `mote.process` and `mote.agent`, the building blocks for plugins that work
 //! beside a turn.
 
-use crate::scripted::{Attempt, Gate, QueueModel, Scripted, reply};
+use crate::scripted::{Attempt, Gate, QueueModel, Resolver, Scripted, reply};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use mote::contracts::{Entry, Message, Model};
-use mote::terminal::SessionPort;
+use mote::contracts::{Entry, Fault, Limits, LiveEvent, Message, Model, Pending, ResultOf};
+use mote::headless::{PersistentHeadless, PreparedRoute, ProviderActions};
+use mote::providers::catalog::management::{ModelEntry, ModelKey};
+use mote::terminal::frontend::picker::ProviderActionReply;
+use mote::terminal::{LiveSource, SessionPort};
 use serde_json::json;
+use tokio::sync::mpsc;
 
 use crate::runner;
 use runner::{Runner, alive};
@@ -27,15 +32,60 @@ impl std::ops::Deref for Session {
 
 impl Session {
     async fn open(replies: Vec<Attempt>) -> Session {
+        Self::open_with(replies, |_, headless| headless).await
+    }
+
+    async fn open_with(
+        replies: Vec<Attempt>,
+        finish: impl FnOnce(Arc<dyn Model>, PersistentHeadless) -> PersistentHeadless,
+    ) -> Session {
         let model = QueueModel::new();
         for reply in replies {
             model.attempt_with(reply);
         }
-        let runner = Runner::open(model.clone() as Arc<dyn Model>, |_, headless| headless);
+        let routed = model.clone() as Arc<dyn Model>;
+        let runner = Runner::open(Arc::clone(&routed), |_, headless| finish(routed, headless));
         Session {
             runner: runner.await,
             model,
         }
+    }
+
+    /// A session whose model needs a sign-in, which the test can end.
+    async fn signed_in(replies: Vec<Attempt>) -> (Session, Arc<Account>, Checks) {
+        let (checked, checks) = mpsc::unbounded_channel();
+        let mut account = None;
+        let session = Self::open_with(replies, |model, headless| {
+            let actions = Arc::new(Account {
+                model,
+                signed_in: AtomicBool::new(true),
+                checked,
+            });
+            account = Some(Arc::clone(&actions));
+            headless
+                .with_provider_actions(actions)
+                .with_explicit_launch_model(ModelKey::new("scripted", None, "scripted"))
+        })
+        .await;
+        (session, account.unwrap(), checks)
+    }
+
+    async fn sign_out(&self) {
+        self.headless.provider_logout(vec![]).await.unwrap();
+        assert!(self.headless.model_missing().is_some());
+    }
+
+    /// Send a message that wakes, and wait until Mote has looked for a model.
+    async fn wake(&self, checks: &mut Checks, text: &str) {
+        while checks.try_recv().is_ok() {}
+        self.run(&format!("mote.agent.send({text:?})")).await;
+        checks.recv().await;
+    }
+
+    /// The notices queued for the user since the last call, with their levels.
+    fn notices(&self) -> Vec<(String, String)> {
+        let notices = self.host().take_notices().into_iter();
+        notices.map(|one| (one.level, one.text)).collect()
     }
 
     /// What the model read as user input in its newest request.
@@ -50,6 +100,85 @@ impl Session {
             })
             .collect()
     }
+}
+
+/// The sign-in of the scripted model's connection.
+struct Account {
+    model: Arc<dyn Model>,
+    signed_in: AtomicBool,
+    /// Hears of each time somebody asks whether it is signed in.
+    checked: mpsc::UnboundedSender<()>,
+}
+
+type Checks = mpsc::UnboundedReceiver<()>;
+
+impl Account {
+    fn sign_in(&self) {
+        self.signed_in.store(true, Ordering::SeqCst);
+    }
+}
+
+impl ProviderActions for Account {
+    fn list_models(&self, _refresh: bool) -> Pending<'_, ResultOf<Vec<ModelEntry>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn default_model(&self) -> ResultOf<Option<ModelKey>> {
+        Ok(None)
+    }
+    fn preferred(&self) -> ResultOf<Vec<ModelKey>> {
+        Ok(Vec::new())
+    }
+    fn save_default(&self, _key: Option<&ModelKey>) -> ResultOf<()> {
+        Ok(())
+    }
+    fn prepare_route(&self, _key: &ModelKey) -> Pending<'_, ResultOf<PreparedRoute>> {
+        let model = Arc::clone(&self.model);
+        Box::pin(async move {
+            Ok(PreparedRoute {
+                model,
+                resolver: Arc::new(Resolver),
+                limits: Limits {
+                    window: 100_000,
+                    reserve: 1_000,
+                    framing: 100,
+                },
+            })
+        })
+    }
+    fn connected<'a>(&'a self, _key: &'a ModelKey) -> Pending<'a, ResultOf<bool>> {
+        let _ = self.checked.send(());
+        let signed_in = self.signed_in.load(Ordering::SeqCst);
+        Box::pin(async move { Ok(signed_in) })
+    }
+    fn login(&self, _arguments: Vec<String>) -> Pending<'_, ResultOf<ProviderActionReply>> {
+        Box::pin(async { Err(Fault::Invalid("not in this test".to_string())) })
+    }
+    fn submit_secret(&self, _secret: String) -> Pending<'_, ResultOf<ProviderActionReply>> {
+        Box::pin(async { Err(Fault::Invalid("not in this test".to_string())) })
+    }
+    fn cancel_secret(&self) -> Pending<'_, ResultOf<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn logout(&self, _arguments: Vec<String>) -> Pending<'_, ResultOf<String>> {
+        self.signed_in.store(false, Ordering::SeqCst);
+        Box::pin(async { Ok("signed out".to_string()) })
+    }
+}
+
+/// The first event that `wanted` picks. The limit only keeps a failing test
+/// from hanging.
+async fn heard(source: &mut Box<dyn LiveSource>, wanted: fn(&LiveEvent) -> bool) -> LiveEvent {
+    let next = async {
+        loop {
+            let event = source.recv().await.expect("the session closed");
+            if wanted(&event) {
+                return event;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), next)
+        .await
+        .expect("no such event")
 }
 
 fn ok() -> Attempt {
@@ -323,4 +452,102 @@ async fn a_message_joins_the_running_turn_but_not_one_the_user_stopped() {
     let input = session.input();
     assert_eq!(input[input.len() - 2], "carry on");
     assert!(input[input.len() - 1].ends_with("too late"));
+}
+
+#[tokio::test]
+async fn a_wake_without_a_model_waits_for_the_next_turn() {
+    let (session, account, mut checks) = Session::signed_in(vec![ok()]).await;
+    let port: &dyn SessionPort = &*session.headless;
+    session.sign_out().await;
+    while checks.try_recv().is_ok() {}
+    let mut live = port.attach().await.unwrap().source;
+
+    session.run(r#"mote.agent.send("server is ready")"#).await;
+    // The wake looks for a model once the message has reached the session.
+    tokio::select! {
+        biased;
+        event = live.recv() => panic!("the wake started a turn: {event:?}"),
+        _ = checks.recv() => {}
+    }
+    assert!(!session.headless.is_busy());
+
+    account.sign_in();
+    session.headless.turn("hello".into()).await.unwrap();
+    assert_eq!(session.model.attempts(), 1);
+    let input = session.input();
+    assert_eq!(input.len(), 2, "{input:?}");
+    assert_eq!(input[0], "hello");
+    assert!(input[1].ends_with("server is ready"), "{input:?}");
+}
+
+#[tokio::test]
+async fn an_accepted_turn_that_has_no_model_ends_as_failed() {
+    let (session, account, _checks) = Session::signed_in(vec![ok()]).await;
+    let port: &dyn SessionPort = &*session.headless;
+    let mut live = port.attach().await.unwrap().source;
+
+    // The follow-up is accepted at once. The sign-out comes before the task
+    // that drives its turn has run.
+    port.followup("go".into()).await.unwrap();
+    session.sign_out().await;
+    let ended = heard(&mut live, |event| {
+        matches!(
+            event,
+            LiveEvent::Failed { .. } | LiveEvent::Completed { .. }
+        )
+    })
+    .await;
+    assert!(
+        matches!(
+            ended,
+            LiveEvent::Failed {
+                fault: Fault::NoModel(_),
+                ..
+            }
+        ),
+        "{ended:?}"
+    );
+    assert!(!session.headless.is_busy());
+
+    account.sign_in();
+    port.prompt("again".into()).await.unwrap();
+    heard(&mut live, |event| {
+        matches!(event, LiveEvent::Completed { .. })
+    })
+    .await;
+    assert_eq!(session.input(), ["go", "again"]);
+}
+
+#[tokio::test]
+async fn the_user_hears_once_that_a_message_waits_for_a_model() {
+    let (session, account, mut checks) = Session::signed_in(vec![ok(), ok()]).await;
+    let waiting = [(
+        "error".to_string(),
+        "a message from ./runner.lua waits for the next turn · scripted is not connected · \
+         type /login to connect one"
+            .to_string(),
+    )];
+    session.sign_out().await;
+    session.notices();
+
+    // Without `wake` nobody expects a turn.
+    session
+        .run(r#"mote.agent.send("quiet news", { wake = false })"#)
+        .await;
+    account.sign_in();
+    session.headless.turn("one".into()).await.unwrap();
+    assert_eq!(session.notices(), []);
+
+    session.sign_out().await;
+    session.wake(&mut checks, "first").await;
+    assert_eq!(session.notices(), waiting);
+    session.wake(&mut checks, "second").await;
+    assert_eq!(session.notices(), []);
+
+    // A model in between, and it is news again.
+    account.sign_in();
+    session.headless.turn("two".into()).await.unwrap();
+    session.sign_out().await;
+    session.wake(&mut checks, "third").await;
+    assert_eq!(session.notices(), waiting);
 }

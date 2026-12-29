@@ -2274,7 +2274,9 @@ mote.agent = {}
 
 ---Give the agent a message. The model is told which plugin it came from, and
 ---the transcript marks it. A running turn gets it at its next step. After the
----user stops a turn, waiting messages stay for the next one.
+---user stops a turn, waiting messages stay for the next one. Without a
+---connected model it starts no turn: the user sees an error, and the message
+---waits for the next one.
 ---@param text string  at most 32 KiB
 ---@param opts? MoteAgentSendOptions
 ---@return nil
