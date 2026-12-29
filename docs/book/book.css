@@ -1,0 +1,31 @@
+/* Tables of one page line up, whatever is in them. */
+.content table {
+    width: 100%;
+}
+
+.content th {
+    text-align: left;
+}
+
+/* The tables of the Lua API reference, which lua_api.py wraps in this class. */
+.api-fields table {
+    margin: 0 0 1em;
+}
+
+.api-fields td {
+    vertical-align: top;
+}
+
+/* A name never breaks. A type does, after a bar or a space. */
+.api-fields td:first-child {
+    white-space: nowrap;
+}
+
+.api-fields td:nth-child(2) code {
+    overflow-wrap: break-word;
+}
+
+.api-uses {
+    font-size: 0.9em;
+    opacity: 0.85;
+}

@@ -20,7 +20,7 @@ Mote is a terminal coding agent: a Rust core with Lua 5.4 extensions. Read the [
 | `docs/book/` | The user manual. With the plugin READMEs it makes the site |
 | `bundled/` | Lua that Mote needs or ships as a component: context, store, themes and the effort key |
 | `plugins/` | First-party plugins with their Lua tests, built only on the public API and installed from git. List each in `mote-plugins.json` |
-| `types/mote.lua` | The public Lua API. Update it with every API change, and [the guide](docs/writing-extensions.md) when an example changes |
+| `types/mote.lua` | The public Lua API. Its comments are [the reference on the site](docs/design/testing.md#the-lua-api-reference). Update it with every API change, and [the guide](docs/writing-extensions.md) when an example changes |
 | `examples/` | A session store in Lua, tested by the `agent` suite |
 | `tests/` | Integration tests, grouped by `tests/suites/` |
 | `experiments/` | Prototypes and benchmarks, with their results |

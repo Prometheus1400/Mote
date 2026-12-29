@@ -1,6 +1,6 @@
 # Documentation
 
-If you use Mote, start with the manual: [why Mote exists](book/why.md), [install and connect](book/start.md), [using Mote](book/usage.md), [providers](book/providers.md), [configuration](book/configuration.md) and [automation](book/automation.md). The [plugin guide](../plugins/README.md) lists the first-party plugins, and [Write an extension](writing-extensions.md) teaches the Lua API by example.
+If you use Mote, start with the manual: [why Mote exists](book/why.md), [install and connect](book/start.md), [using Mote](book/usage.md), [providers](book/providers.md), [configuration](book/configuration.md) and [automation](book/automation.md). The [plugin guide](../plugins/README.md) lists the first-party plugins, and [Write an extension](writing-extensions.md) teaches the Lua API by example. [Lua API](book/lua-api.md) says why there is one and what each part is for.
 
 The rest of this file is for people working on Mote. Start with the [architecture](design/architecture.md).
 

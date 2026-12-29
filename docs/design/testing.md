@@ -32,11 +32,18 @@ Lua and JSON examples are tested as they are written, so write them to load.
 | Where | Test |
 | --- | --- |
 | The [manual](#the-manual), and the root, `plugins/`, `bundled/` and plugin READMEs | [`doc_examples.rs`](../../tests/doc_examples.rs), suite `plugins` |
+| The comments of [`types/mote.lua`](../../types/mote.lua), each example by itself | [`doc_examples.rs`](../../tests/doc_examples.rs), suite `plugins` |
 | [Write an extension](../writing-extensions.md) | [`writing_extensions.rs`](../../tests/writing_extensions.rs), suite `ui` |
 
 In these, how a Lua block starts decides how it is loaded: `-- path.lua` is that file, `{` an entry of the plugin list, `name =` options of that plugin, and anything else code of `init.lua`. The test file has the details. A JSON block is an `mcp.json`, a `connections.json`, or requests of the JSON protocol.
 
 Loading shows that an example parses, that the plugins and API functions it names exist, and that the options a plugin checks are accepted. It does not call the functions in an example, and a plugin ignores an option it does not know.
+
+[`check_examples.py`](../../.github/book/check_examples.py) looks inside the functions. It gives every Lua example of the site to the [Lua language server](https://luals.github.io), which finds a name that does not exist and a type that does not fit. CI runs it with the site. To run it, with version 3 of the server on your `PATH` or in `LUA_LANGUAGE_SERVER`:
+
+```sh
+.github/book/check_examples.py
+```
 
 Rust examples in doc comments are doctests, which `cargo test` runs. CI also builds the API docs with every rustdoc warning as an error:
 
@@ -155,6 +162,23 @@ Wait for the event itself: a request, a frame, a file, the end of the turn. Hold
 python3 -m http.server -d /tmp/mote-book 8000
 ```
 
-[`build.py`](../../.github/book/build.py) fails on a link between pages that names no page or heading. A page is listed there, so a new chapter is added there too; plugins come from [`mote-plugins.json`](../../mote-plugins.json). The Lua API reference is made from [`types/mote.lua`](../../types/mote.lua) by [`lua_api.py`](../../.github/book/lua_api.py), so improve its comments and not the pages.
+[`build.py`](../../.github/book/build.py) fails on a link between pages that names no page or heading. A page is listed there, so a new chapter is added there too; plugins come from [`mote-plugins.json`](../../mote-plugins.json).
 
 [`site.yml`](../../.github/workflows/site.yml) builds the site on every pull request and publishes it from `main`: the newest release that has a manual at the root, and `main` under `dev/`. GitHub Pages has to be turned on for the repository, with "GitHub Actions" as its source.
+
+### The Lua API reference
+
+[`lua-api.md`](../book/lua-api.md) says what the API is for and lists its tables, in the order in which the site shows them. The pages under it are made from [`types/mote.lua`](../../types/mote.lua) by [`lua_api.py`](../../.github/book/lua_api.py), so improve the comments there and not the pages. They are also what an editor shows.
+
+- **A table's comment** says why someone would use it, and has an example. **A function's comment** starts with one sentence that says what it does, since lists show only that.
+- **A page of its own** for some functions of a table starts with a comment such as `---# mote.ui: editor`, which stands alone above them.
+- **A type** goes under the one function that needs it, on the page that needs it, or on the page of shared types. That follows from who uses it.
+- **An alias without a comment** is written out wherever it is used. Give it one if it deserves an entry.
+- **A second name for a field** has the description ``Same as `other`.`` and is listed under the table.
+- In backticks, a function or type becomes a link, here and in every other page of the site.
+
+The build fails on a type or function that does not exist, on a table that `lua-api.md` leaves out, and on a comment that belongs to nothing. The script has [tests](../../.github/book/test_lua_api.py), which CI runs:
+
+```sh
+(cd .github/book && python3 -m unittest)
+```

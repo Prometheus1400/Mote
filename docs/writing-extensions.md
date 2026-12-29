@@ -61,7 +61,7 @@ Two rules save trouble later:
 
 ## Let your editor help
 
-[`types/mote.lua`](../types/mote.lua) describes every function and field of the API. With the [Lua language server](https://luals.github.io), your editor completes and checks against it. Put this in `.luarc.json` beside your code, with the path to your clone of Mote:
+[Lua API](book/lua-api.md) has every function and type, with examples. The same is in [`types/mote.lua`](../types/mote.lua) for your editor. With the [Lua language server](https://luals.github.io), your editor completes and checks against it. Put this in `.luarc.json` beside your code, with the path to your clone of Mote:
 
 ```json
 {

@@ -67,8 +67,7 @@ return {
     setup = function()
         show(mote.settings.get("look"))
         mote.commands.register("look", function(call)
-            local name = call.arguments[1]
-            if not looks[name] then name = nil end
+            local name = looks[call.arguments[1]] and call.arguments[1] or nil
             show(name)
             mote.settings.set("look", name)
             mote.ui.notify("Look: " .. (name or "none"))
