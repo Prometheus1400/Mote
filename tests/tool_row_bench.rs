@@ -9,7 +9,7 @@ use mote::extensions::host::{self, Loaded};
 use mote::terminal::frontend::views::ToolGroupTracker;
 use serde_json::{Value, json};
 
-const LOOKS: [&str; 4] = ["native", "codex", "claude-code", "quiet"];
+const LOOKS: [&str; 3] = ["native", "codex", "claude-code"];
 
 async fn look(name: &str) -> Arc<Loaded> {
     let dir = tempfile::tempdir().unwrap();

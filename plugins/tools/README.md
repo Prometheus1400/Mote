@@ -19,7 +19,7 @@ By itself it changes nothing: `layout = "native"` is Mote's own drawing. A [look
     20
 ```
 
-`summary` gives a run of routine calls one row, and edits and writes a preview. The row says how many calls there were of each kind. What they were about is in the row for each kind that it opens into when it does not fit, and in full with Ctrl+O. The look `quiet` uses it, with icons from a [Nerd Font](https://www.nerdfonts.com):
+`summary` gives a run of routine calls one row, and edits and writes a preview. The row says how many calls there were of each kind. What they were about is in the row for each kind that it opens into when it does not fit, and in full with Ctrl+O. This layout uses icons from a [Nerd Font](https://www.nerdfonts.com).
 
 ```text
 ▸ 󰈙 read 2 ·  shell · 2.2s

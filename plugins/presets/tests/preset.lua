@@ -60,7 +60,6 @@ test("each look draws thinking in its own transcript style", function()
 	local s = start()
 	eq(s:draw("messages", { role = "thinking" }), nil)
 	for _, look in ipairs({
-		{ "quiet", { " " } },
 		{ "codex", { "• Thinking", "  " } },
 		{ "claude-code", { "⏺ Thinking", "  ⎿  " } },
 	}) do
@@ -82,11 +81,11 @@ end)
 test("it lists every look and marks the current one", function()
 	eq(
 		preset(start(), "info", "presets"),
-		"presets: mote (current), quiet, codex, claude-code, mote-minimal. Switch with /preset <name>."
+		"presets: mote (current), codex, claude-code, mote-minimal. Switch with /preset <name>."
 	)
 	eq(
-		preset(start("{ preset = 'quiet' }"), "info", "presets"),
-		"presets: mote, quiet (current), codex, claude-code, mote-minimal. Switch with /preset <name>."
+		preset(start("{ preset = 'codex' }"), "info", "presets"),
+		"presets: mote, codex (current), claude-code, mote-minimal. Switch with /preset <name>."
 	)
 end)
 
@@ -113,16 +112,16 @@ test("the choice survives a restart, and init.lua comes before it", function()
 	eq(drawn(s), look("claude-code"))
 
 	s = start("{ preset = 'codex' }")
-	preset(s, "info", "preset: quiet", "quiet")
+	preset(s, "info", "preset: claude-code", "claude-code")
 	s:restart()
 	eq(drawn(s), look("codex"))
 end)
 
 test("an unknown name warns and changes nothing", function()
-	local s = start("{ preset = 'quiet' }")
-	has(preset(s, "warning", 'no preset "nope"', "nope"), "codex")
-	preset(s, "warning", "usage", "codex", "quiet")
-	eq(drawn(s), look("quiet"))
+	local s = start("{ preset = 'codex' }")
+	has(preset(s, "warning", 'no preset "quiet"', "quiet"), "codex")
+	preset(s, "warning", "usage", "codex", "claude-code")
+	eq(drawn(s), look("codex"))
 end)
 
 test("a switch that cannot be saved still switches", function()
@@ -134,7 +133,7 @@ end)
 test("another plugin adds a look, which Tab offers and a restart finds", function()
 	local s = start("{}", adds("loud", "mote.ui.register_tool_group(function() return { lines = { 'LOUD' } } end)"))
 	has(preset(s, "info", "presets"), "loud")
-	eq(s:complete("preset", ""), { "mote", "quiet", "codex", "claude-code", "mote-minimal", "loud" })
+	eq(s:complete("preset", ""), { "mote", "codex", "claude-code", "mote-minimal", "loud" })
 	eq(s:complete("preset", "co"), { "codex" })
 	preset(s, "info", "preset: loud", "loud")
 	eq(drawn(s), { "LOUD" })
@@ -146,23 +145,20 @@ test("another plugin adds a look, which Tab offers and a restart finds", functio
 	eq(drawn(s), nil)
 	local said = s:notices()[1]
 	eq(said[1], "warning")
-	has(
-		said[2],
-		'saved choice names no preset "loud"; using mote (valid: mote, quiet, codex, claude-code, mote-minimal)'
-	)
+	has(said[2], 'saved choice names no preset "loud"; using mote (valid: mote, codex, claude-code, mote-minimal)')
 end)
 
 test("a look that fails keeps the one before", function()
 	local s = start(
-		"{ preset = 'quiet' }",
+		"{ preset = 'codex' }",
 		adds(
 			"broken",
 			"mote.ui.register_tool_group(function() return { lines = { 'BROKEN' } } end) error('this look is broken')"
 		)
 	)
 	preset(s, "error", "this look is broken", "broken")
-	eq(drawn(s), look("quiet"))
-	preset(s, "info", "preset: codex", "codex")
+	eq(drawn(s), look("codex"))
+	preset(s, "info", "preset: claude-code", "claude-code")
 end)
 
 test("a name for a new look has to be new, simple and not `mote`", function()
@@ -170,29 +166,28 @@ test("a name for a new look has to be new, simple and not `mote`", function()
 		"{}",
 		[[{ name = "me.names", setup = function()
 		local add = mote.extensions.get("mote.ui.presets", "add")
-		for _, name in ipairs({ "quiet", "Bad Name", "mote" }) do
+		for _, name in ipairs({ "codex", "Bad Name", "mote" }) do
 			mote.ui.notify(select(2, pcall(add, name, function() end)))
 		end
 	end }]]
 	)
 	local said = s:notices()
-	has(said[1][2], 'preset "quiet" is already defined')
+	has(said[1][2], 'preset "codex" is already defined')
 	has(said[2][2], "lowercase letters")
 	has(said[3][2], '"mote" is reserved')
 end)
 
 test("messages already sent change with the look", function()
-	local s = open({ plugins = "{ 'mote.ui.presets', opts = { preset = 'quiet' } }" })
+	local s = open({ plugins = "{ 'mote.ui.presets', opts = { preset = 'codex' } }" })
 	local t = s:terminal()
 	s:expect_answers(1)
 	t:send("hello there")
 	-- The shaded box has a row above and below the text, then comes the gap.
-	t:printed("\nhello there\n\n\n ok")
+	t:printed("\n› hello there\n\n\n• ok")
 	for _, case in ipairs({
-		{ "codex", "\n› hello there\n\n\n• ok" },
 		-- One shaded row.
 		{ "claude-code", "> hello there\n\n⏺ ok" },
-		{ "quiet", "\nhello there\n\n\n ok" },
+		{ "codex", "\n› hello there\n\n\n• ok" },
 	}) do
 		t:send("/preset " .. case[1])
 		t:printed(case[2])
@@ -210,7 +205,6 @@ test("a copy of the plugin beside init.lua switches the same way", function()
 	local files = {}
 	for _, name in ipairs({
 		"init.lua",
-		"looks/quiet.lua",
 		"looks/codex.lua",
 		"looks/claude-code.lua",
 		"looks/mote-minimal.lua",
@@ -225,8 +219,8 @@ test("a copy of the plugin beside init.lua switches the same way", function()
 		files = files,
 	})
 	eq(drawn(s), look("codex"))
-	preset(s, "info", "preset: quiet", "quiet")
-	eq(drawn(s), look("quiet"))
+	preset(s, "info", "preset: claude-code", "claude-code")
+	eq(drawn(s), look("claude-code"))
 end)
 
 test("a look of the user's own, a changed copy of one, is listed and switched to", function()

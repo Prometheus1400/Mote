@@ -287,7 +287,7 @@ local function column_of(rows, text)
 end
 
 test("the text of the user's own row starts where the labels do", function()
-	for _, look in ipairs({ "mote", "quiet", "codex", "claude-code" }) do
+	for _, look in ipairs({ "mote", "codex", "claude-code" }) do
 		for _, numbers in ipairs({ true, false }) do
 			local s, t = start(
 				("{ 'mote.ask', opts = { guard_ms = 0, widget = { numbers = %s } } }, "):format(numbers)

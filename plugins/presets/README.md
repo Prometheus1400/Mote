@@ -5,11 +5,11 @@ Complete looks for Mote, and `/preset` to switch between them.
 ```lua
 { "Prometheus1400/Mote", plugins = {
     "mote.line", "mote.tools", "mote.activity", "mote.dashboard",
-    { "mote.ui.presets", opts = { preset = "quiet" } },
+    { "mote.ui.presets", opts = { preset = "codex" } },
 } }
 ```
 
-A look is one Lua file: the composer, the messages, and options for the plugins that draw the rest. `mote` is the native look. The others are [`quiet`](looks/quiet.lua), [`codex`](looks/codex.lua), [`claude-code`](looks/claude-code.lua) and [`mote-minimal`](looks/mote-minimal.lua).
+A look is one Lua file: the composer, the messages, and options for the plugins that draw the rest. `mote` is the native look. The others are [`codex`](looks/codex.lua), [`claude-code`](looks/claude-code.lua) and [`mote-minimal`](looks/mote-minimal.lua).
 
 A look only styles the plugins you enable. Without `mote.line` there is no footer, without `mote.dashboard` nothing above the composer of a new session, without `mote.activity` no working row, and without `mote.tools` Mote draws tool calls its own way.
 

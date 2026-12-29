@@ -56,7 +56,7 @@ return {
     function() mote.commands.register("hi", function() end) end,     -- written right here
     { "Prometheus1400/Mote", plugins = {                            -- plugins from a git repository
         "mote.line", "mote.tools", "mote.activity",
-        { "mote.ui.presets", opts = { preset = "quiet" } },
+        { "mote.ui.presets", opts = { preset = "codex" } },
     } },
     { dir = "~/Projects/Mote", plugins = { "mote.vim" } },          -- the same, from a local checkout
     { name = "bundled.effort", enabled = false },                   -- switch off one of Mote's own

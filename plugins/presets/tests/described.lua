@@ -19,7 +19,7 @@ local TOOLS = [==[
 	end
 ]==]
 
-local LOOKS = { "mote", "codex", "claude-code", "quiet" }
+local LOOKS = { "mote", "codex", "claude-code" }
 
 local function on(look)
 	return open({
@@ -91,25 +91,6 @@ test("claude-code names the tool and says what it did below", function()
 		"  ⎿  Told reviewer (also web.rs)",
 	}) do
 		assert(shown:find("\n" .. row .. "\n", 1, true), row .. " in" .. shown)
-	end
-end)
-
-test("quiet keeps one row for a call, and groups by tool", function()
-	local s = on("quiet")
-	local shown = each(s, CALLS, { width = 100 })
-	for _, text in ipairs({
-		"starting web · npm run dev · 1 running",
-		"started web · npm run dev",
-		"could not start web · npm run dev",
-		"told reviewer · also web.rs",
-	}) do
-		has(shown, text)
-	end
-	local together = { table.unpack(CALLS) }
-	together[#together + 1] = CALLS[#CALLS]
-	local first = s:group(together, { width = 120 })[1]
-	for _, text in ipairs({ "fetch 4", "count 2", "1 failed", "1 running" }) do
-		has(first, text)
 	end
 end)
 

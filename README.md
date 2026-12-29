@@ -129,7 +129,7 @@ mote.ui.set_theme("tokyo-night")
 return {
     { "Prometheus1400/Mote", plugins = {
         "mote.line", "mote.tools", "mote.activity",
-        { "mote.ui.presets", opts = { preset = "quiet" } },
+        { "mote.ui.presets", opts = { preset = "codex" } },
     } },
 }
 ```

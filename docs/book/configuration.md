@@ -16,7 +16,7 @@ mote.ui.set_theme("tokyo-night")
 return {
     { "Prometheus1400/Mote", plugins = {
         "mote.line", "mote.tools", "mote.activity",
-        { "mote.ui.presets", opts = { preset = "quiet" } },
+        { "mote.ui.presets", opts = { preset = "codex" } },
     } },
 }
 ```
@@ -83,7 +83,7 @@ entries and installs only what they name.
 return {
     { "Prometheus1400/Mote", plugins = {
         "mote.vim", "mote.line", "mote.tools", "mote.activity",
-        { "mote.ui.presets", opts = { preset = "quiet" } },
+        { "mote.ui.presets", opts = { preset = "codex" } },
     } },
 }
 ```
@@ -143,17 +143,17 @@ and [the plugin manager decision](../../docs/decisions/0098-git-plugin-manager.m
 A look configures the composer and message presentation and passes options to
 other plugins that draw rows. It does not add plugins: with no `mote.line`,
 there is no footer; with no `mote.activity`, there is no working row. Native
-rendering is the `mote` look. `mote.ui.presets` ships the `quiet`, `codex`,
+rendering is the `mote` look. `mote.ui.presets` ships the `codex`,
 `claude-code` and `mote-minimal` looks:
 
 ```lua
 { "Prometheus1400/Mote", plugins = {
     "mote.line", "mote.tools", "mote.activity", "mote.dashboard",
-    { "mote.ui.presets", opts = { preset = "quiet" } },
+    { "mote.ui.presets", opts = { preset = "codex" } },
 } }
 ```
 
-`/preset` lists looks and switches between them. `/preset quiet` saves a
+`/preset` lists looks and switches between them. `/preset codex` saves a
 choice for the next run; `/preset mote` goes back to the native look. Without
 saved or configured choice the terminal uses native. Look and plugin options
 merge so user options win over a look's, and a look can supply defaults for

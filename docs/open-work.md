@@ -75,7 +75,7 @@ Agreed with Kaleb on 2026-12-28. Mote and its plugins get one version, one tag a
 - A TLS certificate failure looks like any other transport failure, so it is retried.
 - Should opening a session that is already open elsewhere be refused? Today both can write, [one at a time](decisions/0096-jsonl-append-lock.md), and `--continue` makes it easier to do by accident.
 - Should plugins be able to open full-screen views?
-- In the quiet and codex looks the composer moves up a row when a turn ends without reply text. Should it, or should two blank rows stay? The composer test skips this case.
+- In the Codex look the composer moves up a row when a turn ends without reply text. Should it, or should two blank rows stay? The composer test skips this case.
 
 ## Upgrading a session database
 

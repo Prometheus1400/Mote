@@ -1,5 +1,5 @@
-//! Ctrl+O through the real terminal loop: a scripted model, the bundled
-//! quiet preset, real native shell output and the JSONL store. Each toggle
+//! Ctrl+O through the real terminal loop: a scripted model,
+//! native shell output and the JSONL store. Each toggle
 //! is a replacement of the retained transcript; the test reads the trace.
 //! No live models or network services are used.
 
