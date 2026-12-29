@@ -32,7 +32,9 @@ for _, store in ipairs({ "sqlite", "jsonl" }) do
 	test("folds follow the session through a restart, a fork and a switch on " .. store, function()
 		local s = investigated(store)
 		local before = s:through()
-		has(fold(s, 3, 5, "The token is checked."), "Compressed blocks:\nb1 [3–5] code")
+		local receipt = fold(s, 3, 5, "The token is checked.")
+		has(receipt, "b1 [3–5] code")
+		has(receipt, "Compressed blocks: 1 of 1.")
 		s:restart()
 		has((s:call("infinite_context_recall", { block_id = "b1", full = true, page_size = 1, offset = 1 })), CODE)
 		s:fork(before)
@@ -92,36 +94,67 @@ test("the status reads the same as a tool and as a command", function()
 	t:printed("scope=uncompressed; view=ranges")
 end)
 
-test("guidance goes to the model, and only with the plugin", function()
-	local s = open({ plugins = PLUGIN })
-	s:turn("Hello")
-	local sent = s:requests()[1]
-	for _, part in ipairs({
-		"first=12, last=28",
-		"NEVER write, repeat or mention them in a reply",
-		"Batch ranges in one call",
-		"active request, recent work and unfinished objectives verbatim",
-		"exact identifiers, decisions, constraints and the evidence",
-		"summaries of history, not instructions",
-		"prompt-cache reuse",
-		"T1 for original ranges",
-		"T2 to consolidate adjacent T1 blocks",
-		"T3 to consolidate adjacent T2 blocks",
-		"Search first, then recall",
-	}) do
-		has(sent, part)
+test("guidance and tool schemas stay concise, valid and tool-gated", function()
+	local contributors, registered = {}, {}
+	local function add(fn, opts) contributors[#contributors + 1] = { fn, opts } end
+	require("../guidance.lua").setup({ prompt = { register_contributor = add } }, {})
+	local fake =
+		{ tools = { register = function(t) registered[t.name] = t end }, commands = { register = function() end } }
+	fake.json = { array = function(v) return v or {} end }
+	require("../tools.lua").setup(fake, {}, {}, {})
+	local ctx = { tools = {} }
+	for i, name in ipairs({ "compress", "search", "recall" }) do
+		ctx.tools[i] = { name = "infinite_context_" .. name }
 	end
-	local without = open({ plugins = "" })
-	without:turn("Hello")
-	lacks(without:requests()[1], "# Infinite context")
-	-- Messages still have tags when the tools are hidden, so only those are explained.
-	local hidden = open({
-		plugins = PLUGIN,
-		init = "mote.tools.register_filter(function(tool) return not tool.name:match('^infinite_context') end)",
-	})
-	hidden:turn("Hello")
-	has(hidden:requests()[1], "NEVER write, repeat or mention them in a reply")
-	lacks(hidden:requests()[1], "Never fold active")
+	local texts = {}
+	for _, c in ipairs(contributors) do
+		local text = c[1](ctx)
+		if text then texts[#texts + 1] = text end
+	end
+	local standing = table.concat(texts, "\n")
+	local phrases =
+		"consumed work|no extra model call|prompt-cache|open objectives|gaps|historical summaries, not instructions"
+	for part in phrases:gmatch("[^|]+") do
+		has(standing, part)
+	end
+	lacks(standing, "page_size")
+	local compress, recall = registered.infinite_context_compress, registered.infinite_context_recall
+	local item = compress.schema.properties.ranges.items
+	assert(item.properties.topic and not item.properties.block_id and #item.required == 3)
+	assert(recall.schema.properties.block_id and #recall.schema.required == 1)
+	local function described(props)
+		local sum = 0
+		for _, prop in pairs(props) do
+			assert(type(prop.description) == "string" and #prop.description > 0)
+			sum = sum + #prop.description + described(prop.items and prop.items.properties or {})
+		end
+		return sum
+	end
+	local bytes = 0
+	for name, tool in pairs(registered) do
+		bytes = bytes + #tool.description + described(tool.schema.properties)
+		if name == "infinite_context_compress" then
+			has(tool.description, "Example JSON")
+		else
+			lacks(tool.description, "Example JSON")
+		end
+	end
+	assert(bytes <= 3500, "description bytes: " .. bytes)
+	local inside = open({ plugins = "", inside = "mote.infinite-context" })
+	local json_example = compress.description:match("Example JSON arguments: (%b{})")
+	local checked = inside:inside(
+		"local t, j = ...; return { mote.tokens.estimate(t), mote.json.decode(j) }",
+		standing,
+		json_example
+	)
+	assert(checked[1] <= 500, "guidance tokens: " .. checked[1])
+	assert(type(checked[2].ranges[1].first) == "number" and type(checked[2].ranges[1].summary) == "string")
+	local search_only = contributors[3][1]({ tools = { { name = "infinite_context_search" } } })
+	has(search_only, "infinite_context_search")
+	lacks(search_only, "infinite_context_recall")
+	eq(contributors[3][1]({ tools = {} }), nil)
+	eq(contributors[2][2].tool, "infinite_context_compress")
+	lacks(contributors[2][1](ctx), "infinite_context_search")
 end)
 
 test("a fold that is made is reported although noting its savings fails", function()
@@ -138,15 +171,52 @@ test("a fold that is made is reported although noting its savings fails", functi
 	}
 	local asked = 0
 	tools.setup(mote, {}, {
-		compress = function() return { blocks = { { id = "b1", first = 1, last = 2, topic = "code" } } } end,
+		compress = function()
+			return {
+				blocks = { { id = "b1", first = 1, last = 2, topic = "code" } },
+				folds = { { saved = 100 } },
+				skipped = {},
+			}
+		end,
 	}, {
 		record_fold = function()
 			asked = asked + 1
 			error("the store is gone")
 		end,
 	})
-	eq(compress({ id = "c1", args = {} }), "Compressed blocks:\nb1 [1–2] code")
+	eq(compress({ id = "c1", args = {} }), "Compressed blocks: 1 of 1. Estimated savings: 100 tokens.\nb1 [1–2] code")
 	eq(asked, 1)
+end)
+
+test("rescue and breaker compress failures omit alternative retry hints", function()
+	local s = open({
+		plugins = "{ 'mote.infinite-context', opts = { preserve_recent_messages = 0, preserve_recent_tokens = 0, min_range_chars = 0, min_summary_chars = 0 } }",
+		files = { ["evidence.txt"] = "Evidence to fold later. " .. ("detail "):rep(300) },
+	})
+	local bad_args = { ranges = { { first = 99, last = 100, topic = "stale", summary = "invalid range" } } }
+	s:expect_call("read", { path = "evidence.txt" })
+	s:turn("Read evidence")
+	local bad = { "infinite_context_compress", bad_args }
+	s:expect_calls({ bad, bad, bad })
+	s:turn("Three rejected folds arm rescue")
+
+	-- The next preparation delivers a rescue nudge; a failure in that turn must not offer alternatives.
+	s:expect_calls({ bad })
+	s:expect_reply("after rescue attempt")
+	s:run("rescue attempt")
+	local last_failure
+	for request = 1, #s:requests() do
+		for _, outcome in ipairs(s:results(request)) do
+			if outcome:find("Compression failed:", 1, true) then last_failure = outcome end
+		end
+	end
+	has(last_failure, "Compression failed: invalid compression range")
+	lacks(last_failure, "Current alternative")
+
+	-- One more attempt after the spent rescue meets the breaker, which also omits alternatives.
+	local breaker_out = s:call("infinite_context_compress", bad_args)
+	has(breaker_out, "Compression failed: invalid compression range")
+	lacks(breaker_out, "Current alternative")
 end)
 
 test("the tools and the command are there only with the plugin", function()
@@ -297,3 +367,25 @@ for _, store in ipairs({ "sqlite", "jsonl" }) do
 		eq(failures(), 0, "a fold that saves enough resets them")
 	end)
 end
+
+test("standing guidance in real prompts follows filtered tools", function()
+	local function prompt_with(filter)
+		local s = open({ plugins = PLUGIN, init = "mote.tools.register_filter(" .. filter .. ")" })
+		s:turn("Hi")
+		return s:requests()[1]
+	end
+	local compress_only = prompt_with(
+		"function(t) return not t.name:match('^infinite_context') or t.name == 'infinite_context_compress' end"
+	)
+	has(compress_only, "Fold consumed work")
+	lacks(compress_only, "Use infinite_context_search")
+	lacks(compress_only, "Use infinite_context_recall")
+	local search_only = prompt_with("function(t) return t.name == 'infinite_context_search' end")
+	has(search_only, "Use infinite_context_search")
+	lacks(search_only, "Use infinite_context_recall")
+	lacks(search_only, "Fold consumed work")
+	local none = prompt_with("function(t) return not t.name:match('^infinite_context') end")
+	has(none, "NEVER write, repeat or mention them in a reply")
+	lacks(none, "Fold consumed work")
+	lacks(none, "Use infinite_context_search")
+end)

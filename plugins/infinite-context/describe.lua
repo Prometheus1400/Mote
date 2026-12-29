@@ -24,12 +24,22 @@ local M = {}
 ---@param call MoteDescribeCall
 ---@return MoteToolDescription
 function M.compress(call)
+	local text, worked = verb(call, "Compressed blocks:", "Folding", "Folded", "Could not fold")
+	local output = call.output or ""
+	if call.status == "success" and output:match("^Nothing folded:") then return { verb = "Skipped folding" } end
+	local accepted, total = output:match("^Compressed blocks: (%d+) of (%d+)")
+	if worked and accepted and accepted ~= total then
+		return {
+			verb = text,
+			subject = accepted .. " of " .. total .. " ranges",
+			body = output:match("\n(Skipped:.*)$"),
+		}
+	end
 	local topics, ranges = {}, type(call.args.ranges) == "table" and call.args.ranges or {}
 	for _, range in ipairs(ranges) do
 		local topic = type(range) == "table" and one_line(range.topic) or ""
 		if topic ~= "" then topics[#topics + 1] = topic end
 	end
-	local text, worked = verb(call, "Compressed blocks:", "Folding", "Folded", "Could not fold")
 	return done({ verb = text, subject = plural(#ranges, "range"), detail = table.concat(topics, ", ") }, worked)
 end
 

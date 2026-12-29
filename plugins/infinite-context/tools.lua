@@ -37,8 +37,9 @@ function M.setup(mote, opts, blocks, runtime)
 		return snapshot
 	end
 
-	local function rejection_message(err)
+	local function rejection_message(err, suppress_alternatives)
 		local out = { "Compression failed: " .. tostring(err) }
+		if suppress_alternatives then return out[1] end
 		local ok, view = pcall(blocks.view)
 		local candidates
 		if ok and type(view) == "table" and type(blocks.candidates) == "function" then
@@ -227,16 +228,28 @@ function M.setup(mote, opts, blocks, runtime)
 	local compression_schema = object({
 		ranges = {
 			type = "array",
+			description = "Non-empty JSON array of range objects (native array, not a string); original-only folds default to 5,000 chars minimum.",
 			items = {
 				type = "object",
 				properties = {
-					first = { type = "integer" },
-					last = { type = "integer" },
-					topic = { type = "string" },
-					summary = { type = "string" },
-					block_id = { type = "string" },
+					first = {
+						type = "integer",
+						description = "Inclusive 1-based start position (integer from a tag, not a block ID).",
+					},
+					last = {
+						type = "integer",
+						description = "Inclusive end position (integer >= first). Both endpoints expand to include the whole tool exchange.",
+					},
+					topic = {
+						type = "string",
+						description = "Optional short label, max 256 bytes; omit for an automatic label.",
+					},
+					summary = {
+						type = "string",
+						description = "Faithful summary, default allowed 50-20,000 chars, must save tokens over source and child summaries.",
+					},
 				},
-				required = { "first", "last", "topic", "summary" },
+				required = { "first", "last", "summary" },
 			},
 		},
 	}, { "ranges" })
@@ -244,15 +257,15 @@ function M.setup(mote, opts, blocks, runtime)
 	mote.tools.register({
 		name = "infinite_context_compress",
 		display = { label = "infinite-context", describe = describe.compress },
-		description = "Fold completed history into reversible context blocks, for example "
-			.. "{ranges=[{first=12, last=28, topic='investigation', summary='...'}]}. Batch ranges in one call. A call must "
-			.. "cover enough text to be worthwhile. Each summary must keep the key information of its range: exact "
-			.. "identifiers, decisions, constraints and the evidence needed to verify it.",
+		description = [[Fold finished work into reversible blocks; originals stay in history. Batch related ranges in one call; span existing blocks from first to last to consolidate them. Keep active and protected recent work verbatim. Summaries keep exact identifiers, decisions, evidence and open objectives from child summaries too, without inventing detail. Valid ranges can fold even if others are rejected, so check the result before retrying. Nothing folded is a no-op, not a failure to retry. Example JSON arguments: {"ranges":[{"first":12,"last":28,"summary":"Increased retry backoff to 200ms; all 14 retry tests pass."}]}]],
 		schema = compression_schema,
 		handler = function(call)
-			local ok, result, err = pcall(blocks.compress, call.args or {})
+			local ok, result, err, noop = pcall(blocks.compress, call.args or {})
 			if not ok then return "Compression failed: " .. tostring(result) end
-			if not result then return rejection_message(err or "rejected") end
+			if not result then
+				if noop then return "Nothing folded: " .. tostring(err or "already folded") end
+				return rejection_message(err or "rejected", runtime.suppress_retry_hints)
+			end
 			if type(runtime.record_fold) == "function" then pcall(runtime.record_fold, call, result) end
 			return presentation.receipt(mote, result)
 		end,
@@ -260,28 +273,44 @@ function M.setup(mote, opts, blocks, runtime)
 	mote.tools.register({
 		name = "infinite_context_recall",
 		display = { label = "infinite-context", describe = describe.recall },
-		description = "Read the original evidence of a block, in bounded pages. Narrow first and last when you can. This does "
-			.. "not remove the block. By default it includes the summaries directly inside the block; full returns the "
-			.. "original evidence once.",
+		description = [[Read a fold's evidence in bounded pages without removing it. Narrow first/last before paging; pass MORE's offset to continue. Byte budget is recall_max_bytes (default 12,000, clamped to 512-16,000) plus an available-token cap.]],
 		schema = object({
-			block_id = { type = "string" },
-			full = { type = "boolean" },
-			first = { type = "integer" },
-			last = { type = "integer" },
-			offset = { type = "integer" },
-			page_size = { type = "integer" },
+			block_id = {
+				type = "string",
+				description = "Required block ID (e.g. b1) from a block tag, receipt or search.",
+			},
+			full = {
+				type = "boolean",
+				description = "Default false: child summaries + uncovered originals; true reads all originals in range.",
+			},
+			first = {
+				type = "integer",
+				description = "Inclusive start position inside the block; defaults to block first.",
+			},
+			last = {
+				type = "integer",
+				description = "Inclusive end position inside the block; defaults to block last.",
+			},
+			offset = {
+				type = "integer",
+				description = "0-based item offset into selected items, default 0; from MORE to continue.",
+			},
+			page_size = { type = "integer", description = "Max items per page, default 10, clamped to 1-25." },
 		}, { "block_id" }),
 		handler = function(call) return recall(call.args or {}) end,
 	})
 	mote.tools.register({
 		name = "infinite_context_search",
 		display = { label = "infinite-context", describe = describe.search },
-		description = "Search summaries and folded originals, and get excerpts. Search first, then recall only the exact "
-			.. "evidence you still need.",
-		schema = object(
-			{ query = { type = "string" }, limit = { type = "integer" }, first = { type = "integer" } },
-			{ "query" }
-		),
+		description = [[Find a case-insensitive literal substring in folded summaries and folded originals (not uncompressed text). Search first, then recall narrow positions. Scans stop at 2,000 records or 1,000,000 bytes; RESULT LIMIT or INCOMPLETE means matches may be missing.]],
+		schema = object({
+			query = { type = "string", description = "Required non-blank literal query (not a regular expression)." },
+			limit = { type = "integer", description = "Max matches to return, default 5, clamped to 1-20." },
+			first = {
+				type = "integer",
+				description = "Resume original scan at numeric position from INCOMPLETE's first=N; omit initially (skips summaries when set).",
+			},
+		}, { "query" }),
 		handler = function(call)
 			local s, err = status()
 			if not s then return "Search unavailable: " .. tostring(err) end
@@ -292,12 +321,23 @@ function M.setup(mote, opts, blocks, runtime)
 	mote.tools.register({
 		name = "infinite_context_status",
 		display = { label = "infinite-context", describe = describe.status },
-		description = "Inspect the infinite-context blocks, ranges and messages, and the context budget.",
+		description = [[Inspect budget, folds, foldable ranges or messages and recent fold decisions. Listed sections share first/limit; follow MORE for the next page.]],
 		schema = object({
-			scope = { type = "string", enum = { "uncompressed", "compressed" } },
-			view = { type = "string", enum = { "ranges", "messages" } },
-			first = { type = "integer" },
-			limit = { type = "integer" },
+			scope = {
+				type = "string",
+				enum = { "uncompressed", "compressed" },
+				description = "uncompressed (default) or compressed.",
+			},
+			view = {
+				type = "string",
+				enum = { "ranges", "messages" },
+				description = "ranges (default) or messages (uncompressed).",
+			},
+			first = {
+				type = "integer",
+				description = "1-based start row for listed sections, default 1 (values <1 become 1).",
+			},
+			limit = { type = "integer", description = "Max rows per listed section, default 20, clamped to 1-80." },
 		}, mote.json.array()),
 		handler = function(call)
 			local context = call.context or call.ctx
@@ -309,11 +349,18 @@ function M.setup(mote, opts, blocks, runtime)
 	mote.tools.register({
 		name = "infinite_context_cache",
 		display = { label = "infinite-context", describe = describe.cache },
-		description = "Inspect the bounded cache and fold economics report.",
+		description = [[Inspect prompt-cache and fold economics (relative token-cost assumptions, not dollars). Follow MORE with first to page full rows.]],
 		schema = object({
-			detail = { type = "string", enum = { "summary", "full" } },
-			first = { type = "integer" },
-			limit = { type = "integer" },
+			detail = {
+				type = "string",
+				enum = { "summary", "full" },
+				description = "summary (default totals) or full (adds paged rows).",
+			},
+			first = {
+				type = "integer",
+				description = "1-based start row in full sections, default 1 (values <1 become 1).",
+			},
+			limit = { type = "integer", description = "Max rows per full section, default 80, clamped to 1-80." },
 		}, mote.json.array()),
 		handler = function(call)
 			local args = call.args or {}

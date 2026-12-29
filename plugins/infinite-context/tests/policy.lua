@@ -399,14 +399,33 @@ test("P23: sparse json tier keys and rendering use selected ranges", function()
 	local scaled = policy.observe(lower, { id = 3, kind = "scale", now_ms = 1000000, used = 130000 })
 	assert(scaled.shown == 130000 and scaled.base == 130000, "scale did not re-anchor")
 	local text = policy.render(d, c)
-	assert(
-		text:find('"first":10,"last":19', 1, true) and not text:find('"first":12,"last":28', 1, true),
-		"example not limited to selected range"
-	)
-	assert(
-		text:find("blocks b2, b3", 1, true) and text:find("Protected: 5–9 (active)", 1, true),
-		"selected IDs/protected labels missing"
-	)
+	assert(text:find("10–19 (~80000 tokens; 2 blocks)", 1, true), "selected range missing")
 	assert(not text:find("30–39", 1, true), "render leaked unchosen tier")
 	assert(policy.render({ action = "hold" }, c) == "", "hold rendered text")
+end)
+
+test("reminders render compact routine/urgent text within bounds", function()
+	local one = { { tier = 1, first = 10, last = 19, tokens = 5000, ids = {} } }
+	local two = { { tier = 2, first = 20, last = 60, tokens = 9000, ids = { "b1", "b2", "b3" } } }
+	local routine = policy.render({ action = "send", targets = one }, {})
+	local urgent = policy.render({ action = "send", urgent = true, targets = one, rescue = true }, {})
+	lacks(routine, "Urgent context pressure")
+	has(urgent, "Urgent context pressure")
+	lacks(routine, "include intervening work")
+	has(policy.render({ action = "send", targets = two }, {}), "include intervening work")
+	for _, text in ipairs({ routine, urgent }) do
+		has(text, "infinite_context_compress")
+		has(text, "- 10–19 (~5000 tokens)")
+		assert(select(2, text:lower():gsub("batch", "")) == 1)
+		lacks(text, "infinite_context_recall")
+		lacks(text, "T1")
+	end
+	local flood = {}
+	for i = 1, 500 do
+		flood[i] = { tier = 2, first = i, last = i + 1, tokens = 5000, ids = { ("b"):rep(500) } }
+	end
+	local rescued = policy.render({ action = "send", targets = flood, rescue = true }, {})
+	local short = policy.render({ action = "send", targets = flood, rescue = true, short_rescue = true }, {})
+	assert(#short < #rescued and #rescued < 2000 and rescued:find("do not retry", 1, true))
+	assert(short:find("Stop on failure; do not retry.", 1, true) and policy.render({ action = "hold" }, {}) == "")
 end)

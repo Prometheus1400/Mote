@@ -54,28 +54,39 @@ function M.blocks(mote, blocks)
 end
 
 function M.receipt(mote, result)
-	local out = { "Compressed blocks:" }
-	local bytes, omitted = #out[1], false
-	for index, block in ipairs(result.blocks or {}) do
-		if index > 80 then
-			omitted = true
-			break
-		end
-		local row = string.format(
-			"%s [%s–%s] %s",
-			clean(block.id),
-			tostring(block.first),
-			tostring(block.last),
-			clean(block.topic)
-		)
-		if bytes + #row + 1 > 10000 then
-			omitted = true
-			break
+	local count, saved = #result.blocks, 0
+	for _, fold in ipairs(result.folds) do
+		saved = saved + fold.saved
+	end
+	local out = {
+		string.format(
+			"Compressed blocks: %d of %d. Estimated savings: %d tokens.",
+			count,
+			count + #result.skipped,
+			saved
+		),
+	}
+	local bytes = #out[1]
+	local function add(row)
+		if #out > 80 or bytes + #row + 1 > 10000 then
+			out[#out + 1] = "INCOMPLETE: receipt listing capped."
+			return false
 		end
 		out[#out + 1] = row
 		bytes = bytes + #row + 1
+		return true
 	end
-	if omitted then out[#out + 1] = "INCOMPLETE: receipt listing capped." end
+	for _, block in ipairs(result.blocks) do
+		if not add(string.format("%s [%d–%d] %s", block.id, block.first, block.last, clean(block.topic))) then
+			return table.concat(out, "\n")
+		end
+	end
+	if #result.skipped > 0 then
+		out[#out + 1] = "Skipped:"
+		for _, reason in ipairs(result.skipped) do
+			if not add(reason) then break end
+		end
+	end
 	return table.concat(out, "\n")
 end
 

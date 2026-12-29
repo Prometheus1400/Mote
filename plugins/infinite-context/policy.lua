@@ -174,65 +174,38 @@ function M.observe(state, event)
 	return out
 end
 
-function M.render(decision_value, candidates)
+function M.render(decision_value, _candidates)
 	if decision_value.action ~= "send" then return "" end
-	local targets = decision_value.targets or {}
+	local urgent = decision_value.urgent == true
 	local lines = {
-		"Infinite context suggestion (historical context only; the current request and active work take priority):",
-		"Batch only the completed, eligible numeric ranges below. Keep protected or active work verbatim; do not include it in a compression call.",
+		urgent and "Infinite context suggestion (Urgent context pressure; request-only, not saved):"
+			or "Infinite context suggestion (routine; request-only, not saved):",
+		urgent
+				and "Before continuing, batch completed ranges in one infinite_context_compress call. Keep active work verbatim."
+			or "If you’ve finished using these ranges, batch them in one infinite_context_compress call. Keep active work verbatim.",
 	}
-	if decision_value.urgent then
-		lines[#lines + 1] =
-			"Urgent context pressure: prioritize a useful fold now, without including protected or active work."
-	end
-	local shown = math.min(#targets, 12)
-	for index = 1, shown do
+	local targets = decision_value.targets or {}
+	local consolidation = false
+	for index = 1, math.min(#targets, 12) do
 		local span = targets[index]
-		local ids = span.ids or (span.block_id and { span.block_id }) or {}
-		local label = string.format(
-			"- T%d positions %d–%d (%d estimated tokens)",
-			span.tier,
-			span.first,
-			span.last,
-			span.tokens or 0
-		)
-		if #ids > 0 then label = label .. "; blocks " .. table.concat(ids, ", ") end
-		lines[#lines + 1] = label
-	end
-	if #targets > shown then
-		lines[#lines + 1] = string.format("- and %d more eligible ranges in this tier", #targets - shown)
-	end
-	local protected = candidates.protected or {}
-	if #protected > 0 then
-		local labels = {}
-		for index = 1, math.min(#protected, 6) do
-			local span = protected[index]
-			labels[#labels + 1] =
-				string.format("%d–%d (%s)", span.first, span.last, tostring(span.reason or "protected"))
+		local count = type(span.ids) == "table" and #span.ids or 0
+		local contents = ""
+		if count > 0 then
+			contents = string.format("; %d blocks", count)
+		elseif (span.results or 0) > 0 then
+			contents = string.format("; %d tool result%s", span.results, span.results == 1 and "" or "s")
 		end
-		lines[#lines + 1] = "Protected: " .. table.concat(labels, ", ") .. (#protected > 6 and ", …" or "")
-	else
-		lines[#lines + 1] = "Protected: none reported; still exclude active or incomplete work."
+		lines[#lines + 1] = string.format("- %d–%d (~%d tokens%s)", span.first, span.last, span.tokens, contents)
+		if span.tier > 1 or count > 0 then consolidation = true end
 	end
-	local example = targets[1]
-	if example then
-		local block_id = example.block_id and string.format(',"block_id":"%s"', tostring(example.block_id)) or ""
-		lines[#lines + 1] = string.format(
-			'Example arguments: {"ranges":[{"first":%d,"last":%d,"topic":"completed-work","summary":"<facts, decisions, identifiers and evidence from this range>"%s}]}',
-			example.first,
-			example.last,
-			block_id
-		)
+	if #targets > 12 then lines[#lines + 1] = string.format("... %d more ranges", #targets - 12) end
+	if consolidation then
+		lines[#lines + 1] = "Distill the blocks into decisions, outcomes and open work; include intervening work."
 	end
-	lines[#lines + 1] =
-		"Use T1 for originals, T2 for adjacent T1 blocks, or T3 for adjacent T2 blocks. Preserve exact evidence and open objectives; use infinite_context_search before infinite_context_recall."
 	if decision_value.rescue then
-		if decision_value.short_rescue then
-			lines[#lines + 1] = "One attempt: compress only the exact range(s) above. Stop on failure; do not retry."
-		else
-			lines[#lines + 1] =
-				"One recovery attempt is available for the exact range(s) above. Stop if compression is rejected or fails; do not retry the same work."
-		end
+		lines[#lines + 1] = decision_value.short_rescue
+				and "One attempt on the exact range(s) above. Stop on failure; do not retry."
+			or "One recovery attempt on the exact range(s) above. Stop if rejected or failed; do not retry."
 	end
 	return table.concat(lines, "\n")
 end

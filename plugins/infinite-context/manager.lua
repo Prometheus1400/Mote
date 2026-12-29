@@ -190,6 +190,8 @@ local function setup(mote, opts, blocks, runtime)
 							state =
 								policy.observe(state, { id = record.pos, kind = "activity", now_ms = os.time() * 1000 })
 						end
+					elseif content:match("^Nothing folded:") then
+						state = policy.observe(state, { id = record.pos, kind = "activity", now_ms = os.time() * 1000 })
 					else
 						failure_seen = true
 						state = policy.observe(state, { id = record.pos, kind = "failure", now_ms = os.time() * 1000 })
@@ -515,6 +517,8 @@ local function setup(mote, opts, blocks, runtime)
 			fits = cost <= remaining,
 		}
 		local decision = policy.decide(state, facts)
+		-- While the failure breaker is armed or tripped, failed calls must not push retry alternatives.
+		runtime.suppress_retry_hints = (state.failures or 0) >= 3
 		local final_decision = decision
 		if decision.action == "send" then
 			local message = { kind = "conversation", entry = { kind = "user", text = decision.text } }

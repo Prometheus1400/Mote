@@ -87,7 +87,7 @@ test("a fold keeps older folds inside it, and a restart finds them", function()
 	s:inside(SETUP .. [[
 		local outer = blocks.load().blocks[1]
 		eq({ outer.first, outer.last, outer.children[1].first, outer.children[1].last }, { 2, 5, 2, 4 })
-		has(rejected({ first = 2, last = 4, block_id = outer.id, topic = "outer", summary = "revised" }), "exact range")
+		has(rejected({ first = 2, last = 4, block_id = outer.id, topic = "outer", summary = "revised" }), "block_id")
 	]])
 end)
 
@@ -257,20 +257,28 @@ inside(
 ]]
 )
 
-test("result endpoints resolve whole groups and bad batches save nothing", function()
+test("result endpoints resolve whole groups and partial batches save accepted subset", function()
 	local s = history()
 	s:inside(SETUP .. [[
-		local r = assert(blocks.compress({ ranges = { { first = 3, last = 3, topic = "g", summary = "Group facts." } } }))
-		eq({ r.blocks[1].first, r.blocks[1].last }, { 2, 4 })
-	]])
-	s:turn("new active prompt")
-	s:inside(SETUP .. [[
-		has(rejected({ first = 3, last = 5, topic = "t", summary = "Partial." }), "partially overlaps")
+		local records = mote.history.read(1, mote.history.bound())
 		local active_user
-		for _, r in ipairs(mote.history.read(1, mote.history.bound())) do if r.entry.kind == "user" and not r.entry.from then active_user = r.pos end end
+		for _, r in ipairs(records) do
+			if r.entry.kind == "user" and r.entry.from == nil then active_user = r.pos end
+		end
+		local partial = assert(blocks.compress({ ranges = {
+			{ first = 3, last = 3, topic = "g", summary = "Group facts and verified identifiers." },
+			{ first = active_user, last = active_user, topic = "bad", summary = "x" },
+		} }))
+		eq({ partial.blocks[1].first, partial.blocks[1].last }, { 2, 4 })
+		eq({ #partial.blocks, #partial.skipped }, { 1, 1 })
+		has(partial.skipped[1], "active user request")
+	]])
+	s:inside(SETUP .. [[
+		eq(#blocks.load().blocks, 1, "one checkpoint with only the accepted block")
+		has(rejected({ first = 3, last = 5, topic = "t", summary = "Partial." }), "partially overlaps")
 		local before = mote.json.encode(blocks.load())
-		has(rejected({ { first = 6, last = 7, topic = "ok", summary = "sum" }, { first = active_user, last = active_user, topic = "bad", summary = "x" } }), "active user request")
-		eq(mote.json.encode(blocks.load()), before)
+		eq(blocks.compress({ ranges = { { first = 6, last = 6, topic = "a", summary = "x" } } }), nil)
+		eq(mote.json.encode(blocks.load()), before, "all-rejected batch saves nothing")
 	]])
 end)
 
@@ -327,9 +335,19 @@ test("real consolidation includes raw exchanges between blocks and survives rest
 		eq(#st.eligible, #t1)
 		for i, row in ipairs(st.eligible) do eq({ row.first, row.last, row.tokens }, { t1[i].first, t1[i].last, t1[i].tokens }) end
 		local range = { first = span.first, last = span.last, topic = "outer", summary = "Outer summary combining both blocks and exchanges." }
+		local projection = require("../projection.lua")
+		local _, refs = projection.build(mote, blocks, v, nil, nil)
+		local expected_source = 0
+		for _, ref in ipairs(refs) do
+			local in_span = ref.kind == "block" and ref.first >= range.first and ref.last <= range.last
+				or ref.kind ~= "block" and ref.pos >= range.first and ref.pos <= range.last
+			if in_span then expected_source = expected_source + ref.tokens end
+		end
 		local applied = assert(blocks.compress({ ranges = { range } }))
 		eq({ applied.folds[1].tier, #applied.blocks[1].children }, { 2, 2 })
-		eq(applied.folds[1].source, span.tokens)
+		eq(applied.folds[1].source, expected_source)
+		local message = projection.block_message(mote, blocks, applied.blocks[1])
+		eq(applied.folds[1].summary, mote.tokens.estimate_message(message))
 	]])
 	s:restart()
 	s:inside(SETUP .. [[ eq(#blocks.load().blocks, 1) ]])
@@ -417,3 +435,170 @@ inside(
 	for _, sp in ipairs(big.candidates(cv_with(23)).spans) do eq(sp.tier == 2, false) end
 ]]
 )
+
+test("metadata-padded existing block is a harmless no-op", function()
+	local s = open({ plugins = "", inside = "mote.infinite-context", files = { ["a.txt"] = ("alpha "):rep(800) } })
+	s:expect_call("read", { path = "a.txt" })
+	s:turn("first read")
+	s:inside('mote.history.record_extension("policy", { policy_version = 1, state = {} })')
+	s:expect_call("read", { path = "a.txt" })
+	s:turn("second read")
+	s:inside('mote.history.record_extension("policy", { policy_version = 1, state = {} })')
+	s:turn("later human prompt")
+	local ends = s:inside(SETUP .. [[
+		local exts = {}
+		for _, r in ipairs(mote.history.read(1, mote.history.bound())) do
+			if r.entry.kind == "extension" then exts[#exts + 1] = r.pos end
+		end
+		eq(#exts, 2)
+		local r = assert(blocks.compress({ ranges = {
+			{ first = exts[1] + 1, last = exts[2] - 1, summary = "Middle read summary facts." },
+		} }))
+		return { r.blocks[1].first - 1, r.blocks[1].last + 1 }
+	]])
+	local bound_after_fold = s:inside("return mote.history.bound()")
+	s:inside(SETUP .. [[
+		local a, b = ...
+		local value, why, noop = blocks.compress({ ranges = { { first = a, last = b, summary = "Padding summary." } } })
+		eq(value, nil)
+		assert(noop == true, "padded no-op flag: " .. tostring(why))
+		has(why, "already folded")
+	]], ends[1], ends[2])
+	eq(s:inside("return mote.history.bound()"), bound_after_fold, "no checkpoint for a no-op")
+end)
+
+test("fold costs use persisted clipped visible refs and block_message tags", function()
+	local s = open({
+		plugins = "",
+		inside = "mote.infinite-context",
+		files = { ["big.txt"] = ("visible evidence chunk for cost accounting "):rep(1200) },
+	})
+	s:expect_call("read", { path = "big.txt" })
+	s:turn("Read big evidence")
+	s:turn("Next human turn")
+	local big_pos = s:inside([[ for _, r in ipairs(mote.history.read(1, mote.history.bound())) do
+		if r.entry.outcome and #r.entry.outcome.content > 10000 then return r.pos end
+	end ]])
+	s:inside('mote.history.record_extension("policy", { policy_version = 1, state = { clipped = { ... } } })', big_pos)
+	s:inside(SETUP .. [[
+		local projection = require("../projection.lua")
+		local big_pos = ...
+		local v = assert(blocks.view())
+		local group_first, group_last = big_pos, big_pos
+		while group_first > 1 and v.edges[group_first - 1] ~= true do group_first = group_first - 1 end
+		while v.edges[group_last] ~= true do group_last = group_last + 1 end
+		local function ref_tokens(clips)
+			local _, refs = projection.build(mote, blocks, blocks.view(), nil, clips)
+			for _, ref in ipairs(refs) do if ref.pos == big_pos and ref.kind ~= "block" then return ref.tokens end end
+		end
+		local plain, clipped = ref_tokens({}), ref_tokens({ [big_pos] = true })
+		assert(clipped < plain * 0.5, "persisted clip fixture shortens the large record")
+		local source = 0
+		local _, refs = projection.build(mote, blocks, v, nil, { [big_pos] = true })
+		for _, ref in ipairs(refs) do
+			if ref.kind ~= "block" and ref.pos >= group_first and ref.pos <= group_last then source = source + ref.tokens end
+		end
+		local big_summary = ("verbose "):rep(math.floor(source) * 2 + 200)
+		local rejected_value, why, noop = blocks.compress({ ranges = {
+			{ first = group_first, last = group_last, summary = big_summary },
+		} })
+		assert(rejected_value == nil and noop ~= true, "non-saving summary against clipped evidence rejected: " .. tostring(why))
+		has(why, "net token savings")
+
+		local summary = "Concise facts from the shortened evidence, verified in tests."
+		local folded = assert(blocks.compress({ ranges = { { first = group_first, last = group_last, summary = summary } } }))
+		local expected_replacement = mote.tokens.estimate_message(projection.block_message(mote, blocks, folded.blocks[1]))
+		eq({ folded.folds[1].source, folded.folds[1].summary }, { source, expected_replacement })
+		eq(folded.folds[1].saved, source - expected_replacement)
+	]], big_pos)
+end)
+
+test("new block IDs skip archived child IDs and checkpoint stays valid", function()
+	local s = open({ plugins = "", inside = "mote.infinite-context", files = { ["f.txt"] = ("evidence "):rep(900) } })
+	for i = 1, 3 do
+		s:expect_call("read", { path = "f.txt" })
+		s:turn("read " .. i)
+	end
+	s:turn("after reads")
+	local gs = s:inside(SETUP .. [[
+		local v = assert(blocks.view())
+		local out, first = {}, nil
+		for _, r in ipairs(v.records) do
+			if r.entry.kind ~= "extension" then
+				if not first then first = r.pos end
+				if v.edges[r.pos] then
+					if r.pos > first then out[#out + 1] = { first = first, last = r.pos } end
+					first = nil
+				end
+			end
+		end
+		return out
+	]])
+	assert(#gs >= 3, "three big exchange groups")
+	local a = s:inside(
+		SETUP
+			.. 'return assert(blocks.compress({ ranges = { { first = ..., last = ..., summary = "First group verified facts." } } })).blocks[1]',
+		gs[1].first,
+		gs[1].last
+	)
+	local b = s:inside(
+		SETUP
+			.. 'return assert(blocks.compress({ ranges = { { first = ..., last = ..., summary = "Second group verified facts." } } })).blocks[1]',
+		gs[2].first,
+		gs[2].last
+	)
+	local outer = s:inside(SETUP .. [[
+		local a, b = ...
+		return assert(blocks.compress({ ranges = { { first = a.first, last = b.last, summary = "Parent of both blocks." } } })).blocks[1]
+	]], a, b)
+	eq(#outer.children, 2)
+	local third = s:inside(
+		SETUP
+			.. 'return assert(blocks.compress({ ranges = { { first = ..., last = ..., summary = "Third group verified facts." } } })).blocks[1]',
+		gs[3].first,
+		gs[3].last
+	)
+	eq(third.id, "b4")
+	s:inside(SETUP .. [[eq(#blocks.load().blocks, 2)]])
+end)
+
+test("minimum original chars ignore rejected ranges", function()
+	local s = open({
+		plugins = "",
+		inside = "mote.infinite-context",
+		files = { ["small.txt"] = ("s"):rep(250), ["big.txt"] = ("b"):rep(2000) },
+	})
+	s:expect_call("read", { path = "small.txt" })
+	s:turn("small read")
+	s:expect_call("read", { path = "big.txt" })
+	s:turn("big read")
+	s:turn("after reads")
+	s:inside(
+		[[ local opts = ...
+		local new_blocks = require("../blocks.lua")
+		local b = new_blocks(mote, opts)
+		local v = assert(b.view())
+		local small_g, big_g, first = nil, nil, nil
+		for _, r in ipairs(v.records) do
+			if r.entry.kind ~= "extension" then
+				if not first then first = r.pos end
+				if v.edges[r.pos] then
+					local c = r.entry.outcome and r.entry.outcome.content or ""
+					if #c == 250 then small_g = { first, r.pos } end
+					if #c == 2000 then big_g = { first, r.pos } end
+					first = nil
+				end
+			end
+		end
+		assert(small_g and big_g, "located small and big groups")
+		local value, why = b.compress({ ranges = {
+			{ first = big_g[1], last = big_g[2], summary = "tiny" },
+			{ first = small_g[1], last = small_g[2], summary = "Small summary ok" },
+		} })
+		eq(value, nil)
+		has(why, "ranges too small")
+		eq(#b.load().blocks, 0)
+	]],
+		{ preserve_recent_messages = 0, preserve_recent_tokens = 0, min_range_chars = 350, min_summary_chars = 10 }
+	)
+end)
