@@ -136,7 +136,7 @@ server:stop()
 - **Lifetime:** a process belongs to the loaded plugins. Reload, a session change and exit stop it, and wait until it has ended, so a reloaded plugin can use the same port. Its callbacks are not called after that. `spawn` is refused during `setup`.
 - **Waiting:** `wait()` lets a tool wait. Stopping the turn ends the wait and not the process.
 
-`mote.agent.send(text)` gives the agent a message. A running turn reads it at its next step. An idle agent starts a turn, unless you pass `{ wake = false }`: then it waits for the next one. When the user stops a turn, or it fails, waiting messages stay for the next turn instead of starting the agent again. Without a connected model, a message starts no turn and waits for the next one.
+`mote.agent.send(text)` gives the agent a message. A running turn reads it at its next step. An idle agent starts a turn, unless you pass `{ wake = false }`: then it waits for the next one. When the user stops a turn, or it fails, waiting messages stay for the next turn instead of starting the agent again. Without a connected model, a message starts no turn: the user sees an error that names the plugin, once until a model is connected again, and the message waits for the next turn.
 
 A message is not the user's. It is saved as a `user` entry with `from`, the model is told which plugin sent it, and it never goes to the composer or the user's queue.
 

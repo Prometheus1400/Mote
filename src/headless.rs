@@ -480,6 +480,9 @@ struct State {
     route: Option<ActiveRoute>,
     /// The chosen model when it could not be connected, and why.
     unconnected: Option<Unconnected>,
+    /// The session epoch whose user has heard that a plugin's message waits
+    /// for a model. Cleared once one is connected.
+    told_waiting: Option<u64>,
     diagnostics: Vec<Diagnostic>,
     /// Where extensions' `mote.settings` are stored.
     settings_root: Option<PathBuf>,
@@ -564,6 +567,7 @@ impl PersistentHeadless {
                 directory,
                 route: None,
                 unconnected: None,
+                told_waiting: None,
                 diagnostics: Vec::new(),
                 settings_root: None,
                 plugin_paths: None,
@@ -1945,6 +1949,7 @@ impl HeadlessCore {
         let mut state = self.state.lock().unwrap();
         state.route = Some(route);
         state.unconnected = None;
+        state.told_waiting = None;
     }
 
     /// For callbacks that fail while the turn goes on: the user hears of each
@@ -2485,15 +2490,16 @@ impl HeadlessCore {
                 _ => return,
             };
             tokio::spawn(async move {
-                if session.message(message, wake).await.is_ok()
-                    && wake
-                    && !session.is_busy()
+                let from = message.from.clone();
+                if session.message(message, wake).await.is_ok() && wake && !session.is_busy() {
                     // Without a model the message waits for the next turn.
-                    && core.require_model().await.is_ok()
-                    && !core.state.lock().unwrap().shutting_down
-                    && let Ok(Some(pending)) = session.take_next_turn().await
-                {
-                    core.kick_driver(session, pending);
+                    if let Err(fault) = core.require_model().await {
+                        core.tell_waiting(&session, epoch, &from, &fault);
+                    } else if !core.state.lock().unwrap().shutting_down
+                        && let Ok(Some(pending)) = session.take_next_turn().await
+                    {
+                        core.kick_driver(session, pending);
+                    }
                 }
             });
         };

@@ -75,6 +75,19 @@ impl Session {
         assert!(self.headless.model_missing().is_some());
     }
 
+    /// Send a message that wakes, and wait until Mote has looked for a model.
+    async fn wake(&self, checks: &mut Checks, text: &str) {
+        while checks.try_recv().is_ok() {}
+        self.run(&format!("mote.agent.send({text:?})")).await;
+        checks.recv().await;
+    }
+
+    /// The notices queued for the user since the last call, with their levels.
+    fn notices(&self) -> Vec<(String, String)> {
+        let notices = self.host().take_notices().into_iter();
+        notices.map(|one| (one.level, one.text)).collect()
+    }
+
     /// What the model read as user input in its newest request.
     fn input(&self) -> Vec<String> {
         let requests = self.model.requests();
@@ -503,4 +516,38 @@ async fn an_accepted_turn_that_has_no_model_ends_as_failed() {
     })
     .await;
     assert_eq!(session.input(), ["go", "again"]);
+}
+
+#[tokio::test]
+async fn the_user_hears_once_that_a_message_waits_for_a_model() {
+    let (session, account, mut checks) = Session::signed_in(vec![ok(), ok()]).await;
+    let waiting = [(
+        "error".to_string(),
+        "a message from ./runner.lua waits for the next turn · scripted is not connected · \
+         type /login to connect one"
+            .to_string(),
+    )];
+    session.sign_out().await;
+    session.notices();
+
+    // Without `wake` nobody expects a turn.
+    session
+        .run(r#"mote.agent.send("quiet news", { wake = false })"#)
+        .await;
+    account.sign_in();
+    session.headless.turn("one".into()).await.unwrap();
+    assert_eq!(session.notices(), []);
+
+    session.sign_out().await;
+    session.wake(&mut checks, "first").await;
+    assert_eq!(session.notices(), waiting);
+    session.wake(&mut checks, "second").await;
+    assert_eq!(session.notices(), []);
+
+    // A model in between, and it is news again.
+    account.sign_in();
+    session.headless.turn("two".into()).await.unwrap();
+    session.sign_out().await;
+    session.wake(&mut checks, "third").await;
+    assert_eq!(session.notices(), waiting);
 }
