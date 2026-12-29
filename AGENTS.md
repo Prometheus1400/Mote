@@ -61,6 +61,8 @@ Keep the main checkout (`~/Projects/Mote`) on `main`. Work in a separate worktre
 
 ## Pull requests
 
+When a PR changes what users see in the terminal, use the [TUI screenshot skill](.agents/skills/tui-pr-screenshot/SKILL.md) to capture and attach the affected state to the description.
+
 Every change reaches `main` through a pull request that is squashed into one commit. Never push to `main` or merge into it locally.
 
 1. Push the branch and open the pull request with `gh pr create`.
@@ -88,6 +90,8 @@ Every change reaches `main` through a pull request that is squashed into one com
 Never change the repository's settings, rules or secrets, or publish a release, unless Kaleb asks for that. You use Kaleb's GitHub login, so GitHub will not stop you.
 
 ## Releases
+
+Use the [Mote release skill](.agents/skills/mote-release/SKILL.md) when preparing, validating, or publishing a release.
 
 **Merging a release pull request cuts a release branch and starts validation.** Change the version in `Cargo.toml` only in a release pull request, when Kaleb asks for a release. Leave merging it to Kaleb unless told to. Publishing is a separate workflow for a passing candidate. Run it only when Kaleb approves that candidate. [Releasing](docs/design/releasing.md) has the steps.
 
