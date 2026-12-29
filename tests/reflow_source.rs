@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use mote::contracts::{
-    Call, CallActivity, CallState, Entry, Fault, InvokeOutcome, LiveEvent, MAX_PAGE_ENTRIES,
-    Outcome, Page, Phase, Pos, Preview, Record, Reply, ResultOf, SessionId, Snapshot, Status,
-    TurnId,
+    Call, CallActivity, CallState, Entry, ExtensionEntry, Fault, InvokeOutcome, LiveEvent,
+    MAX_PAGE_ENTRIES, NOTICE_KIND, NOTICE_OWNER, Outcome, Page, Phase, Pos, Preview, Record, Reply,
+    ResultOf, SessionId, Snapshot, Status, TurnId,
 };
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::Loaded;
@@ -820,6 +820,82 @@ async fn open_call_ids_do_not_remove_resolved_history() {
         !body.contains("unfinished"),
         "live unresolved call suppressed: {body}"
     );
+}
+
+/// A saved notice as the session records it.
+fn saved_notice(pos: Pos, text: &str, above_group: bool) -> Record {
+    Record {
+        pos,
+        entry: Entry::Extension(ExtensionEntry {
+            owner: NOTICE_OWNER.to_string(),
+            kind: NOTICE_KIND.to_string(),
+            payload: serde_json::json!({
+                "text": text, "level": "info", "owner": "fixture", "above_group": above_group,
+            }),
+        }),
+    }
+}
+
+fn echo(id: &str) -> Call {
+    Call {
+        id: id.to_string(),
+        name: "shell".to_string(),
+        args: format!(r#"{{"command":"echo {id}"}}"#),
+    }
+}
+
+/// Replay `records` as an idle session and check what is drawn in which order.
+async fn assert_replay_order(records: Vec<Record>, order: &[&str]) {
+    let through = records.len() as Pos;
+    let host = mote::extensions::host::load_with_home(None, bundled_ui(), None)
+        .await
+        .expect("replay host loads offline");
+    let (port, _) = ReplayPort::new(records);
+    let replay = replay_rows(port, snapshot(through), 60, Some(Arc::new(host))).await;
+    let body = joined(&replay.rows);
+    let at: Vec<usize> = order
+        .iter()
+        .map(|needle| {
+            body.find(needle)
+                .unwrap_or_else(|| panic!("no {needle}: {body}"))
+        })
+        .collect();
+    assert!(at.is_sorted(), "expected {order:?}: {body}");
+}
+
+/// An outcome with no call ends a group, so a notice posted in the next group
+/// goes above that one only.
+#[tokio::test]
+async fn a_notice_goes_above_the_group_it_was_posted_in_after_a_lone_outcome() {
+    assert_replay_order(
+        vec![
+            assistant(1, "", vec![echo("first")]),
+            tool(2, "first", Status::Succeeded, ""),
+            tool(3, "nobody", Status::Succeeded, ""),
+            assistant(4, "", vec![echo("second")]),
+            tool(5, "second", Status::Succeeded, ""),
+            saved_notice(6, "heads up", true),
+        ],
+        &["echo first", "heads up", "echo second"],
+    )
+    .await;
+}
+
+/// A call still running where a group is split is drawn with its outcome, and
+/// a notice posted after that goes above it.
+#[tokio::test]
+async fn a_notice_goes_above_a_call_carried_past_a_split() {
+    assert_replay_order(
+        vec![
+            assistant(1, "", vec![echo("quick"), echo("slow")]),
+            tool(2, "quick", Status::Succeeded, ""),
+            saved_notice(3, "split here", false),
+            tool(4, "slow", Status::Succeeded, ""),
+            saved_notice(5, "heads up", true),
+        ],
+        &["echo quick", "split here", "heads up", "echo slow"],
+    )
+    .await;
 }
 
 #[allow(dead_code)]

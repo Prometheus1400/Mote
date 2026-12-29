@@ -2247,6 +2247,29 @@ pub struct ToolHistoryRecordRows {
     pub rows: Vec<StyledLine>,
 }
 
+/// Where a page drew a group of calls, and where that group ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DrawnGroup {
+    /// The record whose rows hold the group.
+    pub at: Pos,
+    /// The position that ended it, or `None` if nothing on the page did.
+    until: Option<Pos>,
+}
+
+impl DrawnGroup {
+    /// Whether something printed after the record at `pos`, while the group
+    /// was still collecting calls, belongs above it.
+    pub(crate) fn open_at(&self, pos: Pos) -> bool {
+        self.at <= pos && self.until.is_none_or(|until| pos < until)
+    }
+}
+
+/// The rows of one page, and the groups drawn in them.
+pub(crate) struct GroupedPage {
+    pub rows: Vec<ToolHistoryRecordRows>,
+    pub groups: Vec<DrawnGroup>,
+}
+
 fn assistant_text_record(record: &Record, reply: &Reply) -> Option<Record> {
     if reply.calls.is_empty() {
         return None;
@@ -2610,10 +2633,11 @@ impl ToolHistorySummaryState {
     async fn append_group(
         &mut self,
         loaded: &Loaded,
-        blocks: &mut [ToolHistoryRecordRows],
+        page: &mut GroupedPage,
         pos_index: &HashMap<Pos, usize>,
         floor: usize,
         fallback_index: usize,
+        until: Option<Pos>,
         width: usize,
         limits: &PresentationLimits,
         entries: Vec<PendingCall>,
@@ -2641,26 +2665,32 @@ impl ToolHistorySummaryState {
         let rows = self
             .render_call_group(loaded, &entries, width, limits)
             .await;
-        blocks[anchor].rows.extend(rows);
+        page.groups.push(DrawnGroup {
+            at: page.rows[anchor].pos,
+            until,
+        });
+        page.rows[anchor].rows.extend(rows);
     }
 
     async fn flush_pending_group(
         &mut self,
         loaded: &Loaded,
-        blocks: &mut [ToolHistoryRecordRows],
+        page: &mut GroupedPage,
         pos_index: &HashMap<Pos, usize>,
         floor: usize,
         fallback_index: usize,
+        until: Option<Pos>,
         width: usize,
         limits: &PresentationLimits,
     ) {
         let pending = std::mem::take(&mut self.pending_calls);
         self.append_group(
             loaded,
-            blocks,
+            page,
             pos_index,
             floor,
             fallback_index,
+            until,
             width,
             limits,
             pending,
@@ -2671,10 +2701,11 @@ impl ToolHistorySummaryState {
     async fn flush_completed_group(
         &mut self,
         loaded: &Loaded,
-        blocks: &mut [ToolHistoryRecordRows],
+        page: &mut GroupedPage,
         pos_index: &HashMap<Pos, usize>,
         floor: usize,
         fallback_index: usize,
+        until: Option<Pos>,
         width: usize,
         limits: &PresentationLimits,
     ) {
@@ -2698,10 +2729,11 @@ impl ToolHistorySummaryState {
         self.pending_calls = unresolved;
         self.append_group(
             loaded,
-            blocks,
+            page,
             pos_index,
             floor,
             fallback_index,
+            until,
             width,
             limits,
             completed,
@@ -2722,16 +2754,19 @@ impl ToolHistorySummaryState {
         markdown_style: &MarkdownStyle,
         prefixes: &MessagePrefixes,
         breaks: &[Pos],
-    ) -> Vec<ToolHistoryRecordRows> {
+    ) -> GroupedPage {
         let width = width.max(1);
         let limits = PresentationLimits::default();
-        let mut blocks: Vec<ToolHistoryRecordRows> = records
-            .iter()
-            .map(|record| ToolHistoryRecordRows {
-                pos: record.pos,
-                rows: Vec::new(),
-            })
-            .collect();
+        let mut page = GroupedPage {
+            rows: records
+                .iter()
+                .map(|record| ToolHistoryRecordRows {
+                    pos: record.pos,
+                    rows: Vec::new(),
+                })
+                .collect(),
+            groups: Vec::new(),
+        };
         let pos_index: HashMap<Pos, usize> = records
             .iter()
             .enumerate()
@@ -2739,17 +2774,23 @@ impl ToolHistorySummaryState {
             .collect();
         let mut floor = 0usize;
         for (index, record) in records.iter().enumerate() {
-            let split_before_record = index > 0
-                && breaks.iter().any(|break_pos| {
-                    *break_pos > records[index - 1].pos && *break_pos < record.pos
-                });
-            if split_before_record {
+            let split_before_record = (index > 0)
+                .then(|| {
+                    breaks
+                        .iter()
+                        .copied()
+                        .filter(|at| *at > records[index - 1].pos && *at < record.pos)
+                        .min()
+                })
+                .flatten();
+            if let Some(split) = split_before_record {
                 self.flush_completed_group(
                     loaded,
-                    &mut blocks,
+                    &mut page,
                     &pos_index,
                     floor,
                     index,
+                    Some(split),
                     width,
                     &limits,
                 )
@@ -2763,17 +2804,18 @@ impl ToolHistorySummaryState {
                     {
                         self.flush_pending_group(
                             loaded,
-                            &mut blocks,
+                            &mut page,
                             &pos_index,
                             floor,
                             index,
+                            Some(record.pos),
                             width,
                             &limits,
                         )
                         .await;
                         floor = index;
                     }
-                    blocks[index].rows.extend(render_record_without_calls(
+                    page.rows[index].rows.extend(render_record_without_calls(
                         record,
                         width,
                         markdown_style,
@@ -2798,16 +2840,17 @@ impl ToolHistorySummaryState {
                     } else {
                         self.flush_pending_group(
                             loaded,
-                            &mut blocks,
+                            &mut page,
                             &pos_index,
                             floor,
                             index,
+                            Some(record.pos),
                             width,
                             &limits,
                         )
                         .await;
                         floor = index.saturating_add(1);
-                        blocks[index].rows.extend(orphan_outcome_rows(
+                        page.rows[index].rows.extend(orphan_outcome_rows(
                             outcome,
                             width,
                             Some(&limits),
@@ -2817,20 +2860,22 @@ impl ToolHistorySummaryState {
                 Entry::User(_) | Entry::Message(_) => {
                     self.flush_completed_group(
                         loaded,
-                        &mut blocks,
+                        &mut page,
                         &pos_index,
                         floor,
                         index,
+                        Some(record.pos),
                         width,
                         &limits,
                     )
                     .await;
                     self.flush_pending_group(
                         loaded,
-                        &mut blocks,
+                        &mut page,
                         &pos_index,
                         index,
                         index,
+                        Some(record.pos),
                         width,
                         &limits,
                     )
@@ -2842,7 +2887,7 @@ impl ToolHistorySummaryState {
                         }
                         _ => render_record_without_calls(record, width, markdown_style, prefixes),
                     };
-                    blocks[index].rows.extend(rows);
+                    page.rows[index].rows.extend(rows);
                     floor = index.saturating_add(1);
                 }
                 // Extension state renders no rows and does not end the group.
@@ -2851,10 +2896,11 @@ impl ToolHistorySummaryState {
             if breaks.contains(&record.pos) {
                 self.flush_completed_group(
                     loaded,
-                    &mut blocks,
+                    &mut page,
                     &pos_index,
                     floor,
                     index,
+                    Some(record.pos),
                     width,
                     &limits,
                 )
@@ -2865,16 +2911,17 @@ impl ToolHistorySummaryState {
         if !records.is_empty() {
             self.flush_completed_group(
                 loaded,
-                &mut blocks,
+                &mut page,
                 &pos_index,
                 floor,
                 records.len().saturating_sub(1),
+                None,
                 width,
                 &limits,
             )
             .await;
         }
-        blocks
+        page
     }
 
     pub async fn render_page_styled(
@@ -2887,6 +2934,7 @@ impl ToolHistorySummaryState {
     ) -> Vec<ToolHistoryRecordRows> {
         self.render_page_styled_with_breaks(loaded, records, width, markdown_style, prefixes, &[])
             .await
+            .rows
     }
 
     /// Take calls that have not received a recorded outcome yet. Active
@@ -2985,7 +3033,7 @@ mod tests {
             outcome_record(3, "pending-call", "pending-result"),
         ];
         let mut state = ToolHistorySummaryState::new();
-        let blocks = state
+        let page = state
             .render_page_styled_with_breaks(
                 &loaded,
                 &records,
@@ -2995,6 +3043,7 @@ mod tests {
                 &[2],
             )
             .await;
+        let blocks = page.rows;
 
         let at_request = row_text(&blocks, 1);
         let at_break = row_text(&blocks, 2);

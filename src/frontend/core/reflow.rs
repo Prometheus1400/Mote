@@ -571,9 +571,10 @@ async fn render_replay_rows(
 
     let mut rows_by_pos: BTreeMap<Pos, Vec<StyledLine>> = BTreeMap::new();
     let mut tail_rows = Vec::new();
+    let mut groups = Vec::new();
     if let (Some(loaded), Some(summary)) = (host, summary) {
         summary.clear_pending_calls();
-        let blocks = summary
+        let page = summary
             .render_page_styled_with_breaks(
                 loaded,
                 &filtered_records,
@@ -583,9 +584,10 @@ async fn render_replay_rows(
                 &breaks,
             )
             .await;
-        for block in blocks {
+        for block in page.rows {
             rows_by_pos.insert(block.pos, block.rows);
         }
+        groups = page.groups;
         if snapshot.active_turn {
             // Pending calls belong to the live tracker, not historical rows.
             let _ = summary.drain_pending_calls();
@@ -653,21 +655,17 @@ async fn render_replay_rows(
     notices.sort_by_key(|(notice, _)| (notice.after, notice.order));
 
     let mut events: Vec<KeyedRows> = Vec::new();
-    // Notices that go above a group, by the record with its first call.
+    // Notices that go above a group, by the record that draws it.
     let mut above: BTreeMap<Pos, Vec<KeyedRows>> = BTreeMap::new();
     for (notice, rows) in notices {
-        let start = notice.above_group.then(|| {
-            group_start(
-                records,
-                notice.after,
-                &breaks,
-                snapshot.view.thinking_visible,
-            )
-        });
-        match start.flatten() {
-            Some(pos) => {
-                let rows = (pos, 0, pos, BlockKind::Notice, rows);
-                above.entry(pos).or_default().push(rows);
+        let group = notice
+            .above_group
+            .then(|| groups.iter().find(|group| group.open_at(notice.after)))
+            .flatten();
+        match group {
+            Some(group) => {
+                let rows = (group.at, 0, group.at, BlockKind::Notice, rows);
+                above.entry(group.at).or_default().push(rows);
             }
             None => events.push((notice.after, 1, notice.order, BlockKind::Notice, rows)),
         }
@@ -780,39 +778,6 @@ async fn render_replay_rows(
         ));
     }
     (rebuilt, previous)
-}
-
-/// The record that holds the first call of the group open after position
-/// `after`, or `None` when no group is open there. What ends a group is what
-/// ends one in [`ToolHistorySummaryState`].
-fn group_start(
-    records: &[Record],
-    after: Pos,
-    breaks: &[Pos],
-    thinking_visible: bool,
-) -> Option<Pos> {
-    let split = breaks.iter().copied().filter(|&at| at < after).max();
-    let mut start = None;
-    for record in records {
-        if record.pos > after || split.is_some_and(|split| record.pos <= split) {
-            continue;
-        }
-        match &record.entry {
-            Entry::User(_) | Entry::Message(_) => start = None,
-            Entry::Assistant(reply) => {
-                if !reply.text.trim().is_empty()
-                    || (thinking_visible && !reply.thinking.trim().is_empty())
-                {
-                    start = None;
-                }
-                if !reply.calls.is_empty() {
-                    start.get_or_insert(record.pos);
-                }
-            }
-            Entry::Tool(_) | Entry::Extension(_) => {}
-        }
-    }
-    start
 }
 
 /// Rows of every session notice as its notifier draws them on replay.
