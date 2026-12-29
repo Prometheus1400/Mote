@@ -38,6 +38,8 @@ A command runs in a session of its own with no controlling terminal, so it canno
 
 File tools refuse anything that is not a regular file. `edit` and `write` [replace the file through a temporary file](../decisions/0094-native-tool-limits.md) where they can, so a failure leaves the original. Stopping a command also stops its descendants. A process that fully detaches cannot be found and keeps running.
 
+Calls from a Code Mode script run in parallel, so `edit` and `write` share one lock, whatever the path. `edit` holds it from reading the file to replacing it, and two edits of different parts of a file both land. `write` holds it while it replaces the file. `read` and `shell` take no lock. The lock is Mote's own: a shell command, an editor or another process can still change a file. `edit` notices a change made between its read and its comparison, but not one made after that.
+
 ## Images
 
 An image reaches the model as [a file it reads](../decisions/0111-images-are-read-from-files.md). Type or paste a path, drop a file on the terminal, or [mention one with `@`](frontend.md#file-mentions): the message stays text, and the model opens the path with `read`. A message that starts with a path such as `/tmp/a.png` is not taken for a slash command. It can also open images it finds or makes itself.
