@@ -292,7 +292,7 @@ async fn ctrl_o_mid_call_keeps_one_running_row_and_expands_the_result() {
 }
 
 #[tokio::test]
-async fn escape_mid_call_shows_the_call_cancelled_once() {
+async fn escape_mid_call_shows_the_call_unresolved_once() {
     let fixture = Fixture::new();
     let hl = fixture.open(None).await;
     fixture
@@ -306,10 +306,11 @@ async fn escape_mid_call_shows_the_call_cancelled_once() {
     terminal.input.push(InputEvent::Escape);
     let _ = within(running).await.expect("turn task panicked");
     let after = terminal
-        .wait("the cancelled row", |s| s.contains("interrupted"))
+        .wait("the stopped row", |s| s.contains("interrupted"))
         .await;
-    assert_eq!(count(&after, "· $ "), 0, "{after}");
-    assert_eq!(count(&after, "× $ "), 1, "{after}");
+    assert_eq!(count(&after, "· $ "), 1, "{after}");
+    assert_eq!(count(&after, "unresolved"), 1, "{after}");
+    assert_eq!(count(&after, "outcome unknown"), 1, "{after}");
     assert_eq!(count(&after, "STOPPED"), 1, "{after}");
     terminal.stop().await;
     hl.shutdown().await;

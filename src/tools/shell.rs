@@ -33,7 +33,7 @@
 use anyhow::Context as _;
 use std::collections::VecDeque;
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -210,15 +210,14 @@ pub async fn run_user(
         Ok(process) => process,
         Err(error) => return (Status::Failed, format!("{error:#}")),
     };
-    let stdout = Arc::clone(&process.stdout_text);
-    let stderr = Arc::clone(&process.stderr_text);
-    let outcome = execute(process, "user-shell", cancel, None).await;
-    match outcome.status {
-        Status::Cancelled => {
-            let output = output_so_far(&stdout, &stderr);
-            (Status::Cancelled, format!("{output}{stopped}"))
+    match follow(process, cancel, None).await {
+        // The user stopped it and watched it run: how far it got is theirs to
+        // judge from the output.
+        End::Cancelled(_, output) => (Status::Cancelled, format!("{output}{stopped}")),
+        end => {
+            let outcome = outcome("user-shell", end);
+            (outcome.status, outcome.content)
         }
-        status => (status, outcome.content),
     }
 }
 
@@ -291,34 +290,66 @@ pub(crate) fn shell_command(command: &str) -> Command {
     cmd
 }
 
+/// How [`follow`] left a process. Each carries the output so far.
+enum End {
+    Exited(ExitStatus, String),
+    TimedOut(Duration, String),
+    /// The status is there when the command had ended by itself.
+    Cancelled(Option<ExitStatus>, String),
+    Failed(String),
+}
+
 /// Run a spawned process to completion, cancellation or timeout and build
-/// the outcome. Dropping the returned future kills and reaps the process
-/// group via [`OwnedChild`]'s `Drop` and stops the drain tasks.
-///
-/// A timeout stops the command exactly as a cancel does, but keeps the
-/// output produced so far. It bounds the whole call: after the leader
-/// exits, a background job that still holds a pipe is cut off at the
-/// same deadline (its output is then lost, as on cancel).
+/// the outcome of a tool call.
 pub(crate) async fn execute(
-    mut process: ShellProcess,
+    process: ShellProcess,
     call_id: &str,
     cancel: &CancelToken,
     timeout: Option<Duration>,
 ) -> Outcome {
+    outcome(call_id, follow(process, cancel, timeout).await)
+}
+
+fn outcome(call_id: &str, end: End) -> Outcome {
+    match end {
+        End::Exited(status, output) => render(call_id, &status, output),
+        End::TimedOut(limit, output) => timed_out(call_id, limit, output),
+        End::Cancelled(Some(status), mut output) => {
+            output.push_str("cancelled: the output may be incomplete\n");
+            render(call_id, &status, output)
+        }
+        End::Cancelled(None, output) => stopped_while_running(call_id, output),
+        End::Failed(message) => failed(call_id, message),
+    }
+}
+
+/// Run a spawned process to its end. Dropping the returned future kills and
+/// reaps the process group via [`OwnedChild`]'s `Drop` and stops the drain
+/// tasks.
+///
+/// A timeout stops the command exactly as a cancel does. It bounds the whole
+/// call: after the leader exits, a background job that still holds a pipe is
+/// cut off at the same deadline.
+async fn follow(mut process: ShellProcess, cancel: &CancelToken, timeout: Option<Duration>) -> End {
     // A limit too large to add to the clock means no deadline.
     let deadline = timeout.and_then(|limit| tokio::time::Instant::now().checked_add(limit));
     let status = tokio::select! {
         biased;
-        _ = cancel.cancelled() => {
-            process.child.kill_group();
-            if reap(&mut process.child).await.is_ok() {
-                // Already waited on: disarm so the drop below does not
-                // kill or reap a second time.
-                process.child.disarm();
+        _ = cancel.cancelled() => match process.child.try_reap() {
+            // It had ended before it could be stopped.
+            Some(status) => status,
+            None => {
+                process.child.kill_group();
+                if reap(&mut process.child).await.is_ok() {
+                    // Already waited on: disarm so the drop below does not
+                    // kill or reap a second time.
+                    process.child.disarm();
+                }
+                stop_readers(&mut process).await;
+                let output = output_so_far(&process.stdout_text, &process.stderr_text);
+                return End::Cancelled(None, output);
             }
-            stop_readers(&mut process).await;
-            return cancelled(call_id);
-        }
+        },
         _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)),
             if deadline.is_some() =>
         {
@@ -327,7 +358,7 @@ pub(crate) async fn execute(
                 process.child.disarm();
             }
             let output = finish_readers(&mut process).await;
-            return timed_out(call_id, timeout.unwrap_or_default(), output);
+            return End::TimedOut(timeout.unwrap_or_default(), output);
         }
         waited = reap(&mut process.child) => match waited {
             Ok(status) => status,
@@ -335,7 +366,7 @@ pub(crate) async fn execute(
                 // Leave the child armed: dropping `process` at return
                 // kills the group, reaps in the background, and stops
                 // the drain tasks.
-                return failed(call_id, format!("failed to wait for shell process: {err}"));
+                return End::Failed(format!("failed to wait for shell process: {err}"));
             }
         },
     };
@@ -363,7 +394,7 @@ pub(crate) async fn execute(
             stdout_abort.abort();
             stderr_abort.abort();
             let _ = (&mut joined).await;
-            return cancelled(call_id);
+            return End::Cancelled(Some(status), output_so_far(&texts.0, &texts.1));
         }
         _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)),
             if deadline.is_some() =>
@@ -372,14 +403,14 @@ pub(crate) async fn execute(
             stdout_abort.abort();
             stderr_abort.abort();
             let _ = (&mut joined).await;
-            return timed_out(call_id, timeout.unwrap_or_default(), output_so_far(&texts.0, &texts.1));
+            return End::TimedOut(timeout.unwrap_or_default(), output_so_far(&texts.0, &texts.1));
         }
         result = &mut joined => result,
     };
     if stdout.is_err() || stderr.is_err() {
-        return failed(call_id, "shell output task failed".to_string());
+        return End::Failed("shell output task failed".to_string());
     }
-    render(call_id, &status, output_so_far(&texts.0, &texts.1))
+    End::Exited(status, output_so_far(&texts.0, &texts.1))
 }
 
 /// Close the gate, abort the drain tasks, and await their termination,
@@ -464,6 +495,13 @@ impl OwnedChild {
     /// Wait for the leader, once.
     pub(crate) async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
         reap(self).await
+    }
+
+    /// The leader's status if it has already ended, without waiting.
+    fn try_reap(&mut self) -> Option<ExitStatus> {
+        let status = self.child.as_mut()?.try_wait().ok()??;
+        self.exited = true;
+        Some(status)
     }
 
     /// Ask the process group to exit. Returns the leader's descendants as
@@ -856,6 +894,20 @@ fn failed(id: &str, content: String) -> Outcome {
     }
 }
 
+/// The command may have done part or all of its work before it was stopped.
+fn stopped_while_running(id: &str, mut content: String) -> Outcome {
+    content.push_str(
+        "outcome unknown: the command was cancelled while running and may have taken effect",
+    );
+    Outcome {
+        children: Vec::new(),
+        images: Vec::new(),
+        id: id.to_string(),
+        status: Status::Unresolved,
+        content,
+    }
+}
+
 fn cancelled(id: &str) -> Outcome {
     Outcome {
         children: Vec::new(),
@@ -979,6 +1031,8 @@ mod tests {
     use std::time::Duration;
 
     const DEADLOCK: Duration = Duration::from_secs(10);
+    const UNKNOWN: &str =
+        "outcome unknown: the command was cancelled while running and may have taken effect";
 
     fn collect_sink() -> (StreamSink, Arc<std::sync::Mutex<Vec<String>>>) {
         let chunks = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1269,8 +1323,8 @@ mod tests {
         let cancel = CancelToken::new();
         cancel.cancel();
         let outcome = execute(process, "s1", &cancel, None).await;
-        assert_eq!(outcome.status, Status::Cancelled);
-        assert_eq!(outcome.content, "cancelled");
+        assert_eq!(outcome.status, Status::Unresolved);
+        assert_eq!(outcome.content, format!("{pid}\n{UNKNOWN}"));
         tokio::time::timeout(DEADLOCK, reaped.notified())
             .await
             .expect("deadlock waiting for reap");
@@ -1497,7 +1551,7 @@ mod tests {
         let command = "trap '' TERM; sleep 100 & echo $! >> pids; wait";
         let (outcome, pids) =
             cancel_once_pids_are_written(dir.path(), command, &pids_path, 1).await;
-        assert_eq!(outcome.status, Status::Cancelled);
+        assert_eq!(outcome.status, Status::Unresolved);
         for pid in pids {
             assert_grandchild_dead(pid).await;
         }
@@ -1551,6 +1605,135 @@ mod tests {
         assert_eq!(output, "begun\ncancelled by the user");
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancel_while_running_is_unresolved_and_keeps_the_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sink, _chunks, printed) = signalling_sink();
+        let process = spawn(
+            dir.path(),
+            "echo x > marker; echo begun; sleep 30",
+            DEFAULT_OUTPUT_BUDGET,
+            Some(sink),
+        )
+        .unwrap();
+        let cancel = CancelToken::new();
+        let stop = async {
+            printed.notified().await;
+            assert!(dir.path().join("marker").exists());
+            cancel.cancel();
+        };
+        let (outcome, ()) = tokio::time::timeout(DEADLOCK, async {
+            tokio::join!(execute(process, "s1", &cancel, None), stop)
+        })
+        .await
+        .expect("cancel did not end the command");
+        assert_eq!(outcome.status, Status::Unresolved);
+        assert_eq!(outcome.content, format!("begun\n{UNKNOWN}"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancel_before_the_spawn_is_cancelled_and_runs_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let call = Call {
+            id: "s1".to_string(),
+            name: "shell".to_string(),
+            args: json!({"command": "echo x > marker"}).to_string(),
+        };
+        let outcome = run(dir.path(), &call, &cancel, None).await;
+        assert_eq!(outcome.status, Status::Cancelled);
+        assert_eq!(outcome.content, "cancelled");
+        assert!(!dir.path().join("marker").exists());
+    }
+
+    /// Prints, records its pid, and exits with code 3 while a detached
+    /// process keeps the output pipes open, so only a cancel ends the call.
+    #[cfg(unix)]
+    const EXITS_WITH_OPEN_PIPES: &str = r#"echo $$ > leader; printf partial; perl -MPOSIX -e 'pipe(R, W); if (fork() == 0) { close R; setsid(); open my $f, ">", "pid"; print $f "$$\n"; close $f; close W; exec "sleep", "100" } close W; <R>'; exit 3"#;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancel_after_the_command_exited_keeps_its_status_and_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let _stop = StopDetachedChild(dir.path().join("pid"));
+        let (sink, _chunks, printed) = signalling_sink();
+        let process = spawn(
+            dir.path(),
+            EXITS_WITH_OPEN_PIPES,
+            DEFAULT_OUTPUT_BUDGET,
+            Some(sink),
+        )
+        .unwrap();
+        let reaped = process.reaped();
+        let cancel = CancelToken::new();
+        let stop = async {
+            printed.notified().await;
+            reaped.notified().await;
+            cancel.cancel();
+        };
+        let (outcome, ()) = tokio::time::timeout(DEADLOCK, async {
+            tokio::join!(execute(process, "s1", &cancel, None), stop)
+        })
+        .await
+        .expect("cancel did not end the command");
+        assert_eq!(outcome.status, Status::Failed);
+        assert_eq!(
+            outcome.content,
+            "partial\ncancelled: the output may be incomplete\nexit status: 3"
+        );
+    }
+
+    /// The cancel is seen first, but the command had already ended: its
+    /// result is known.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_that_had_exited_when_the_cancel_was_seen_keeps_its_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let process = spawn(dir.path(), "exit 3", DEFAULT_OUTPUT_BUDGET, None).unwrap();
+        let pid = process.child.child.as_ref().unwrap().id().unwrap();
+        // Waits for the exit and leaves the child unreaped.
+        // SAFETY: a plain C struct that `waitid` fills in, for our own child.
+        let waited = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT)
+        };
+        assert_eq!(waited, 0, "{}", std::io::Error::last_os_error());
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let outcome = execute(process, "s1", &cancel, None).await;
+        assert_eq!(outcome.status, Status::Failed);
+        assert_eq!(
+            outcome.content,
+            "cancelled: the output may be incomplete\nexit status: 3"
+        );
+    }
+
+    /// A user's command reads the same however far it had come.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_user_command_cancelled_after_it_exited_still_reads_as_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let _stop = StopDetachedChild(dir.path().join("pid"));
+        let (sink, _chunks, printed) = signalling_sink();
+        let cancel = CancelToken::new();
+        let run = run_user(dir.path(), EXITS_WITH_OPEN_PIPES, &cancel, Some(sink));
+        let stop = async {
+            printed.notified().await;
+            let leader = wait_for_pids(&dir.path().join("leader"), 1).await[0];
+            assert_pid_dead(leader).await;
+            cancel.cancel();
+        };
+        let ((status, output), ()) =
+            tokio::time::timeout(DEADLOCK, async { tokio::join!(run, stop) })
+                .await
+                .expect("cancel did not end the command");
+        assert_eq!(status, Status::Cancelled);
+        assert_eq!(output, "partial\ncancelled by the user");
+    }
+
     /// A child that calls setpgid moves out of the command's group; cancel
     /// must still stop it.
     #[cfg(unix)]
@@ -1561,7 +1744,7 @@ mod tests {
         let command = r#"perl -MPOSIX -e 'setpgid(0, 0); open my $f, ">>", "pids"; print $f "$$\n"; close $f; exec "sleep", "100"' & wait"#;
         let (outcome, pids) =
             cancel_once_pids_are_written(dir.path(), command, &pids_path, 1).await;
-        assert_eq!(outcome.status, Status::Cancelled);
+        assert_eq!(outcome.status, Status::Unresolved);
         for pid in pids {
             assert_grandchild_dead(pid).await;
         }
@@ -1577,7 +1760,7 @@ mod tests {
         let command = r#"perl -MPOSIX -e 'setsid(); open my $f, ">>", "pids"; print $f "$$\n"; close $f; exec "sleep", "100"' & wait"#;
         let (outcome, pids) =
             cancel_once_pids_are_written(dir.path(), command, &pids_path, 1).await;
-        assert_eq!(outcome.status, Status::Cancelled);
+        assert_eq!(outcome.status, Status::Unresolved);
         for pid in pids {
             assert_grandchild_dead(pid).await;
         }
@@ -1593,7 +1776,7 @@ mod tests {
         let command = r#"perl -MPOSIX -e 'setsid(); my $c = fork(); if ($c == 0) { setsid(); open my $f, ">>", "pids"; print $f "$$\n"; close $f; exec "sleep", "100" } open my $f, ">>", "pids"; print $f "$$\n"; close $f; sleep 100' & wait"#;
         let (outcome, pids) =
             cancel_once_pids_are_written(dir.path(), command, &pids_path, 2).await;
-        assert_eq!(outcome.status, Status::Cancelled);
+        assert_eq!(outcome.status, Status::Unresolved);
         assert_eq!(pids.len(), 2);
         for pid in pids {
             assert_grandchild_dead(pid).await;

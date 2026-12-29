@@ -473,6 +473,7 @@ fn meta_text(tool: &ToolPresentation, exit: Option<&str>, elapsed_ms: Option<u64
     match tool.state {
         ToolState::Rejected => parts.push("denied".to_string()),
         ToolState::Interrupted => parts.push("cancelled".to_string()),
+        ToolState::Unresolved => parts.push("unresolved".to_string()),
         _ => {}
     }
     if let Some(ms) = elapsed_ms
@@ -545,6 +546,7 @@ pub(crate) fn child_row(child: &ToolChild, width: usize, expanded: bool) -> Styl
         ToolState::Failed => "failed",
         ToolState::Rejected => "denied",
         ToolState::Interrupted => "cancelled",
+        ToolState::Unresolved => "unresolved",
         _ => "",
     };
     if expanded && !child.call_id.is_empty() {
@@ -999,6 +1001,18 @@ mod tests {
             text.iter().any(|row| row == " × read b.txt  cancelled"),
             "{text:?}"
         );
+    }
+
+    /// The mark is the one a running call has, so the words must tell them apart.
+    #[test]
+    fn an_unresolved_call_is_named_in_meta() {
+        let stopped = tool(
+            "shell",
+            r#"{"command":"make"}"#,
+            Some(("outcome unknown", Status::Unresolved)),
+        );
+        let rows = render_tool_group(&[stopped], &HashMap::new(), 100, false);
+        assert_eq!(plain(&rows)[0], " · $ make  unresolved");
     }
 
     #[test]

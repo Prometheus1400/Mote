@@ -223,7 +223,8 @@ message, and works after a restart. Queued follow-ups stay paused until
 Stopping a turn does not undo finished tools. Accepted results stay. A call
 that never started is cancelled. A call that may have changed something but
 never returned is recorded as **unresolved**, and the model is told the
-outcome is unknown. Calls are never replayed after a crash or cancellation.
+outcome is unknown. So is a shell command stopped while it runs; its output
+so far is kept. Calls are never replayed after a crash or cancellation.
 A turn reports completion only after the store saves its final record. If the
 save fails, Mote reports it and exits; changes to files remain.
 
