@@ -6,7 +6,7 @@ set -eu -o pipefail
 version=$1
 here=$(dirname "$0")
 notes=$("$here/notes.sh" "$version")
-made=$(git-cliff --config "$here/cliff.toml" --unreleased --tag "v$version")
+made=$("$here/cliff.sh" "$version")
 missing=
 for link in $(grep -o 'pull/[0-9]*)' <<< "$made" | sort -u); do
   grep -qF "/$link" <<< "$notes" || missing="$missing #$(tr -dc '0-9' <<< "$link")"

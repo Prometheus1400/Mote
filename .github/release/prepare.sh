@@ -21,5 +21,5 @@ touch CHANGELOG.md
 # Without what an earlier run wrote for this version.
 awk -v heading="## v$version" '/^## / { old = ($1 " " $2 == heading) } !old' CHANGELOG.md > CHANGELOG.md.new
 mv CHANGELOG.md.new CHANGELOG.md
-git-cliff --config .github/release/cliff.toml --unreleased --tag "v$version" --prepend CHANGELOG.md
+.github/release/cliff.sh "$version" --prepend CHANGELOG.md
 .github/release/notes.sh "$version"

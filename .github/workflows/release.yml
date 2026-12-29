@@ -1,24 +1,26 @@
-name: Release
+name: Release candidate
 
-# A version in Cargo.toml that has no tag yet is released when it reaches `main`.
-# A pull request that changes the notes or this process builds the archives and
-# publishes nothing.
+# A version bump on main cuts a branch at the squash commit. Pushes to the
+# release branch validate a replacement candidate.
 on:
   push:
-    branches: [main]
+    branches: [main, 'release/**']
   pull_request:
     paths:
+      - Cargo.toml
       - CHANGELOG.md
       - install.sh
       - .github/release/**
       - .github/workflows/release.yml
+      - .github/workflows/publish-release.yml
+      - .github/actions/book/**
 
 permissions:
   contents: read
 
-# Never two releases at once, and never one that is stopped halfway.
+# A pull request needs only its most recent build.
 concurrency:
-  group: release-${{ github.event.pull_request.number || 'main' }}
+  group: release-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
@@ -29,20 +31,80 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    env:
-      CLIFF: git-cliff-2.14.2-x86_64-unknown-linux-musl
-      CLIFF_SHA256: fa21e2fc70046fcfd0e43e5e4613873ab799aff3d9dc8559c00d31b270e417d0
     outputs:
       version: ${{ steps.plan.outputs.version }}
       build: ${{ steps.plan.outputs.build }}
-      publish: ${{ steps.plan.outputs.publish }}
+      candidate: ${{ steps.plan.outputs.candidate }}
+      cut: ${{ steps.plan.outputs.cut }}
+      previous: ${{ steps.plan.outputs.previous }}
     steps:
       # With every commit and tag, for the check of the notes.
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           fetch-depth: 0
-      # On every run, so that a pull request shows when this stops working.
+      - name: Decide what to do
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          version=$(.github/release/version.sh)
+          previous=$(.github/release/previous.sh)
+          candidate=false
+          cut=false
+          if [ "$EVENT" = push ] && [ "$GITHUB_REF_NAME" = main ]; then
+            if [ "$version" != "$(.github/release/version.sh HEAD^)" ]; then
+              candidate=true
+              cut=true
+            fi
+          elif [ "$EVENT" = push ]; then
+            [ "$GITHUB_REF_NAME" = "release/$version" ]
+            candidate=true
+          fi
+          build=$candidate
+          if [ "$EVENT" = pull_request ]; then build=true; fi
+          if [ "$candidate" = true ]; then
+            [ "$version" != 0.0.0 ]
+            tag=$(git ls-remote --tags origin "refs/tags/v$version")
+            [ -z "$tag" ]
+          fi
+          printf '%s\n' "version=$version" "build=$build" "candidate=$candidate" \
+            "cut=$cut" "previous=$previous" >> "$GITHUB_OUTPUT"
+
+  cut:
+    needs: plan
+    if: needs.plan.outputs.cut == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - name: Cut the release branch at the version bump
+        run: |
+          branch="heads/release/$VERSION"
+          if ! gh api "repos/$GITHUB_REPOSITORY/git/refs/$branch" > "$RUNNER_TEMP/ref"; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/$branch" -f sha="$GITHUB_SHA" > "$RUNNER_TEMP/ref"
+          fi
+          [ "$(jq -r .object.sha "$RUNNER_TEMP/ref")" = "$GITHUB_SHA" ]
+
+  notes:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CLIFF: git-cliff-2.14.2-x86_64-unknown-linux-musl
+      CLIFF_SHA256: fa21e2fc70046fcfd0e43e5e4613873ab799aff3d9dc8559c00d31b270e417d0
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
       - name: Get git-cliff
         run: |
           curl -fsSLo "$RUNNER_TEMP/cliff.tar.gz" \
@@ -50,28 +112,17 @@ jobs:
           echo "$CLIFF_SHA256  $RUNNER_TEMP/cliff.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/cliff.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/git-cliff-2.14.2" >> "$GITHUB_PATH"
-      - name: Decide what to do
-        id: plan
-        env:
-          EVENT: ${{ github.event_name }}
+      - name: Check the version's notes
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-          [ -n "$version" ]
-          tag=$(git ls-remote --tags origin "refs/tags/v$version")
-          publish=false
-          if [ "$version" != 0.0.0 ] && [ -z "$tag" ]; then
-            .github/release/notes.sh "$version" | tee -a "$GITHUB_STEP_SUMMARY"
-            .github/release/check_notes.sh "$version"
-            if [ "$EVENT" = push ]; then publish=true; fi
+          if [ "$VERSION" != 0.0.0 ] && ! git show-ref --verify --quiet "refs/tags/v$VERSION"; then
+            .github/release/notes.sh "$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
+            .github/release/check_notes.sh "$VERSION"
           fi
-          build=$publish
-          if [ "$EVENT" = pull_request ]; then build=true; fi
-          printf '%s\n' "version=$version" "build=$build" "publish=$publish" | tee -a "$GITHUB_OUTPUT"
 
   # A pull request has these tests already.
   test:
     needs: plan
-    if: ${{ needs.plan.outputs.publish == 'true' }}
+    if: ${{ needs.plan.outputs.candidate == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -111,6 +162,7 @@ jobs:
           name: licences
           path: THIRD_PARTY_LICENSES.txt
           if-no-files-found: error
+          overwrite: true
 
   # On the oldest Ubuntu there is: a program does not start with a C library
   # older than the one it was built with.
@@ -148,40 +200,12 @@ jobs:
           name: archive-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
+          overwrite: true
 
-  publish:
-    needs: [plan, test, linux]
-    if: ${{ needs.plan.outputs.publish == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      VERSION: ${{ needs.plan.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: archive-*
-          path: dist
-          merge-multiple: true
-      - name: Tag and publish
-        run: |
-          (cd dist && sha256sum -c ./*.sha256)
-          .github/release/notes.sh "$VERSION" > notes.md
-          gh release create "v$VERSION" dist/* --target "$GITHUB_SHA" --title "Mote $VERSION" --notes-file notes.md
-
-  # After the release, which never waits for it: GitHub often has no Mac to run
-  # this on. It can be run again until it finds one.
   macos:
-    needs: [plan, licences, publish]
+    needs: [plan, licences]
     runs-on: macos-latest
     timeout-minutes: 60
-    permissions:
-      contents: write
     env:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
@@ -200,7 +224,71 @@ jobs:
           .github/offline_macos.sh 'cargo test --locked'
           .github/release/package.sh "$VERSION" aarch64-apple-darwin licences/THIRD_PARTY_LICENSES.txt
           .github/release/test_install.sh "$VERSION"
-      - name: Add it to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "v$VERSION" dist/* --clobber
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive-aarch64-apple-darwin
+          path: dist/*
+          if-no-files-found: error
+          overwrite: true
+
+  manual:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/book
+      - name: Build the versioned manual
+        run: |
+          python3 -B .github/book/build.py --title "Mote $VERSION" --ref "v$VERSION" \
+            --url "/Mote/v$VERSION/" "$RUNNER_TEMP/manual"
+          grep -F 'Mote '"$VERSION"'</title>' "$RUNNER_TEMP/manual/index.html"
+          grep -F "MOTE_VERSION=$VERSION" "$RUNNER_TEMP/manual/start.html"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: manual-v${{ needs.plan.outputs.version }}
+          path: ${{ runner.temp }}/manual
+          if-no-files-found: error
+          overwrite: true
+
+  candidate:
+    needs: [plan, cut, notes, test, linux, macos, manual]
+    if: >-
+      !cancelled() && needs.plan.outputs.candidate == 'true' &&
+      (needs.cut.result == 'success' || needs.cut.result == 'skipped') &&
+      needs.notes.result == 'success' && needs.test.result == 'success' && needs.linux.result == 'success' &&
+      needs.macos.result == 'success' && needs.manual.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      PREVIOUS: ${{ needs.plan.outputs.previous }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 'archive-*'
+          path: dist
+          merge-multiple: true
+      - name: Record the validated version, commit and assets
+        run: |
+          mkdir candidate
+          printf '%s\n' "$VERSION" "$GITHUB_SHA" "$PREVIOUS" > candidate/source
+          .github/release/notes.sh "$VERSION" > candidate/notes.md
+          (cd dist && sha256sum -- *) > candidate/assets.sha256
+          printf '%s\n' "Validated v$VERSION at $GITHUB_SHA." \
+            "To publish, run: gh workflow run publish-release.yml -f candidate=$GITHUB_RUN_ID" \
+            >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-candidate
+          path: candidate/
+          if-no-files-found: error
+          overwrite: true

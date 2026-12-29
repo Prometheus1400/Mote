@@ -166,7 +166,7 @@ python3 -m http.server -d /tmp/mote-book 8000
 
 [`build.py`](../../.github/book/build.py) fails on a link between pages that names no page or heading. A page is listed there, so a new chapter is added there too; plugins come from [`mote-plugins.json`](../../mote-plugins.json).
 
-[`site.yml`](../../.github/workflows/site.yml) builds the site on every pull request and publishes it from `main`, with [`build_site.py`](../../.github/book/build_site.py):
+[`site.yml`](../../.github/workflows/site.yml) builds the site on every pull request. It publishes from `main` after pushes and successful release publication, with [`build_site.py`](../../.github/book/build_site.py):
 
 | Address | Manual of |
 | --- | --- |
@@ -174,7 +174,7 @@ python3 -m http.server -d /tmp/mote-book 8000
 | `/Mote/v0.2.0/` | That release, for each one that has a manual |
 | `/Mote/dev/` | `main` |
 
-Each release is built from its tag by its own `build.py`, so a later change to the pages or the script leaves it as it was. Only [`versions.js`](../../.github/book/versions.js) is added to all of them: the list of versions in the bar, and the note on pages that are not of the newest release. A `build.py` therefore has to keep the options `--title`, `--ref` and `--url`. To see all versions, build them with `.github/book/build_site.py /tmp/site/Mote` and serve `/tmp/site`.
+Release validation builds a preview from the candidate commit, with the release version in the title and install command. After publication, each release is built from its tag by its own `build.py`, so a later change to the pages or the script leaves it as it was. Only [`versions.js`](../../.github/book/versions.js) is added to all of them: the list of versions in the bar, and the note on pages that are not of the newest release. A `build.py` therefore has to keep the options `--title`, `--ref` and `--url`. To see all versions, build them with `.github/book/build_site.py /tmp/site/Mote` and serve `/tmp/site`.
 
 GitHub Pages has to be turned on for the repository, with "GitHub Actions" as its source.
 

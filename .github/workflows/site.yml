@@ -13,7 +13,7 @@ on:
   # A release makes its tag with the token of its workflow, which starts no
   # other workflow by itself.
   workflow_run:
-    workflows: [Release]
+    workflows: [Publish release]
     types: [completed]
     branches: [main]
   workflow_dispatch:
@@ -33,13 +33,9 @@ defaults:
 
 jobs:
   build:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      MDBOOK_VERSION: v0.5.4
-      MDBOOK_SHA256: 5222beabd3e37dc5be0d18ff99b79058469354db5c220153a1b92db5ba12be89
-      LUA_LS_VERSION: 3.19.2
-      LUA_LS_SHA256: 93ad326b10f6c00911dd8c450fa098332dbd8f9f45d1052f5636a2d54479b947
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,29 +43,9 @@ jobs:
           # The tags, to build the manual of each release.
           fetch-depth: 0
 
-      - name: Install mdBook
-        run: |
-          curl -fsSLo "$RUNNER_TEMP/mdbook.tar.gz" \
-            "https://github.com/rust-lang/mdBook/releases/download/$MDBOOK_VERSION/mdbook-$MDBOOK_VERSION-x86_64-unknown-linux-musl.tar.gz"
-          echo "$MDBOOK_SHA256  $RUNNER_TEMP/mdbook.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/mdbook.tar.gz" -C "$RUNNER_TEMP"
-
-      - name: Test the scripts
-        run: cd .github/book && python3 -B -m unittest
-
-      - name: Check the Lua examples
-        run: |
-          folder="$RUNNER_TEMP/lua-language-server"
-          curl -fsSLo "$folder.tar.gz" \
-            "https://github.com/LuaLS/lua-language-server/releases/download/$LUA_LS_VERSION/lua-language-server-$LUA_LS_VERSION-linux-x64.tar.gz"
-          echo "$LUA_LS_SHA256  $folder.tar.gz" | sha256sum -c -
-          mkdir "$folder"
-          tar -xzf "$folder.tar.gz" -C "$folder"
-          LUA_LANGUAGE_SERVER="$folder/bin/lua-language-server" python3 -B .github/book/check_examples.py
+      - uses: ./.github/actions/book
 
       - name: Build the site
-        env:
-          MDBOOK: ${{ runner.temp }}/mdbook
         run: python3 -B .github/book/build_site.py "$RUNNER_TEMP/site"
 
       - name: Keep the site for publishing

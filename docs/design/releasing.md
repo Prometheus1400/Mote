@@ -4,54 +4,30 @@
 
 Mote and the plugins in `plugins/` are released together: one version, one tag, one set of notes. [Plugins follow releases](../decisions/0116-plugins-follow-releases.md) says what the plugin manager makes of the tag.
 
-**Merging a version into `main` releases it.** The workflow looks at the version in `Cargo.toml` after each merge, and releases it if it has no tag. `0.0.0` is never released.
-
-## Make a release
+## Cut a release
 
 Only when Kaleb asks for one.
 
-1. In a new worktree from `origin/main`, run `.github/release/prepare.sh 0.2.0`. It raises the version and adds the notes to `CHANGELOG.md`, made with [git-cliff](https://git-cliff.org) from the [titles of the pull requests](../../AGENTS.md#pull-requests) since the last release and their `BREAKING CHANGE:` footers.
-2. Read the notes, and leave them as they are. To change what they say from the next release on, change what goes into them: the titles and the footers.
-3. Open a pull request called `chore: Release v0.2.0`. It builds the archives and installs from them, but publishes nothing.
-4. **Kaleb decides when to merge it.**
-5. Watch the run on `main`, then run the installer.
+1. In a new worktree from `origin/main`, run `.github/release/prepare.sh 0.3.0`. It sets the version and uses [git-cliff](https://git-cliff.org) to write the notes from the [pull request titles and breaking-change footers](../../AGENTS.md#pull-requests) since the previous release. Review the generated notes.
+2. Open a pull request called `chore: Release v0.3.0`. Its release jobs check the notes, build and install the archives, and build the versioned manual. Kaleb decides when to merge.
+3. The merge cuts `release/0.3.0` at the exact squash commit. The same workflow validates that commit and leaves the archives, manual preview and candidate run ID in GitHub Actions.
+4. Review the passing run. When Kaleb approves it, run `gh workflow run publish-release.yml -f candidate=RUN_ID` from the repository. Use the run on `main` that cut the branch, or the run on the release branch for a replacement candidate. The publisher checks that the branch still points to the validated commit, attaches the archives and checksums to a draft, and publishes the tag and release together. Keep the release branch still while it publishes.
+5. Check the published installer and watch the Site run. The release is complete when both `/Mote/v0.3.0/` and the [manual homepage](https://prometheus1400.github.io/Mote/) show the published version. If fixes changed the notes on the release branch, copy that version's section of `CHANGELOG.md` back to `main` in a PR. Then delete the release branch.
 
-Use versions such as `0.2.0`. A plugin pin such as `v0.*` skips pre-releases such as `0.2.0-beta.1`. While the first number is 0, raise the second for a release that breaks something or adds a lot, and the third for the rest.
+While the first number is 0, raise the second for a release that breaks something or adds a lot, and the third for the rest. Use versions such as `0.3.0`. Plugin pins such as `v0.*` skip pre-release tags.
 
-## What the workflow does
+## What validation checks
 
-| Job | What | When it fails |
-| --- | --- | --- |
-| `plan` | Finds the version and its notes | No release. A version without notes, or whose notes [miss a pull request](#when-the-notes-miss-a-pull-request), fails here |
-| `test` | The offline tests on Linux | No release |
-| `licences` | The licence texts of the crates and the C code in them. Fails for a licence that is not in [`about.toml`](../../.github/release/about.toml) | No release |
-| `linux` | Builds for x86-64 and ARM on Ubuntu 22.04, then installs from the archive | No release |
-| `publish` | Makes the tag and the release, with archives and checksums | Run it again |
-| `macos` | Tests, builds for Apple silicon and adds that archive to the release | The release stays as it is. [Run it again](#when-there-is-no-mac) |
+- **Release notes** cover the pull requests in the cut. Git-cliff starts from the previous stable tag and skips equivalent patches that already shipped through that branch.
+- **Tests** run offline on Linux and Apple silicon. The licence job checks the crates and C code against [the licence list](../../.github/release/about.toml).
+- **Archives** are built for Linux x86-64, Linux ARM64 and Apple silicon. Each archive is installed and exercised before it can be published.
+- **The manual** is built from the candidate and checked for broken internal links and Lua examples. The build generates the Lua API reference and shows the candidate version in the title and install command. During validation the preview is an Actions artifact. After publication, Pages builds the stable manual from the tag and updates the homepage. Regular pushes to `main` update the development manual. [How the manual is built](testing.md#the-manual)
 
-After the release, the [site](testing.md#the-manual) is built again by itself. The new release gets its own copy of the manual, and the addresses without a version lead to it.
+## When validation or publication fails
 
-If a run fails before `publish`, fix the cause in a pull request. Merging that tries the same version again.
-
-### When the notes miss a pull request
-
-The tag takes in everything on `main`, and the next notes start after it. So a pull request that is merged after the notes were written would be in no notes. The [check](../../.github/release/check_notes.sh) fails for one that they are made from: a `feat`, a `fix`, a `perf` or one that breaks something. Run `prepare.sh` for the same version again, which writes its notes anew, and open a pull request with the result. That includes a `fix` that repairs a failed release.
-
-### When there is no Mac
-
-A release never waits for macOS, because GitHub does not always have a Mac to run it on. It cancels the job after about 15 minutes. Until the archive is there, the installer tells people on a Mac to build from source.
-
-**Run the job again**, a few times over the day if needed: `gh run rerun RUN_ID --failed`. That is the normal way, so that every archive comes from the workflow.
-
-**Only if that keeps failing, and Kaleb agrees for that release**, build the archive on a Mac. Use a clean checkout of the tag and the current stable Rust, as the workflow does:
-
-```sh
-.github/offline_macos.sh 'cargo test --locked'
-.github/release/licences.sh > target/licences.txt     # needs cargo-about
-.github/release/package.sh 0.2.0 aarch64-apple-darwin target/licences.txt
-.github/release/test_install.sh 0.2.0
-gh release upload v0.2.0 dist/mote-v0.2.0-aarch64-apple-darwin.*
-```
+- **A runner is unavailable or a job flakes.** Rerun the failed jobs. The candidate stays on the same commit.
+- **The cut needs a fix.** Fix it on `main` through a PR, then cherry-pick its squash commit with `git cherry-pick -x SHA` onto the release branch. Run `.github/release/prepare.sh 0.3.0` again on the branch after committing the fix, and commit any change to the notes. Push the branch. Its new tip starts a new validation run, including when the cut needs a docs-only correction. Approve that run after it passes.
+- **An upload fails.** Dispatch publication again with the same candidate run ID to resume the draft. A draft for a different commit needs review before publishing a replacement. If Pages fails after the release goes live, rerun the Site workflow from `main` to build the manual from the tag.
 
 ## The installer
 
