@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 mod connect;
 mod context;
+mod mcp;
 mod pick;
 mod recall;
 mod reflow;
@@ -30,7 +31,7 @@ mod shell;
 
 pub use pick::PickChoice;
 
-use crate::commands::{CommandDefinition, CommandTarget, command_text};
+use crate::commands::{COMMAND_MCP, CommandDefinition, CommandTarget, command_text};
 use crate::contracts::{
     Call, ControlReply, Entry, Fault, InvokeOutcome, LiveEvent, Page, PendingInput, PendingKind,
     Phase, Pos, PreviewState, QueueId, Record, ResultOf, SessionId, Snapshot, ToolPreview, TurnId,
@@ -156,6 +157,10 @@ pub enum Effect {
         save_default: bool,
     },
     ProviderCycle,
+    McpPicker {
+        id: u64,
+        action: Option<mcp::ServerAction>,
+    },
     /// Run `/effort` arguments through the port; the reply is status text.
     Effort {
         arguments: Vec<String>,
@@ -666,6 +671,8 @@ pub struct TerminalCore {
     session_picker: Option<sessions::SessionPicker>,
     /// The `/login` list; while open it owns keyboard input.
     login_picker: Option<connect::LoginPicker>,
+    mcp_picker: Option<mcp::McpPicker>,
+    mcp_picker_id: u64,
     /// The open list of a plugin.
     plugin_picker: Option<pick::PluginPicker>,
     /// The row chosen from it, until the plugin is told.
@@ -810,6 +817,8 @@ impl TerminalCore {
             theme_picker: None,
             session_picker: None,
             login_picker: None,
+            mcp_picker: None,
+            mcp_picker_id: 0,
             plugin_picker: None,
             pick_choice: None,
             model_missing: None,
@@ -1110,6 +1119,7 @@ impl TerminalCore {
             || self.theme_picker.is_some()
             || self.session_picker.is_some()
             || self.login_picker.is_some()
+            || self.mcp_picker.is_some()
             || self.plugin_picker.is_some()
             || self.prompt_search.is_some()
     }
@@ -2917,6 +2927,9 @@ impl TerminalCore {
                 input => self.on_login_list_input(input),
             };
         }
+        if self.mcp_picker.is_some() {
+            return self.on_mcp_picker_input(input);
+        }
         if self.plugin_picker.is_some() {
             return match input {
                 InputEvent::Tick | InputEvent::Pointer(_) => Vec::new(),
@@ -3731,6 +3744,11 @@ impl TerminalCore {
             if definition.builtin && is_provider_command(&name) {
                 return self.submit_provider_command(&name, args, original);
             }
+            if definition.builtin && name == COMMAND_MCP && args.is_empty() {
+                self.take_draft();
+                self.submitted_text = None;
+                return self.open_mcp_picker();
+            }
             if definition.builtin && name == "retry" {
                 return self.submit_retry();
             }
@@ -4436,6 +4454,7 @@ impl TerminalCore {
         } else if let Some(list) = (self.session_picker.as_ref().map(|picker| &picker.list))
             .or(self.prompt_search())
             .or(self.login_picker.as_ref().map(|picker| &picker.list))
+            .or(self.mcp_picker.as_ref().map(mcp::McpPicker::list))
             .or(self.plugin_picker.as_ref().map(|picker| &picker.list))
         {
             let default_look = PickerPresentation::default();
@@ -4571,6 +4590,7 @@ impl TerminalCore {
         if self.masked.is_none()
             && self.theme_picker.is_none()
             && self.session_picker.is_none()
+            && self.mcp_picker.is_none()
             && self.plugin_picker.is_none()
             && self.prompt_search.is_none()
             && self.picker.is_none()

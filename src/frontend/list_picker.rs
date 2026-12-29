@@ -45,10 +45,11 @@ pub struct ListPicker {
     title: String,
     hint: String,
     empty: String,
-    query_prefix: String,
+    query_prefix: Option<String>,
     no_match: String,
     /// Most rows of preview, or 0 for none.
     preview_rows: usize,
+    detail_preview: bool,
     /// Rows of the preview that are scrolled away.
     preview_offset: usize,
     preview_drawn: Cell<PreviewDrawn>,
@@ -67,9 +68,10 @@ impl ListPicker {
             title: title.to_string(),
             hint: hint.to_string(),
             empty: empty.to_string(),
-            query_prefix: "filter> ".to_string(),
+            query_prefix: Some("filter> ".to_string()),
             no_match: "nothing matches this filter".to_string(),
             preview_rows: 0,
+            detail_preview: false,
             preview_offset: 0,
             preview_drawn: Cell::default(),
             rows,
@@ -86,9 +88,24 @@ impl ListPicker {
         self
     }
 
-    pub fn with_query_prefix(mut self, prefix: &str) -> Self {
-        self.query_prefix = prefix.to_string();
+    /// Use most of the available rows for the selected item's details.
+    pub fn with_detail_preview(mut self) -> Self {
+        self.detail_preview = true;
         self
+    }
+
+    pub fn with_query_prefix(mut self, prefix: &str) -> Self {
+        self.query_prefix = Some(prefix.to_string());
+        self
+    }
+
+    pub fn without_filter(mut self) -> Self {
+        self.query_prefix = None;
+        self
+    }
+
+    pub fn set_title(&mut self, title: String) {
+        self.title = title;
     }
 
     pub fn with_no_match(mut self, text: &str) -> Self {
@@ -125,6 +142,17 @@ impl ListPicker {
         self.visible
             .get(self.selected)
             .and_then(|index| self.rows.get(*index))
+    }
+
+    pub fn select_id(&mut self, id: &str) {
+        if let Some(index) = self
+            .visible
+            .iter()
+            .position(|&index| self.rows[index].id == id)
+        {
+            self.selected = index;
+            self.preview_offset = 0;
+        }
     }
 
     pub fn move_selection(&mut self, delta: isize) {
@@ -185,29 +213,31 @@ impl ListPicker {
             let span = Span::new(sanitize_text(text), Token::new(token));
             clip_styled_line(&picker_line(vec![span]), width)
         };
-        let prefix = truncate_tail(&sanitize_text(&self.query_prefix), width.saturating_sub(1));
-        // The cursor has a cell after the query.
-        let room = width.saturating_sub(display_width(&prefix) + 1);
-        let query = picker_line(vec![
-            Span::new(prefix, Token::new(look.tokens.query_prefix.clone())),
-            Span::new(
-                truncate_tail(&sanitize_text(&self.query), room),
-                Token::new(look.tokens.query_text.clone()),
-            ),
-            Span::new(" ", Token::new(look.tokens.query_text.clone()))
-                .with_attributes(Attributes::caret(Caret::Default)),
-        ]);
+        let query = self.query_prefix.as_ref().map(|prefix| {
+            let prefix = truncate_tail(&sanitize_text(prefix), width.saturating_sub(1));
+            // The cursor has a cell after the query.
+            let room = width.saturating_sub(display_width(&prefix) + 1);
+            picker_line(vec![
+                Span::new(prefix, Token::new(look.tokens.query_prefix.clone())),
+                Span::new(
+                    truncate_tail(&sanitize_text(&self.query), room),
+                    Token::new(look.tokens.query_text.clone()),
+                ),
+                Span::new(" ", Token::new(look.tokens.query_text.clone()))
+                    .with_attributes(Attributes::caret(Caret::Default)),
+            ])
+        });
         let framed = height >= 4;
         let preview = self.preview_lines(width, height, look);
         let budget = height
-            .saturating_sub(if framed { 3 } else { 1 } + preview.len())
+            .saturating_sub(usize::from(framed) * 2 + usize::from(query.is_some()) + preview.len())
             .min(look.max_rows);
 
         let mut out = Vec::new();
         if framed {
             out.push(line(&self.title, &look.tokens.title));
         }
-        out.push(query);
+        out.extend(query);
         if self.visible.is_empty() && budget > 0 {
             let message = if self.rows.is_empty() {
                 &self.empty
@@ -238,9 +268,12 @@ impl ListPicker {
         height: usize,
         look: &PickerPresentation,
     ) -> Vec<StyledLine> {
-        let room = match height {
-            0..12 => 0,
-            _ => self.preview_rows.min(height / 4),
+        let room = if self.detail_preview {
+            height.saturating_sub(6).min(height * 2 / 3)
+        } else if height >= 12 {
+            self.preview_rows.min(height / 4)
+        } else {
+            0
         };
         let mut drawn = self.preview_drawn.get();
         let text = self.selected_row().map_or("", |row| &row.preview);

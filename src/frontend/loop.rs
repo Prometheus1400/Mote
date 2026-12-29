@@ -58,6 +58,7 @@ use crate::terminal::frontend::tool_presentation::{self, ToolHistorySummaryState
 use crate::terminal::frontend::ui::UiBridge;
 use crate::terminal::frontend::views::parse_ui_lines;
 use crate::terminal::frontend::writer::OutputSink;
+use crate::tools::mcp::hub::Overview as McpOverview;
 use crate::user_shell::ShellDone;
 
 pub const TICK_INTERVAL: Duration = Duration::from_millis(120);
@@ -77,6 +78,7 @@ enum ProviderJobReply {
 }
 
 type ProviderJob = Pending<'static, ProviderJobReply>;
+type McpJob = Pending<'static, (u64, ResultOf<()>, ResultOf<McpOverview>)>;
 
 type ShellJob = Pending<'static, ResultOf<ShellDone>>;
 /// A read of saved prompts, which must not hold up typing.
@@ -757,6 +759,7 @@ where
     let mut pages = FuturesUnordered::new();
     let mut overview_jobs: FuturesUnordered<OverviewReply> = FuturesUnordered::new();
     let mut provider_jobs: FuturesUnordered<ProviderJob> = FuturesUnordered::new();
+    let mut mcp_jobs: FuturesUnordered<McpJob> = FuturesUnordered::new();
     // Dropping a job kills its command, so none outlives the terminal.
     let mut shell_jobs: FuturesUnordered<ShellJob> = FuturesUnordered::new();
     let mut shell_cancel = CancelToken::new();
@@ -1415,6 +1418,19 @@ where
                         let reply = port.provider_select(key, save_default).await;
                         pending_effects.extend(core.on_provider_selected(reply));
                     }
+                    Effect::McpPicker { id, action } => {
+                        let port = Arc::clone(&port);
+                        mcp_jobs.push(Box::pin(async move {
+                            let outcome = match action {
+                                Some(request) => {
+                                    port.mcp_action(request.action, request.name, request.review)
+                                        .await
+                                }
+                                None => Ok(()),
+                            };
+                            (id, outcome, port.mcp_overview().await)
+                        }));
+                    }
                     Effect::ProviderCycle => {
                         let reply = port.provider_cycle().await;
                         pending_effects.extend(core.on_provider_selected(reply));
@@ -1889,6 +1905,9 @@ where
             Some((load, reply)) = prompt_jobs.next(), if !prompt_jobs.is_empty() => {
                 bridge.mark_dirty();
                 pending_effects.extend(core.on_saved_prompts(load, reply));
+            }
+            Some((id, action, overview)) = mcp_jobs.next(), if !mcp_jobs.is_empty() => {
+                pending_effects.extend(core.on_mcp_picker_reply(id, action, overview));
             }
             Some(job) = provider_jobs.next(), if !provider_jobs.is_empty() => {
                 match job {

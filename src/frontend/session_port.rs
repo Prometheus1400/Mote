@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use crate::commands::CommandDefinition;
 use crate::contracts::{
-    CancelToken, ControlReply, EffortStatus, InvokeOutcome, LiveEvent, LiveReceiver, Page, Pending,
-    PendingInput, Pos, QueueChange, ResultOf, SessionId, Snapshot, TurnId,
+    CancelToken, ControlReply, EffortStatus, Fault, InvokeOutcome, LiveEvent, LiveReceiver, Page,
+    Pending, PendingInput, Pos, QueueChange, ResultOf, SessionId, Snapshot, TurnId,
 };
 use crate::extensions::host::Loaded;
 use crate::prompt_history::SavedPrompt;
@@ -26,6 +26,7 @@ use crate::session_list::SessionRow;
 use crate::terminal::frontend::picker::{
     ProviderActionReply, ProviderOverview, provider_unavailable,
 };
+use crate::tools::mcp::hub::{Action as McpAction, Overview as McpOverview, Review as McpReview};
 use crate::user_shell::{ShellCommand, ShellDone, ShellOutputSink};
 
 /// Cached display metadata for the terminal status footer. The session port
@@ -117,6 +118,19 @@ pub trait SessionPort: Send + Sync {
     ) -> Pending<'_, ResultOf<Page>>;
     /// Invoke a named registry command; never submits a chat entry.
     fn invoke(&self, name: &str, arguments: Vec<String>) -> Pending<'_, ResultOf<InvokeOutcome>>;
+    fn mcp_overview(&self) -> Pending<'_, ResultOf<McpOverview>> {
+        Box::pin(async { Err(Fault::Invalid("MCP servers are not managed here".into())) })
+    }
+
+    fn mcp_action(
+        &self,
+        _action: McpAction,
+        _name: String,
+        _review: Option<McpReview>,
+    ) -> Pending<'_, ResultOf<()>> {
+        Box::pin(async { Err(Fault::Invalid("MCP servers are not managed here".into())) })
+    }
+
     /// The selected registrations, for discovery (`/commands`) and
     /// Tab completion of command names.
     fn command_definitions(&self) -> Pending<'_, ResultOf<Vec<CommandDefinition>>>;

@@ -155,6 +155,86 @@ fn long_output_is_in_the_scrollback_once_after_a_resize_and_a_reload() {
     provider.check_exhausted();
 }
 
+#[test]
+fn mcp_picker_filters_servers_and_approves_the_reviewed_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let provider = FixtureProvider::start();
+    let work = dir.join("work");
+    std::fs::create_dir(&work).unwrap();
+    let script = dir.join("mcp_stdio.sh");
+    std::fs::write(&script, include_str!("support/mcp_stdio.sh")).unwrap();
+    let mut servers = serde_json::Map::new();
+    for number in 0..24 {
+        servers.insert(
+            format!("disabled-{number:02}"),
+            json!({"command": "/bin/false", "enabled": false}),
+        );
+    }
+    servers.insert(
+        "docs".into(),
+        json!({
+            "command": "/bin/sh",
+            "args": [script, dir.join("calls"), "ok"]
+        }),
+    );
+    std::fs::write(
+        work.join(".mcp.json"),
+        json!({"mcpServers": servers}).to_string(),
+    )
+    .unwrap();
+
+    let mote = Program::launch(
+        dir,
+        &provider,
+        Plugins::default(),
+        &["--new", "s1"],
+        (80, 24),
+    );
+    mote.send("/mcp");
+    let screen = mote.shows("Needs approval");
+    assert!(screen.contains("MCP servers"), "{screen}");
+    assert!(
+        screen.contains("disabled-00") && !screen.contains("disabled-23"),
+        "{screen}"
+    );
+
+    mote.write("docs");
+    mote.until("filtered server list", |view| {
+        view.text.contains("filter> docs") && !view.text.contains("disabled-00")
+    });
+    mote.press("enter");
+    let screen = mote.shows("Approve and connect");
+    assert!(screen.contains("mcp_stdio.sh"), "{screen}");
+    assert!(!screen.contains("filter>"), "{screen}");
+
+    mote.press("escape");
+    mote.shows("filter> docs");
+    mote.resize(56, 16);
+    mote.shows("filter> docs");
+    mote.press("enter");
+    mote.shows("Approve and connect");
+    mote.press("enter");
+    mote.until("connected server in the picker", |view| {
+        view.text.contains("filter> docs") && view.text.contains("Connected · 1 tool")
+    });
+    mote.press("enter");
+    mote.shows("Reconnect");
+    mote.press("down");
+    mote.press("down");
+    mote.shows("get_issue");
+
+    mote.press("escape");
+    mote.shows("filter> docs");
+    mote.press("escape");
+    mote.shows("Write a message");
+    mote.send("/mcp disable docs");
+    mote.shows("docs: disabled");
+    let all = mote.quit();
+    assert!(!all.contains("MCP servers"), "{all}");
+    provider.check_exhausted();
+}
+
 /// About these tests, not about Mote, which has no chance to clean up here.
 #[test]
 fn a_scenario_that_stops_halfway_leaves_no_process_behind() {

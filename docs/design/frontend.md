@@ -45,6 +45,17 @@ A session whose directory is gone is listed but cannot be opened. When Mote quit
 
 The list is [`list_picker.rs`](../../src/frontend/list_picker.rs), which knows nothing about sessions. It uses the model picker's markers, colors and row limit. `/login` uses it too, to [connect a model](providers.md#choosing-a-model).
 
+## Browsing MCP servers
+
+Bare `/mcp` uses the same list picker as `/login`. It shows one row per
+server and moves servers that need approval, sign-in or attention to the
+top. The preview shows the source and connection target for the selected
+server. Enter opens its actions, with the project entry shown on the
+approval action and tool names available under **Tools**. Actions run without
+blocking input, and the list refreshes when an action returns. Browser
+sign-in closes the picker so the user can paste a callback address if needed.
+Commands with arguments still go through the command registry.
+
 ## Context use
 
 Mote says how full the context is from the token counts providers send with their replies, which history keeps. It never estimates them. The number is what the newest request carried plus its reply, so it is about what the next request starts from, before your next message and any tool results. Reasoning counts although it may not be sent again, so it can run slightly high. [`context_usage.rs`](../../src/context_usage.rs) holds the rules, the session keeps the current value, and resume and fork read it back from history.

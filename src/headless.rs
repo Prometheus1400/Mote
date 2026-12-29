@@ -71,7 +71,9 @@ use crate::session_list::{
 use crate::store::{FileByteStore, LuaSessionBackend, UnsavedSession};
 use crate::terminal::frontend::picker::{ProviderActionReply, ProviderOverview, model_label};
 use crate::terminal::frontend::render::fault_label;
-use crate::tools::mcp::hub::{McpHub, Reply as McpReply};
+use crate::tools::mcp::hub::{
+    Action as McpAction, McpHub, Overview as McpOverview, Reply as McpReply, Review as McpReview,
+};
 use crate::tools::{CheckedTools, NativeTools, ToolOptions};
 use crate::user_shell::{ShellCommand, ShellDone, ShellOutputSink, ShellRecord};
 
@@ -919,17 +921,7 @@ impl HeadlessCore {
                     return Ok(InvokeOutcome::Unavailable);
                 };
                 let reply = core.mcp_command(&args).await?;
-                core.notice(reply.text);
-                // A sign-in ends later, perhaps after a reload.
-                if let Some(later) = reply.later {
-                    let weak = weak.clone();
-                    tokio::spawn(async move {
-                        let text = later.await;
-                        if let Some(core) = upgrade(&weak) {
-                            core.notice(text);
-                        }
-                    });
-                }
+                core.notice_mcp_reply(reply);
                 Ok(InvokeOutcome::Handled)
             })
         });
@@ -950,12 +942,28 @@ impl HeadlessCore {
         }
     }
 
+    fn notice_mcp_reply(&self, reply: McpReply) {
+        self.notice(reply.text);
+        if let Some(later) = reply.later {
+            let weak = self.weak_self();
+            tokio::spawn(async move {
+                let text = later.await;
+                if let Some(core) = weak.and_then(|weak| weak.upgrade()) {
+                    core.notice(text);
+                }
+            });
+        }
+    }
+
+    fn managed_mcp(&self) -> ResultOf<Arc<McpHub>> {
+        self.mcp_hub()
+            .ok_or_else(|| Fault::Invalid("MCP servers are not managed here".into()))
+    }
+
     /// `/mcp`: what to show for its arguments.
     pub async fn mcp_command(&self, arguments: &[String]) -> ResultOf<McpReply> {
-        let hub = self
-            .mcp_hub()
-            .ok_or_else(|| Fault::Invalid("MCP servers are not managed here".into()))?;
-        hub.command(arguments)
+        self.managed_mcp()?
+            .command(arguments)
             .await
             .map_err(|error| Fault::Invalid(format!("{error:#}")))
     }
@@ -3855,6 +3863,28 @@ impl crate::terminal::SessionPort for PersistentHeadless {
         let core = Arc::clone(&self.core);
         let name = name.to_string();
         Box::pin(async move { core.invoke_command(&name, arguments).await })
+    }
+
+    fn mcp_overview(&self) -> Pending<'_, ResultOf<McpOverview>> {
+        Box::pin(async { Ok(self.core.managed_mcp()?.overview().await) })
+    }
+
+    fn mcp_action(
+        &self,
+        action: McpAction,
+        name: String,
+        review: Option<McpReview>,
+    ) -> Pending<'_, ResultOf<()>> {
+        Box::pin(async move {
+            let reply = self
+                .core
+                .managed_mcp()?
+                .run_action(action, &name, review.as_ref())
+                .await
+                .map_err(|error| Fault::Invalid(format!("{error:#}")))?;
+            self.core.notice_mcp_reply(reply);
+            Ok(())
+        })
     }
 
     fn command_definitions(&self) -> Pending<'_, ResultOf<Vec<CommandDefinition>>> {

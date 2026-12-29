@@ -22,6 +22,7 @@ use crate::terminal::frontend::picker::{ProviderActionReply, ProviderOverview};
 use crate::terminal::frontend::render::fault_label;
 use crate::terminal::frontend::session_port::{Attached, SessionAppearance, SessionPort};
 use crate::terminal::frontend::styled::{self, Attributes, Span, StyledLine, Token, tokens};
+use crate::tools::mcp::hub::{Action as McpAction, Overview as McpOverview, Review as McpReview};
 use crate::user_shell::{ShellCommand, ShellDone, ShellOutputSink};
 
 /// How long a session may take to say where it stands. The terminal waits.
@@ -279,6 +280,19 @@ impl<P: SessionPort + 'static> SessionPort for Stage<P> {
 
     fn invoke(&self, name: &str, arguments: Vec<String>) -> Pending<'_, ResultOf<InvokeOutcome>> {
         self.open.invoke(name, arguments)
+    }
+
+    fn mcp_overview(&self) -> Pending<'_, ResultOf<McpOverview>> {
+        self.open.mcp_overview()
+    }
+
+    fn mcp_action(
+        &self,
+        action: McpAction,
+        name: String,
+        review: Option<McpReview>,
+    ) -> Pending<'_, ResultOf<()>> {
+        self.open.mcp_action(action, name, review)
     }
 
     fn command_definitions(&self) -> Pending<'_, ResultOf<Vec<CommandDefinition>>> {
