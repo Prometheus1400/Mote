@@ -146,8 +146,7 @@ if saving fails, the old route stays. A cached model list is only for display an
 does not prove access. Mote does not show prices. The budget is the window minus
 tools, formatting and room for the reply; long requests cost more. Mote never
 silently switches a model after a usage limit or because another key is present.
-See
-[choosing a model](../../docs/design/providers.md#choosing-a-model).
+See [choosing a model](../../docs/design/providers.md#choosing-a-model).
 
 The model and effort selected for a session can be changed from the terminal
 without editing configuration. To choose one on launch:
