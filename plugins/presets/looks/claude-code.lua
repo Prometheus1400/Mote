@@ -53,6 +53,7 @@ return function(mote)
 
 	-- Options for the other plugins.
 	return {
+		margin = { left = 1 },
 		tools = {
 			layout = "blocks",
 			blocks = {
@@ -115,8 +116,14 @@ return function(mote)
 		dock = {
 			marker = "❯ ",
 			heading = "Background tasks",
-			icons = { running = "⏺" },
-			tokens = { heading = "text.primary", selected = "text.primary", title = "text.primary" },
+			icons = { running = SPINNER },
+			rail = { row = "├─ ", last = "└─ " },
+			tokens = {
+				heading = "text.primary",
+				selected = "accent",
+				title = "text.primary",
+				icons = { running = "accent" },
+			},
 		},
 		ask = {
 			widget = {
@@ -126,7 +133,7 @@ return function(mote)
 				icons = { checked = "☒", unchecked = "☐" },
 				preview = { border = { "┌", "─", "┐", "│", "└", "┘" } },
 				words = { waiting = "Waiting for you" },
-				tokens = { mark = "text.primary" },
+				tokens = { mark = "text.primary", marker = "accent" },
 			},
 		},
 		todo = {
@@ -142,7 +149,7 @@ return function(mote)
 			marker = "❯ ",
 			indent = "  ⎿ ",
 			words = { steering = "Next: ", follow_up = "Queued: " },
-			tokens = { marker = "text.primary", selected = "text.primary" },
+			tokens = { marker = "accent", selected = "text.primary" },
 		},
 		line = {
 			lines = { { left = { "model", "thinking", "cwd", "context", "*" } } },

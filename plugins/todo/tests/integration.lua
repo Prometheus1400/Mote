@@ -93,18 +93,6 @@ test("it reminds once a turn, and only when asked to", function()
 	has(s:requests()[3], "LEFT 2")
 end)
 
-for name, wanted in pairs({
-	codex = "Todo 0/2\n  □ one\n  □ two",
-	["claude-code"] = "  ☐ one\n  ☐ two",
-}) do
-	test("the list in the look " .. name, function()
-		local s = open({ plugins = ("'mote.todo', { 'mote.ui.presets', opts = { preset = '%s' } }"):format(name) })
-		local t = s:terminal()
-		todo(s, { add = { "one", "two" } })
-		t:shows(wanted)
-	end)
-end
-
 for name, case in pairs({
 	["a heading"] = { "heading = 'Mine'", "Mine 0/2\n│ ○ one\n╰ ○ two" },
 	["a margin"] = { "margin = { left = 3 }", "   Todo 0/2\n   │ ○ one\n   ╰ ○ two" },

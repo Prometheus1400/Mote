@@ -488,10 +488,41 @@ test("the footer of codex and claude-code is one line of model, directory and co
 			local rows = footer(s, width)
 			eq(#rows, 1, look)
 			fits(rows, width, look)
-			eq(rows[1]:sub(1, 12), "gpt-5 medium", look)
+			eq(rows[1]:sub(1, 13), " gpt-5 medium", look)
 		end
-		eq(footer(s, 100), { "gpt-5 medium · /work/mote · 75% context left" }, look)
+		eq(footer(s, 100), { " gpt-5 medium · /work/mote · 75% context left" }, look)
 	end
+end)
+
+for _, look in ipairs(LOOKS) do
+	test("the " .. look .. " footer includes plugin items and accepts user overrides", function()
+		local function draw(opts)
+			local s = open({
+				plugins = ("{ 'mote.line', opts = %s }, { 'mote.ui.presets', opts = { preset = '%s' } }"):format(
+					opts,
+					look
+				),
+				entries = [[{ name = "me.files", setup = function()
+					mote.extensions.export("line_items", function() return {
+						{ id = "behind", text = "2 behind" }, { id = "diff", text = "+3 -1" },
+					} end)
+				end },]],
+			})
+			return footer(s, 90)
+		end
+		eq(draw("{}"), { " gpt-5 medium · /work/mote · 75% context left · 2 behind · +3 -1" })
+		eq(draw("{ separator = ' / ', items = { cwd = false, ['me.files'] = false } }"), {
+			" gpt-5 medium / 75% context left",
+		})
+	end)
+end
+
+test("minimal footer keeps the model and effort at narrow widths", function()
+	local s = open({
+		plugins = "'mote.line', { 'mote.ui.presets', opts = { preset = 'mote-minimal' } }",
+	})
+	eq(footer(s, 100), { " gpt-5 · medium · 25% context" })
+	eq(footer(s, 24), { " gpt-5 · medium" })
 end)
 
 test("the footer shows nothing for what is unknown", function()
@@ -507,7 +538,7 @@ test("the footer shows nothing for what is unknown", function()
 		})
 		eq(nothing or {}, {}, look)
 		local partial = { effort = false, effort_effective = false, cwd = "", context_window = 0, context_used = 0 }
-		eq(footer(s, 100, partial), { "gpt-5" }, look)
+		eq(footer(s, 100, partial), { " gpt-5" }, look)
 	end
 end)
 
@@ -563,7 +594,7 @@ test("each look gives the working row and the dock its own marks", function()
 	end },]]
 	for _, case in ipairs({
 		{ "codex", "• Working (ctrl+c to interrupt)", "Background tasks" },
-		{ "claude-code", "✻ Working… (ctrl+c to interrupt)", "Background tasks", "❯ ⏺ server" },
+		{ "claude-code", "✻ Working… (ctrl+c to interrupt)", "Background tasks", "❯ └─ ✻ server" },
 	}) do
 		local s = open({
 			plugins = ("'mote.activity', 'mote.dock', { 'mote.ui.presets', opts = { preset = '%s' } }"):format(case[1]),
@@ -588,3 +619,17 @@ test("each look gives the working row and the dock its own marks", function()
 		end
 	end
 end)
+
+for look, wanted in pairs({
+	codex = " Todo 0/2\n   □ one\n   □ two",
+	["claude-code"] = "   ☐ one\n   ☐ two",
+	["mote-minimal"] = " ○ one\n ○ two",
+}) do
+	test("the to-do list follows the " .. look .. " look", function()
+		local s = open({ plugins = ("'mote.todo', { 'mote.ui.presets', opts = { preset = '%s' } }"):format(look) })
+		local t = s:terminal()
+		local text, status = s:call("todo", { add = { "one", "two" } })
+		eq(status, "succeeded", text)
+		t:shows(wanted)
+	end)
+end

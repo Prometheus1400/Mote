@@ -1,4 +1,4 @@
--- mote-minimal: Mote's own look, with tool calls folded to one-line summaries
+-- mote-minimal: a compact Mote look, with tool calls folded to one-line summaries
 -- and runs of reads, edits or commands grouped under explored/edited/ran.
 -- Expanding the transcript (ctrl+o) brings back native detail. Copy this file
 -- to make a look of your own; see ../../README.md.
@@ -67,6 +67,13 @@ local function fold_detail(call)
 end
 
 return function(mote)
+	mote.ui.register_composer({
+		prompt = "",
+		border = false,
+		background = "message.userBackground",
+		padding = { left = 1, right = 1 },
+	})
+
 	local function width(spans) return mote.ui.spans_width(spans) end
 
 	-- Fit one line to `cols`: a short detail (`+a -r`) survives and the command
@@ -173,6 +180,44 @@ return function(mote)
 	end
 
 	return {
+		margin = { left = 1 },
+		widgets = { top = 0 },
+		activity = {
+			gap = 0,
+			working = {
+				frames = { "·" },
+				parts = { "attempt", "elapsed" },
+				hint = "to interrupt",
+				tokens = { icon = "text.muted" },
+			},
+			summary = { parts = { "status" } },
+		},
+		line = {
+			lines = { { left = { "model", "effort", "thinking", "context" } } },
+			items = {
+				model = { token = "text.muted" },
+				effort = { token = "text.muted" },
+				context = { min_width = 48 },
+			},
+		},
+		dashboard = {
+			rows = { "title", "hints", "*" },
+			mark = "",
+			version = false,
+			frame = false,
+		},
+		queue = { header = false },
+		dock = { icons = { running = "·" }, tokens = { icons = { running = "text.muted" } } },
+		todo = { widget = { heading = "", rail = { row = "", last = "" } } },
+		subagents = {
+			widget = {
+				frames = { "·" },
+				heading = "",
+				rail = { row = "", last = "" },
+				parts = { "name", "title", "activity" },
+				tokens = { mark = "text.muted" },
+			},
+		},
 		tools = {
 			render = function(ctx, default)
 				-- `layout` is native, so `default` is nil and the group draws natively.

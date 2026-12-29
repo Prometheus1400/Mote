@@ -8,7 +8,16 @@ Moving through `/theme` previews a palette on live surfaces only. Confirming one
 
 ## The mote-minimal preset
 
-[`mote-minimal`](../../plugins/presets/looks/mote-minimal.lua) is Mote's native look with folded tool calls. It registers no composer, message, thinking or picker hook, so those surfaces and their spacing stay native, and returns only a `render` function to `mote.tools`. While collapsed, `render` walks `ctx.calls` in order and groups consecutive runs of one category: `read` as `explored`, `edit` and `write` as `edited`, and `shell` as `ran`. Any other call (MCP, Code Mode, described calls, and runs of length one) draws on its own row.
+[`mote-minimal`](../../plugins/presets/looks/mote-minimal.lua) uses the native message, thinking and picker styles. Its composer retains the
+user-background tint and horizontal inset and drops the two blank tinted rows.
+The look passes compact defaults to the dashboard, footer, activity, queue,
+dock, to-do and subagent plugins. The widget stack starts without an extra
+blank row when `mote.widgets` is enabled. The footer shows model, effort and
+thinking visibility, with context from 48 columns. The activity row keeps the
+interrupt hint and elapsed time, and the summary includes only a failure or
+interruption status.
+
+The look supplies a `render` function to `mote.tools`. While collapsed, `render` walks `ctx.calls` in order and groups consecutive runs of one category: `read` as `explored`, `edit` and `write` as `edited`, and `shell` as `ran`. Any other call (MCP, Code Mode, described calls, and runs of length one) draws on its own row.
 
 A group of two or more calls draws one row with a status mark taken from all its calls (error over running over interrupted over unresolved over success), `explored N files`, `edited N files` or `ran N commands` in `text.muted`, and a detail after two spaces: comma-separated paths in `text.primary` for `explored`, summed `+a -r` in `text.muted` for `edited`, and the first command in `text.primary` for `ran`, or, when any command in a `ran` group fails, the first failing command and its error text in `tool.error`.
 
