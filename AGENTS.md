@@ -89,7 +89,7 @@ Never change the repository's settings, rules or secrets, or publish a release, 
 
 ## Releases
 
-**Merging a new version in `Cargo.toml` publishes it.** Change that version only in a release pull request, when Kaleb asks for a release, and leave merging it to Kaleb unless told to. [Releasing](docs/design/releasing.md) has the steps.
+**Merging a release pull request cuts a release branch and starts validation.** Change the version in `Cargo.toml` only in a release pull request, when Kaleb asks for a release. Leave merging it to Kaleb unless told to. Publishing is a separate workflow for a passing candidate. Run it only when Kaleb approves that candidate. [Releasing](docs/design/releasing.md) has the steps.
 
 ## Documentation
 

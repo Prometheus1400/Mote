@@ -1,0 +1,63 @@
+name: Publish release
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: Run ID of the validated release candidate
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: publish-release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CANDIDATE: ${{ inputs.candidate }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the candidate run
+        id: run
+        run: |
+          [[ "$CANDIDATE" =~ ^[0-9]+$ ]]
+          workflow=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml" --jq .id)
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE" > "$RUNNER_TEMP/run.json"
+          jq -e --argjson workflow "$workflow" --arg repo "$GITHUB_REPOSITORY" '
+            .workflow_id == $workflow and .event == "push" and
+            .head_repository.full_name == $repo and .conclusion == "success"
+          ' "$RUNNER_TEMP/run.json"
+          echo "sha=$(jq -r .head_sha "$RUNNER_TEMP/run.json")" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate }}
+          pattern: 'archive-*'
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate }}
+          name: release-candidate
+          path: candidate
+      - name: Publish the checked archives
+        env:
+          VALIDATED_SHA: ${{ steps.run.outputs.sha }}
+        run: .github/release/publish.sh "$VALIDATED_SHA"

@@ -134,6 +134,14 @@ def main():
         summary = ["# Summary", ""]
         for title, source, page, depth in book:
             text = rewrite((root / source).read_text(), source, names, options.ref)
+            if source == "docs/book/start.md" and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", options.ref):
+                text = text.replace(
+                    "/Mote/main/install.sh | sh",
+                    f"/Mote/{options.ref}/install.sh | MOTE_VERSION={options.ref[1:]} sh",
+                ).replace(
+                    "This puts the newest [release](https://github.com/Prometheus1400/Mote/releases)",
+                    f"This puts [Mote {options.ref[1:]}]({GITHUB}/releases/tag/{options.ref})",
+                )
             # Elsewhere, `mote.tools` can be the plugin of that name.
             text = lua_api.link_names(text, api, tables=source == OVERVIEW)
             (source_dir / page).write_text(text)
