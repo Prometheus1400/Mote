@@ -13,8 +13,9 @@ bindings and the look.
   commands with your permissions, and shows no approval prompts. Add checks
   with a plugin if you want them.
 
-It began with an agent that got slow in long sessions, and with parts of it that
-could be hooked into but not replaced. [Why Mote exists](docs/book/why.md) tells
+It began with an agent that got slow in long sessions, and with a proxy that had
+to transform the whole session again for every request, because the agent's own
+handling of it could not be replaced. [Why Mote exists](docs/book/why.md) tells
 the story.
 
 ## The manual
