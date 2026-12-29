@@ -112,10 +112,11 @@ get 100,000 until updated or set by hand. See
 Shift+Tab changes the reasoning effort within a supported model: `off`,
 `minimal`, `low`, `medium`, `high`, `xhigh` or `max` (each model lists the
 levels it supports), or the provider's default. `/effort` and `--effort` do
-the same in a launch. `--effort` is not saved. A change is saved with the
-session only as a `mote.effort` record, so a resumed session keeps it if the
-model supports it. During a turn, a new effort applies from the next step;
-a retry keeps the level the failed request used. Switching models or resuming
+the same in a launch. `--effort` is not saved, but `/reload` and `/rewind` keep
+it. A change is saved with the session only as a `mote.effort` record, so a
+resumed session keeps it if the model supports it. During a turn, a new effort
+applies from the next step; a retry keeps the level the failed request used.
+Switching models or resuming
 maps a saved level to the nearest supported one. Asking for an unsupported
 level fails before a new session opens. Effort is reserved as part of the reply
 output budget.

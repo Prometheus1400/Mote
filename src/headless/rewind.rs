@@ -13,10 +13,12 @@ use crate::session_list::{first_line, generated_session_id};
 
 use super::{HeadlessCore, OpenNow, Pos, title_of};
 
-/// The model and effort in use, kept when going back in history.
+/// The model and effort to enter a session with, in place of what its history
+/// says.
+#[derive(Default)]
 pub(super) struct Choices {
-    model: Option<ModelKey>,
-    effort: EffortChoice,
+    pub(super) model: Option<ModelKey>,
+    pub(super) effort: Option<EffortChoice>,
 }
 
 impl HeadlessCore {
@@ -74,10 +76,8 @@ impl HeadlessCore {
             ..SessionDescriptor::default()
         };
         let id = next.id.clone();
-        self.carry(self.choices().await.as_ref());
-        let entered = self.enter_unsaved(next).await;
-        self.carry(None);
-        if let Err(fault) = entered {
+        let choices = self.choices().await;
+        if let Err(fault) = self.enter_unsaved(next, &choices).await {
             return Err(self.reopen(Some(previous), fault).await);
         }
         self.state.lock().unwrap().unrecorded_choices = Some(id);
@@ -104,37 +104,29 @@ impl HeadlessCore {
         Ok(records)
     }
 
-    async fn choices(&self) -> Option<Choices> {
-        let state = self.session()?.effort_state().await.ok()?;
-        Some(Choices {
+    /// The model and effort in use.
+    async fn choices(&self) -> Choices {
+        let state = match self.session() {
+            Some(session) => session.effort_state().await.ok(),
+            None => None,
+        };
+        Choices {
             model: self.active_model_key(),
-            effort: state.pending.unwrap_or(state.selected),
-        })
+            // A choice whose save is not confirmed yet is the newest one.
+            effort: state.map(|state| state.pending.unwrap_or(state.selected)),
+        }
     }
 
     /// The open session, to come back to if leaving it fails.
     pub(super) async fn open_to_return_to(&self) -> Option<OpenNow> {
         let mut open = self.open_now()?;
-        if self.state.lock().unwrap().unrecorded_choices.as_ref() == Some(&open.id) {
-            open.choices = self.choices().await;
+        // The effort may have no record, as after `--effort`. The history has
+        // the model, unless a rewind has yet to record it.
+        open.choices = self.choices().await;
+        if self.state.lock().unwrap().unrecorded_choices.as_ref() != Some(&open.id) {
+            open.choices.model = None;
         }
         Some(open)
-    }
-
-    /// Set, or with `None` drop, what the next session entered runs with in
-    /// place of what its history says.
-    pub(super) fn carry(&self, choices: Option<&Choices>) {
-        let mut state = self.state.lock().unwrap();
-        match choices {
-            Some(choices) => {
-                state.model_carry = choices.model.clone();
-                state.effort_carry = Some(choices.effort);
-            }
-            None => {
-                state.model_carry = None;
-                state.effort_carry = None;
-            }
-        }
     }
 
     /// Before the first prompt after a rewind, record the model and effort in
