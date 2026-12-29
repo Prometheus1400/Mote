@@ -586,7 +586,7 @@ mod headless {
         CancelToken, EFFORT_OWNER, EffortState, Fault, InvokeOutcome, Limits, Model, ModelAddress,
         ModelError, ModelResolver, Observe, Pending, Preview, Reply, Request, ResultOf, Stop,
     };
-    use mote::effort::{EffortChoice, EffortLevel};
+    use mote::effort::{EffortChoice, EffortLevel, NativeEffort};
     use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute, ProviderActions};
     use mote::providers::catalog::management::{ModelEntry, ModelKey};
     use mote::terminal::ProviderActionReply;
@@ -1115,6 +1115,22 @@ mod headless {
 
     /// `--effort` is in no history, so going into the same session again has to
     /// bring it along.
+    #[tokio::test]
+    async fn a_turn_sends_the_selected_level() {
+        let env = env(false, None);
+        let api = key(API, "gpt-5.2");
+        let script = Script::new(vec![text("hi")]);
+        let actions = Actions::new(vec![(api.clone(), script.clone())], &api);
+        let hl = open(&env, &actions, &api, script.clone());
+        hl.create("s1").await.unwrap();
+        hl.set_effort(high()).await.unwrap();
+        hl.turn("hi".into()).await.unwrap();
+        let sent = script.requests.lock().unwrap()[0].effort.clone();
+        assert_eq!(sent.effective, Some(EffortLevel::High));
+        assert_eq!(sent.native, NativeEffort::Level(EffortLevel::High));
+        hl.shutdown().await;
+    }
+
     async fn reload_keeps_a_launch_effort(saved: bool) {
         let env = env(false, None);
         let api = key(API, "gpt-5.2");
