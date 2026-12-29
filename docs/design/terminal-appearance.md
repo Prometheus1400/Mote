@@ -2,7 +2,7 @@
 
 Code: [`src/frontend/`](../../src/frontend), [`plugins/presets/`](../../plugins/presets), [`bundled/themes/`](../../bundled/themes) · [Frontend](frontend.md#views-from-plugins) · [Plugin guide](../../plugins/README.md)
 
-A **preset**, or look, is one Lua file that makes UI calls and returns options for the plugins that draw the rest, such as [`mote.tools`](../../plugins/tools/README.md) and [`mote.line`](../../plugins/line/README.md). Mote's own look is native Rust and needs no preset ([visual language](visual-language.md)). The plugin `mote.ui.presets` ships three more, and `/preset` switches between them and [your own](../../plugins/presets/README.md#make-your-own). You can make the same calls directly in `init.lua`. Use `/theme` to choose among 14 first-party color themes without changing the layout. Load policy is in [decision 0086](../decisions/0086-required-components-and-plugins.md); the [plugin guide](../../plugins/README.md) gives the setup steps.
+A **preset**, or look, is one Lua file that makes UI calls and returns options for the plugins that draw the rest, such as [`mote.tools`](../../plugins/tools/README.md) and [`mote.line`](../../plugins/line/README.md). Mote's own look is native Rust and needs no preset ([visual language](visual-language.md)). The plugin `mote.ui.presets` ships four more, and `/preset` switches between them and [your own](../../plugins/presets/README.md#make-your-own). You can make the same calls directly in `init.lua`. Use `/theme` to choose among 14 first-party color themes without changing the layout. Load policy is in [decision 0086](../decisions/0086-required-components-and-plugins.md); the [plugin guide](../../plugins/README.md) gives the setup steps.
 
 ## The quiet preset
 
@@ -55,6 +55,16 @@ During a turn, keep the draft visible. Show what is running and how long it has 
 ```
 
 Moving through `/theme` previews a palette on live surfaces only. Confirming one [rebuilds the transcript](frontend.md#scrollback-and-the-live-area) in the new colors.
+
+## The mote-minimal preset
+
+[`mote-minimal`](../../plugins/presets/looks/mote-minimal.lua) is Mote's native look with folded tool calls. It registers no composer, message, thinking or picker hook, so those surfaces and their spacing stay native, and returns only a `render` function to `mote.tools`. While collapsed, `render` walks `ctx.calls` in order and groups consecutive runs of one category: `read` as `explored`, `edit` and `write` as `edited`, and `shell` as `ran`. Any other call (MCP, Code Mode, described calls, and runs of length one) draws on its own row.
+
+A group of two or more calls draws one row with a status mark taken from all its calls (error over running over interrupted over unresolved over success), `explored N files`, `edited N files` or `ran N commands` in `text.muted`, and a detail after two spaces: comma-separated paths in `text.primary` for `explored`, summed `+a -r` in `text.muted` for `edited`, and the first command in `text.primary` for `ran`, or, when any command in a `ran` group fails, the first failing command and its error text in `tool.error`.
+
+A single call's row is a native status mark, a muted label (or lowercase-first `verb`, or `$` for a shell) and the argument in `text.primary`. A second phrase follows after two spaces only when the mark is not enough: `+a -r` on a successful edit, `not applied` or `cancelled` when interrupted, or the last non-blank line of `output_tail` (`exit N` or `summary` when there is none) in `tool.error` on failure. When a row is too wide, `fit_row` clips the head around a short detail (`detail_width <= cols / 3`), and splits the row in half between head and detail otherwise.
+
+When `ctx.expanded` is true, `render` returns the `default` rows it was handed. Because `mote-minimal` leaves `mote.tools` on `layout = "native"`, those rows are `nil` and Mote draws native detail (or the user's `mote.tools` layout if they chose a non-native one). Ctrl+O therefore needs no extra key handler: the existing expand/collapse toggle switches between the summary lines and native detail, and finished output still moves to native scrollback.
 
 ## UI hooks choose presentation. Themes choose colors and attributes.
 
@@ -221,7 +231,7 @@ return {
 
 Mote resolves each hook independently. Direct calls in `init.lua` take priority over user plugins, which take priority over Mote's own. The presets are a user plugin here. Within a tier, the last successful registration wins, so list your plugin after them. Failed setup publishes nothing. A broken callback produces a diagnostic and a readable fallback for that surface. Independent widgets, custom tool views and editor replacements keep working.
 
-The `messages` callback receives `role = "thinking"` only when thinking is shown. Return prefix rows to change the label or `nil` for the native **Thinking** label. The native label and body share the same indentation. The shipped looks supply their own prefixes: `quiet` omits the heading and uses its one-column prose indent; `codex` uses an italic `• Thinking` heading above a two-column body; `claude-code` uses an italic `⏺ Thinking` heading and its `⎿` result marker before the body. The body renders Markdown with its text and code kept in `message.thinking`; a look does not receive the thinking text through this hook.
+The `messages` callback receives `role = "thinking"` only when thinking is shown. Return prefix rows to change the label or `nil` for the native **Thinking** label. The native label and body share the same indentation. `quiet`, `codex` and `claude-code` supply their own prefixes: `quiet` omits the heading and uses its one-column prose indent; `codex` uses an italic `• Thinking` heading above a two-column body; `claude-code` uses an italic `⏺ Thinking` heading and its `⎿` result marker before the body. `mote-minimal` keeps the native label. The body renders Markdown with its text and code kept in `message.thinking`; a look does not receive the thinking text through this hook.
 
 The `composer` callback can set `background` to a theme token and `padding` to a table with `left`, `right`, `top` and `bottom` cell counts. Set `border = false` and `prompt = ""` for a band without rules or a prompt marker.
 
@@ -253,6 +263,7 @@ mote.tools.register({ name = "deploy", handler = run, display = {
 | `codex` | `• Deployed shop (to eu-west)` |
 | `claude-code` | `⏺ Deploy(shop)` with `⎿  Deployed shop (to eu-west)` below |
 | `quiet` | `deployed shop · to eu-west`; several calls become a count under the label |
+| `mote-minimal` | `• started dev server` |
 
 - **When:** it runs each time the call is drawn, also for old sessions. Derive the answer from the call alone. It does not run while the model is still writing the arguments. Return `nil` to leave a call to the other hints.
 - **Status:** `running`, `success`, `error`, `interrupted` or `unresolved`. Give the verb a form for the first three. For the last two the verb is dropped, because the look says what happened.

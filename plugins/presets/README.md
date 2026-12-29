@@ -9,7 +9,7 @@ Complete looks for Mote, and `/preset` to switch between them.
 } }
 ```
 
-A look is one Lua file: the composer, the messages, and options for the plugins that draw the rest. `mote` is the native look. The others are [`quiet`](looks/quiet.lua), [`codex`](looks/codex.lua) and [`claude-code`](looks/claude-code.lua).
+A look is one Lua file: the composer, the messages, and options for the plugins that draw the rest. `mote` is the native look. The others are [`quiet`](looks/quiet.lua), [`codex`](looks/codex.lua), [`claude-code`](looks/claude-code.lua) and [`mote-minimal`](looks/mote-minimal.lua).
 
 A look only styles the plugins you enable. Without `mote.line` there is no footer, without `mote.dashboard` nothing above the composer of a new session, without `mote.activity` no working row, and without `mote.tools` Mote draws tool calls its own way.
 
@@ -24,6 +24,31 @@ Use `/preset` to list the looks, with the current one marked, or to switch:
 - `/preset mote` returns to the native look. When it is already on, Mote says so and changes nothing.
 
 To remove the presets altogether, delete the entry, or set `enabled = false`.
+
+## mote-minimal
+
+`mote-minimal` keeps Mote's native look — the composer, messages, thinking label and spacing — and changes only how tool calls draw. It needs `mote.tools`; without it, tool calls draw natively.
+
+Calls fold into quiet lines with a status mark (`·` running, `•` done, `×` failed). A single call draws on its own line:
+
+```text
+ • read src/session.rs
+ • edit src/agent.rs  +3 -1
+ × $ cargo clippy  error: 1 error found
+```
+
+Consecutive calls of the same kind group into one summary line: `read` calls under `explored`, `edit` and `write` calls under `edited` and `shell` calls under `ran`:
+
+```text
+ • explored 3 files  src/lib.rs, Cargo.toml, README.md
+ • edited 2 files  +16 -3
+ • ran 2 commands  cargo test
+ × ran 2 commands  git switch main: fatal: invalid reference: main
+```
+
+Other tools (such as MCP calls) draw on their own line and break up a group. Labels and counts stay muted and paths and commands stand out. A group takes its mark from its calls — failed if any failed, running if any is still running — and its detail is the file list for `explored`, summed `+a -r` for `edited`, or the first command (or the failing command and its error, in red) for `ran`.
+
+A single call adds nothing beyond its label and subject except a fact the mark cannot tell you: `+3 -1` on an edit, `not applied` on a cancelled edit, or the last error line in red on a failure (its exit status when it printed none). Press `ctrl+o` to unfold calls to Mote's native detail — full output, diffs and commands — and `ctrl+o` again to fold them.
 
 ## Make your own
 

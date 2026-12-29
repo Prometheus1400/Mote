@@ -23,6 +23,7 @@ local BUILT_IN = {
 	{ name = "quiet", build = require("./looks/quiet.lua") },
 	{ name = "codex", build = require("./looks/codex.lua") },
 	{ name = "claude-code", build = require("./looks/claude-code.lua") },
+	{ name = "mote-minimal", build = require("./looks/mote-minimal.lua") },
 }
 
 return {
