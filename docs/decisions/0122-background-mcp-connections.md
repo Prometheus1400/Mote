@@ -1,7 +1,8 @@
 # 0122. Connect MCP servers behind the terminal
 
-Status: Proposed
+Status: Accepted; partly supersedes [0095](0095-mcp-failures.md)
 Date: 2026-12-29
+Decision maker: Kaleb
 
 ## Context
 

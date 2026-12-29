@@ -1,6 +1,6 @@
 # 0095. Contain MCP server failures
 
-Status: Accepted
+Status: Accepted; partly superseded by [0122](0122-background-mcp-connections.md)
 Date: 2026-12-26
 Decision maker: Kaleb, who delegated this review to Claude
 

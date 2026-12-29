@@ -102,7 +102,7 @@ Only Kaleb accepts a record. Use the next number, and add it to this table.
 | [0092. Retry a provider overflow once with a smaller request](0092-overflow-retry.md) | Accepted |
 | [0093. Give composer editors turn, draft, row and presentation facts](0093-editor-contract.md) | Accepted |
 | [0094. Bound the native file, shell and Code Mode tools](0094-native-tool-limits.md) | Accepted |
-| [0095. Contain MCP server failures](0095-mcp-failures.md) | Accepted |
+| [0095. Contain MCP server failures](0095-mcp-failures.md) | Accepted; partly superseded by [0122](0122-background-mcp-connections.md) |
 | [0096. Lock a JSONL session while saving](0096-jsonl-append-lock.md) | Accepted |
 | [0097. Give undelivered messages back to the user](0097-undelivered-input.md) | Accepted |
 | [0098. Install plugins from git with a built-in manager](0098-git-plugin-manager.md) | Accepted; partly supersedes [0057](0057-embedded-luau-defaults.md), [0071](0071-plugin-specs.md) and [0086](0086-required-components-and-plugins.md) |
@@ -127,7 +127,7 @@ Only Kaleb accepts a record. Use the next number, and add it to this table.
 | [0119. Use the terminal's own cursor](0119-terminal-cursor.md) | Accepted; partly supersedes [0093](0093-editor-contract.md) |
 | [0120. Refuse to fork or reload while messages are queued](0120-refuse-fork-and-reload-with-a-queue.md) | Accepted; settles a point that [0005](0005-queued-follow-ups.md) left open |
 | [0121. Get a configured endpoint's key from a command](0121-key-commands.md) | Accepted |
-| [0122. Connect MCP servers behind the terminal](0122-background-mcp-connections.md) | Proposed |
+| [0122. Connect MCP servers behind the terminal](0122-background-mcp-connections.md) | Accepted; partly supersedes [0095](0095-mcp-failures.md) |
 
 Add one numbered file per settled architectural choice, for example `0001-vm-ownership.md`. Record the date, decision, rationale, alternatives, consequences, and links to research or experiments. Name who made the decision when recording an agreement.
 
