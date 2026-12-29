@@ -28,6 +28,9 @@ const AT_ONCE: usize = 8;
 /// Starts the name of a clone that is not finished.
 const CLONING: &str = ".mote-clone-";
 
+/// Ignored files that a report names before it only counts them.
+const NAMED_IGNORED: usize = 5;
+
 /// Where checkouts and the lockfile live.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginPaths {
@@ -531,6 +534,68 @@ fn refuse_local_changes(root: &Path) -> anyhow::Result<()> {
     }
 }
 
+/// Refuse a checkout with commits that no remote branch or tag has, which
+/// deleting it would lose. `locked` is the commit the lockfile has for it.
+fn refuse_unpublished_commits(root: &Path, locked: Option<&str>) -> anyhow::Result<()> {
+    // `git clone` makes a local branch that Mote never moves. Upstream can
+    // drop what it points at, so while nothing else has moved it, it holds no
+    // work of the user's.
+    let mut cloned = Vec::new();
+    for branch in git(root, &["for-each-ref", "--format=%(refname)", "refs/heads"])?.lines() {
+        let history = git(
+            root,
+            &[
+                "log",
+                "--walk-reflogs",
+                "--no-show-signature",
+                "--format=%gs",
+                branch,
+                "--",
+            ],
+        )?;
+        if history.lines().count() == 1 && history.starts_with("clone: ") {
+            cloned.push(format!("--exclude={branch}"));
+        }
+    }
+    let head = resolve(root, "HEAD")?;
+    let mut args = vec!["rev-list", "--max-count=1", "HEAD"];
+    args.extend(cloned.iter().map(String::as_str));
+    // `--all` has the local branches and the stash.
+    args.extend(["--all", "--not", "--remotes", "--tags"]);
+    // Mote checked out the locked commit, so it is not the user's work, also
+    // when upstream has since dropped it.
+    if locked == Some(head.as_str()) {
+        args.push(&head);
+    }
+    if git(root, &args)?.is_empty() {
+        Ok(())
+    } else {
+        Err(anyhow::anyhow!(
+            "'{}' has commits that are not published; it was left as it is",
+            root.display()
+        ))
+    }
+}
+
+/// The files and folders git ignores in `root`.
+fn ignored_files(root: &Path) -> anyhow::Result<Vec<String>> {
+    let status = git(
+        root,
+        &[
+            "status",
+            "--porcelain",
+            "--ignored",
+            // The user's config can turn these off, and ignored files with it.
+            "--untracked-files=normal",
+        ],
+    )?;
+    Ok(status
+        .lines()
+        .filter_map(|line| line.strip_prefix("!! "))
+        .map(str::to_string)
+        .collect())
+}
+
 /// What a command did to one repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -549,7 +614,10 @@ pub enum Change {
         log: Vec<String>,
     },
     Unchanged,
-    Removed,
+    /// `ignored` has the ignored files that were deleted with the checkout.
+    Removed {
+        ignored: Vec<String>,
+    },
     Failed(String),
 }
 
@@ -672,7 +740,15 @@ impl Report {
                 with_log(format!("{name}  can move to {}", short(to)), log)
             }
             Change::Unchanged => format!("{name}  unchanged"),
-            Change::Removed => format!("{name}  removed"),
+            Change::Removed { ignored } if ignored.is_empty() => format!("{name}  removed"),
+            Change::Removed { ignored } => {
+                let named = &ignored[..ignored.len().min(NAMED_IGNORED)];
+                let mut text = format!("{name}  removed, with ignored files: {}", named.join(", "));
+                if ignored.len() > named.len() {
+                    text.push_str(&format!(" and {} more", ignored.len() - named.len()));
+                }
+                text
+            }
             Change::Failed(why) => format!("{name}  failed: {why}"),
         }
     }
@@ -754,7 +830,7 @@ impl Manager<'_> {
     }
 
     /// Delete checkouts that `init.lua` no longer names. One with local
-    /// changes stays.
+    /// changes or unpublished commits stays, with its lockfile entry.
     pub fn clean(&self) -> anyhow::Result<Vec<Report>> {
         let mut lock = read_lock(&self.paths.lockfile)?;
         let mut reports = Vec::new();
@@ -762,17 +838,26 @@ impl Manager<'_> {
             if self.repos.iter().any(|repo| repo.root == root) {
                 continue;
             }
-            let change = match refuse_local_changes(&root).and_then(|()| {
+            let locked = lock.get(&name).map(|entry| entry.commit.as_str());
+            let removed = (|| {
+                refuse_local_changes(&root)?;
+                refuse_unpublished_commits(&root, locked)?;
+                let ignored = ignored_files(&root)?;
                 std::fs::remove_dir_all(&root)
-                    .with_context(|| format!("cannot delete '{}'", root.display()))
-            }) {
-                Ok(()) => Change::Removed,
-                Err(error) => Change::Failed(format!("{error:#}")),
-            };
+                    .with_context(|| format!("cannot delete '{}'", root.display()))?;
+                anyhow::Ok(Change::Removed { ignored })
+            })();
+            let change = removed.unwrap_or_else(|error| Change::Failed(format!("{error:#}")));
             reports.push(Report { name, change });
         }
         let before = lock.len();
-        lock.retain(|name, _| self.repos.iter().any(|repo| &repo.name == name));
+        // A later `clean` needs the locked commit of a checkout that stayed.
+        lock.retain(|name, _| {
+            self.repos.iter().any(|repo| &repo.name == name)
+                || reports.iter().any(|report| {
+                    &report.name == name && matches!(report.change, Change::Failed(_))
+                })
+        });
         if lock.len() != before {
             write_lock(&self.paths.lockfile, &lock)?;
         }
@@ -972,18 +1057,7 @@ mod tests {
         }
 
         fn remote_git(&self, args: &[&str]) -> String {
-            let mut all = vec![
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "-c",
-                "tag.gpgsign=false",
-            ];
-            all.extend(args);
-            git(&self.remote(), &all).unwrap()
+            own_git(&self.remote(), args)
         }
 
         fn commit(&self, text: &str) -> String {
@@ -1005,6 +1079,24 @@ mod tests {
         fn source(&self) -> String {
             std::fs::read_to_string(self.repo(Pin::Default).root.join("init.lua")).unwrap()
         }
+    }
+
+    /// Git that does not ask the user's config who commits, or run its hooks.
+    fn own_git(directory: &Path, args: &[&str]) -> String {
+        let mut all = vec![
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "tag.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ];
+        all.extend(args);
+        git(directory, &all).unwrap()
     }
 
     fn manager<'a>(fixture: &'a Fixture, repos: &'a [Repo]) -> Manager<'a> {
@@ -1192,9 +1284,149 @@ mod tests {
             "a used checkout stays"
         );
         let removed = manager(&fixture, &[]).clean().unwrap();
-        assert_eq!(removed[0].change, Change::Removed);
+        assert_eq!(
+            removed[0].change,
+            Change::Removed {
+                ignored: Vec::new()
+            }
+        );
         assert!(!repos[0].root.exists());
         assert!(read_lock(&fixture.paths.lockfile).unwrap().is_empty());
+    }
+
+    /// `clean`, with a repository that is no longer named, must leave it.
+    fn assert_kept_for_its_commits(fixture: &Fixture) {
+        let repo = fixture.repo(Pin::Default);
+        let kept = manager(fixture, &[]).clean().unwrap().remove(0).change;
+        assert!(
+            matches!(&kept, Change::Failed(why) if why.contains("not published")),
+            "{kept:?}"
+        );
+        assert!(repo.root.exists());
+        let lock = read_lock(&fixture.paths.lockfile).unwrap();
+        assert!(
+            lock.contains_key(&repo.name),
+            "a kept checkout stays locked"
+        );
+    }
+
+    fn installed() -> (Fixture, PathBuf) {
+        let fixture = Fixture::new();
+        let repo = fixture.repo(Pin::Default);
+        manager(&fixture, std::slice::from_ref(&repo))
+            .install()
+            .unwrap();
+        (fixture, repo.root)
+    }
+
+    fn commit_in(root: &Path, text: &str) {
+        std::fs::write(root.join("init.lua"), format!("-- {text}\n")).unwrap();
+        own_git(root, &["commit", "--quiet", "--all", "-m", text]);
+    }
+
+    /// Replace the newest commit of the remote, and let the checkout see it.
+    fn rewrite_upstream(fixture: &Fixture) {
+        fixture.remote_git(&["commit", "--quiet", "--amend", "-m", "rewritten"]);
+        let repos = [fixture.repo(Pin::Default)];
+        let checked = manager(fixture, &repos).check().unwrap().remove(0).change;
+        assert!(matches!(checked, Change::Available { .. }), "{checked:?}");
+    }
+
+    #[test]
+    fn clean_keeps_a_detached_commit() {
+        let (fixture, root) = installed();
+        commit_in(&root, "mine");
+        assert_kept_for_its_commits(&fixture);
+        // Asking again changes nothing.
+        assert_kept_for_its_commits(&fixture);
+    }
+
+    #[test]
+    fn clean_keeps_an_unpublished_branch() {
+        let (fixture, root) = installed();
+        let published = resolve(&root, "HEAD").unwrap();
+        own_git(&root, &["checkout", "--quiet", "-b", "mine"]);
+        commit_in(&root, "mine");
+        checkout(&root, &published).unwrap();
+        assert_kept_for_its_commits(&fixture);
+    }
+
+    #[test]
+    fn clean_keeps_commits_on_the_cloned_branch() {
+        let (fixture, root) = installed();
+        let published = resolve(&root, "HEAD").unwrap();
+        own_git(&root, &["checkout", "--quiet", "main"]);
+        commit_in(&root, "mine");
+        checkout(&root, &published).unwrap();
+        assert_kept_for_its_commits(&fixture);
+    }
+
+    #[test]
+    fn clean_keeps_a_stash() {
+        let (fixture, root) = installed();
+        std::fs::write(root.join("init.lua"), "-- mine\n").unwrap();
+        own_git(&root, &["stash", "push", "--quiet"]);
+        assert_kept_for_its_commits(&fixture);
+    }
+
+    #[test]
+    fn clean_keeps_a_commit_made_on_a_rewritten_one() {
+        let (fixture, root) = installed();
+        rewrite_upstream(&fixture);
+        commit_in(&root, "mine");
+        assert_kept_for_its_commits(&fixture);
+    }
+
+    #[test]
+    fn clean_removes_a_checkout_that_upstream_rewrote() {
+        let (fixture, root) = installed();
+        rewrite_upstream(&fixture);
+        let removed = manager(&fixture, &[]).clean().unwrap().remove(0).change;
+        assert!(!root.exists(), "{removed:?}");
+
+        // Installed at an older locked commit, so the branch that the clone
+        // made is ahead of it, at a commit that upstream then drops.
+        let (fixture, root) = installed();
+        fixture.commit("two");
+        std::fs::remove_dir_all(&root).unwrap();
+        let repos = [fixture.repo(Pin::Default)];
+        manager(&fixture, &repos).install().unwrap();
+        rewrite_upstream(&fixture);
+        let removed = manager(&fixture, &[]).clean().unwrap().remove(0).change;
+        assert!(!root.exists(), "{removed:?}");
+    }
+
+    #[test]
+    fn a_kept_checkout_can_be_cleaned_once_its_work_is_gone() {
+        let (fixture, root) = installed();
+        rewrite_upstream(&fixture);
+        std::fs::write(root.join("init.lua"), "-- mine\n").unwrap();
+        own_git(&root, &["stash", "push", "--quiet"]);
+        assert_kept_for_its_commits(&fixture);
+        own_git(&root, &["stash", "drop", "--quiet"]);
+        let removed = manager(&fixture, &[]).clean().unwrap().remove(0).change;
+        assert!(!root.exists(), "{removed:?}");
+    }
+
+    #[test]
+    fn clean_names_the_ignored_files_it_deletes() {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.remote().join(".gitignore"), "out/\n*.tmp\n").unwrap();
+        fixture.commit("two");
+        let repos = [fixture.repo(Pin::Default)];
+        manager(&fixture, &repos).install().unwrap();
+        std::fs::create_dir(repos[0].root.join("out")).unwrap();
+        for name in [
+            "out/a", "out/b", "1.tmp", "2.tmp", "3.tmp", "4.tmp", "5.tmp",
+        ] {
+            std::fs::write(repos[0].root.join(name), "").unwrap();
+        }
+        let removed = manager(&fixture, &[]).clean().unwrap();
+        assert_eq!(
+            removed[0].describe(),
+            "local/remote  removed, with ignored files: 1.tmp, 2.tmp, 3.tmp, 4.tmp, 5.tmp and 1 more"
+        );
+        assert!(!repos[0].root.exists());
     }
 
     #[test]
