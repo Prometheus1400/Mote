@@ -29,16 +29,16 @@ To remove the presets altogether, delete the entry, or set `enabled = false`.
 
 `mote-minimal` keeps Mote's native look — the composer, messages, thinking label and spacing — and changes only how tool calls draw. It needs `mote.tools`; without it, tool calls draw natively.
 
-Each call folds to one summary line, starting with a status mark (`·` running, `•` done, `×` failed) and then what the tool was given:
+Each call folds to one quiet line: a status mark (`·` running, `•` done, `×` failed), the tool label and what it acted on:
 
 ```text
- • $ cargo test  test result: ok. 48 passed; 0 failed
- • edit src/agent.rs  let retries = 3;  +3 -1
- × $ cargo clippy  error: 1 error found  exit 101
- • read src/session.rs  420 lines
+ • read src/session.rs
+ • edit src/agent.rs  +3 -1
+ • $ cargo test --locked
+ × $ cargo clippy  error: 1 error found
 ```
 
-A shell command shows the last line of its output, which is usually the result line of a test run or build; a failure shows its last output line in red along with its exit status. An edit shows the first line it added, or `not applied` when it was cancelled. A write shows how many lines it wrote. Press `ctrl+o` to unfold calls to Mote's native detail — full output, diffs and commands — and `ctrl+o` again to fold them.
+Labels stay muted and paths and commands stand out. Nothing else follows except a fact the mark cannot tell you: `+3 -1` on an edit, `not applied` on a cancelled edit, or the last error line in red on a failure (its exit status when it printed none). Press `ctrl+o` to unfold calls to Mote's native detail — full output, diffs and commands — and `ctrl+o` again to fold them.
 
 ## Make your own
 

@@ -49,114 +49,62 @@ local function output_summary(call)
 	return ""
 end
 
--- The first added line of an edit's diff, trimmed; nil when nothing was added.
-local function edit_summary(call)
-	if type(call.diff) ~= "table" then return nil end
-	for _, row in ipairs(call.diff) do
-		if row.sign == "+" and type(row.spans) == "table" then
-			local parts = {}
-			for _, item in ipairs(row.spans) do
-				if type(item) == "table" then parts[#parts + 1] = item.text or "" end
-			end
-			local text = clean(table.concat(parts))
-			if text ~= "" then return text end
-		end
+-- One extra fact only where it says more than the mark: `+a -r` on an edit,
+-- or the error on a failure. Everything else folds to label and subject.
+local function fold_detail(call)
+	if call.status == "error" then
+		local text = output_summary(call)
+		local exit = clean(call.exit)
+		if text == "" then text = (exit ~= "" and exit ~= "exit 0") and exit or clean(call.summary) end
+		return text, "tool.error"
 	end
-	return nil
-end
-
-local function elapsed_text(ms)
-	local seconds = (tonumber(ms) or 0) / 1000
-	if seconds < 60 then return ("%.1fs"):format(seconds) end
-	return ("%dm%02d"):format(math.floor(seconds / 60), math.floor(seconds % 60))
+	if call.status == "interrupted" then return (call.kind == "edit" and "not applied" or "cancelled"), "text.muted" end
+	if call.status == "success" and call.kind == "edit" then
+		return ("+%d -%d"):format(tonumber(call.added) or 0, tonumber(call.removed) or 0), "text.muted"
+	end
+	return "", "text.muted"
 end
 
 return function(mote)
 	local function width(spans) return mote.ui.spans_width(spans) end
 
-	-- Fit one line to `cols`: when the command or path is too long, clip it
-	-- before giving up the summary or the meta facts (`+a -r`, `exit N`).
-	local function fit_row(head, body, tail, cols)
-		local all = concat(head, body, tail)
+	-- Fit one line to `cols`: a short detail (`+a -r`) survives and the command
+	-- clips; a long error splits the row with the command and uses all of it.
+	local function fit_row(head, detail, cols)
+		local all = concat(head, detail)
 		if width(all) <= cols then return all end
-		local tail_width = width(tail)
-		if tail_width >= cols then return mote.ui.truncate_spans(all, cols, true) end
-		local avail = cols - tail_width
-		local body_width = width(body)
-		if body_width > 0 then
-			local body_budget = math.min(body_width, math.max(0, math.floor(avail * 0.6)))
-			local head_budget = avail - body_budget
-			if head_budget >= 6 then
-				return concat(
-					mote.ui.truncate_spans(head, head_budget, true),
-					mote.ui.truncate_spans(body, body_budget, true),
-					tail
-				)
-			end
+		local detail_width = width(detail)
+		if detail_width > 0 and detail_width <= math.floor(cols / 3) then
+			return concat(mote.ui.truncate_spans(head, cols - detail_width, true), detail)
 		end
-		return concat(mote.ui.truncate_spans(head, avail, true), tail)
+		local detail_budget = math.min(detail_width, math.floor(cols / 2))
+		return concat(
+			mote.ui.truncate_spans(head, cols - detail_budget, true),
+			mote.ui.truncate_spans(detail, detail_budget, true)
+		)
 	end
 
 	local function fold_call(call, cols)
 		local mark = MARKS[call.status] or MARKS.unresolved
-		local head = concat(span(" "), span(mark.glyph, mark.token), span(" "))
-		local server = clean(call.server)
-		if call.kind == "mcp" and server ~= "" then
-			head = concat(head, span(server .. ":", "text.muted"), span(" ", nil))
-		end
-
 		local verb = clean(call.verb)
-		local label, argument, rest, rest_token, meta = "", "", "", "text.muted", {}
+		local label
 		if verb ~= "" then
 			label = verb:sub(1, 1):lower() .. verb:sub(2)
-			argument = clean(call.argument)
-			rest = clean(call.arguments)
-			if rest == "" and call.status == "error" then
-				rest, rest_token = output_summary(call), "tool.error"
-			end
 		else
 			label = call.kind == "shell" and "$" or clean(call.label)
-			argument = clean(call.argument)
-			if call.status == "interrupted" then
-				rest = output_summary(call)
-				if rest == "" and call.kind == "edit" then rest = "not applied" end
-			elseif call.status == "error" then
-				rest = output_summary(call)
-				if rest == "" then rest = clean(call.summary) end
-				rest_token = "tool.error"
-			elseif call.kind == "edit" then
-				rest = edit_summary(call) or ""
-			elseif call.kind == "write" then
-				local added = tonumber(call.added) or 0
-				rest = added > 0 and (added == 1 and "1 line" or tostring(added) .. " lines") or clean(call.summary)
-			elseif call.kind == "shell" then
-				rest = output_summary(call)
-				if rest == "" then rest = clean(call.summary) end
-			else
-				rest = clean(call.summary)
-			end
 		end
-
-		local added, removed = tonumber(call.added) or 0, tonumber(call.removed) or 0
-		if call.kind == "edit" and call.status == "success" then
-			meta[#meta + 1] = ("+%d -%d"):format(added, removed)
-		end
-		local exit = clean(call.exit)
-		if exit ~= "" and exit ~= "exit 0" then meta[#meta + 1] = exit end
-		if call.status == "interrupted" then meta[#meta + 1] = "cancelled" end
-		if (tonumber(call.elapsed_ms) or 0) >= 1000 then meta[#meta + 1] = elapsed_text(call.elapsed_ms) end
-
-		head = concat(
-			head,
-			span(label, "text.primary", { bold = true }),
-			span(argument ~= "" and (" " .. argument) or "", "text.secondary")
+		local argument = clean(call.argument)
+		local detail, detail_token = fold_detail(call)
+		local head = concat(
+			span(" "),
+			span(mark.glyph, mark.token),
+			span(" "),
+			span(label, "text.muted"),
+			span(argument ~= "" and (" " .. argument) or "", "text.primary")
 		)
-		local meta_spans = span(table.concat(meta, " · "), "text.muted")
-		if meta_spans[1] then meta_spans[1].text = "  " .. meta_spans[1].text end
-		local rest_spans = span(rest, rest_token)
-		if rest_spans[1] then rest_spans[1].text = "  " .. rest_spans[1].text end
-
-		return fit_row(head, rest_spans, meta_spans, cols)
+		local detail_spans = span(detail, detail_token)
+		if detail_spans[1] then detail_spans[1].text = "  " .. detail_spans[1].text end
+		return fit_row(head, detail_spans, cols)
 	end
 
 	return {

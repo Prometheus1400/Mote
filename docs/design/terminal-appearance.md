@@ -58,7 +58,7 @@ Moving through `/theme` previews a palette on live surfaces only. Confirming one
 
 ## The mote-minimal preset
 
-[`mote-minimal`](../../plugins/presets/looks/mote-minimal.lua) is Mote's native look with folded tool calls. It registers no composer, message, thinking or picker hook, so those surfaces and their spacing stay native, and returns only a `render` function to `mote.tools`. While collapsed, `render` draws one row per call in the group's order without blank rows between them: a native status mark, bold label and secondary argument, then a muted summary (`tool.error` when failed). Shell calls take the summary from the last non-blank line of `output_tail`, edits from the first added diff line plus `+a -r` in the meta tail, and writes from `added`. When a row is too wide, `fit_row` clips the head before the summary and meta so `exit N`, `cancelled` and `+a -r` survive narrow terminals.
+[`mote-minimal`](../../plugins/presets/looks/mote-minimal.lua) is Mote's native look with folded tool calls. It registers no composer, message, thinking or picker hook, so those surfaces and their spacing stay native, and returns only a `render` function to `mote.tools`. While collapsed, `render` draws one row per call in the group's order without blank rows between them: a native status mark, a muted label (or `verb`) and the argument in `text.primary`. A second phrase follows after two spaces only when the mark is not enough: `+a -r` on a successful edit, `not applied` or `cancelled` when interrupted, or the last non-blank line of `output_tail` (`exit N` when there is none) in `tool.error` on failure. When a row is too wide, `fit_row` clips the head around a short `+a -r` detail, and splits the row in half between head and long error text otherwise.
 
 When `ctx.expanded` is true, `render` returns the `default` rows it was handed. Because `mote-minimal` leaves `mote.tools` on `layout = "native"`, those rows are `nil` and Mote draws native detail (or the user's `mote.tools` layout if they chose a non-native one). Ctrl+O therefore needs no extra key handler: the existing expand/collapse toggle switches between the summary lines and native detail, and finished output still moves to native scrollback.
 
@@ -259,7 +259,7 @@ mote.tools.register({ name = "deploy", handler = run, display = {
 | `codex` | `• Deployed shop (to eu-west)` |
 | `claude-code` | `⏺ Deploy(shop)` with `⎿  Deployed shop (to eu-west)` below |
 | `quiet` | `deployed shop · to eu-west`; several calls become a count under the label |
-| `mote-minimal` | `• started dev server  npm run dev` |
+| `mote-minimal` | `• started dev server` |
 
 - **When:** it runs each time the call is drawn, also for old sessions. Derive the answer from the call alone. It does not run while the model is still writing the arguments. Return `nil` to leave a call to the other hints.
 - **Status:** `running`, `success`, `error`, `interrupted` or `unresolved`. Give the verb a form for the first three. For the last two the verb is dropped, because the look says what happened.

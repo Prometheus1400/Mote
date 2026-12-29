@@ -23,7 +23,7 @@ local function token_of(spans, wanted)
 	return nil
 end
 
-test("each call is one summary line with native marks and tokens", function()
+test("each call folds to a short summary line that only shows error or edit facts", function()
 	local s = start()
 	local rows, spans = draw(s, {
 		{
@@ -102,20 +102,19 @@ test("each call is one summary line with native marks and tokens", function()
 		},
 	})
 	eq(rows, {
-		" • $ cargo test  test result: ok. 12 passed",
-		" × $ cargo clippy  error: 1 error found  exit 101",
-		" • edit src/agent.rs  let retries = 3;  +3 -1",
-		" • write notes/plan.md  12 lines",
-		" • read src/session.rs  420 lines",
-		" · $ cargo build  2.3s",
-		" • github: search_issues repo:mote  #1 first match",
-		" • started dev server  npm run dev",
-		" • codemode await fanout()  12 lines · 340 bytes · 2 calls",
+		" • $ cargo test",
+		" × $ cargo clippy  error: 1 error found",
+		" • edit src/agent.rs  +3 -1",
+		" • write notes/plan.md",
+		" • read src/session.rs",
+		" · $ cargo build",
+		" • search_issues repo:mote",
+		" • started dev server",
+		" • codemode await fanout()",
 	})
 	eq(token_of(spans[1], "•"), "tool.success")
-	eq(token_of(spans[1], "$"), "text.primary")
-	eq(token_of(spans[1], "cargo test"), "text.secondary")
-	eq(token_of(spans[1], "test result"), "text.muted")
+	eq(token_of(spans[1], "$"), "text.muted")
+	eq(token_of(spans[1], "cargo test"), "text.primary")
 	eq(token_of(spans[2], "×"), "tool.error")
 	eq(token_of(spans[2], "error: 1 error"), "tool.error")
 	eq(token_of(spans[6], "·"), "tool.running")
@@ -163,9 +162,8 @@ test("a failed edit shows its error and a cancelled edit never reads as applied"
 	})
 	lacks(rows[1], "let broken")
 	lacks(rows[2], "let applied")
-	has(rows[1], "error: patch did not apply")
-	has(rows[2], "not applied")
-	has(rows[2], "cancelled")
+	eq(rows[1], " × edit src/agent.rs  error: patch did not apply")
+	eq(rows[2], " × edit src/agent.rs  not applied")
 	lacks(rows[2], "+1 -0")
 end)
 
@@ -206,13 +204,13 @@ test("summary lines fit narrow and wide widths without losing facts", function()
 			assert(cols <= width, ("row %q is %d cols, wider than %d"):format(row, cols, width))
 			assert(not row:find("\n", 1, true), "one row per call")
 		end
-		if width >= 40 then
-			has(rows[1], "exit 101")
-			has(rows[2], "+12 -5")
-		end
+		if width >= 20 then has(rows[2], "+12 -5") end
 	end
-	local narrow = draw(s, calls, { width = 40 })
-	has(narrow[2], "+12 -5")
+	-- A long command and long error share the row with no blank tail.
+	local wide = draw(s, calls, { width = 80 })
+	local _, cols = wide[1]:gsub("[^\128-\191]", "")
+	eq(cols, 80)
+	has(draw(s, calls, { width = 40 })[2], "+12 -5")
 end)
 
 local function committed(t) return table.concat(t:transcript().rows, "\n") end
@@ -226,15 +224,15 @@ test("ctrl+o unfolds a folded command to native detail and back in a real sessio
 	local t = s:terminal()
 	t:shows("Write a message…")
 	t:send("run the check")
-	-- Folded in the committed transcript: command and last line, not the other rows.
+	-- Folded in the committed transcript: only the command, none of its output.
 	s:eventually(function()
 		local text = committed(t)
-		assert(text:find("$ printf", 1, true) and text:find("winner-3", 1, true), text)
+		assert(text:find("$ printf", 1, true) and text:find("Checked the output.", 1, true), text)
 	end)
 	local folded = committed(t)
 	lacks(folded, "alpha-1")
 	lacks(folded, "omega-2")
-	has(committed(t), "Checked the output.")
+	lacks(folded, "winner-3")
 	-- ctrl+o brings back native detail with the whole output.
 	t:press("ctrl+o")
 	s:eventually(function()
@@ -245,7 +243,7 @@ test("ctrl+o unfolds a folded command to native detail and back in a real sessio
 	s:eventually(function()
 		local text = committed(t)
 		assert(
-			text:find("$ printf", 1, true) and text:find("winner-3", 1, true) and not text:find("alpha-1", 1, true),
+			text:find("$ printf", 1, true) and not text:find("alpha-1", 1, true) and not text:find("winner-3", 1, true),
 			text
 		)
 	end)
