@@ -99,12 +99,19 @@ mote plugins restore       # return to commits in plugins.lock.json
 mote plugins clean         # remove unused checkouts
 ```
 
-`/plugins` offers the same operations in the terminal. `mote plugins update
-REPO` updates one repository; all commands accept `--init PATH`. Checkouts
-live in `$XDG_DATA_HOME/mote/plugins`, and `plugins.lock.json` beside
-`init.lua` records the exact commits. Left at the defaults, a repository
-follows the newest release compatible with the installed Mote; without a
-release, the default branch. Pin a repository when you need a fixed copy:
+`/plugins` offers the same operations in the terminal; all commands accept
+`--init PATH`. `mote plugins update REPO` updates one repository. `REPO` is
+its name as `list` shows it, or the end of that name, such as `tools`. When
+several names end that way, nothing is updated and you are asked for the full
+one.
+
+Checkouts live in `$XDG_DATA_HOME/mote/plugins`, and `plugins.lock.json`
+beside `init.lua` records the exact commits. After you change a pin or a URL,
+run `update`, which records it. Until then `restore` refuses that repository.
+
+Left at the defaults, a repository follows the newest release compatible with
+the installed Mote; without a release, the default branch. Pin a repository
+when you need a fixed copy:
 
 | Pin | Update target |
 | --- | --- |
@@ -119,12 +126,15 @@ manifest names the same plugin API number as this Mote, or has no manifest.
 No matching release leaves the checkout unchanged and reports what to update.
 An entry with no pin follows releases, so `branch = "main"` is for following
 Mote's work between releases. Mote reads no network while loading plugins.
-Local changes in a checkout are never overwritten or deleted. `clean` also keeps
-a checkout with commits that no remote branch or tag has, on a branch, in a
-stash or checked out. Files that git ignores, such as build output, don't keep
-it: they are deleted with the checkout, and `clean` names them. For a checkout
-you are editing, use `dir` rather than the repository name. The exact pin,
-manifest and manager rules are in
+
+Your own work in a checkout stays. Local changes are never overwritten or
+deleted. `update` and `restore` keep a commit of yours that is on no branch or
+tag: they leave the checkout as it is until you put the commit on a branch with
+`git branch`. `clean` keeps a checkout with commits that no remote branch or
+tag has, on a branch, in a stash or checked out. Files that git ignores, such
+as build output, don't keep it: they are deleted with the checkout, and `clean`
+names them. For a checkout you are editing, use `dir` rather than the
+repository name. The exact pin, manifest and manager rules are in
 [which plugins load](../../docs/design/extension-host.md#which-plugins-load)
 and [the plugin manager decision](../../docs/decisions/0098-git-plugin-manager.md).
 

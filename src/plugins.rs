@@ -22,6 +22,10 @@ pub const MANIFEST: &str = "mote-plugins.json";
 /// Records exact commits, beside `init.lua`.
 pub const LOCKFILE: &str = "plugins.lock.json";
 
+/// Refs under this name the commits that Mote checked out. They are not the
+/// user's work, also after upstream drops them.
+const OWN_REFS: &str = "refs/mote";
+
 /// Repositories that git works on at the same time.
 const AT_ONCE: usize = 8;
 
@@ -524,7 +528,14 @@ fn release_at(root: &Path, commit: &str) -> Option<String> {
 }
 
 fn checkout(root: &Path, commit: &str) -> anyhow::Result<()> {
-    git(root, &["checkout", "--quiet", "--detach", commit]).map(drop)
+    let record = |name: &str| {
+        let name = format!("{OWN_REFS}/{name}");
+        git(root, &["update-ref", &name, commit])
+    };
+    // Two refs, so that HEAD is at one of them if Mote is killed in between.
+    record("next")?;
+    git(root, &["checkout", "--quiet", "--detach", commit])?;
+    record("checked-out").map(drop)
 }
 
 fn refuse_local_changes(root: &Path) -> anyhow::Result<()> {
@@ -538,9 +549,33 @@ fn refuse_local_changes(root: &Path) -> anyhow::Result<()> {
     }
 }
 
+/// Refuse to move away from commits that only HEAD holds.
+fn refuse_stranded_commits(root: &Path) -> anyhow::Result<()> {
+    let own = format!("--glob={OWN_REFS}");
+    let args = [
+        "rev-list",
+        "--max-count=1",
+        "HEAD",
+        "--not",
+        "--branches",
+        "--remotes",
+        "--tags",
+        &own,
+    ];
+    if git(root, &args)?.is_empty() {
+        Ok(())
+    } else {
+        Err(anyhow::anyhow!(
+            "'{0}' is at a commit that no branch or tag has, so it was left as it is; put it \
+             on a branch with `git -C '{0}' branch NAME` and try again",
+            root.display()
+        ))
+    }
+}
+
 /// Refuse a checkout with commits that no remote branch or tag has, which
-/// deleting it would lose. `locked` is the commit the lockfile has for it.
-fn refuse_unpublished_commits(root: &Path, locked: Option<&str>) -> anyhow::Result<()> {
+/// deleting it would lose.
+fn refuse_unpublished_commits(root: &Path) -> anyhow::Result<()> {
     // `git clone` makes a local branch that Mote never moves. Upstream can
     // drop what it points at, so while nothing else has moved it, it holds no
     // work of the user's.
@@ -561,16 +596,11 @@ fn refuse_unpublished_commits(root: &Path, locked: Option<&str>) -> anyhow::Resu
             cloned.push(format!("--exclude={branch}"));
         }
     }
-    let head = resolve(root, "HEAD")?;
+    let own = format!("--glob={OWN_REFS}");
     let mut args = vec!["rev-list", "--max-count=1", "HEAD"];
     args.extend(cloned.iter().map(String::as_str));
     // `--all` has the local branches and the stash.
-    args.extend(["--all", "--not", "--remotes", "--tags"]);
-    // Mote checked out the locked commit, so it is not the user's work, also
-    // when upstream has since dropped it.
-    if locked == Some(head.as_str()) {
-        args.push(&head);
-    }
+    args.extend(["--all", "--not", "--remotes", "--tags", &own]);
     if git(root, &args)?.is_empty() {
         Ok(())
     } else {
@@ -752,6 +782,15 @@ impl Report {
     }
 }
 
+/// Which lockfile entries a command writes for the repositories it succeeds on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Record {
+    /// Those of checkouts that moved, and missing ones.
+    New,
+    /// All, because the URL or pin can change while the commit stays.
+    Every,
+}
+
 /// Runs the plugin commands for the repositories `init.lua` names.
 pub struct Manager<'a> {
     pub paths: &'a PluginPaths,
@@ -759,9 +798,35 @@ pub struct Manager<'a> {
 }
 
 impl Manager<'_> {
+    /// The one git repository that `name` means.
+    fn named(&self, name: &str) -> anyhow::Result<&Repo> {
+        let git = || {
+            self.repos
+                .iter()
+                .filter(|repo| matches!(repo.source, Source::Git { .. }))
+        };
+        if let Some(repo) = git().find(|repo| repo.name == name) {
+            return Ok(repo);
+        }
+        let end = format!("/{name}");
+        let matches: Vec<&Repo> = git().filter(|repo| repo.name.ends_with(&end)).collect();
+        match matches.as_slice() {
+            [] => anyhow::bail!("init.lua names no git plugin repository '{name}'"),
+            [repo] => Ok(repo),
+            several => {
+                let names: Vec<&str> = several.iter().map(|repo| repo.name.as_str()).collect();
+                anyhow::bail!(
+                    "'{name}' is short for several repositories, so nothing was updated; use \
+                     the full name of one: {}",
+                    names.join(", ")
+                )
+            }
+        }
+    }
+
     /// Clone what is missing, at the locked commit when there is one.
     pub fn install(&self) -> anyhow::Result<Vec<Report>> {
-        self.each(|repo, url, pin, lock| {
+        self.each(self.repos, Record::New, |repo, url, pin, lock| {
             if repo.is_installed() {
                 return Ok(Change::Unchanged);
             }
@@ -773,7 +838,7 @@ impl Manager<'_> {
 
     /// Fetch, and say what `update` would do. No plugin file changes.
     pub fn check(&self) -> anyhow::Result<Vec<Report>> {
-        self.each(|repo, url, pin, _| {
+        self.each(self.repos, Record::New, |repo, url, pin, _| {
             if !repo.is_installed() {
                 anyhow::bail!("not installed");
             }
@@ -788,18 +853,14 @@ impl Manager<'_> {
         })
     }
 
-    /// Move to the newest version each pin allows. `only` limits it to
-    /// repositories whose name ends with that text.
+    /// Move to the newest version each pin allows. `only` limits it to one
+    /// repository, by its name or an end of it that no other one has.
     pub fn update(&self, only: Option<&str>) -> anyhow::Result<Vec<Report>> {
-        if let Some(only) = only
-            && !self.repos.iter().any(|repo| matches_name(repo, only))
-        {
-            anyhow::bail!("init.lua names no plugin repository '{only}'");
-        }
-        self.each(|repo, url, pin, _| {
-            if only.is_some_and(|only| !matches_name(repo, only)) {
-                return Ok(Change::Unchanged);
-            }
+        let repos = match only {
+            Some(name) => std::slice::from_ref(self.named(name)?),
+            None => self.repos,
+        };
+        self.each(repos, Record::Every, |repo, url, pin, _| {
             if !repo.is_installed() {
                 let commit = clone(repo, url, pin, None)?;
                 return Ok(Change::Installed { commit });
@@ -812,7 +873,7 @@ impl Manager<'_> {
 
     /// Put every checkout at its locked commit.
     pub fn restore(&self) -> anyhow::Result<Vec<Report>> {
-        self.each(|repo, url, pin, lock| {
+        self.each(self.repos, Record::New, |repo, url, pin, lock| {
             let locked = locked_commit(lock, repo, url, pin)
                 .context("the lockfile has no commit for this repository and pin")?;
             if !repo.is_installed() {
@@ -836,10 +897,9 @@ impl Manager<'_> {
             if self.repos.iter().any(|repo| repo.root == root) {
                 continue;
             }
-            let locked = lock.get(&name).map(|entry| entry.commit.as_str());
             let removed = (|| {
                 refuse_local_changes(&root)?;
-                refuse_unpublished_commits(&root, locked)?;
+                refuse_unpublished_commits(&root)?;
                 let ignored = ignored_files(&root)?;
                 std::fs::remove_dir_all(&root)
                     .with_context(|| format!("cannot delete '{}'", root.display()))?;
@@ -849,7 +909,7 @@ impl Manager<'_> {
             reports.push(Report { name, change });
         }
         let before = lock.len();
-        // A later `clean` needs the locked commit of a checkout that stayed.
+        // A checkout that stayed is still what its entry describes.
         lock.retain(|name, _| {
             self.repos.iter().any(|repo| &repo.name == name)
                 || reports.iter().any(|report| {
@@ -862,18 +922,18 @@ impl Manager<'_> {
         Ok(reports)
     }
 
-    /// Run `action` on every git repository, a few at a time, then record
-    /// where each one is.
-    /// One failure does not stop the others.
+    /// Run `action` on every git repository of `repos`, a few at a time, then
+    /// record where they are. One failure does not stop the others.
     fn each(
         &self,
+        repos: &[Repo],
+        record: Record,
         action: impl Fn(&Repo, &str, &Pin, &Lock) -> anyhow::Result<Change> + Sync,
     ) -> anyhow::Result<Vec<Report>> {
         let mut lock = read_lock(&self.paths.lockfile)?;
         let before = lock.clone();
         let mut reports = Vec::new();
-        let git: Vec<(&Repo, &str, &Pin)> = self
-            .repos
+        let git: Vec<(&Repo, &str, &Pin)> = repos
             .iter()
             .filter_map(|repo| match &repo.source {
                 Source::Git { url, pin } => Some((repo, url.as_str(), pin)),
@@ -898,7 +958,7 @@ impl Manager<'_> {
         for ((repo, url, pin), change) in git.into_iter().zip(changes) {
             let change = change.unwrap_or_else(|error| Change::Failed(format!("{error:#}")));
             let moved = matches!(change, Change::Installed { .. } | Change::Moved { .. });
-            if (moved || !lock.contains_key(&repo.name))
+            if (record == Record::Every || moved || !lock.contains_key(&repo.name))
                 && !matches!(change, Change::Failed(_))
                 && let Some(commit) = repo.commit()
             {
@@ -921,10 +981,6 @@ impl Manager<'_> {
         }
         Ok(reports)
     }
-}
-
-fn matches_name(repo: &Repo, text: &str) -> bool {
-    repo.name == text || repo.name.ends_with(&format!("/{text}"))
 }
 
 /// The locked commit, unless the entry is for another URL or pin.
@@ -992,6 +1048,7 @@ fn move_to(root: &Path, revision: &str) -> anyhow::Result<Change> {
     if from == to {
         return Ok(Change::Unchanged);
     }
+    refuse_stranded_commits(root)?;
     let log = log_between(root, &from, &to)?;
     checkout(root, &to)?;
     Ok(Change::Moved { from, to, log })
@@ -1071,6 +1128,14 @@ mod tests {
                 name: "local/remote".into(),
                 root: self.paths.checkouts.join("local/remote"),
                 source: Source::Git { url, pin },
+            }
+        }
+
+        fn repo_named(&self, name: &str) -> Repo {
+            Repo {
+                name: name.into(),
+                root: self.paths.checkouts.join(name),
+                ..self.repo(Pin::Default)
             }
         }
 
@@ -1438,6 +1503,182 @@ mod tests {
             "local/remote  removed, with ignored files: 1.tmp, 2.tmp, 3.tmp, 4.tmp, 5.tmp and 1 more"
         );
         assert!(!repos[0].root.exists());
+    }
+
+    /// What `update` or `restore` did to the only repository.
+    fn only_change(reports: anyhow::Result<Vec<Report>>) -> Change {
+        let mut reports = reports.unwrap();
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        reports.remove(0).change
+    }
+
+    #[test]
+    fn a_move_keeps_a_detached_commit() {
+        let (fixture, root) = installed();
+        let published = resolve(&root, "HEAD").unwrap();
+        commit_in(&root, "mine");
+        let mine = resolve(&root, "HEAD").unwrap();
+        let newest = fixture.commit("two");
+        let repos = [fixture.repo(Pin::Default)];
+        let manager = manager(&fixture, &repos);
+
+        for change in [
+            only_change(manager.update(None)),
+            only_change(manager.restore()),
+        ] {
+            assert!(
+                matches!(&change, Change::Failed(why) if why.contains("put it on a branch")),
+                "{change:?}"
+            );
+            assert_eq!(resolve(&root, "HEAD").unwrap(), mine);
+        }
+
+        own_git(&root, &["branch", "mine"]);
+        let restored = only_change(manager.restore());
+        assert!(
+            matches!(&restored, Change::Moved { to, .. } if *to == published),
+            "{restored:?}"
+        );
+        own_git(&root, &["checkout", "--quiet", "--detach", "mine"]);
+        let updated = only_change(manager.update(None));
+        assert!(
+            matches!(&updated, Change::Moved { to, .. } if *to == newest),
+            "{updated:?}"
+        );
+        assert_eq!(resolve(&root, "refs/heads/mine").unwrap(), mine);
+    }
+
+    #[test]
+    fn a_move_leaves_a_commit_that_upstream_dropped() {
+        let (fixture, root) = installed();
+        let repos = [fixture.repo(Pin::Default)];
+        let manager = manager(&fixture, &repos);
+        // Past the commit that the clone's branch keeps.
+        fixture.commit("two");
+        manager.update(None).unwrap();
+
+        rewrite_upstream(&fixture);
+        let change = only_change(manager.update(None));
+        assert!(matches!(change, Change::Moved { .. }), "{change:?}");
+
+        // Another machine wrote the lockfile, so it does not name HEAD.
+        fixture.remote_git(&["commit", "--quiet", "--amend", "-m", "rewritten again"]);
+        let newest = fixture.commit("three");
+        let mut lock = read_lock(&fixture.paths.lockfile).unwrap();
+        lock.get_mut("local/remote").unwrap().commit = newest.clone();
+        write_lock(&fixture.paths.lockfile, &lock).unwrap();
+        let change = only_change(manager.restore());
+        assert!(matches!(change, Change::Moved { .. }), "{change:?}");
+        assert_eq!(resolve(&root, "HEAD").unwrap(), newest);
+    }
+
+    #[test]
+    fn a_checkout_without_the_refs_of_mote_still_moves() {
+        let (fixture, root) = installed();
+        for name in ["refs/mote/next", "refs/mote/checked-out"] {
+            own_git(&root, &["update-ref", "-d", name]);
+        }
+        fixture.commit("two");
+        let repos = [fixture.repo(Pin::Default)];
+        let change = only_change(manager(&fixture, &repos).update(None));
+        assert!(matches!(change, Change::Moved { .. }), "{change:?}");
+    }
+
+    #[test]
+    fn a_stash_does_not_stop_a_move() {
+        let (fixture, root) = installed();
+        std::fs::write(root.join("init.lua"), "-- mine\n").unwrap();
+        own_git(&root, &["stash", "push", "--quiet"]);
+        fixture.commit("two");
+        let repos = [fixture.repo(Pin::Default)];
+        let change = only_change(manager(&fixture, &repos).update(None));
+        assert!(matches!(change, Change::Moved { .. }), "{change:?}");
+        assert!(!own_git(&root, &["stash", "list"]).is_empty());
+    }
+
+    #[test]
+    fn a_short_name_updates_one_repository() {
+        let fixture = Fixture::new();
+        let repos = [
+            fixture.repo_named("host/a/tools"),
+            fixture.repo_named("host/b/tools"),
+        ];
+        let manager = manager(&fixture, &repos);
+        manager.install().unwrap();
+        let first = fixture.remote_git(&["rev-parse", "HEAD"]);
+        let second = fixture.commit("two");
+        let at = || [repos[0].commit().unwrap(), repos[1].commit().unwrap()];
+
+        let error = manager.update(Some("tools")).unwrap_err().to_string();
+        assert!(
+            error.contains("host/a/tools") && error.contains("host/b/tools"),
+            "{error}"
+        );
+        assert_eq!(at(), [first.clone(), first.clone()]);
+        let root = &repos[0].root;
+        assert_eq!(
+            resolve(root, "refs/remotes/origin/HEAD").unwrap(),
+            first,
+            "nothing was fetched"
+        );
+
+        let reports = manager.update(Some("host/b/tools")).unwrap();
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        assert_eq!(at(), [first, second.clone()]);
+        manager.update(Some("a/tools")).unwrap();
+        assert_eq!(at(), [second.clone(), second]);
+    }
+
+    #[test]
+    fn a_full_name_wins_over_a_longer_one() {
+        let fixture = Fixture::new();
+        let repos = [
+            fixture.repo_named("a/tools"),
+            fixture.repo_named("host/a/tools"),
+        ];
+        let reports = manager(&fixture, &repos).update(Some("a/tools")).unwrap();
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        assert_eq!(reports[0].name, "a/tools");
+    }
+
+    #[test]
+    fn update_records_a_pin_that_moves_nothing() {
+        let fixture = Fixture::new();
+        fixture.remote_git(&["tag", "v1"]);
+        let tagged = fixture.remote_git(&["rev-parse", "HEAD"]);
+        let repos = [fixture.repo(Pin::Tag("v1".into()))];
+        manager(&fixture, &repos).install().unwrap();
+        let entry = || read_lock(&fixture.paths.lockfile).unwrap()["local/remote"].clone();
+        let installed = entry();
+
+        let pin = Pin::Commit(tagged.clone());
+        let repos = [fixture.repo(pin.clone())];
+        let manager = manager(&fixture, &repos);
+        manager.check().unwrap();
+        manager.install().unwrap();
+        assert_eq!(entry(), installed, "only update takes a new pin");
+
+        assert_eq!(only_change(manager.update(None)), Change::Unchanged);
+        assert_eq!(entry().pin, pin.label());
+        assert_eq!(entry().commit, tagged);
+        assert_eq!(only_change(manager.restore()), Change::Unchanged);
+    }
+
+    #[test]
+    fn updating_one_repository_leaves_the_other_entries() {
+        let fixture = Fixture::new();
+        let mut repos = [
+            fixture.repo_named("host/a/one"),
+            fixture.repo_named("host/a/two"),
+        ];
+        manager(&fixture, &repos).install().unwrap();
+        let before = read_lock(&fixture.paths.lockfile).unwrap();
+        repos[1] = Repo {
+            source: fixture.repo(Pin::Branch("main".into())).source,
+            ..repos[1].clone()
+        };
+        manager(&fixture, &repos).update(Some("one")).unwrap();
+        assert_eq!(read_lock(&fixture.paths.lockfile).unwrap(), before);
     }
 
     #[test]

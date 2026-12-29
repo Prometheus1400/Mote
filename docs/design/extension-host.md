@@ -93,7 +93,11 @@ A release is a git tag such as `v1.2.0`, so this works on any host. It fits when
 
 `mote plugins`, or `/plugins` in a session, lists, checks for updates, installs, updates, restores and cleans up checkouts ([`src/plugins.rs`](../../src/plugins.rs)). They live in `$XDG_DATA_HOME/mote/plugins`, and `plugins.lock.json` beside `init.lua` records the commits. Loading never touches the network. A checkout with local changes is never overwritten or deleted.
 
-`clean` also keeps a checkout when HEAD, a local branch or the stash has a commit that no remote-tracking branch or tag contains. Two commits don't count, because Mote or git put them there and upstream may have dropped them since: HEAD when it is the commit in the lockfile, and the tip of the branch that `git clone` made while its reflog shows that nothing has moved it. A checkout that stays keeps its lockfile entry, so a later `clean` decides the same way. Ignored files don't keep a checkout, and the report names them.
+`update NAME` takes one git repository: the one with that full name, or else the only one whose name ends with it. When several do, nothing is fetched and the error lists them. Every repository that `update` succeeds on gets its current URL, pin and commit in the lockfile, also when the commit stays, so `restore` accepts a changed pin. The other commands write an entry only when a checkout is installed or moved, or has none.
+
+Mote records each commit it checks out in `refs/mote/`, so it is not taken for the user's work when upstream drops it, or when a lockfile from another machine names a different one. `update` and `restore` don't move a checkout whose HEAD has a commit that no local branch, remote-tracking branch, tag or `refs/mote/` ref contains. Git would leave it only in the reflog.
+
+`clean` also keeps a checkout when HEAD, a local branch or the stash has a commit that no remote-tracking branch or tag contains. Commits don't count when Mote or git put them there, since upstream may have dropped them: those in `refs/mote/`, and the tip of the branch that `git clone` made while its reflog shows that nothing has moved it. A checkout that stays keeps its lockfile entry. Ignored files don't keep a checkout, and the report names them.
 
 A release build [embeds this Lua](../decisions/0057-embedded-luau-defaults.md). A debug build reads it from the repository, so `/reload` picks up your edits.
 
