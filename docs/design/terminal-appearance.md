@@ -15,8 +15,10 @@ The look passes compact defaults to the dashboard, footer, activity, queue,
 dock, to-do and subagent plugins. The widget stack starts without an extra
 blank row when `mote.widgets` is enabled. The footer shows model, effort and
 thinking visibility, with context from 48 columns. The activity row keeps the
-interrupt hint and elapsed time, and the summary includes only a failure or
-interruption status.
+interrupt hint and elapsed time, and the summary keeps a failure or
+interruption status, elapsed time and the cached share of input. Both keep the
+default blank row above them: without it the working row, which has the mark and
+indent of a running call, reads as one more tool line.
 
 The look supplies a `render` function to `mote.tools`. While collapsed, `render` walks `ctx.calls` in order and groups consecutive runs of one category: `read` as `explored`, `edit` and `write` as `edited`, and `shell` as `ran`. Any other call (MCP, Code Mode, described calls, and runs of length one) draws on its own row.
 
