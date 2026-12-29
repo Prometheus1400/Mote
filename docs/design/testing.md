@@ -128,13 +128,15 @@ This needs the `rex` command and a Rex server that it can reach or start, and fa
 
 [`rust.yml`](../../.github/workflows/rust.yml) checks the format of Rust and Lua, runs Clippy and builds the API docs with every warning as an error, and runs `cargo test --locked --no-fail-fast` in a container without a network, on each pull request and each push to `main`. Every suite runs after one has failed. The job's summary lists each target with its time, and each failed test or Lua case with the command that runs it alone. The whole output of a failed run is kept as an artifact.
 
+The `from-source` job runs [`from_source.sh`](../../.github/from_source.sh): the documented `cargo install` commands name the package, the docs name the same oldest Rust as `rust-version` in [`Cargo.toml`](../../Cargo.toml), and that Rust can install the commit. It has a network, to download the dependencies.
+
 The `macos` job runs the same tests on macOS, every night and when somebody starts it with `gh workflow run rust.yml --ref BRANCH`. The [release workflow](releasing.md) runs them too. There is no container there, so [`offline_macos.sh`](../../.github/offline_macos.sh) lets the tests reach only the machine itself. It also works on your own Mac:
 
 ```sh
 .github/offline_macos.sh 'cargo test --locked'
 ```
 
-The `ci` job passes when the Linux job has passed. It is the check to require for `main`, so jobs can be added or renamed without changing the repository settings. The `macos` job does not run on pull requests or merges, because GitHub often has no Mac for it, and a run without one counts as failed. A test that fails only on macOS therefore shows up the next night. [`pr-title.yml`](../../.github/workflows/pr-title.yml) checks the [title of a pull request](../../AGENTS.md#pull-requests) on its own, so editing one does not run the tests again.
+The `ci` job passes when the two Linux jobs have passed. It is the check to require for `main`, so jobs can be added or renamed without changing the repository settings. The `macos` job does not run on pull requests or merges, because GitHub often has no Mac for it, and a run without one counts as failed. A test that fails only on macOS therefore shows up the next night. [`pr-title.yml`](../../.github/workflows/pr-title.yml) checks the [title of a pull request](../../AGENTS.md#pull-requests) on its own, so editing one does not run the tests again.
 
 Each night the Linux job also repeats the tests that depend on timing, and runs the Lua tests and the spacing matrix on both stores. The same here:
 

@@ -144,7 +144,7 @@ pub async fn command(paths: &AppPaths) -> anyhow::Result<()> {
                 println!(
                     "Mote {newest} is available, and this is {running}, built from source. \
                      Update it with:\n  \
-                     cargo install --locked --git https://github.com/Prometheus1400/Mote --tag v{newest}\n  \
+                     cargo install --locked --git https://github.com/Prometheus1400/Mote --tag v{newest} mote\n  \
                      mote plugins update"
                 );
                 return Ok(());

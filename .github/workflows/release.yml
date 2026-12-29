@@ -29,14 +29,27 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      CLIFF: git-cliff-2.14.2-x86_64-unknown-linux-musl
+      CLIFF_SHA256: fa21e2fc70046fcfd0e43e5e4613873ab799aff3d9dc8559c00d31b270e417d0
     outputs:
       version: ${{ steps.plan.outputs.version }}
       build: ${{ steps.plan.outputs.build }}
       publish: ${{ steps.plan.outputs.publish }}
     steps:
+      # With every commit and tag, for the check of the notes.
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
+      # On every run, so that a pull request shows when this stops working.
+      - name: Get git-cliff
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/cliff.tar.gz" \
+            "https://github.com/orhun/git-cliff/releases/download/v2.14.2/$CLIFF.tar.gz"
+          echo "$CLIFF_SHA256  $RUNNER_TEMP/cliff.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/cliff.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/git-cliff-2.14.2" >> "$GITHUB_PATH"
       - name: Decide what to do
         id: plan
         env:
@@ -48,6 +61,7 @@ jobs:
           publish=false
           if [ "$version" != 0.0.0 ] && [ -z "$tag" ]; then
             .github/release/notes.sh "$version" | tee -a "$GITHUB_STEP_SUMMARY"
+            .github/release/check_notes.sh "$version"
             if [ "$EVENT" = push ]; then publish=true; fi
           fi
           build=$publish

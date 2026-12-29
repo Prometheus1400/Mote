@@ -105,6 +105,19 @@ jobs:
           .github/offline.sh 'cargo clean --locked -p mote'
           du -sh target
 
+  # What the README tells people to run, with the oldest Rust it names.
+  from-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Cargo installs from this clone, which it cannot do from a shallow one.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install from source
+        run: .github/from_source.sh
+
   # Every night, or when started by hand: GitHub often has no Mac, and a run
   # without one counts as failed. The release workflow has its own Mac job.
   # No container here, so the script blocks the network itself.
@@ -170,7 +183,7 @@ jobs:
   # skipped check as passed.
   ci:
     if: ${{ always() }}
-    needs: [test]
+    needs: [test, from-source]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

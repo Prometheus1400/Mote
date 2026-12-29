@@ -17,8 +17,8 @@ fail() {
 
 from_source() {
   fail "$1
-Build it from source instead. This needs Rust (https://rustup.rs) and a C compiler:
-  cargo install --locked --git https://github.com/Prometheus1400/Mote"
+Build it from source instead. This needs Rust 1.95 or newer (https://rustup.rs) and a C compiler:
+  cargo install --locked --git https://github.com/Prometheus1400/Mote mote"
 }
 
 platform() {
