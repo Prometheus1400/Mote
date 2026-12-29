@@ -6,12 +6,13 @@
 //! terminal frontend through the production `SessionPort`, the
 //! headless client submits literal lines as turns. An explicit
 //! `--connection NAME --model ID` selects that provider route
-//! exactly; otherwise a resumed session's saved model choice takes
-//! precedence over the saved default. Without a connected model
-//! there is no route: the terminal keeps prompts until one is
-//! connected, and headless prompts fail. Saved routes may read
-//! stored credentials or reach their provider. There is no fallback
-//! between routes. Run `--help` for flags.
+//! exactly, until the user picks another model; otherwise a resumed
+//! session's saved model choice takes precedence over the saved
+//! default. Without a connected model there is no route: the
+//! terminal keeps prompts until one is connected, and headless
+//! prompts fail. Saved routes may read stored credentials or reach
+//! their provider. There is no fallback between routes. Run `--help`
+//! for flags.
 
 use anyhow::Context as _;
 use std::io::{self, BufRead, Write};
@@ -293,7 +294,8 @@ struct CliArgs {
     hide_tool: Vec<String>,
     /// Production provider route: api-key, chatgpt, anthropic, opencode-go, or a
     /// name from connections.json. Requires --model ID; there is no fallback to
-    /// another route. Without --connection, a resumed session's saved model
+    /// another route. The model is used in every session of the run until you
+    /// pick another one. Without --connection, a resumed session's saved model
     /// choice or the saved default is used. With neither, connect one with
     /// /login; a headless prompt then fails. api-key, anthropic and opencode-go
     /// read their stored key or the matching environment variable. chatgpt never

@@ -454,8 +454,9 @@ pub struct PersistentConfig {
     pub store_root: PathBuf,
     /// Directory recorded for newly created sessions.
     pub directory: PathBuf,
-    /// The route to start with. Without one, no prompt is accepted until a
-    /// session's choice, the saved default or a selection connects a model.
+    /// The route to start with, until the user picks a model. Without one, no
+    /// prompt is accepted until a session's choice, the saved default or a
+    /// selection connects a model.
     pub route: Option<PreparedRoute>,
     pub model_alias: Option<String>,
     pub observe: Observe,
@@ -512,6 +513,9 @@ struct State {
     /// Launch-only effort (`--effort`): applied once, at the initial
     /// activation, with no history record.
     launch_effort: Option<EffortChoice>,
+    /// The user has picked a model, so neither the route nor the model of the
+    /// launch counts any more.
+    model_picked: bool,
     /// Who the agent is (`--identity`), for every session of this run.
     identity: Option<String>,
     /// A session started by `/rewind` whose history does not yet record the
@@ -577,6 +581,7 @@ impl PersistentHeadless {
                 retired_confirmed: 0,
                 shutting_down: false,
                 launch_effort: None,
+                model_picked: false,
                 identity: None,
                 unrecorded_choices: None,
             }),
@@ -656,8 +661,8 @@ impl PersistentHeadless {
 
     /// Pin the launch route to an exact catalog key (including its
     /// account) before any session opens. An explicit CLI route takes
-    /// precedence over session history and the saved default without
-    /// rewriting either preference.
+    /// precedence over session history and the saved default, without
+    /// rewriting either, until the user picks a model.
     pub fn with_explicit_launch_model(self, key: ModelKey) -> PersistentHeadless {
         self.core.set_launch_model(key);
         self
@@ -739,9 +744,18 @@ impl HeadlessCore {
     }
 
     /// Pin the exact explicit CLI model key, including its account.
-    /// Session history and saved defaults cannot replace this route.
+    /// Session history and saved defaults do not replace it; a model the user
+    /// picks does.
     pub fn set_launch_model(&self, key: ModelKey) {
         *self.launch_model.lock().unwrap() = Some(key);
+    }
+
+    /// The model given at launch, while it still counts.
+    fn launch_model(&self) -> Option<ModelKey> {
+        if self.state.lock().unwrap().model_picked {
+            return None;
+        }
+        self.launch_model.lock().unwrap().clone()
     }
 
     fn provider_actions(&self) -> Option<Arc<dyn ProviderActions>> {
@@ -1150,8 +1164,9 @@ impl HeadlessCore {
     /// end before the new one loads.
     async fn open_vm(&self) -> ResultOf<()> {
         self.retired_processes_ended().await;
-        let launch = self.launch_model.lock().unwrap().clone();
-        let initial = match (&self.cfg.route, launch) {
+        let picked = self.state.lock().unwrap().model_picked;
+        let launch_route = self.cfg.route.as_ref().filter(|_| !picked);
+        let initial = match (launch_route, self.launch_model()) {
             (Some(prepared), Some(key)) => Some(ActiveRoute::keyed(prepared.clone(), key)),
             (Some(prepared), None) => Some(ActiveRoute {
                 address: prepared.resolver.resolve(self.cfg.model_alias.as_deref())?,
@@ -2963,11 +2978,10 @@ impl HeadlessCore {
         session.wait_confirmed(pos).await
     }
 
-    /// Restore the model choice persisted for a resumed session.
-    /// The injected action owns launch overrides: returning `None`
-    /// suppresses the saved choice so the launch route stays active.
-    /// A restored choice is prepared without consulting the local
-    /// catalog cache, so a missing or unavailable account yields the
+    /// Connect the model of a session being entered: the launch model until
+    /// the user picks one, else the carried one, the session's choice or the
+    /// saved default. A restored choice is prepared without consulting the
+    /// local catalog cache, so a missing or unavailable account yields the
     /// action's typed stub/failure instead of silently switching
     /// providers or spending credit.
     async fn restore_session_route(
@@ -2976,8 +2990,7 @@ impl HeadlessCore {
         read_history: bool,
         carried: Option<&ModelKey>,
     ) -> ResultOf<()> {
-        let launch = self.launch_model.lock().unwrap().clone();
-        if let Some(key) = launch {
+        if let Some(key) = self.launch_model() {
             // An explicit route wins. Connect it if the caller did not.
             let installed = self.state.lock().unwrap().route.is_some();
             if !installed && let Some(actions) = self.provider_actions() {
@@ -3220,6 +3233,7 @@ impl HeadlessCore {
         // target's capability at resolution time.
         let target_effort = actions.model_effort(&key)?;
         self.install_route(prepared, key.clone());
+        self.state.lock().unwrap().model_picked = true;
         if let (Some(choice), Some(session)) = (target_effort, self.session()) {
             let diagnostic = serde_json::json!({ "model": key.model });
             if let crate::contracts::EffortChange::Recorded(pos) =

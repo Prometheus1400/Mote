@@ -52,7 +52,7 @@ The [list](../../src/providers/model_sizes.json) ships with Mote, which never fe
 
 ## Choosing a model
 
-The route comes from the first of these that is set: the command line, the session's saved choice, the default in `settings.json`.
+The route comes from the first of these that is set: the command line, the session's saved choice, the default in `settings.json`. The command line counts for every session of the run until the user picks a model. A refused selection is not a pick, and neither is signing in or out.
 
 A route is used only while its connection has the key or sign-in it needs. Otherwise there is no model, and [no other one stands in](../decisions/0100-require-a-connected-model.md). [`headless/connect.rs`](../../src/headless/connect.rs) refuses a prompt before the session accepts it, so nothing is saved, and keeps the chosen model to try again. The session still opens, so it can be read, named and resumed.
 

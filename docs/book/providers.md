@@ -139,13 +139,14 @@ reason is still failed and releases no tool calls.
 ## Choosing a model and checking what it costs
 
 Mote prefers, in order, a command-line route, the session's saved choice, and
-the default in `settings.json`. `/models` only runs between turns and saves the
-new choice as a `mote.model` entry before switching; if saving fails, the old
-route stays. A cached model list is only for display and does not prove access.
-Mote does not show prices. The budget is the window minus tools, formatting
-and room for the reply; long requests cost more. Mote never silently switches
-a model after a usage limit or because another key is present. See
-[choosing a model](../../docs/design/providers.md#choosing-a-model).
+the default in `settings.json`. The command-line route counts in every session
+of the run until you pick a model, even the same one again. `/models` only runs
+between turns and saves the new choice as a `mote.model` entry before switching;
+if saving fails, the old route stays. A cached model list is only for display and
+does not prove access. Mote does not show prices. The budget is the window minus
+tools, formatting and room for the reply; long requests cost more. Mote never
+silently switches a model after a usage limit or because another key is present.
+See [choosing a model](../../docs/design/providers.md#choosing-a-model).
 
 The model and effort selected for a session can be changed from the terminal
 without editing configuration. To choose one on launch:
