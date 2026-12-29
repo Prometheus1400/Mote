@@ -24,6 +24,10 @@ Agreed with Kaleb on 2026-12-28. Mote and its plugins get one version, one tag a
 
 - Token counts: compare `/session` with the provider's own usage for one session on each connection. Only recorded shapes are tested.
 
+## Known defects
+
+- **A Code Mode script cancelled while running is recorded as cancelled** (found by reading, not reproduced), even when a command or an edit it called may have had effects. [Decision 0032](decisions/0032-cancellation-grace-period.md) says to record that as unknown. The calls it made have their own status, but the model is only given the script's.
+
 ## Gaps
 
 - [Writing an extension](writing-extensions.md): nothing outside a clone of Mote can run a plugin's Lua tests. A plugin that `init.lua` loads by path cannot be given a name, so its exports are found under that path. `mote --headless --invoke` does not print the notices of a plugin's command.
