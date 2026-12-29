@@ -307,7 +307,8 @@ uses another home for plugins and files Mote reads there, such as `AGENTS.md`.
 recorded for a new session. Environment overrides include
 `MOTE_UPDATE_CHECK=off`, `MOTE_INSTALL_DIR`, `MOTE_VERSION`, `RUST_LOG`, the
 provider key variables in [Providers](providers.md), and the `key_env` named in
-`connections.json`.
+`connections.json`. A [`key_command`](providers.md#keys-from-a-command) there is
+a program that Mote runs.
 
 ## Write a Lua extension
 

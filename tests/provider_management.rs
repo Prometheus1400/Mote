@@ -989,6 +989,92 @@ fn a_configured_endpoint_signs_in_answers_and_signs_out_like_a_built_in_one() {
     });
 }
 
+#[cfg(unix)]
+#[test]
+fn a_key_command_connection_ignores_stored_keys_and_needs_no_login() {
+    block_on(async {
+        let auth = FakeAuth::new(Vec::new());
+        let transport = TestTransport::new();
+        let root = TempDir::new().unwrap();
+        let store = root.path().join("store");
+        let open = |source: &str| {
+            let endpoints = Endpoints::parse(&format!(
+                r#"{{"work": {{"api": "openai-chat", "base_url": "https://work.example/v1"{source}}}}}"#
+            ))
+            .unwrap();
+            Runtime::open(
+                store.clone(),
+                "conv-key-command".to_string(),
+                true,
+                RuntimeDeps {
+                    accounts: auth.clone(),
+                    discovery: auth.clone(),
+                    sign_out: auth.clone(),
+                    refresher: auth.clone(),
+                    env: Arc::new(|_| None),
+                    client: launcher::ClientDeps {
+                        transport: transport.clone(),
+                        decoder: Arc::new(OpenAiDecoder::new()),
+                    },
+                    endpoints: Arc::new(endpoints),
+                    anthropic_http: Arc::new(|_| Err(anyhow::anyhow!("offline test"))),
+                    browser: auth.clone(),
+                },
+            )
+            .unwrap()
+        };
+
+        // A key saved before the connection had a command.
+        let runtime = open("");
+        runtime.login(vec!["work".to_string()]).await.unwrap();
+        runtime
+            .submit_secret("sk-stored".to_string())
+            .await
+            .unwrap();
+        runtime.close().await;
+
+        let runtime = open(r#", "key_command": ["sh", "-c", "echo sk-command"]"#);
+        assert_eq!(
+            login_states(&runtime).await.last().unwrap(),
+            &("work".to_string(), Some("key_command".to_string()))
+        );
+        for refused in [
+            runtime.login(vec!["work".to_string()]).await.map(drop),
+            runtime.logout(vec!["work".to_string()]).await.map(drop),
+        ] {
+            let error = format!("{:?}", refused.unwrap_err());
+            assert!(error.contains("its key_command"), "{error}");
+        }
+
+        let route = runtime
+            .prepare_route(&ModelKey::new("work", None, "m"))
+            .await
+            .unwrap();
+        transport.push(go_sse("from work"));
+        attempt_ok(&route.model, "m", "work").await.unwrap();
+        assert_eq!(
+            transport.header("authorization").as_deref(),
+            Some("Bearer sk-command")
+        );
+
+        // The server turns the key down: `/login` would not help.
+        transport
+            .replies
+            .lock()
+            .unwrap()
+            .push_back(TransportResponse {
+                status: 401,
+                ..response(String::new())
+            });
+        let error = attempt_ok(&route.model, "m", "work").await.unwrap_err();
+        assert_eq!(error.stop, Stop::AuthDenied);
+        let message = error.message.unwrap_or_default();
+        assert!(message.contains("check key_command"), "{message}");
+        assert!(!message.contains("/login"), "{message}");
+        runtime.close().await;
+    });
+}
+
 #[test]
 fn go_session_header_is_stable_across_restarts_and_unique_across_projects() {
     block_on(async {

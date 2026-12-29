@@ -67,6 +67,7 @@ does not have to be listed.
 | `base_url` | For OpenAI APIs, include the version, usually `/v1`. For Anthropic, leave it out |
 | `auth` | `"bearer"`, `"none"`, or `{ "header": "api-key" }` for a key in another header. The default is `"bearer"`, or the `x-api-key` header for Anthropic |
 | `key_env` | Environment variable that holds the key. You can use `/login NAME` instead. Do not put keys in this file |
+| `key_command` | [A command that prints the key](#keys-from-a-command), for one that expires or that another tool holds |
 | `headers` | Extra headers to send with each request |
 | `models` | Models to show in `/models`. Set `context_window` to what the server really allows: without it, Mote assumes 100,000 tokens and cannot say how full the context is, only how many tokens it holds. `max_output_tokens` caps each reply. Set `images` to `true` if the model can see images |
 
@@ -80,6 +81,40 @@ The transport allows ten minutes without bytes before a read timeout, as
 against one minute for built-in providers, because local models can take long.
 A bad key or an invalid JSON file is not a model fallback. These rules are in
 [configured endpoints](../../docs/design/providers.md#configured-endpoints).
+
+### Keys from a command
+
+Some endpoints take short-lived tokens from a CLI, an SSO session or a password
+manager. Give the connection the command that prints one:
+
+```json
+{
+  "work": {
+    "api": "openai-responses",
+    "base_url": "https://llm.example.com/v1",
+    "key_command": ["/usr/local/bin/credential-helper", "token"],
+    "models": [{ "id": "coding-model", "context_window": 200000 }]
+  }
+}
+```
+
+What the command prints to standard output, trimmed, is the key, sent as
+`auth` says. It has to be one line.
+
+- Mote runs it before each request to the endpoint, so a new token is used at
+  once. It keeps none. If getting a token is slow, cache it in the helper.
+- It is a program and its arguments, with no shell: nothing expands `~`,
+  variables or pipes. Use an absolute path or a program on `PATH`. For a shell
+  line, write `["sh", "-c", "..."]`.
+- It runs in Mote's config directory, with Mote's environment.
+- It cannot ask you anything: it has no input and no terminal. Sign in to the
+  helper outside Mote.
+- It has 30 seconds. Cancelling the turn stops it.
+- When it fails, the request fails. Mote shows the exit status but none of the
+  command's output, so run the command in a terminal to see why.
+
+A connection has `key_env` or `key_command`, not both. `/login` and `/logout`
+do not apply to it, and a key saved for it earlier is not used.
 
 ### Context windows
 

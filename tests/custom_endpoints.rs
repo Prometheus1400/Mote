@@ -484,3 +484,99 @@ fn a_plugin_request_reaches_the_connection_it_names() {
     assert!(results[3].contains("unknown_connection"), "{results:?}");
     assert!(results[4].contains("credential_unavailable"), "{results:?}");
 }
+
+/// A key command that counts its runs, so each request shows which run gave
+/// its key.
+#[cfg(unix)]
+const COUNTING: &str = "echo run >> runs; echo key-$(($(wc -l < runs)))";
+
+#[cfg(unix)]
+#[test]
+fn a_key_command_is_run_for_each_request_and_only_then() {
+    let root = TempDir::new().unwrap();
+    // The turn, the side question of a plugin, and the end of the turn.
+    let (origin, requests) = serve_in_order(vec![
+        responses_calls(&[json!({})]),
+        responses_reply(),
+        responses_reply(),
+    ]);
+    write_connections(
+        root.path(),
+        &json!({"work": {"api": "openai-responses", "base_url": format!("{origin}/v1"),
+            "key_command": ["sh", "-c", COUNTING], "models": [{"id": "coding-model"}]}})
+        .to_string(),
+    );
+    std::fs::write(root.path().join("config/mote/init.lua"), ASK_TOOL).unwrap();
+    // It runs in the config directory, so its file lands there.
+    let runs = root.path().join("config/mote/runs");
+
+    let listed = mote(root.path(), &["--list-models"]);
+    let stdout = String::from_utf8_lossy(&listed.stdout);
+    assert!(stdout.contains("work coding-model (available)"), "{stdout}");
+    assert!(!runs.exists(), "listing models ran the command");
+
+    let output = mote(
+        root.path(),
+        &[
+            "--headless",
+            "--connection",
+            "work",
+            "--model",
+            "coding-model",
+            "--prompt",
+            "hello",
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("responses answer"),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(!format!("{stdout}{stderr}").contains("key-"), "{stdout}");
+
+    for run in 1..=3 {
+        let seen = requests.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            seen.header("authorization"),
+            Some(format!("Bearer key-{run}").as_str())
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failing_key_command_stops_the_request_and_shows_no_output() {
+    let root = TempDir::new().unwrap();
+    // Nothing is served: a request would be refused and read differently.
+    for api in ["openai-chat", "anthropic-messages"] {
+        write_connections(
+            root.path(),
+            &json!({"work": {"api": api, "base_url": "http://127.0.0.1:9",
+                "key_command": ["sh", "-c", "echo sk-printed; echo sk-printed >&2; exit 7"]}})
+            .to_string(),
+        );
+        let output = mote(
+            root.path(),
+            &[
+                "--headless",
+                "--connection",
+                "work",
+                "--model",
+                "m",
+                "--prompt",
+                "hello",
+            ],
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let said = format!("{stdout}{stderr}");
+        assert!(!output.status.success(), "{api}: {said}");
+        assert!(
+            said.contains("key_command `sh` failed with exit status: 7; run it in a terminal"),
+            "{api}: {said}"
+        );
+        assert!(!said.contains("sk-printed"), "{api}: {said}");
+        assert!(!said.contains("/login"), "{api}: {said}");
+    }
+}

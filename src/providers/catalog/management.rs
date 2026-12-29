@@ -445,7 +445,7 @@ impl ProviderSettings {
                 .inner
                 .endpoints
                 .get(connection_id)
-                .is_some_and(|endpoint| endpoint.needs_key())
+                .is_some_and(|endpoint| endpoint.takes_stored_key())
     }
 
     /// True when the connection's API-key environment variable is set
