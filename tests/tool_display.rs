@@ -170,7 +170,7 @@ async fn register_tool_display_overrides_the_tools_own_hint() {
         r#"
     mote.tools.register({
         name = "lookup",
-        execute = function() return "ok" end,
+        handler = function() return "ok" end,
         display = { label = "Old", argument = "query" },
     })
     mote.ui.register_tool_display("lookup", { label = "New" })

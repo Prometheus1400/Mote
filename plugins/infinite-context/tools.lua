@@ -249,7 +249,7 @@ function M.setup(mote, opts, blocks, runtime)
 			.. "cover enough text to be worthwhile. Each summary must keep the key information of its range: exact "
 			.. "identifiers, decisions, constraints and the evidence needed to verify it.",
 		schema = compression_schema,
-		execute = function(call)
+		handler = function(call)
 			local ok, result, err = pcall(blocks.compress, call.args or {})
 			if not ok then return "Compression failed: " .. tostring(result) end
 			if not result then return rejection_message(err or "rejected") end
@@ -271,7 +271,7 @@ function M.setup(mote, opts, blocks, runtime)
 			offset = { type = "integer" },
 			page_size = { type = "integer" },
 		}, { "block_id" }),
-		execute = function(call) return recall(call.args or {}) end,
+		handler = function(call) return recall(call.args or {}) end,
 	})
 	mote.tools.register({
 		name = "infinite_context_search",
@@ -282,7 +282,7 @@ function M.setup(mote, opts, blocks, runtime)
 			{ query = { type = "string" }, limit = { type = "integer" }, first = { type = "integer" } },
 			{ "query" }
 		),
-		execute = function(call)
+		handler = function(call)
 			local s, err = status()
 			if not s then return "Search unavailable: " .. tostring(err) end
 			local args = call.args or {}
@@ -299,7 +299,7 @@ function M.setup(mote, opts, blocks, runtime)
 			first = { type = "integer" },
 			limit = { type = "integer" },
 		}, mote.json.array()),
-		execute = function(call)
+		handler = function(call)
 			local context = call.context or call.ctx
 			local session_id = call.session_id
 			if session_id == nil and type(context) == "table" then session_id = context.session_id end
@@ -315,7 +315,7 @@ function M.setup(mote, opts, blocks, runtime)
 			first = { type = "integer" },
 			limit = { type = "integer" },
 		}, mote.json.array()),
-		execute = function(call)
+		handler = function(call)
 			local args = call.args or {}
 			local detail = args.detail == "full" and "full" or "summary"
 			return cache(detail, args.first, args.limit)

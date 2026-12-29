@@ -1360,6 +1360,54 @@ async fn failed_manual_compact_save_retires_work_and_refuses_stale_edit() {
 // 6. Checks, listeners, nested tools, completion feedback (real loop).
 // ---------------------------------------------------------------------------
 
+/// A field that does not exist may have been meant to refuse, so the call does
+/// not run, whatever the rest of the verdict says.
+#[tokio::test]
+async fn a_check_that_answers_with_an_unknown_field_blocks_the_call() {
+    let fx = Fixture::new();
+    fx.write("work/README.md", ALPHA);
+    fx.write(
+        "plugins/guard.lua",
+        r#"return { setup = function()
+    local verdicts = {
+        { rejected = true, content = "not now" },
+        { ok = false },
+        { ok = true },
+        { allowed = true, reason = "why not" },
+        { allowed = true },
+    }
+    mote.tools.register_check("read", function(ctx) return verdicts[tonumber(ctx.tool.id:sub(2))] end)
+end }"#,
+    );
+    let init = fx.write("plugins/init.lua", r#"return { "./guard.lua" }"#);
+    let model = QueueModel::new();
+    let read = |id: usize| call(&format!("c{id}"), "read", json!({ "path": "README.md" }));
+    model.reply("", (1..=5).map(read).collect());
+    model.reply("done", vec![]);
+    let (hl, _r) = fx.headless(model.clone(), Some(init), big_limits(), events_log());
+    within(hl.create("s1")).await.unwrap();
+    turn_ok(&hl, "read it").await;
+
+    let records = session_records(&fx.store_root, "s1.jsonl");
+    let ended = |id: &str| {
+        let outcome = outcomes_named(&records, id)[0]["entry"]["outcome"].clone();
+        let text = |field: &str| outcome[field].as_str().unwrap().to_string();
+        (text("status"), text("content"))
+    };
+    assert_eq!(ended("c1"), ("rejected".into(), "not now".into()));
+    for (id, field) in [("c2", "ok"), ("c3", "ok"), ("c4", "reason")] {
+        let (status, content) = ended(id);
+        assert_eq!(status, "failed", "{id}: {content}");
+        assert!(
+            content.contains(&format!("the verdict has an unknown field \"{field}\"")),
+            "{id}: {content}"
+        );
+    }
+    assert_eq!(ended("c5").0, "succeeded");
+    model.check_exhausted();
+    within(hl.shutdown()).await;
+}
+
 #[tokio::test]
 async fn checks_listeners_nested_tools_and_completion_feedback() {
     let fx = Fixture::new();

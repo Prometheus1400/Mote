@@ -8,7 +8,7 @@ local TOOLS = [==[
 			name = name,
 			description = "A tool of the test",
 			schema = { type = "object" },
-			execute = function() return "" end,
+			handler = function() return "" end,
 			display = { label = name, describe = function(call)
 				local verbs = call.args.verbs
 				local verb = call.status == "running" and verbs[1] or call.status == "error" and verbs[3] or verbs[2]

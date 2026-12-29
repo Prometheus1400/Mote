@@ -125,7 +125,7 @@ return {
 			local function add(spans, item)
 				local line = { spans = mote.ui.truncate_spans(spans, ctx.width, true) }
 				if item then
-					line.key, line.action = tostring(item.id), "select"
+					line.id, line.action = tostring(item.id), "select"
 				end
 				lines[#lines + 1] = line
 			end

@@ -358,13 +358,13 @@ fn parse_color_spec(value: &Value) -> anyhow::Result<ResolvedStyle> {
             let mut style = ResolvedStyle::default();
             for (key, value) in object {
                 match key.as_str() {
-                    "color" | "fg" | "foreground" => {
+                    "fg" => {
                         style.foreground =
-                            parse_color(value.as_str().context("color must be a string")?)?;
+                            parse_color(value.as_str().context("fg must be a string")?)?;
                     }
-                    "bg" | "background" => {
+                    "bg" => {
                         style.background =
-                            parse_color(value.as_str().context("background must be a string")?)?;
+                            parse_color(value.as_str().context("bg must be a string")?)?;
                     }
                     "bold" | "dim" | "italic" | "underline" => {
                         let enabled = value.as_bool().context("attribute must be boolean")?;

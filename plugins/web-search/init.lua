@@ -113,7 +113,7 @@ return {
 				required = { "query" },
 				additionalProperties = false,
 			},
-			execute = function(call) return text_of(search(call.args)) end,
+			handler = function(call) return text_of(search(call.args)) end,
 		})
 		mote.extensions.export("search", search)
 	end,

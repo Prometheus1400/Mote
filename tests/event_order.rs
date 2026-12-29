@@ -25,7 +25,7 @@ fn plugin(turn_started: &str) -> String {
         end
         mote.tools.register({
             name = "probe", description = "probe", schema = { type = "object" },
-            execute = function()
+            handler = function()
                 log("probe")
                 return "ok"
             end,

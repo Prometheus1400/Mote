@@ -1104,7 +1104,7 @@ fn inheritance_partial_overrides_cycles_missing_parents_and_malformed_values_dia
             json!({"colors": {
                 "accent": "#112233",
                 "text.primary": "#ffffff",
-                "error": {"color": "red", "bold": true, "italic": true, "underline": true, "dim": true}
+                "error": {"fg": "red", "bold": true, "italic": true, "underline": true, "dim": true}
             }}),
         ),
         (
@@ -1663,7 +1663,7 @@ const PROBE_PLUGIN: &str = r#"return { setup = function()
         area = "above-composer",
         focusable = true,
         render = function(ctx)
-            return { type = "column", rows = {
+            return { lines = {
                 { spans = {
                     { text = "PROBE theme=" .. tostring(ctx.theme), token = "accent", attributes = { bold = true } },
                     { text = " body", token = "text.primary" },

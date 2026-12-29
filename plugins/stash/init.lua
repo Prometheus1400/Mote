@@ -105,7 +105,7 @@ return {
 					name,
 					name
 				),
-				completions = function(ctx) return #ctx.preceding == 0 and { "pop", "clear" } or {} end,
+				completions = function(ctx) return #ctx.arguments == 0 and { "pop", "clear" } or {} end,
 				handler = function(ctx)
 					if ctx.args == "pop" then
 						local before = get()

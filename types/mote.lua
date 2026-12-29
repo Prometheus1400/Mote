@@ -15,7 +15,7 @@
 ---@alias MoteOutcomeStatus "succeeded"|"rejected"|"failed"|"cancelled"|"unresolved"
 ---@alias MoteToolStatus "running"|"success"|"error"|"interrupted"|"unresolved"
 ---@alias MoteToolKind "read"|"edit"|"write"|"shell"|"codemode"|"mcp"|"generic"
----@alias MoteUiNodeType "blank"|"spacer"|"empty"
+---@alias MoteUiNodeType "blank"|"empty"
 
 ---The name of a colour. A theme says what it looks like, so use the name that says
 ---what your text is, not the one that looks right in your theme.
@@ -457,10 +457,7 @@
 ---@field name string what the model calls it by
 ---@field description? string what the tool does and when to use it, for the model
 ---@field display? MoteToolDisplay how its calls look in the terminal
----@field execute? MoteToolHandler runs the call. Needed, under this name or another
----@field run? MoteToolHandler Same as `execute`.
----@field handler? MoteToolHandler Same as `execute`.
----@field call? MoteToolHandler Same as `execute`.
+---@field handler MoteToolHandler runs the call
 ---@field schema? string|MoteJsonObject a [JSON Schema](https://json-schema.org/understanding-json-schema/) of the arguments, as a table or as text. Describe each argument: the model reads that too
 ---@field availability? MoteAvailability whether the model can call it directly, from Code Mode, or both, which is the default
 
@@ -481,12 +478,8 @@
 ---@class MoteToolCheckResult
 ---@field rejected? boolean `true` refuses the call
 ---@field allowed? boolean `true` allows the call, `false` refuses it
----@field ok? boolean Same as `allowed`.
 ---@field status? "rejected"|"succeeded" `rejected` refuses the call, `succeeded` allows it
 ---@field content? string the reason, which the model reads
----@field message? string Same as `content`.
----@field reason? string Same as `content`.
----@field error? string Same as `content`.
 
 ---@alias MoteToolCheckCallback fun(ctx: MoteToolCheckContext): MoteToolCheckVerdict
 
@@ -512,7 +505,6 @@
 ---@field draft? string|nil what is in the composer. Only with `target = "frontend"`
 
 ---@class MoteCommandResult
----@field replacement_draft? string|nil Same as `draft`.
 ---@field draft? string|nil put this in the composer. Only with `target = "frontend"`
 
 ---@alias MoteCommandHandler fun(ctx: MoteCommandContext): string|MoteCommandResult|nil
@@ -521,43 +513,30 @@
 ---@field name string of the command
 ---@field prefix string the word being typed. You may return more: Mote leaves out what does not start with it
 ---@field arguments string[] the words before it
----@field preceding string[] Same as `arguments`.
 
 ---@alias MoteCompleterCallback fun(ctx: MoteCompleterContext): string[]|nil
 
 ---@class MoteCommandOptions
 ---@field description? string shown in the menu and in `/help`
----@field target? "session"|"frontend"|"ui"|"composer" where it runs: `session`, the default, also works headless. `frontend` runs in the terminal, with the draft. `ui` and `composer` are other names for that
+---@field target? "session"|"frontend" where it runs: `session`, the default, also works headless. `frontend` runs in the terminal, with the draft
 ---@field required_args? number how many words it needs. With fewer, it does not run
----@field min_args? number Same as `required_args`.
 ---@field completions? string[]|MoteCompleterCallback what to suggest for its arguments, or a function that returns that
----@field complete? MoteCompleterCallback Same as `completions`.
----@field completion? MoteCompleterCallback Same as `completions`.
 
 ---@class MoteCommandSpec
 ---@field name string without the slash
----@field handler? MoteCommandHandler runs the command. Needed, under this name or another
----@field execute? MoteCommandHandler Same as `handler`.
----@field run? MoteCommandHandler Same as `handler`.
----@field call? MoteCommandHandler Same as `handler`.
+---@field handler MoteCommandHandler runs the command
 ---@field description? string shown in the menu and in `/help`
----@field target? "session"|"frontend"|"ui"|"composer" where it runs: `session`, the default, also works headless. `frontend` runs in the terminal, with the draft. `ui` and `composer` are other names for that
+---@field target? "session"|"frontend" where it runs: `session`, the default, also works headless. `frontend` runs in the terminal, with the draft
 ---@field required_args? number how many words it needs. With fewer, it does not run
----@field min_args? number Same as `required_args`.
 ---@field completions? string[]|MoteCompleterCallback what to suggest for its arguments, or a function that returns that
----@field complete? MoteCompleterCallback Same as `completions`.
----@field completion? MoteCompleterCallback Same as `completions`.
 
 -- ---------------------------------------------------------------------------
 -- Themes, views, actions, and editors
 -- ---------------------------------------------------------------------------
 
 ---@class MoteThemeColorSpec
----@field color? string Same as `fg`.
 ---@field fg? string the colour of the text: `#rrggbb`, `#rgb`, the name of a terminal colour, its number, or `default`
----@field foreground? string Same as `fg`.
 ---@field bg? string the colour behind it
----@field background? string Same as `bg`.
 ---@field bold? boolean
 ---@field dim? boolean
 ---@field italic? boolean
@@ -571,13 +550,9 @@
 
 ---A piece of text in one style.
 ---@class MoteStyledSpan
----@field text? string what it says
----@field content? string Same as `text`.
----@field label? string Same as `text`.
+---@field text string what it says
 ---@field token? MoteSemanticToken its colour, by name
----@field role? MoteSemanticToken Same as `token`.
 ---@field background? MoteSemanticToken the colour behind it
----@field background_token? MoteSemanticToken Same as `background`.
 ---@field attributes? MoteTextAttributes the four below, in a table of their own
 ---@field bold? boolean
 ---@field dim? boolean
@@ -585,9 +560,7 @@
 ---@field underline? boolean
 
 ---@class MoteViewActionTarget
----@field name? string of the action
----@field action? string Same as `name`.
----@field id? string Same as `name`.
+---@field name string of the action
 
 ---@alias MoteViewAction string|MoteViewActionTarget
 
@@ -607,37 +580,21 @@
 ---@class MoteViewNode
 ---@field spans? (MoteStyledSpan|string)[] the pieces of one row. A plain text is a piece without a style
 ---@field alignment? MoteTextAlignment where the row sits in the width
----@field align? MoteTextAlignment Same as `alignment`.
 ---@field padding? MotePadding empty space around the row
 ---@field background? MoteSemanticToken the colour behind the whole row
----@field background_token? MoteSemanticToken Same as `background`.
 ---@field text? string a row with one style, instead of `spans`
----@field label? string Same as `text`.
----@field title? string Same as `text`.
----@field heading? string Same as `text`.
 ---@field input? MoteViewInput  only in what a view of the area `"composer"` returns
 ---@field status? string added after `text`
 ---@field type? MoteUiNodeType `blank` is an empty row, `empty` is nothing
----@field kind? MoteUiNodeType Same as `type`.
 ---@field lines? MoteUiValue[] rows under this one, each again a value like this
----@field children? MoteUiValue[] Same as `lines`.
----@field items? MoteUiValue[] Same as `lines`.
----@field rows? MoteUiValue[] Same as `lines`.
----@field content? MoteUiValue Same as `lines`.
 ---@field value? string|number shown when there is nothing else to show
 ---@field token? MoteSemanticToken the colour of `text`, by name
----@field role? MoteSemanticToken Same as `token`.
 ---@field attributes? MoteTextAttributes the four below, in a table of their own
 ---@field bold? boolean
 ---@field dim? boolean
 ---@field italic? boolean
 ---@field underline? boolean
 ---@field selected? string the `id` of the row that is selected
----@field selected_key? string Same as `selected`.
----@field selected_id? string Same as `selected`.
----@field selected_target? string Same as `selected`.
----@field target_id? string Same as `id`.
----@field key? string Same as `id`.
 ---@field id? string a stable name for the row, so that it can be selected or clicked. The action gets it as `target_id`
 ---@field action? MoteViewAction what a click or Enter on the row runs, by the name you gave `mote.ui.register_action`
 
@@ -713,9 +670,7 @@
 
 ---A view whose `render` function is the second argument.
 ---@class MoteViewTable
----@field id? string a name for the view
----@field view_id? string Same as `id`.
----@field name? string Same as `id`.
+---@field id string a name for the view
 ---@field area? MoteViewArea where it goes
 ---@field focusable? boolean can have the keys
 ---@field when? MoteViewWhen default `main`
@@ -751,25 +706,17 @@
 
 ---@class MoteActionOptions
 ---@field view? string the view this belongs to: a `local` key works only while that one has the keys
----@field view_id? string Same as `view`.
 ---@field scope? MoteActionScope `global` works from the composer, `local`, the default, only in your views
 ---@field shortcut? string such as `alt+t`, `ctrl+g` or `f5`
----@field key? string Same as `shortcut`.
 ---@field priority? number a higher one wins the key, 0 by default
 ---@field when? MoteActionCondition[]  the shortcut matches only while all of these hold; otherwise the key goes on
 
 ---@class MoteActionSpec
----@field name? string a name for the action
----@field action? string|MoteActionHandler the name, if `name` is missing, or the handler
----@field handler? MoteActionHandler runs when the key is pressed. Needed, under this name or another
----@field execute? MoteActionHandler Same as `handler`.
----@field run? MoteActionHandler Same as `handler`.
----@field fn? MoteActionHandler Same as `handler`.
+---@field name string a name for the action
+---@field handler MoteActionHandler runs when the key is pressed
 ---@field view? string the view this belongs to: a `local` key works only while that one has the keys
----@field view_id? string Same as `view`.
 ---@field scope? MoteActionScope `global` works from the composer, `local`, the default, only in your views
 ---@field shortcut? string such as `alt+t`, `ctrl+g` or `f5`
----@field key? string Same as `shortcut`.
 ---@field priority? number a higher one wins the key, 0 by default
 ---@field when? MoteActionCondition[]  the shortcut matches only while all of these hold; otherwise the key goes on
 
@@ -814,80 +761,51 @@
 
 ---@alias MoteEditOpName
 ---| "insert"
----| "insert_text"
 ---| "replace_selection"
 ---| "replace_range"
----| "replace"
 ---| "delete_range"
----| "delete"
 ---| "set_cursor"
 ---| "move_cursor"
----| "move"
 ---| "set_selection"
----| "select_range"
 ---| "clear_selection"
 ---| "undo"
 ---| "redo"
 ---| "history_previous" recall the previous submitted prompt, as Up does on the first row
 ---| "history_next" recall the next newer one, then the draft the recall started from
 
----@alias MoteMenuAction "open"|"dismiss"|"close"|"accept"|"next"|"previous"|"prev"
----@alias MoteUndoGroupDirective boolean|"begin"|"start"|"continue"|"join"|"end"|"stop"|"begin_end"|"atomic"|"group"
+---@alias MoteMenuAction "open"|"dismiss"|"accept"|"next"|"previous"
+---@alias MoteUndoGroupDirective "begin"|"continue"|"end"|"begin_end"
 
 ---One change to the draft. Which fields count depends on `op`. Positions count
 ---characters from 0.
 ---@class MoteEditOp
----@field op? MoteEditOpName what to do
----@field kind? MoteEditOpName Same as `op`.
+---@field op MoteEditOpName what to do
 ---@field text? string what to insert
----@field insert? string Same as `text`.
----@field value? string Same as `text`.
 ---@field at? number where to insert, or put the cursor
----@field index? number Same as `at`.
 ---@field cursor? number with `set_selection`: where the cursor goes, `head` when unset
 ---@field start? number the first character of a range
 ---@field end? number after the last character of a range
----@field from? number Same as `start`.
----@field to? number Same as `end`.
----@field range? [number, number] `start` and `end` as a list
 ---@field delta? number how far `move_cursor` goes. Negative is back
----@field by? number Same as `delta`.
----@field offset? number Same as `delta`.
 ---@field anchor? number with `set_selection`: where it begins
 ---@field head? number with `set_selection`: where it ends
----@field selection? MoteEditorSelection `anchor` and `head` in a table
 
 ---`menu = "dismiss"` also keeps this response's edits from reopening the menu.
 ---A group opened with `undo_group = "begin"` stays open while the editor defers
 ---keys, until it returns `"end"` or the draft is undone, redone or replaced.
 ---@class MoteEditorResponse
 ---@field handled? boolean `false` leaves the key to Mote. A table without it handles the key
----@field defer? boolean `true` also leaves the key to Mote
----@field deferred? boolean Same as `defer`.
 ---@field ops? MoteEditOp[] changes to the draft, in order
----@field edits? MoteEditOp[] Same as `ops`.
----@field operations? MoteEditOp[] Same as `ops`.
 ---@field menu? MoteMenuAction what to do with the suggestions
----@field menu_action? MoteMenuAction Same as `menu`.
----@field dismiss_menu? boolean the same as `menu = "dismiss"`
----@field close_menu? boolean Same as `dismiss_menu`.
----@field accept_suggestion? boolean the same as `menu = "accept"`
 ---@field submit? boolean send the draft, as Enter would
----@field begin_group? boolean the same as `undo_group = "begin"`
----@field end_group? boolean the same as `undo_group = "end"`
----@field group_undo? boolean the same as `undo_group = true`
 ---@field undo_group? MoteUndoGroupDirective make one step of undo out of several replies
 ---@field presentation? MoteEditorPresentation how the composer looks from now on
 
----@alias MoteEditorResult MoteEditorResponse|string|boolean|nil
+---@alias MoteEditorResult MoteEditorResponse|boolean|nil
 ---@alias MoteEditorHandler fun(ctx: MoteEditorContext): MoteEditorResult
 
 ---@class MoteEditorSpec
 ---@field presentation? MoteEditorPresentation what the composer starts from, before the first reply
----@field input? MoteEditorHandler gets each key. Needed, under this name or another
----@field handle? MoteEditorHandler Same as `input`.
----@field handle_input? MoteEditorHandler Same as `input`.
----@field on_input? MoteEditorHandler Same as `input`.
+---@field handler MoteEditorHandler gets each key
 
 -- ---------------------------------------------------------------------------
 -- Autocomplete
@@ -896,11 +814,8 @@
 ---A suggestion that a contributor made.
 ---@class MoteSuggestion
 ---@field label string what the menu shows
----@field text string Same as `label`.
 ---@field insert_text string what accepting inserts
----@field insert string Same as `insert_text`.
 ---@field detail string|nil muted, after the label
----@field annotation string|nil Same as `detail`.
 ---@field source string who suggested it
 ---@field replace_range [number, number]|nil which characters of the draft it replaces
 ---@field cursor integer|nil where accepting leaves the cursor in the inserted text
@@ -908,27 +823,16 @@
 
 ---What to suggest. A plain text is a `label`.
 ---@class MoteSuggestionSpec
----@field label? string what the menu shows
----@field text? string Same as `label`.
----@field value? string Same as `label`.
----@field name? string Same as `label`.
+---@field label string what the menu shows
 ---@field insert_text? string what accepting inserts, `label` by default
----@field insert? string Same as `insert_text`.
----@field edit? string Same as `insert_text`.
----@field replacement? string Same as `insert_text`.
 ---@field detail? string muted, after the label
----@field annotation? string Same as `detail`.
----@field description? string Same as `detail`.
 ---@field source? string shown beside the row; the contributor's name by default, "" for none
 ---@field replace_range? [number, number] which characters of the draft it replaces, `{ start, end }`; the word at the cursor by default
----@field range? [number, number] Same as `replace_range`.
 ---@field cursor? integer where accepting leaves the cursor, in characters from the start of the inserted text
 ---@field keep_open? boolean ask for suggestions again after accepting
 
 ---@class MoteSuggestionWrapper
----@field suggestions? (MoteSuggestionSpec|string)[] the list
----@field items? (MoteSuggestionSpec|string)[] Same as `suggestions`.
----@field candidates? (MoteSuggestionSpec|string)[] Same as `suggestions`.
+---@field suggestions (MoteSuggestionSpec|string)[] the list
 
 ---@alias MoteSuggestionReturn (MoteSuggestionSpec|string)[]|MoteSuggestionWrapper|MoteSuggestionSpec|nil
 
@@ -1727,7 +1631,7 @@ function mote.history.prompts(opts) end
 ---        properties = { label = { type = "string", description = "only this label" } },
 ---    },
 ---    display = { label = "Issues", argument = "label" },
----    execute = function(call)
+---    handler = function(call)
 ---        local command = "gh issue list"
 ---        local label = call.args.label
 ---        if label then
@@ -1749,7 +1653,7 @@ mote.tools = {}
 ---Give the model a tool. If it has the name of another tool, it replaces that
 ---one.
 ---
----What `execute` returns is what the model reads: a text as it is, another
+---What `handler` returns is what the model reads: a text as it is, another
 ---value as JSON. An error fails the call, and the model reads the error. To end
 ---a call in another way, return an outcome with a `status`, or pass on the one
 ---you got from `mote.tools.call`.
@@ -1758,11 +1662,11 @@ mote.tools = {}
 ---name are for tools without a description, which a model hardly ever uses
 ---well. Only during setup; raises later.
 ---@param name string
----@param execute MoteToolHandler
+---@param handler MoteToolHandler
 ---@return nil
----@overload fun(name: string, execute: MoteToolHandler, schema?: string|MoteJsonObject): nil
+---@overload fun(name: string, handler: MoteToolHandler, schema?: string|MoteJsonObject): nil
 ---@overload fun(spec: MoteToolSpec): nil
-function mote.tools.register(name, execute) end
+function mote.tools.register(name, handler) end
 
 ---Look at each call of one tool before it runs. Return nil or true to allow it.
 ---Return a text to refuse it, which the model reads as the reason, so say what
@@ -2144,7 +2048,7 @@ function MoteSession:stop() end
 ---        properties = { path = { type = "string" } },
 ---        required = { "path" },
 ---    },
----    execute = function(call)
+---    handler = function(call)
 ---        local reviewer = mote.session.start({ identity = "You review code. You change nothing." })
 ---        reviewer:prompt("Review " .. call.args.path .. ". List real problems only.")
 ---        local rest = assert(reviewer:wait())
@@ -2745,7 +2649,7 @@ function mote.emit(event, payload) end
 ---mote.tools.register({
 ---    name = "ask_to_deploy",
 ---    description = "Ask the user whether to deploy. Always use it before a deploy.",
----    execute = function()
+---    handler = function()
 ---        answer = mote.promise()
 ---        mote.ui.notify("Deploy? Alt+Y for yes")
 ---        return answer:wait(60000) and "yes" or "no answer, so do not deploy"

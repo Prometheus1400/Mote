@@ -5,11 +5,10 @@
   "view_id": "pointer",
   "focusable": true,
   "tree": {
-    "type": "column",
     "action": "inspect",
-    "rows": [
+    "lines": [
       {
-        "key": "first",
+        "id": "first",
         "spans": [
           { "text": "wrapped first target ", "token": "accent", "attributes": { "bold": true } },
           { "text": "continues here", "token": "text.muted" }
@@ -17,7 +16,7 @@
         "padding": { "left": 1, "right": 1 }
       },
       {
-        "key": "second",
+        "id": "second",
         "spans": [
           { "text": "second target", "token": "success", "attributes": { "italic": true } }
         ],

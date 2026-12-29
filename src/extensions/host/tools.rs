@@ -6,8 +6,8 @@ use mlua::{Function, Lua, MultiValue, Table, Value};
 use serde_json::{Value as JsonValue, json};
 
 use super::{
-    PluginCtx, ToolDef, domain, failure::fault_err, json_to_lua, lua_to_json, runtime_err,
-    services_or_err, tool_display_from_value,
+    PluginCtx, ToolDef, domain, failure::fault_err, json_to_lua, lua_to_json, only_fields,
+    runtime_err, services_or_err, tool_display_from_value,
 };
 use crate::contracts::{Availability, Call, Definition, OutcomeData, ToolContext};
 
@@ -38,33 +38,25 @@ fn schema_from_value(value: &Value) -> mlua::Result<String> {
     }
 }
 
-/// The names a tool's function can have, in the order they are looked for.
-const TOOL_FUNCTIONS: [&str; 4] = ["execute", "run", "handler", "call"];
-
 fn tool_from_table(table: &Table) -> mlua::Result<(Definition, Function)> {
     let name = table
         .get::<Option<String>>("name")?
         .ok_or_else(|| runtime_err("tool table needs a name"))?;
-    // A field that is silently ignored is guidance the model never gets.
-    for pair in table.pairs::<Value, Value>() {
-        let field = pair?.0.to_string()?;
-        if !["name", "description", "schema", "availability", "display"].contains(&field.as_str())
-            && !TOOL_FUNCTIONS.contains(&field.as_str())
-        {
-            return Err(runtime_err(format!(
-                "mote.tools.register: tool \"{name}\" has an unknown field \"{field}\""
-            )));
-        }
-    }
-    let mut func = None;
-    for field in TOOL_FUNCTIONS {
-        if let Ok(Some(found)) = table.get::<Option<Function>>(field) {
-            func = Some(found);
-            break;
-        }
-    }
-    let func =
-        func.ok_or_else(|| runtime_err("tool table needs an execute/run/handler function"))?;
+    only_fields(
+        table,
+        &format!("mote.tools.register: tool \"{name}\""),
+        &[
+            "name",
+            "description",
+            "schema",
+            "handler",
+            "availability",
+            "display",
+        ],
+    )?;
+    let func = table
+        .get::<Option<Function>>("handler")?
+        .ok_or_else(|| runtime_err("tool table needs a handler function"))?;
     let text = |field: &str| match table.get::<Option<Value>>(field)? {
         Some(Value::String(text)) => Ok(Some(text.to_str()?.to_string())),
         Some(other) => Err(runtime_err(format!(
@@ -108,7 +100,7 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                     }
                     _ => {
                         return Err(runtime_err(
-                            "mote.tools.register expects (name, fn) or ({name=..., execute=fn})",
+                            "mote.tools.register expects (name, fn) or ({name=..., handler=fn})",
                         ));
                     }
                 };

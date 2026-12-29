@@ -108,7 +108,7 @@ mote.tools.register_check("shell", function(ctx)
     } } })
     local answer = result.answers[1]
     if not answer or answer.chosen[1] ~= "Yes" then
-        return { rejected = true, reason = "The user said no. " .. (answer and answer.text or "") }
+        return { rejected = true, content = "The user said no. " .. (answer and answer.text or "") }
     end
 end)
 ```

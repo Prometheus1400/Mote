@@ -1344,11 +1344,13 @@ impl Composer {
                 .invoke_autocomplete_contributor(&contributor, vec![context], None)
                 .await
             {
-                Ok(value) => suggestions.extend(parse_suggestions(
-                    &value,
-                    &contributor.source,
-                    default_range,
-                )),
+                Ok(value) => match parse_suggestions(&value, &contributor.source, default_range) {
+                    Ok(parsed) => suggestions.extend(parsed),
+                    Err(error) => warnings.push(format!(
+                        "autocomplete contributor '{}' ({}) failed: {error:#}",
+                        contributor.owner, contributor.source
+                    )),
+                },
                 Err(fault) => warnings.push(format!(
                     "autocomplete contributor '{}' ({}) failed: {fault:?}",
                     contributor.owner, contributor.source
@@ -1376,7 +1378,16 @@ impl Composer {
                     filter.owner
                 )),
                 Ok(value) => {
-                    let returned = parse_suggestions(&value, &filter.owner, default_range);
+                    let returned = match parse_suggestions(&value, &filter.owner, default_range) {
+                        Ok(returned) => returned,
+                        Err(error) => {
+                            warnings.push(format!(
+                                "autocomplete filter '{}' failed: {error:#}",
+                                filter.owner
+                            ));
+                            continue;
+                        }
+                    };
                     let mut kept: Vec<Suggestion> = Vec::new();
                     let mut used = vec![false; suggestions.len()];
                     for item in &returned {
@@ -1415,10 +1426,13 @@ impl Composer {
                 "suggestions": suggestions.iter().map(Suggestion::to_json).collect::<Vec<_>>(),
             });
             match loaded.invoke_autocomplete_ranker(vec![table], None).await {
-                Ok(Some(value)) => reorder_by_rank(
-                    &suggestions,
-                    &parse_suggestions(&value, "ranker", default_range),
-                ),
+                Ok(Some(value)) => match parse_suggestions(&value, "ranker", default_range) {
+                    Ok(ranked) => reorder_by_rank(&suggestions, &ranked),
+                    Err(error) => {
+                        warnings.push(format!("autocomplete ranker failed: {error:#}"));
+                        default_rank(&suggestions, &prefix)
+                    }
+                },
                 Ok(None) => default_rank(&suggestions, &prefix),
                 Err(fault) => {
                     warnings.push(format!("autocomplete ranker failed: {fault:?}"));
@@ -1667,48 +1681,31 @@ impl EditorResponse {
                 },
                 Vec::new(),
             ),
-            JsonValue::String(text) => {
-                let lower = text.trim().to_ascii_lowercase();
-                if matches!(lower.as_str(), "handled" | "consume" | "consumed") {
-                    (
-                        EditorResponse {
-                            handled: true,
-                            ..Default::default()
-                        },
-                        Vec::new(),
-                    )
-                } else {
-                    (EditorResponse::default(), Vec::new())
-                }
-            }
             JsonValue::Object(fields) => {
-                let deferred = matches!(fields.get("defer"), Some(JsonValue::Bool(true)))
-                    || matches!(fields.get("deferred"), Some(JsonValue::Bool(true)))
-                    || matches!(fields.get("handled"), Some(JsonValue::Bool(false)));
-                if deferred {
+                let known = [
+                    "handled",
+                    "ops",
+                    "menu",
+                    "submit",
+                    "undo_group",
+                    "presentation",
+                ];
+                let given = fields.keys().map(String::as_str);
+                if let Err(error) = crate::fields::only(given, "the editor's reply", &known) {
+                    // Mote takes the key, so that the user can still type.
+                    return (EditorResponse::default(), vec![error.to_string()]);
+                }
+                if matches!(fields.get("handled"), Some(JsonValue::Bool(false))) {
                     return (EditorResponse::default(), Vec::new());
                 }
                 let mut parse_warnings = Vec::new();
                 let mut ops = Vec::new();
-                if let Some(ops_value) = fields
-                    .get("ops")
-                    .or_else(|| fields.get("edits"))
-                    .or_else(|| fields.get("operations"))
-                {
+                if let Some(ops_value) = fields.get("ops") {
                     let (parsed, w) = parse_edit_ops(ops_value);
                     ops = parsed;
                     parse_warnings = w;
                 }
-                let mut menu_action = parse_menu_action(fields.get("menu"))
-                    .or_else(|| parse_menu_action(fields.get("menu_action")));
-                if matches!(fields.get("dismiss_menu"), Some(JsonValue::Bool(true)))
-                    || matches!(fields.get("close_menu"), Some(JsonValue::Bool(true)))
-                {
-                    menu_action = Some(MenuAction::Dismiss);
-                }
-                if matches!(fields.get("accept_suggestion"), Some(JsonValue::Bool(true))) {
-                    menu_action = Some(MenuAction::Accept);
-                }
+                let menu_action = parse_menu_action(fields.get("menu"), &mut parse_warnings);
                 let submit = matches!(fields.get("submit"), Some(JsonValue::Bool(true)));
                 let presentation = fields
                     .get("presentation")
@@ -1719,7 +1716,7 @@ impl EditorResponse {
                         ops,
                         menu_action,
                         submit,
-                        undo_group: parse_undo_group(fields),
+                        undo_group: parse_undo_group(fields.get("undo_group"), &mut parse_warnings),
                         presentation,
                         warnings: Vec::new(),
                     },
@@ -1776,38 +1773,38 @@ fn parse_presentation(value: &JsonValue, warnings: &mut Vec<String>) -> Option<E
         .ok()
 }
 
-fn parse_menu_action(value: Option<&JsonValue>) -> Option<MenuAction> {
-    let text = value?.as_str()?.trim().to_ascii_lowercase();
-    Some(match text.as_str() {
-        "open" => MenuAction::Open,
-        "dismiss" | "close" => MenuAction::Dismiss,
-        "accept" => MenuAction::Accept,
-        "next" => MenuAction::Next,
-        "previous" | "prev" => MenuAction::Previous,
-        _ => return None,
+fn parse_menu_action(value: Option<&JsonValue>, warnings: &mut Vec<String>) -> Option<MenuAction> {
+    let value = value.filter(|value| !value.is_null())?;
+    Some(match value.as_str() {
+        Some("open") => MenuAction::Open,
+        Some("dismiss") => MenuAction::Dismiss,
+        Some("accept") => MenuAction::Accept,
+        Some("next") => MenuAction::Next,
+        Some("previous") => MenuAction::Previous,
+        _ => {
+            warnings.push(format!(
+                "editor menu must be 'open', 'dismiss', 'accept', 'next' or 'previous', got {value}"
+            ));
+            return None;
+        }
     })
 }
 
-fn parse_undo_group(fields: &serde_json::Map<String, Value>) -> UndoGroupDirective {
-    let begin = matches!(fields.get("begin_group"), Some(JsonValue::Bool(true)));
-    let end = matches!(fields.get("end_group"), Some(JsonValue::Bool(true)));
-    let group_bool = matches!(fields.get("group_undo"), Some(JsonValue::Bool(true)))
-        || matches!(fields.get("undo_group"), Some(JsonValue::Bool(true)));
-    if let Some(text) = fields.get("undo_group").and_then(Value::as_str) {
-        return match text.trim().to_ascii_lowercase().as_str() {
-            "begin" | "start" => UndoGroupDirective::Begin,
-            "continue" | "join" => UndoGroupDirective::Continue,
-            "end" | "stop" => UndoGroupDirective::End,
-            "begin_end" | "atomic" | "group" => UndoGroupDirective::BeginEnd,
-            _ if group_bool => UndoGroupDirective::BeginEnd,
-            _ => UndoGroupDirective::None,
-        };
-    }
-    match (begin, end, group_bool) {
-        (_, _, true) | (true, true, _) => UndoGroupDirective::BeginEnd,
-        (true, false, _) => UndoGroupDirective::Begin,
-        (false, true, _) => UndoGroupDirective::End,
-        _ => UndoGroupDirective::None,
+fn parse_undo_group(value: Option<&JsonValue>, warnings: &mut Vec<String>) -> UndoGroupDirective {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return UndoGroupDirective::None;
+    };
+    match value.as_str() {
+        Some("begin") => UndoGroupDirective::Begin,
+        Some("continue") => UndoGroupDirective::Continue,
+        Some("end") => UndoGroupDirective::End,
+        Some("begin_end") => UndoGroupDirective::BeginEnd,
+        _ => {
+            warnings.push(format!(
+                "editor undo_group must be 'begin', 'continue', 'end' or 'begin_end', got {value}"
+            ));
+            UndoGroupDirective::None
+        }
     }
 }
 
@@ -1825,87 +1822,59 @@ pub fn parse_edit_ops(value: &JsonValue) -> (Vec<EditOp>, Vec<String>) {
             warnings.push(format!("editor op must be a table, got {item}"));
             continue;
         };
-        let Some(name) = fields
-            .get("op")
-            .or_else(|| fields.get("kind"))
-            .and_then(Value::as_str)
-        else {
+        let Some(name) = fields.get("op").and_then(Value::as_str) else {
             warnings.push(format!("editor op needs an 'op' name: {item}"));
             continue;
         };
-        let idx = |names: &[&str]| -> Option<usize> {
-            names
-                .iter()
-                .find_map(|n| fields.get(*n).and_then(Value::as_u64).map(|v| v as usize))
-        };
-        let range_idx = |names: &[&str], pos: usize| -> Option<usize> {
-            idx(names).or_else(|| {
-                fields
-                    .get("range")
-                    .and_then(Value::as_array)
-                    .and_then(|r| r.get(pos))
-                    .and_then(Value::as_u64)
-                    .map(|v| v as usize)
-            })
+        let known = [
+            "op", "text", "at", "cursor", "start", "end", "delta", "anchor", "head",
+        ];
+        let given = fields.keys().map(String::as_str);
+        if let Err(error) = crate::fields::only(given, format_args!("editor op '{name}'"), &known) {
+            warnings.push(format!("{error:#}; skipped"));
+            continue;
+        }
+        let idx = |name: &str| -> Option<usize> {
+            fields.get(name).and_then(Value::as_u64).map(|v| v as usize)
         };
         let text_of = || {
-            ["text", "insert", "value"]
-                .iter()
-                .find_map(|n| fields.get(*n).and_then(Value::as_str))
-                .unwrap_or_default()
-                .to_string()
+            let text = fields.get("text").and_then(Value::as_str);
+            text.unwrap_or_default().to_string()
         };
         match name {
-            "insert" | "insert_text" => ops.push(EditOp::Insert {
+            "insert" => ops.push(EditOp::Insert {
                 text: text_of(),
-                at: idx(&["at", "index", "cursor"]),
+                at: idx("at"),
             }),
             "replace_selection" => ops.push(EditOp::ReplaceSelection { text: text_of() }),
-            "replace_range" | "replace" => {
-                let start = range_idx(&["start", "from"], 0).unwrap_or(0);
-                let end = range_idx(&["end", "to"], 1).unwrap_or(start);
+            "replace_range" => {
+                let start = idx("start").unwrap_or(0);
                 ops.push(EditOp::ReplaceRange {
                     start,
-                    end,
+                    end: idx("end").unwrap_or(start),
                     text: text_of(),
                 });
             }
-            "delete_range" | "delete" => {
-                let start = range_idx(&["start", "from"], 0).unwrap_or(0);
-                let end = range_idx(&["end", "to"], 1).unwrap_or(start);
+            "delete_range" => {
+                let start = idx("start").unwrap_or(0);
+                let end = idx("end").unwrap_or(start);
                 ops.push(EditOp::DeleteRange { start, end });
             }
             "set_cursor" => ops.push(EditOp::SetCursor {
-                index: idx(&["index", "at", "cursor"]).unwrap_or(0),
+                index: idx("at").unwrap_or(0),
             }),
-            "move_cursor" | "move" => {
-                let delta = ["delta", "by", "offset"]
-                    .iter()
-                    .find_map(|n| fields.get(*n).and_then(Value::as_i64))
-                    .unwrap_or(0);
+            "move_cursor" => {
+                let delta = fields.get("delta").and_then(Value::as_i64).unwrap_or(0);
                 ops.push(EditOp::MoveCursor {
                     delta: delta.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
                 });
             }
-            "set_selection" | "select_range" => {
-                let sel_get = |names: &[&str]| -> Option<usize> {
-                    idx(names).or_else(|| {
-                        fields
-                            .get("selection")
-                            .and_then(Value::as_object)
-                            .and_then(|s| {
-                                names.iter().find_map(|n| {
-                                    s.get(*n).and_then(Value::as_u64).map(|v| v as usize)
-                                })
-                            })
-                    })
-                };
-                let anchor = sel_get(&["anchor", "start"]).unwrap_or(0);
-                let head = sel_get(&["head", "end"]).unwrap_or(anchor);
+            "set_selection" => {
+                let anchor = idx("anchor").unwrap_or(0);
                 ops.push(EditOp::SetSelection {
                     anchor,
-                    head,
-                    cursor: sel_get(&["cursor"]),
+                    head: idx("head").unwrap_or(anchor),
+                    cursor: idx("cursor"),
                 });
             }
             "clear_selection" => ops.push(EditOp::ClearSelection),
@@ -1958,9 +1927,9 @@ impl Suggestion {
     }
     fn to_json(&self) -> JsonValue {
         json!({
-            "label": self.label, "text": self.label,
-            "insert_text": self.insert_text, "insert": self.insert_text,
-            "detail": self.detail, "annotation": self.detail,
+            "label": self.label,
+            "insert_text": self.insert_text,
+            "detail": self.detail,
             "source": self.source,
             "replace_range": self.replace_range.map(|(s, e)| json!([s, e])),
             "cursor": self.cursor,
@@ -3326,86 +3295,70 @@ pub fn parse_suggestions(
     value: &JsonValue,
     default_source: &str,
     default_range: (usize, usize),
-) -> Vec<Suggestion> {
+) -> anyhow::Result<Vec<Suggestion>> {
     fn one(
         item: &JsonValue,
         default_source: &str,
         default_range: (usize, usize),
-    ) -> Option<Suggestion> {
-        match item {
+    ) -> anyhow::Result<Suggestion> {
+        let fields = match item {
             JsonValue::String(text) => {
                 let mut s = Suggestion::new(text.clone(), default_source.to_string());
                 s.replace_range = Some(default_range);
-                Some(s)
+                return Ok(s);
             }
-            JsonValue::Object(fields) => {
-                let label = ["label", "text", "value", "name"]
-                    .iter()
-                    .find_map(|n| fields.get(*n).and_then(Value::as_str))?;
-                let insert = [
-                    "insert_text",
-                    "insert",
-                    "edit",
-                    "replacement",
-                    "text",
-                    "value",
-                ]
-                .iter()
-                .find_map(|n| fields.get(*n).and_then(Value::as_str))
-                .unwrap_or(label)
-                .to_string();
-                let detail = ["detail", "annotation", "description"]
-                    .iter()
-                    .find_map(|n| fields.get(*n).and_then(Value::as_str))
-                    .map(str::to_string);
-                let source = fields
-                    .get("source")
-                    .and_then(Value::as_str)
-                    .unwrap_or(default_source)
-                    .to_string();
-                let replace_range = fields
-                    .get("replace_range")
-                    .or_else(|| fields.get("range"))
-                    .and_then(Value::as_array)
-                    .and_then(|r| {
-                        Some((r.first()?.as_u64()? as usize, r.get(1)?.as_u64()? as usize))
-                    })
-                    .or(Some(default_range));
-                Some(Suggestion {
-                    label: label.to_string(),
-                    insert_text: insert,
-                    detail,
-                    source,
-                    replace_range,
-                    cursor: fields
-                        .get("cursor")
-                        .and_then(Value::as_u64)
-                        .map(|cursor| cursor as usize),
-                    keep_open: fields.get("keep_open") == Some(&Value::Bool(true)),
-                })
-            }
-            _ => None,
-        }
+            JsonValue::Object(fields) => fields,
+            other => anyhow::bail!("a suggestion must be a text or a table, got {other}"),
+        };
+        let known = [
+            "label",
+            "insert_text",
+            "detail",
+            "source",
+            "replace_range",
+            "cursor",
+            "keep_open",
+        ];
+        crate::fields::only(fields.keys().map(String::as_str), "a suggestion", &known)?;
+        let text = |name: &str| fields.get(name).and_then(Value::as_str);
+        let label = text("label").context("a suggestion needs a `label`")?;
+        let replace_range = fields
+            .get("replace_range")
+            .and_then(Value::as_array)
+            .and_then(|r| Some((r.first()?.as_u64()? as usize, r.get(1)?.as_u64()? as usize)))
+            .or(Some(default_range));
+        Ok(Suggestion {
+            label: label.to_string(),
+            insert_text: text("insert_text").unwrap_or(label).to_string(),
+            detail: text("detail").map(str::to_string),
+            source: text("source").unwrap_or(default_source).to_string(),
+            replace_range,
+            cursor: fields
+                .get("cursor")
+                .and_then(Value::as_u64)
+                .map(|cursor| cursor as usize),
+            keep_open: fields.get("keep_open") == Some(&Value::Bool(true)),
+        })
     }
-    match value {
-        JsonValue::Null => Vec::new(),
+    let list = match value {
+        JsonValue::Null => return Ok(Vec::new()),
+        JsonValue::Object(fields) => match fields.get("suggestions") {
+            Some(list) => {
+                let given = fields.keys().map(String::as_str);
+                crate::fields::only(given, "a table with `suggestions`", &["suggestions"])?;
+                list
+            }
+            None => value,
+        },
+        other => other,
+    };
+    match list {
+        JsonValue::Null => Ok(Vec::new()),
         JsonValue::Array(items) => items
             .iter()
-            .filter_map(|i| one(i, default_source, default_range))
+            .map(|item| one(item, default_source, default_range))
             .collect(),
-        JsonValue::Object(fields) => {
-            for key in ["suggestions", "items", "candidates"] {
-                if let Some(inner @ JsonValue::Array(_)) = fields.get(key) {
-                    return parse_suggestions(inner, default_source, default_range);
-                }
-            }
-            one(value, default_source, default_range)
-                .into_iter()
-                .collect()
-        }
-        other => one(other, default_source, default_range)
-            .into_iter()
-            .collect(),
+        single => Ok(vec![one(single, default_source, default_range)?]),
     }
 }
 
@@ -3787,18 +3740,24 @@ mod tests {
     fn editor_response_and_ops_parsing() {
         let (r, _) = EditorResponse::from_json(&json!({"handled": false, "ops": []}));
         assert!(!r.handled);
-        let (r, _) = EditorResponse::from_json(&json!({"defer": true}));
+        // A field that does not exist leaves the key to Mote, and says so.
+        let (r, warnings) = EditorResponse::from_json(&json!({"edits": []}));
         assert!(!r.handled);
+        assert!(
+            warnings[0].contains("unknown field \"edits\""),
+            "{warnings:?}"
+        );
         let (r, _) = EditorResponse::from_json(&JsonValue::Null);
         assert!(!r.handled);
-        let (r, _) = EditorResponse::from_json(&json!("handled"));
+        let (r, _) = EditorResponse::from_json(&json!(true));
         assert!(r.handled);
         let (r, warnings) = EditorResponse::from_json(&json!({
             "handled": true,
             "ops": [
                 {"op": "insert", "text": "x", "at": 1},
                 {"op": "delete_range", "start": 0, "end": 2},
-                {"op": "bogus_op"}
+                {"op": "bogus_op"},
+                {"op": "insert", "value": "x"}
             ],
             "undo_group": "begin_end",
             "menu": "dismiss"
@@ -3807,10 +3766,16 @@ mod tests {
         assert_eq!(r.ops.len(), 2);
         assert_eq!(r.undo_group, UndoGroupDirective::BeginEnd);
         assert_eq!(r.menu_action, Some(MenuAction::Dismiss));
-        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings.len(), 2);
         assert!(warnings[0].contains("bogus_op"));
-        let (r, _) = EditorResponse::from_json(&json!({"ops": [], "begin_group": true}));
-        assert_eq!(r.undo_group, UndoGroupDirective::Begin);
+        assert!(warnings[1].contains("unknown field \"value\""));
+        let reply = json!({"menu": "close", "undo_group": true});
+        let (r, warnings) = EditorResponse::from_json(&reply);
+        assert_eq!(
+            (r.menu_action, r.undo_group),
+            (None, UndoGroupDirective::None)
+        );
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
     }
 
     #[test]
@@ -3954,19 +3919,30 @@ mod tests {
             &json!(["alpha", {"label": "alpine", "detail": "d"}]),
             "src",
             range,
-        );
+        )
+        .unwrap();
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].insert_text, "alpha");
         assert_eq!(parsed[0].replace_range, Some(range));
         assert_eq!(parsed[1].detail.as_deref(), Some("d"));
         let wrapped = parse_suggestions(
-            &json!({"suggestions": [{"text": "/model", "insert_text": "/model "}]}),
+            &json!({"suggestions": [{"label": "/model", "insert_text": "/model "}]}),
             "src",
             range,
-        );
+        )
+        .unwrap();
         assert_eq!(wrapped.len(), 1);
         assert_eq!(wrapped[0].insert_text, "/model ");
-        assert!(parse_suggestions(&JsonValue::Null, "src", range).is_empty());
+        let none = parse_suggestions(&JsonValue::Null, "src", range).unwrap();
+        assert!(none.is_empty());
+        for (wrong, wanted) in [
+            (json!([{"text": "a"}]), "unknown field \"text\""),
+            (json!({"items": []}), "unknown field \"items\""),
+            (json!([{"detail": "d"}]), "needs a `label`"),
+        ] {
+            let error = parse_suggestions(&wrong, "src", range).unwrap_err();
+            assert!(error.to_string().contains(wanted), "{error}");
+        }
     }
 
     const SEARCH_ACTION_SOURCE: &str = r#"

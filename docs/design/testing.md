@@ -184,7 +184,6 @@ GitHub Pages has to be turned on for the repository, with "GitHub Actions" as it
 - **A page of its own** for some functions of a table starts with a comment such as `---# mote.ui: editor`, which stands alone above them.
 - **A type** goes under the one function that needs it, on the page that needs it, or on the page of shared types. That follows from who uses it.
 - **An alias without a comment** is written out wherever it is used. Give it one if it deserves an entry.
-- **A second name for a field** has the description ``Same as `other`.`` and is listed under the table.
 - In backticks, a function or type becomes a link, here and in every other page of the site.
 
 The build fails on a type or function that does not exist, on a table that `lua-api.md` leaves out, and on a comment that belongs to nothing. The script has [tests](../../.github/book/test_lua_api.py), which CI runs:

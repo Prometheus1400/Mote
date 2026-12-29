@@ -5,7 +5,7 @@
   "view_id": "controls",
   "focusable": false,
   "tree": {
-    "rows": [
+    "lines": [
       {
         "spans": [
           { "text": "structured\u001b[31mview\u0007", "token": "error", "attributes": { "bold": true } }

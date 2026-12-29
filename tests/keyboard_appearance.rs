@@ -47,7 +47,7 @@ return { setup = function()
         id = "dock",
         area = "above-composer",
         focusable = true,
-        render = function() return { type = "column", rows = {} } end,
+        render = function() return { lines = {} } end,
     })
     mote.ui.register_action("inspect", function() return "inspected" end, {
         view = "dock", scope = "local", shortcut = "ctrl+f", priority = 1,

@@ -89,7 +89,9 @@ local function spans_of(content, token)
 			copy[key] = value
 		end
 		copy.text = (span.text or ""):gsub("[\r\n\t]", " ")
-		copy.token, copy.id = token or span.token or "text.secondary", nil
+		copy.token = token or span.token or "text.secondary"
+		-- An item can be its own span. These two are about the item.
+		copy.id, copy.when = nil, nil
 		if copy.text ~= "" then out[#out + 1] = copy end
 	end
 	return out

@@ -158,7 +158,7 @@ local function setup(opts)
 		cached = buf
 		local ops = edit.ops
 		if mode == "normal" then
-			ops[#ops + 1] = { op = "set_cursor", index = buf:offset(edit.pos) }
+			ops[#ops + 1] = { op = "set_cursor", at = buf:offset(edit.pos) }
 		else
 			local from, to = math.min(anchor, edit.pos), math.max(anchor, edit.pos)
 			if mode == "lines" then
@@ -195,7 +195,7 @@ local function setup(opts)
 			count = edit.insert.count,
 			separator = edit.insert.separator,
 		}
-		edit.ops[#edit.ops + 1] = { op = "set_cursor", index = buf:offset(edit.pos) }
+		edit.ops[#edit.ops + 1] = { op = "set_cursor", at = buf:offset(edit.pos) }
 		return { ops = edit.ops, undo_group = "begin", menu = "dismiss", presentation = INSERT }
 	end
 
@@ -551,7 +551,7 @@ local function setup(opts)
 		return command_key(ctx, key, text)
 	end
 	-- A new draft is in Insert mode, also before the first key.
-	mote.ui.register_editor({ input = input, presentation = INSERT })
+	mote.ui.register_editor({ handler = input, presentation = INSERT })
 end
 
 return { setup = setup }

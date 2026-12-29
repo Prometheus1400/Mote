@@ -184,9 +184,9 @@ async fn lua_command_invokes_without_turn_and_selection_is_exposed() {
            completions = { "fix", "test" } })
     mote.commands.register({ name = "stash", target = "frontend",
         handler = function(call)
-            return { replacement_draft = (call.draft or "") .. "+popped" }
+            return { draft = (call.draft or "") .. "+popped" }
         end,
-        complete = function(request)
+        completions = function(request)
             assert(request.prefix == "po")
             return { "pop", "push", "other" }
         end })
@@ -859,9 +859,9 @@ async fn port_ui_command_replaces_draft_and_errors_preserve_it() {
     end, { required_args = 1 })
     mote.commands.register({ name = "stash", target = "frontend",
         handler = function(call)
-            return { replacement_draft = (call.draft or "") .. "+popped" }
+            return { draft = (call.draft or "") .. "+popped" }
         end,
-        complete = function(request)
+        completions = function(request)
             return { "pop", "push", "other" }
         end })
 end }"#,

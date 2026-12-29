@@ -2998,7 +2998,7 @@ mod tests {
     #[tokio::test]
     async fn the_cursor_has_the_registered_shape_while_its_host_is_there() {
         const EDITOR: &str = r#"return { setup = function()
-            mote.ui.register_editor({ input = function() end, presentation = { cursor = "bar" } })
+            mote.ui.register_editor({ handler = function() end, presentation = { cursor = "bar" } })
         end }"#;
         let mut core = TerminalCore::new(40, 10);
         let mut bridge = UiBridge::new();
@@ -3443,10 +3443,10 @@ mod tests {
             render = function(arg)
                 local rows = {}
                 for _, job in ipairs(jobs) do
-                    rows[#rows + 1] = { key = job.key, label = job.label }
+                    rows[#rows + 1] = { id = job.key, text = job.label }
                 end
-                rows[#rows + 1] = { label = "last=" .. last }
-                return { type = "column", action = "inspect", rows = rows }
+                rows[#rows + 1] = { text = "last=" .. last }
+                return { action = "inspect", lines = rows }
             end })
         mote.ui.register_action("inspect", function(arg)
             last = tostring(arg and arg.target_id)

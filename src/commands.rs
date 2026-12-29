@@ -299,7 +299,7 @@ impl CommandTarget {
     pub fn from_name(name: &str) -> ResultOf<CommandTarget> {
         match name.trim().to_ascii_lowercase().as_str() {
             "session" => Ok(CommandTarget::Session),
-            "frontend" | "ui" | "composer" => Ok(CommandTarget::Frontend),
+            "frontend" => Ok(CommandTarget::Frontend),
             other => Err(Fault::Invalid(format!(
                 "unknown command target '{other}' (expected \"session\" or \"frontend\")"
             ))),
@@ -1320,19 +1320,23 @@ impl CommandRegistry {
         let replacement_draft = match value {
             JsonValue::Null => None,
             JsonValue::String(text) => Some(text),
-            JsonValue::Object(fields) => match fields
-                .get("replacement_draft")
-                .or_else(|| fields.get("draft"))
-            {
-                None | Some(JsonValue::Null) => None,
-                Some(JsonValue::String(text)) => Some(text.clone()),
-                Some(other) => {
-                    return Err(Fault::extension(
-                        &plugin.owner,
-                        format!("frontend command '/{name}' returned a non-string draft: {other}"),
-                    ));
+            JsonValue::Object(fields) => {
+                let what = format!("what frontend command '/{name}' returned");
+                crate::fields::only(fields.keys().map(String::as_str), &what, &["draft"])
+                    .map_err(|error| Fault::extension(&plugin.owner, format!("{error:#}")))?;
+                match fields.get("draft") {
+                    None | Some(JsonValue::Null) => None,
+                    Some(JsonValue::String(text)) => Some(text.clone()),
+                    Some(other) => {
+                        return Err(Fault::extension(
+                            &plugin.owner,
+                            format!(
+                                "frontend command '/{name}' returned a non-string draft: {other}"
+                            ),
+                        ));
+                    }
                 }
-            },
+            }
             other => {
                 return Err(Fault::extension(
                     &plugin.owner,
@@ -1347,7 +1351,7 @@ impl CommandRegistry {
 
     /// Argument completions for the selected registration: static
     /// completions filtered by `prefix`, or the plugin's dynamic
-    /// completer (called with `{name, prefix, arguments, preceding}` and
+    /// completer (called with `{name, prefix, arguments}` and
     /// the supplied `services`; its string-array result is likewise
     /// prefix-filtered). Unknown or built-in names complete from their
     /// (usually empty) static list.
@@ -1383,7 +1387,6 @@ impl CommandRegistry {
             "name": name,
             "prefix": prefix,
             "arguments": preceding,
-            "preceding": preceding,
         });
         let value = dispatcher
             .run_with_services(&plugin.owner, complete_export, vec![payload], services)
