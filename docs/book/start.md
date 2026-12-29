@@ -120,6 +120,6 @@ screen mean.
 
 Keys and sign-in accounts are held by Mote outside Lua, history and error
 messages. Do not put keys in `connections.json`; refer to an environment
-variable with `key_env` instead. Diagnostic logs record metadata rather than
+variable with `key_env`, or to a command with `key_command`. Diagnostic logs record metadata rather than
 prompt text or tool output. [Troubleshooting](usage.md#troubleshooting) shows
 where the files are and how to report a problem.

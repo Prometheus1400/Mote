@@ -31,12 +31,25 @@ A **connection** is an account or key for one provider. A **route** is a connect
 
 - **Identity.** The entry's name is both the connection and the provider, so replies, saved reasoning and keys are never confused with those of the real service. An entry with a built-in name can only [set model sizes](#context-windows).
 - **Destination.** The transport sends a connection's requests only to its own URL, and follows no redirect. Plain `http` is allowed, because local servers use it.
-- **Keys.** The variable in `key_env` comes first, then the key from `/login NAME`. With `"auth": "none"`, no credential is sent.
+- **Keys.** The variable in `key_env` comes first, then the key from `/login NAME`. With `"auth": "none"`, no credential is sent. A connection with a [`key_command`](#key-commands) has neither source.
 - **Budget.** `context_window` and `max_output_tokens` set the [request budget](session-runtime-and-agent-loop.md). Without them, the [defaults](#context-windows) apply. `genai` asks Anthropic-compatible servers for up to 64,000 output tokens for a model it does not know, so set `max_output_tokens` when the server refuses that.
 - **Silence.** A read may stall for ten minutes, against one minute for a built-in provider: a local model can take that long to read a prompt. Cancelling still works at once.
 - **Effort.** Mote does not know what these models support, so only the provider's default is available.
 
 Compatible servers differ from the documented format. [`chat_completions.rs`](../../src/providers/chat_completions.rs) holds the shared Chat Completions code, with a strict dialect for OpenCode Go and a compatible one for these endpoints. The compatible one accepts a missing `[DONE]`, choice index or tool-call index, `stop` after a tool call, and running usage totals. It still needs an explicit finish reason, and releases no tool call from a reply that was cut off. Chat Completions reasoning goes back to the server under the field name it arrived in. An unsigned Anthropic-compatible thinking block is not replayable.
+
+## Key commands
+
+[`key_command.rs`](../../src/providers/key_command.rs) runs the program a connection names, and [takes its output as the key](../decisions/0121-key-commands.md).
+
+- **When.** Once for each attempt at a request, so retries and requests from extensions run it too. Mote keeps no key from it. Listing models, `/login` and the check before a prompt is accepted do not run it: naming a command counts as connected.
+- **One at a time.** A connection's requests wait for each other's command, so a helper that rotates a refresh token is not raced by this Mote. Other processes are not held back.
+- **Where.** In the config directory, never the project's, with no shell. A relative path is refused.
+- **Isolated.** No input, standard error discarded, and on Unix a session of its own, so it has no controlling terminal.
+- **Limits.** 30 seconds and 64 KiB. A time out or a cancel kills its process tree. What a finished command left running stays.
+- **Failure.** The request ends as `AuthDenied` with the code `key_command_failed`, and is not retried. The error names the program and the reason, never its arguments or output. No other credential stands in.
+
+A server that refuses the key does not make Mote run the command again within that request.
 
 ## Context windows
 
@@ -67,7 +80,7 @@ The terminal accepts typing before the provider is ready. Discovery runs in the 
 
 ## Credentials
 
-Rust holds them. Keys and accounts live in the data directory, apart from settings and cached lists, and never reach Lua, history or error messages. `/login` hides the key as you type. `/logout` removes the stored access, the cached list and a default that used it, and drops a route that has nothing left to sign with.
+Rust holds them. Keys and accounts live in the data directory, apart from settings and cached lists, and never reach Lua, history or error messages. A key from a [command](#key-commands) is not stored at all. `/login` hides the key as you type. `/logout` removes the stored access, the cached list and a default that used it, and drops a route that has nothing left to sign with.
 
 ## Reasoning effort
 

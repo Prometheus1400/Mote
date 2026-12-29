@@ -31,6 +31,7 @@ use mote::providers::catalog::{
     API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID, CatalogError, ConfiguredCatalog, OPENAI_PROVIDER,
 };
 use mote::providers::endpoints::{Endpoint, EndpointApi, EndpointDecoder, Endpoints};
+use mote::providers::key_command::KeyCommands;
 use mote::providers::opencode_go::{
     CONNECTION_ID as OPENCODE_GO_CONNECTION_ID, OpenCodeGoDecoder,
     PROVIDER as OPENCODE_GO_PROVIDER, SUPPORTED_MODEL_IDS,
@@ -316,6 +317,7 @@ struct LogoutMark {
 struct RuntimeState {
     settings: Arc<ProviderSettings>,
     endpoints: Arc<Endpoints>,
+    key_commands: KeyCommands,
     headless: bool,
     coordinator: Arc<AuthCoordinator>,
     accounts: Arc<dyn AccountSource>,
@@ -408,7 +410,7 @@ impl RuntimeState {
         }
     }
 
-    fn apply_recovery_hint(error: ModelError) -> ModelError {
+    fn apply_recovery_hint(&self, connection: &str, error: ModelError) -> ModelError {
         let message = error.message.clone().unwrap_or_default();
         let needs_login = error.stop == Stop::AuthDenied
             || matches!(
@@ -422,13 +424,26 @@ impl RuntimeState {
                         | "account_selection_required"
                 )
             );
-        if needs_login && !message.contains("/login") {
-            ModelError {
-                message: Some(format!("{message}; use /login or /models")),
-                ..error
+        if !needs_login || message.contains("/login") {
+            return error;
+        }
+        // `/login` cannot help a connection whose key comes from a command.
+        let from_command = self
+            .endpoints
+            .get(connection)
+            .is_some_and(|endpoint| endpoint.key_command().is_some());
+        let hint = match from_command {
+            false => "use /login or /models",
+            // The message already says what to do.
+            true if error.code.as_deref() == Some(KEY_COMMAND_FAILED) => return error,
+            true if error.stop == Stop::AuthDenied => {
+                "check key_command in connections.json, or use /models"
             }
-        } else {
-            error
+            true => "use /models",
+        };
+        ModelError {
+            message: Some(format!("{message}; {hint}")),
+            ..error
         }
     }
 
@@ -538,7 +553,8 @@ impl RuntimeState {
     /// Whether a configured endpoint can be used now: it needs no key, or
     /// it has one.
     fn has_access(&self, endpoint: &Endpoint) -> Result<bool, SettingsError> {
-        if !endpoint.needs_key() {
+        // A command is run for a request, never to see whether there is a key.
+        if !endpoint.takes_stored_key() {
             return Ok(true);
         }
         Ok(self
@@ -547,13 +563,34 @@ impl RuntimeState {
             .is_some_and(|key| !key.trim().is_empty()))
     }
 
+    /// The key `key_env` or `/login` gave this connection.
+    fn stored_key(&self, connection: &str) -> Result<String, AuthError> {
+        let stored = self
+            .settings
+            .key(connection)
+            .map_err(|error| AuthError::Denied {
+                connection_id: connection.to_string(),
+                code: "settings_error".to_string(),
+                message: error.to_string(),
+            })?;
+        match stored {
+            Some(secret) if !secret.trim().is_empty() => Ok(secret),
+            _ => Err(AuthError::Denied {
+                connection_id: connection.to_string(),
+                code: "credential_unavailable".to_string(),
+                message: "no credential is stored for this connection; use /login or /models"
+                    .to_string(),
+            }),
+        }
+    }
+
     /// Connection names `/login` and `/logout` accept, for usage lines.
     fn sign_in_names(&self) -> String {
         let mut names = vec!["chatgpt", "api-key", "anthropic", "opencode-go"];
         names.extend(
             self.endpoints
                 .iter()
-                .filter(|endpoint| endpoint.needs_key())
+                .filter(|endpoint| endpoint.takes_stored_key())
                 .map(|endpoint| endpoint.name()),
         );
         names.join("|")
@@ -562,7 +599,10 @@ impl RuntimeState {
     /// The connection a `/login` or `/logout` argument names.
     fn sign_in_connection(&self, value: &str) -> anyhow::Result<String> {
         match self.endpoints.get(value) {
-            Some(endpoint) if endpoint.needs_key() => Ok(value.to_string()),
+            Some(endpoint) if endpoint.takes_stored_key() => Ok(value.to_string()),
+            Some(endpoint) if endpoint.key_command().is_some() => Err(anyhow::anyhow!(
+                "{value} gets its key from its key_command in connections.json"
+            )),
             Some(_) => Err(anyhow::anyhow!(
                 "{value} does not use a key; choose its model in /models"
             )),
@@ -609,7 +649,7 @@ impl Model for GuardedModel {
                 if let Some(error) = state.revocation_error(&key, snapshot) {
                     return Err(error);
                 }
-                result.map_err(RuntimeState::apply_recovery_hint)
+                result.map_err(|error| state.apply_recovery_hint(&key.connection, error))
             }
             .instrument(span)
             .await;
@@ -678,8 +718,12 @@ impl CredentialSource for GuardedCredentials {
     }
 }
 
-/// Key source that reads the live provider setting on every attempt,
-/// so a cleared/replaced key is never served stale.
+/// Error code of a `key_command` that gave no key.
+const KEY_COMMAND_FAILED: &str = "key_command_failed";
+
+/// Key source that reads the live provider setting, or runs the
+/// connection's `key_command`, on every attempt, so a cleared or
+/// replaced key is never served stale.
 struct DynamicKeySource {
     connection: String,
     state: Arc<RuntimeState>,
@@ -707,25 +751,23 @@ impl CredentialSource for DynamicKeySource {
                 // The endpoint's auth setting keeps this out of the request.
                 return Ok(Credential::api_key(&connection, ""));
             }
-            let stored = state
-                .settings
-                .key(&connection)
-                .map_err(|error| AuthError::Denied {
-                    connection_id: connection.clone(),
-                    code: "settings_error".to_string(),
-                    message: error.to_string(),
-                })?;
-            let secret = match stored {
-                Some(secret) if !secret.trim().is_empty() => secret,
-                _ => {
-                    return Err(AuthError::Denied {
-                        connection_id: connection,
-                        code: "credential_unavailable".to_string(),
-                        message:
-                            "no credential is stored for this connection; use /login or /models"
-                                .to_string(),
-                    });
+            let secret = match endpoint.and_then(|endpoint| endpoint.key_command()) {
+                Some(command) => {
+                    state
+                        .key_commands
+                        .key(&connection, command)
+                        .await
+                        .map_err(|error| AuthError::Denied {
+                            connection_id: connection.clone(),
+                            code: KEY_COMMAND_FAILED.to_string(),
+                            // The program only: an argument may be private.
+                            message: format!(
+                                "key_command `{}` {error}; run it in a terminal to see why",
+                                command[0]
+                            ),
+                        })?
                 }
+                None => state.stored_key(&connection)?,
             };
             if let Some(error) = state.revocation_auth_error(&key, snapshot) {
                 return Err(error);
@@ -851,6 +893,7 @@ impl Runtime {
         let discovery: Arc<dyn ModelDiscovery> = Arc::new(CoordinatedDiscovery {
             coordinator: coordinator.clone(),
         });
+        let key_commands = KeyCommands::new(config_root.clone());
         let settings = Arc::new(ProviderSettings::open_with_roots(
             config_root,
             data_root,
@@ -864,6 +907,7 @@ impl Runtime {
         let state = Arc::new(RuntimeState {
             settings: settings.clone(),
             endpoints: deps.endpoints,
+            key_commands,
             headless,
             coordinator,
             accounts,
@@ -1351,7 +1395,9 @@ impl Runtime {
             ),
         ];
         for endpoint in self.state.endpoints.iter() {
-            let connected = if endpoint.needs_key() {
+            let connected = if endpoint.key_command().is_some() {
+                Some("key_command".to_string())
+            } else if endpoint.needs_key() {
                 keyed(endpoint.name())?
             } else {
                 Some("no key needed".to_string())
@@ -1641,7 +1687,9 @@ impl ProviderActions for Runtime {
                     self.prepare_key_route(&key, snapshot)
                         .await
                         .map_err(|error| {
-                            RuntimeState::model_fault(RuntimeState::apply_recovery_hint(error))
+                            RuntimeState::model_fault(
+                                self.state.apply_recovery_hint(&key.connection, error),
+                            )
                         })
                 }
             }

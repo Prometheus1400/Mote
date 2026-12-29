@@ -145,7 +145,16 @@ pub fn fault_report(fault: &Fault) -> Option<FaultReport> {
                 }));
                 format!("No usable credential for {connection}")
             };
-            (heading, format!("/login {connection}, then /retry"))
+            // `/login` cannot help a connection whose key comes from a command.
+            let next = match message.is_some_and(|text| text.contains("key_command")) {
+                false => format!("/login {connection}, then /retry"),
+                true if error.http_status.is_some() => {
+                    "Check key_command in connections.json, then /retry".to_string()
+                }
+                // The message above says how to find out what is wrong.
+                true => "/retry to try again · /model to switch".to_string(),
+            };
+            (heading, next)
         }
         Stop::ContextOverflow => (
             "The conversation is too long for this model".to_string(),
@@ -283,6 +292,21 @@ mod tests {
             block(failure),
             "✗ openai is rate limiting requests (HTTP 429)\n  \
              It asked to wait 6 min before another try.\n  \
+             /retry to try again · /model to switch"
+        );
+    }
+
+    #[test]
+    fn a_key_from_a_command_is_not_sent_to_login() {
+        let refused = error(Stop::AuthDenied, Some(401), "invalid_api_key")
+            .with_message("refused; check key_command in connections.json, or use /models");
+        assert!(block(refused).ends_with("\n  Check key_command in connections.json, then /retry"));
+        let failed = error(Stop::AuthDenied, None, "key_command_failed")
+            .with_message("key_command `helper` printed no key; run it in a terminal to see why");
+        assert_eq!(
+            block(failed),
+            "✗ No usable credential for api-key (key_command_failed)\n  \
+             key_command `helper` printed no key; run it in a terminal to see why\n  \
              /retry to try again · /model to switch"
         );
     }

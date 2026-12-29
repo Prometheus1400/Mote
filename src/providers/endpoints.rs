@@ -4,7 +4,8 @@
 //! then works wherever a built-in connection does. Mote reads the file once at
 //! startup and never writes it, so it is safe to edit by hand and to keep in
 //! dotfiles. Keys do not belong in it: they come from the environment variable
-//! named by `key_env`, or from `/login NAME`.
+//! named by `key_env`, from `/login NAME`, or from the command named by
+//! `key_command`.
 //!
 //! An entry named after a built-in connection only sets the size of its models.
 //!
@@ -136,6 +137,7 @@ struct EndpointSpec {
     base_url: String,
     auth: Option<RequestAuth>,
     key_env: Option<String>,
+    key_command: Option<Vec<String>>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
     #[serde(default)]
@@ -164,6 +166,7 @@ pub struct Endpoint {
     url: String,
     auth: RequestAuth,
     key_env: Option<String>,
+    key_command: Option<Vec<String>>,
     headers: Vec<(String, String)>,
     models: Vec<EndpointModel>,
 }
@@ -196,6 +199,15 @@ impl Endpoint {
                 anyhow::bail!("key_env is not a valid environment variable name");
             }
         }
+        if let Some(command) = &spec.key_command {
+            if auth == RequestAuth::None {
+                anyhow::bail!("key_command has no effect when auth is \"none\"");
+            }
+            if spec.key_env.is_some() {
+                anyhow::bail!("set key_env or key_command, not both");
+            }
+            validate_key_command(command)?;
+        }
         let headers = validate_headers(spec.headers, &auth)?;
         validate_models(&spec.models)?;
         Ok(Endpoint {
@@ -204,6 +216,7 @@ impl Endpoint {
             url: spec.api.url(&base_url),
             auth,
             key_env: spec.key_env,
+            key_command: spec.key_command,
             headers,
             models: spec.models,
         })
@@ -233,6 +246,16 @@ impl Endpoint {
 
     pub fn key_env(&self) -> Option<&str> {
         self.key_env.as_deref()
+    }
+
+    /// The program and arguments that print the key.
+    pub fn key_command(&self) -> Option<&[String]> {
+        self.key_command.as_deref()
+    }
+
+    /// Whether `/login` can save a key for it, or `key_env` name one.
+    pub fn takes_stored_key(&self) -> bool {
+        self.needs_key() && self.key_command.is_none()
     }
 
     /// Extra headers for each request, including the user agent.
@@ -295,6 +318,21 @@ fn validate_base_url(value: &str) -> anyhow::Result<String> {
         anyhow::bail!("base_url must not contain a query or fragment");
     }
     Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
+fn validate_key_command(command: &[String]) -> anyhow::Result<()> {
+    let program = command.first().map_or("", String::as_str);
+    if program.is_empty() {
+        anyhow::bail!("key_command needs a program to run");
+    }
+    if command.iter().any(|part| part.contains('\0')) {
+        anyhow::bail!("key_command holds a NUL character");
+    }
+    // A relative path would depend on where the command runs.
+    if program.contains(std::path::is_separator) && !Path::new(program).is_absolute() {
+        anyhow::bail!("key_command takes an absolute path, or the name of a program on PATH");
+    }
+    Ok(())
 }
 
 fn validate_headers(
@@ -581,6 +619,26 @@ mod tests {
             (
                 r#"{"api": "openai-chat", "base_url": "http://x", "auth": "none", "key_env": "K"}"#,
                 "key_env",
+            ),
+            (
+                r#"{"api": "openai-chat", "base_url": "http://x", "auth": "none", "key_command": ["k"]}"#,
+                "no effect",
+            ),
+            (
+                r#"{"api": "openai-chat", "base_url": "http://x", "key_env": "K", "key_command": ["k"]}"#,
+                "not both",
+            ),
+            (
+                r#"{"api": "openai-chat", "base_url": "http://x", "key_command": "k token"}"#,
+                "expected a sequence",
+            ),
+            (
+                r#"{"api": "openai-chat", "base_url": "http://x", "key_command": []}"#,
+                "a program to run",
+            ),
+            (
+                r#"{"api": "openai-chat", "base_url": "http://x", "key_command": ["./token.sh"]}"#,
+                "absolute path",
             ),
             (
                 r#"{"api": "openai-chat", "base_url": "http://x", "headers": {"Authorization": "a"}}"#,
