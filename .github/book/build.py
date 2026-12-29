@@ -41,6 +41,8 @@ def pages(root):
         for name, plugin in sorted(manifest["plugins"].items())
     ]
     return [
+        # The first page is also the one at the address of the site.
+        ("Why Mote exists", "docs/book/why.md", "why.md", 0),
         ("Install and connect", "docs/book/start.md", "start.md", 0),
         ("Using Mote", "docs/book/usage.md", "usage.md", 0),
         ("Recipes", "docs/book/recipes.md", "recipes.md", 0),
