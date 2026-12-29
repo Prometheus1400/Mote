@@ -27,9 +27,10 @@ To remove the presets altogether, delete the entry, or set `enabled = false`.
 
 ## mote-minimal
 
-`mote-minimal` keeps Mote's tinted composer and removes the blank rows above and below the input.
-Messages and pickers use the native look. With `mote.line`, the footer shows the model
-and effort, whether thinking is visible, and context when there is room.
+`mote-minimal` puts a muted prompt on the plain terminal background, with a
+blank row above and below the input. Messages and pickers use the native look.
+With `mote.line`, the footer shows the model and effort, whether thinking is
+visible, and context when there is room.
 `mote.activity` shows a quiet working row with elapsed time and the interrupt key,
 then shows a status only if the turn failed or was interrupted. The dashboard,
 queue, to-do list and subagent list use fewer headings and rows. The dock shows

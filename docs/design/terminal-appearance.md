@@ -8,8 +8,9 @@ Moving through `/theme` previews a palette on live surfaces only. Confirming one
 
 ## The mote-minimal preset
 
-[`mote-minimal`](../../plugins/presets/looks/mote-minimal.lua) uses the native message, thinking and picker styles. Its composer retains the
-user-background tint and horizontal inset and drops the two blank tinted rows.
+[`mote-minimal`](../../plugins/presets/looks/mote-minimal.lua) uses the native message, thinking and picker styles. Its composer uses
+the plain terminal background with a muted prompt and one blank row above and
+below the input.
 The look passes compact defaults to the dashboard, footer, activity, queue,
 dock, to-do and subagent plugins. The widget stack starts without an extra
 blank row when `mote.widgets` is enabled. The footer shows model, effort and

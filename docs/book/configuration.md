@@ -157,8 +157,8 @@ rendering is the `mote` look. `mote.ui.presets` ships the `codex`,
 choice for the next run; `/preset mote` goes back to the native look. Without
 saved or configured choice the terminal uses native. Look and plugin options
 merge so user options win over a look's, and a look can supply defaults for
-any plugin. `/preset mote-minimal` gives the tinted composer a single row when
-empty and reduces the space used by the widgets. With `mote.tools`, it folds
+any plugin. `/preset mote-minimal` puts the composer on the plain terminal
+background and reduces the space used by the widgets. With `mote.tools`, it folds
 tool calls into summary lines. Ctrl+O brings back the detail.
 
 To create a look, copy a file beside `init.lua` and register it

@@ -68,10 +68,10 @@ end
 
 return function(mote)
 	mote.ui.register_composer({
-		prompt = "",
+		prompt = "›",
 		border = false,
-		background = "message.userBackground",
-		padding = { left = 1, right = 1 },
+		padding = { top = 1, right = 1, bottom = 1, left = 1 },
+		tokens = { prompt = "text.muted" },
 	})
 
 	local function width(spans) return mote.ui.spans_width(spans) end
