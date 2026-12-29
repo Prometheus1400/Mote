@@ -82,11 +82,11 @@ end)
 test("it lists every look and marks the current one", function()
 	eq(
 		preset(start(), "info", "presets"),
-		"presets: mote (current), quiet, codex, claude-code. Switch with /preset <name>."
+		"presets: mote (current), quiet, codex, claude-code, mote-minimal. Switch with /preset <name>."
 	)
 	eq(
 		preset(start("{ preset = 'quiet' }"), "info", "presets"),
-		"presets: mote, quiet (current), codex, claude-code. Switch with /preset <name>."
+		"presets: mote, quiet (current), codex, claude-code, mote-minimal. Switch with /preset <name>."
 	)
 end)
 
@@ -94,6 +94,10 @@ test("it switches the look and says so once", function()
 	local s = start()
 	eq(drawn(s), nil, "no choice made, so the native look")
 	preset(s, "info", "preset mote is already on", "mote")
+	preset(s, "info", "preset: mote-minimal", "mote-minimal")
+	eq(drawn(s), look("mote-minimal"))
+	preset(s, "info", "already on", "mote-minimal")
+	eq(drawn(s), look("mote-minimal"))
 	preset(s, "info", "preset: codex", "codex")
 	eq(drawn(s), look("codex"))
 	preset(s, "info", "already on", "codex")
@@ -130,7 +134,7 @@ end)
 test("another plugin adds a look, which Tab offers and a restart finds", function()
 	local s = start("{}", adds("loud", "mote.ui.register_tool_group(function() return { lines = { 'LOUD' } } end)"))
 	has(preset(s, "info", "presets"), "loud")
-	eq(s:complete("preset", ""), { "mote", "quiet", "codex", "claude-code", "loud" })
+	eq(s:complete("preset", ""), { "mote", "quiet", "codex", "claude-code", "mote-minimal", "loud" })
 	eq(s:complete("preset", "co"), { "codex" })
 	preset(s, "info", "preset: loud", "loud")
 	eq(drawn(s), { "LOUD" })
@@ -142,7 +146,10 @@ test("another plugin adds a look, which Tab offers and a restart finds", functio
 	eq(drawn(s), nil)
 	local said = s:notices()[1]
 	eq(said[1], "warning")
-	has(said[2], 'saved choice names no preset "loud"; using mote (valid: mote, quiet, codex, claude-code)')
+	has(
+		said[2],
+		'saved choice names no preset "loud"; using mote (valid: mote, quiet, codex, claude-code, mote-minimal)'
+	)
 end)
 
 test("a look that fails keeps the one before", function()
@@ -201,7 +208,13 @@ end)
 -- Nothing in it depends on where the plugin is.
 test("a copy of the plugin beside init.lua switches the same way", function()
 	local files = {}
-	for _, name in ipairs({ "init.lua", "looks/quiet.lua", "looks/codex.lua", "looks/claude-code.lua" }) do
+	for _, name in ipairs({
+		"init.lua",
+		"looks/quiet.lua",
+		"looks/codex.lua",
+		"looks/claude-code.lua",
+		"looks/mote-minimal.lua",
+	}) do
 		local file = assert(io.open("plugins/presets/" .. name))
 		files["copy/" .. name] = file:read("a")
 		file:close()

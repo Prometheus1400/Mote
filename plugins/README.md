@@ -50,7 +50,7 @@ Then run `mote plugins install`, and `/reload` if Mote is open. `mote plugins ch
 
 ## Looks
 
-[`mote.ui.presets`](presets/README.md) has the looks `quiet`, `codex` and `claude-code`, and `/preset` to switch. A look is one Lua file, and you can [make your own](presets/README.md#make-your-own).
+[`mote.ui.presets`](presets/README.md) has the looks `quiet`, `codex`, `claude-code` and `mote-minimal`, and `/preset` to switch. A look is one Lua file, and you can [make your own](presets/README.md#make-your-own).
 
 To switch the look yourself, without the presets plugin, use `mote.ui.set_look` and `mote.settings`. See [0090](../docs/decisions/0090-runtime-looks-and-plugin-settings.md):
 

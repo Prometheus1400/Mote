@@ -133,8 +133,8 @@ and [the plugin manager decision](../../docs/decisions/0098-git-plugin-manager.m
 A look configures the composer and message presentation and passes options to
 other plugins that draw rows. It does not add plugins: with no `mote.line`,
 there is no footer; with no `mote.activity`, there is no working row. Native
-rendering is the `mote` look. `mote.ui.presets` ships the `quiet`, `codex` and
-`claude-code` looks:
+rendering is the `mote` look. `mote.ui.presets` ships the `quiet`, `codex`,
+`claude-code` and `mote-minimal` looks:
 
 ```lua
 { "Prometheus1400/Mote", plugins = {
