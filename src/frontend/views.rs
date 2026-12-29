@@ -612,12 +612,6 @@ impl OpenGroup {
     /// a reply naming them again must not print them a second time.
     fn feed_record(&mut self, record: &Record, now: Option<Instant>, committed: &[String]) -> bool {
         match &record.entry {
-            Entry::User(_) | Entry::Message(_) => {
-                let changed = !self.accepted_calls.is_empty() || !self.outcomes.is_empty();
-                self.accepted_calls.clear();
-                self.outcomes.clear();
-                changed
-            }
             Entry::Assistant(reply) => {
                 if reply.calls.is_empty() {
                     return false;
@@ -665,7 +659,7 @@ impl OpenGroup {
                 self.observe_settled(&outcome.id, now);
                 true
             }
-            Entry::Extension(_) => false,
+            Entry::User(_) | Entry::Message(_) | Entry::Extension(_) => false,
         }
     }
 
@@ -836,9 +830,10 @@ impl OpenGroup {
 
 /// Groups consecutive top-level tool calls within a turn. A response
 /// ending or a tool finishing does not close the group; visible
-/// assistant text, a separately presented call, or turn end does —
-/// and the close returns the summary rows to commit **once**, in
-/// order, before that text (decisions 0020/0047).
+/// assistant text, a user or agent message, a separately presented
+/// call, or turn end does — and the close returns the summary rows to
+/// commit **once**, in order, before what closed it (decisions
+/// 0020/0047).
 #[derive(Default)]
 pub struct ToolGroupTracker {
     width: usize,
@@ -940,22 +935,12 @@ impl ToolGroupTracker {
     }
 
     /// Feed one recorded entry. Accepted assistant call arguments and
-    /// recorded outcomes are paired by call ID within the current turn;
-    /// a new user record starts a fresh pairing scope. Recorded data is
-    /// stored as-is for presentation and never dispatched or rewritten.
+    /// recorded outcomes are paired by call ID within the open group.
+    /// Recorded data is stored as-is for presentation and never
+    /// dispatched or rewritten.
     pub fn feed_record(&mut self, record: &Record) -> bool {
         let now = self.clock.as_ref().map(|clock| clock.now());
         match &record.entry {
-            Entry::User(_) | Entry::Message(_) => {
-                let Some(open) = self.open.as_mut() else {
-                    return false;
-                };
-                let changed = open.feed_record(record, now, &[]);
-                if changed {
-                    self.cached_open = None;
-                }
-                changed
-            }
             Entry::Assistant(reply) if !reply.calls.is_empty() => {
                 let committed: Vec<String> = reply
                     .calls
@@ -984,7 +969,7 @@ impl ToolGroupTracker {
                 }
                 changed
             }
-            Entry::Assistant(_) | Entry::Extension(_) => false,
+            Entry::User(_) | Entry::Message(_) | Entry::Assistant(_) | Entry::Extension(_) => false,
         }
     }
 

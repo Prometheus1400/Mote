@@ -136,6 +136,12 @@ an interrupted call cancelled, or unresolved if it may have taken effect.
 Ctrl+O, a resize or a preset switch redraws the same rows. A preset that draws
 its own tool groups replaces these rows; they are not drawn twice.
 
+**Where a group ends.** Calls made one after another form a group, across
+replies too ([0020](../decisions/0020-live-tool-groups.md)). The next visible
+text of the model, a message from you or a plugin, and the end of the turn print
+the group above themselves, and a later call starts a new one. A redraw from
+history puts the calls in the same order.
+
 Argument values under names that look like credentials (`token`, `password`,
 `secret`, `api_key`, `authorization`) are shown as `•••`. Shell commands are
 shown as run.
