@@ -1798,12 +1798,18 @@ impl HeadlessCore {
 
     /// Fork the current session at a confirmed boundary and enter
     /// the child on a fresh VM (no nested public call).
+    ///
+    /// The child starts with an empty queue, so a fork is refused while
+    /// messages wait, before the store has heard of it.
     pub async fn fork(
         &self,
         through: Pos,
         directory_override: Option<PathBuf>,
     ) -> ResultOf<SessionDescriptor> {
         let _op = self.try_op()?;
+        if let Some(reason) = queued_would_be_lost(self.port_queue().len()) {
+            return Err(Fault::Invalid(reason));
+        }
         let parent = self
             .session_id()
             .ok_or_else(|| Fault::Invalid("no session is open to fork".into()))?;

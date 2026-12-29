@@ -37,7 +37,7 @@ Connecting returns [a snapshot and a live subscription together](../decisions/00
 
 ## Changing session
 
-`/resume` opens a list of this directory's sessions, and Ctrl+A widens it to every directory in the store. `/resume` with an ID or name goes straight there, and shows the list only when several sessions share the name. `/new`, `/name` and `/session` start, name and describe a session. `/resume`, `/new`, `/rewind` and `/reload` refuse while a turn runs or messages are queued, and leave the command in the composer.
+`/resume` opens a list of this directory's sessions, and Ctrl+A widens it to every directory in the store. `/resume` with an ID or name goes straight there, and shows the list only when several sessions share the name. `/new`, `/name` and `/session` start, name and describe a session. `/resume`, `/new`, `/rewind`, `/fork` and `/reload` refuse while a turn runs or messages are queued, and leave the command in the composer.
 
 `/rewind`, or Escape twice within half a second on an empty composer while idle, lists the session's prompts, newest first. Choosing one [switches to a fork from before it](context-and-session-store.md#resume-and-fork) and puts the prompt back in the composer. Nothing is sent, the original stays in `/resume`, and files on disk are not changed, which both the list and the notice say. An Escape that closes something, stops a turn or clears a draft does not count towards the two, and neither does one before any other key.
 

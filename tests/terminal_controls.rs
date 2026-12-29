@@ -699,34 +699,52 @@ async fn port_interrupt_pauses_followups_and_resume_drives_the_next() {
     model.check_exhausted();
 }
 
-/// A reload opens the session again with an empty queue, so it is refused
-/// while a message waits there.
-#[tokio::test]
-async fn a_reload_is_refused_while_a_follow_up_waits() {
+/// Session `s1` with a finished turn, then a stopped one, which holds the
+/// follow-up queued during it.
+async fn session_with_held_follow_up(
+    fx: &Fixture,
+    model: &Arc<QueueModel>,
+) -> Arc<PersistentHeadless> {
     use mote::terminal::SessionPort as _;
-    let fx = Fixture::new();
-    let model = QueueModel::new();
+    model.reply("first-answer", vec![]);
     model.never_answer();
     let hl = fx.headless(model.clone(), None);
     within(hl.create("s1")).await.unwrap();
+    turn_ok(&hl, "first question").await;
 
     let turn = match within(hl.prompt("question".to_string())).await.unwrap() {
         ControlReply::Started(turn) => turn,
         other => panic!("expected Started, got {other:?}"),
     };
-    within(hl.followup("queued".to_string())).await.unwrap();
+    within(hl.followup("waiting words".to_string()))
+        .await
+        .unwrap();
+    // Stopped any earlier, the turn would leave its reply for the next one.
     within(async {
-        while model.requests().is_empty() {
+        while model.requests().len() < 2 {
             tokio::task::yield_now().await;
         }
     })
     .await;
     within(hl.interrupt(turn)).await.unwrap();
     wait_idle(&hl).await;
-    let waiting = hl.queue();
-    assert!(waiting[0].held, "{waiting:?}");
+    assert!(hl.queue()[0].held, "{:?}", hl.queue());
+    hl
+}
 
-    let fault = within(hl.invoke_command("reload", vec![]))
+/// `command` is refused for the one queued message, which stays held. After
+/// removing it, the command works.
+async fn refused_until_the_queue_is_empty(
+    hl: &PersistentHeadless,
+    command: &str,
+    arguments: &[&str],
+) {
+    use mote::terminal::SessionPort as _;
+    let arguments: Vec<String> = arguments.iter().map(ToString::to_string).collect();
+    let waiting = hl.queue();
+    let sessions = within(hl.list()).await.unwrap();
+
+    let fault = within(hl.invoke_command(command, arguments.clone()))
         .await
         .unwrap_err();
     assert_eq!(
@@ -737,6 +755,8 @@ async fn a_reload_is_refused_while_a_follow_up_waits() {
         )
     );
     assert_eq!(hl.queue(), waiting, "still queued and still paused");
+    assert_eq!(hl.session_id().as_deref(), Some("s1"));
+    assert_eq!(within(hl.list()).await.unwrap(), sessions);
 
     within(hl.change_queue(QueueChange::Take {
         ids: vec![waiting[0].id],
@@ -744,9 +764,33 @@ async fn a_reload_is_refused_while_a_follow_up_waits() {
     .await
     .unwrap();
     assert_eq!(
-        within(hl.invoke_command("reload", vec![])).await.unwrap(),
+        within(hl.invoke_command(command, arguments)).await.unwrap(),
         InvokeOutcome::Handled
     );
+}
+
+/// A reload opens the session again with an empty queue, so it is refused
+/// while a message waits there.
+#[tokio::test]
+async fn a_reload_is_refused_while_a_follow_up_waits() {
+    let fx = Fixture::new();
+    let model = QueueModel::new();
+    let hl = session_with_held_follow_up(&fx, &model).await;
+    refused_until_the_queue_is_empty(&hl, "reload", &[]).await;
+    model.check_exhausted();
+    within(hl.shutdown()).await;
+}
+
+/// A fork goes on in a new session, whose queue is empty. A refused one leaves
+/// no new session behind.
+#[tokio::test]
+async fn a_fork_is_refused_while_a_follow_up_waits() {
+    let fx = Fixture::new();
+    let model = QueueModel::new();
+    let hl = session_with_held_follow_up(&fx, &model).await;
+    refused_until_the_queue_is_empty(&hl, "fork", &["2"]).await;
+    assert_ne!(hl.session_id().as_deref(), Some("s1"));
+    assert_eq!(within(hl.list()).await.unwrap().len(), 2);
     model.check_exhausted();
     within(hl.shutdown()).await;
 }
