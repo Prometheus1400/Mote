@@ -261,7 +261,9 @@ fn encode_tools(definitions: &[Definition]) -> Result<Vec<Value>, ModelError> {
 /// Map the resolved native effort to the Responses `reasoning.effort`
 /// value. `Omitted` lets the provider choose effort; the request can still
 /// ask for a summary. A budget or boolean is not a Responses effort shape.
-fn reasoning_effort_value(native: &NativeEffort) -> Result<Option<&'static str>, ModelError> {
+pub(super) fn reasoning_effort_value(
+    native: &NativeEffort,
+) -> Result<Option<&'static str>, ModelError> {
     match native {
         NativeEffort::Omitted => Ok(None),
         NativeEffort::Level(EffortLevel::Off) => Ok(Some("none")),

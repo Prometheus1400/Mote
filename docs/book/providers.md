@@ -46,7 +46,10 @@ vLLM, LM Studio, a gateway, or another provider. List endpoints in
     "api": "openai-chat",
     "base_url": "http://localhost:11434/v1",
     "auth": "none",
-    "models": [{ "id": "qwen3-coder", "context_window": 32768 }]
+    "models": [
+      { "id": "qwen3-coder", "context_window": 32768 },
+      { "id": "gpt-oss:20b", "context_window": 32768, "efforts": ["low", "medium", "high"] }
+    ]
   },
   "work": {
     "api": "anthropic-messages",
@@ -69,7 +72,7 @@ does not have to be listed.
 | `key_env` | Environment variable that holds the key. You can use `/login NAME` instead. Do not put keys in this file |
 | `key_command` | [A command that prints the key](#keys-from-a-command), for one that expires or that another tool holds |
 | `headers` | Extra headers to send with each request |
-| `models` | Models to show in `/models`. Set `context_window` to what the server really allows: without it, Mote assumes 100,000 tokens and cannot say how full the context is, only how many tokens it holds. `max_output_tokens` caps each reply. Set `images` to `true` if the model can see images |
+| `models` | Models to show in `/models`. Set `context_window` to what the server really allows: without it, Mote assumes 100,000 tokens and cannot say how full the context is, only how many tokens it holds. `max_output_tokens` caps each reply. Set `images` to `true` if the model can see images. List [`efforts`](#effort-on-your-own-endpoint) if it takes a reasoning effort |
 
 Mote reads this file once at startup and never writes it. An invalid file
 stops the launch and names the connection and the problem. The entry name is
@@ -81,6 +84,40 @@ The transport allows ten minutes without bytes before a read timeout, as
 against one minute for built-in providers, because local models can take long.
 A bad key or an invalid JSON file is not a model fallback. These rules are in
 [configured endpoints](../../docs/design/providers.md#configured-endpoints).
+
+### Effort on your own endpoint
+
+Mote cannot know which reasoning efforts your server's models take, so list
+them for each model, lowest first:
+
+```json
+{
+  "work": {
+    "api": "anthropic-messages",
+    "base_url": "https://llm.example.com/anthropic",
+    "key_env": "WORK_LLM_KEY",
+    "models": [{ "id": "claude-sonnet", "efforts": ["off", "low", "medium", "high"] }]
+  }
+}
+```
+
+Shift+Tab, `/effort` and `--effort` then offer those levels, and the provider's
+default. As on other models with levels, a new session starts at `medium`, or
+the nearest level listed, unless you saved another default. Without `efforts`,
+and for a model you name that is not listed, Mote sends no effort and the server
+decides.
+
+| `api` | What Mote sends | `off` |
+| --- | --- | --- |
+| `openai-chat` | `reasoning_effort` | `"none"` |
+| `openai-responses` | `reasoning.effort` | `"none"` |
+| `anthropic-messages` | `thinking: {"type": "adaptive"}` and `output_config.effort` | `thinking: {"type": "disabled"}` |
+
+The levels are `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`,
+and `anthropic-messages` has no `minimal`. List only what the server accepts:
+Mote does not check, and a level it refuses fails the request. An
+Anthropic-compatible server that takes only a thinking token budget is not
+supported, so leave `efforts` out for it.
 
 ### Keys from a command
 
@@ -163,8 +200,8 @@ supply reasoning summaries. Raw reasoning, signatures and encrypted content
 are never displayed. A provider that sends no readable thinking leaves nothing
 to show. See [reasoning effort](../../docs/design/providers.md#reasoning-effort).
 
-Configured endpoints use the provider's default effort because Mote cannot
-know which other levels they support. For Anthropic-compatible servers, Mote
+A model on your own endpoint has the levels you
+[list for it](#effort-on-your-own-endpoint). For Anthropic-compatible servers, Mote
 asks for up to 64,000 output tokens for an unknown model unless
 `max_output_tokens` is set; set it if the server refuses that. Compatible Chat
 Completions servers sometimes differ from the documented format: missing

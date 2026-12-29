@@ -9,6 +9,7 @@ use std::time::Duration;
 use mote::contracts::{InvokeOutcome, Limits, Model};
 use mote::extensions::host::Loaded;
 use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute};
+use mote::providers::EffortRoute;
 use serde_json::{Value, json};
 
 use crate::jsonl;
@@ -54,6 +55,8 @@ impl Runner {
             store_root: path("store"),
             directory: path("work"),
             route: Some(PreparedRoute {
+                // A test may give the route a `chatgpt` key.
+                effort: EffortRoute::for_connection("chatgpt"),
                 model,
                 resolver: Arc::new(Resolver),
                 limits: Limits {

@@ -39,7 +39,7 @@ Agreed with Kaleb on 2026-12-28. Mote and its plugins get one version, one tag a
 - API key connections list no models, so a model ID [has to be typed](design/providers.md#choosing-a-model).
 - [File mentions](design/frontend.md#file-mentions): a bare `@` does not put files changed in Git first, Tab does not complete a path typed without `@`, and a linked directory cannot be browsed.
 - A slow autocomplete contributor delays typing. Nothing limits it.
-- [Configured endpoints](design/providers.md#configured-endpoints): no reasoning effort, no model list fetched from the server, and changes to `connections.json` need a restart.
+- [Configured endpoints](design/providers.md#configured-endpoints): no thinking token budget for Anthropic-compatible servers that need one, no model list fetched from the server, and changes to `connections.json` need a restart.
 - Going back to the first prompt with `/rewind` leaves out `!` commands run before it, because a session cannot be forked before its first answer. The original session keeps them.
 - `/fork` still needs a history position that nothing shows. `/rewind` covers going back to a prompt, but no command copies the whole conversation.
 - OpenAI returns reusable reasoning only when an effort is set explicitly.

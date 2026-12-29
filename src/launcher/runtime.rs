@@ -1112,6 +1112,7 @@ impl Runtime {
             model,
             resolver,
             limits,
+            effort: self.state.endpoints.effort_route(&key.connection),
         })
     }
 
@@ -1192,6 +1193,7 @@ impl Runtime {
                 model,
                 resolver,
                 limits: result.limits,
+                effort: self.state.endpoints.effort_route(&key.connection),
             });
         }
         let state_for_factory = self.state.clone();
@@ -1238,6 +1240,7 @@ impl Runtime {
             model,
             resolver,
             limits: route.limits,
+            effort: self.state.endpoints.effort_route(&key.connection),
         })
     }
 

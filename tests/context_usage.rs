@@ -109,6 +109,7 @@ impl Fixture {
             store_root: self.path("store"),
             directory: self.path("work"),
             route: Some(mote::headless::PreparedRoute {
+                effort: Default::default(),
                 model: Arc::clone(&self.model) as Arc<dyn Model>,
                 resolver: Arc::new(Resolver),
                 limits: Limits {
@@ -291,6 +292,7 @@ impl ProviderActions for Switch {
         let model = Arc::clone(&self.0) as Arc<dyn Model>;
         Box::pin(async move {
             Ok(PreparedRoute {
+                effort: Default::default(),
                 model,
                 resolver: Arc::new(Resolver),
                 limits: Limits {

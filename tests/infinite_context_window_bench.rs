@@ -189,6 +189,7 @@ async fn window_latency() {
         store_root: store,
         directory: work,
         route: Some(PreparedRoute {
+            effort: Default::default(),
             model: model.clone(),
             resolver: Arc::new(Resolver),
             limits: Limits {

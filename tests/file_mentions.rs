@@ -334,6 +334,7 @@ async fn mention_reaches_the_model_as_literal_text() {
         store_root: store.path().to_path_buf(),
         directory: project.path().to_path_buf(),
         route: Some(mote::headless::PreparedRoute {
+            effort: Default::default(),
             model: model.clone() as Arc<dyn Model>,
             resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
             limits: Limits {

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::contracts::{EffortBoundary, Pending, Pos, Prepare, Reply, Request, ResultOf};
-use crate::effort::{EffortChoice, ResolveMode, ResolvedEffort, resolve_for_route};
+use crate::effort::{EffortChoice, ResolveMode, ResolvedEffort};
 use crate::extensions::host::prompt::PromptContributor;
 use crate::extensions::host::{ReportFailure, callback_error};
 use crate::providers::EffortRoute;
@@ -351,14 +351,9 @@ impl ContextAdapter {
     }
 
     fn resolve_for(&self, choice: EffortChoice) -> ResultOf<ResolvedEffort> {
-        resolve_for_route(
-            &self.effort_route.provider,
-            self.effort_route.protocol,
-            &self.model,
-            choice,
-            ResolveMode::Restored,
-        )
-        .map_err(|_| Fault::Invalid("effort resolution failed".into()))
+        self.effort_route
+            .resolve(&self.model, choice, ResolveMode::Restored)
+            .map_err(|_| Fault::Invalid("effort resolution failed".into()))
     }
 
     /// Who the agent of this session is, as whoever started it said.

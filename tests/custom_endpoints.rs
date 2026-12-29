@@ -309,6 +309,104 @@ fn check(case: Case) {
 }
 
 #[test]
+fn a_listed_effort_reaches_each_kind_of_endpoint_in_its_own_field() {
+    /// What `--effort`, or no flag, adds to the request body.
+    type Sent = (Option<&'static str>, Value);
+    let adaptive = |effort: &str| {
+        json!({
+            "thinking": {"type": "adaptive", "display": "summarized"},
+            "output_config": {"effort": effort},
+        })
+    };
+    // A new session asks for medium, which maps up to high here.
+    let cases: [(&str, fn() -> String, Vec<Sent>); 3] = [
+        (
+            "openai-chat",
+            chat_reply,
+            vec![
+                (None, json!({"reasoning_effort": "high"})),
+                (Some("off"), json!({"reasoning_effort": "none"})),
+                (Some("low"), json!({"reasoning_effort": "low"})),
+                (Some("default"), json!({})),
+            ],
+        ),
+        (
+            "openai-responses",
+            responses_reply,
+            vec![
+                (
+                    None,
+                    json!({"reasoning": {"effort": "high", "summary": "auto"}}),
+                ),
+                (Some("off"), json!({"reasoning": {"effort": "none"}})),
+                (Some("default"), json!({})),
+            ],
+        ),
+        (
+            "anthropic-messages",
+            anthropic_reply,
+            vec![
+                (None, adaptive("high")),
+                (Some("low"), adaptive("low")),
+                (Some("off"), json!({"thinking": {"type": "disabled"}})),
+                (Some("default"), json!({})),
+            ],
+        ),
+    ];
+    std::thread::scope(|scope| {
+        for (api, reply, sent) in cases {
+            for (effort, fields) in sent {
+                scope.spawn(move || {
+                    let label = format!("{api} with effort {effort:?}");
+                    let root = TempDir::new().unwrap();
+                    let (origin, requests) = serve(reply());
+                    // A name genai would give a thinking budget, not a level.
+                    let model = "claude-opus-4-5";
+                    let entry = json!({"api": api, "base_url": origin, "auth": "none",
+                        "models": [{"id": model, "efforts": ["off", "low", "high"]}]});
+                    write_connections(root.path(), &json!({"box": entry}).to_string());
+                    let mut args = vec!["--headless", "--connection", "box", "--model", model];
+                    args.extend(["--prompt", "hello"]);
+                    if let Some(effort) = effort {
+                        args.extend(["--effort", effort]);
+                    }
+                    let output = mote(root.path(), &args);
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    assert!(output.status.success(), "{label}: {stderr}");
+                    let body = requests.recv_timeout(Duration::from_secs(10)).unwrap().body;
+                    for field in ["reasoning_effort", "reasoning", "thinking", "output_config"] {
+                        assert_eq!(body.get(field), fields.get(field), "{label}: {field}");
+                    }
+                });
+            }
+        }
+    });
+}
+
+#[test]
+fn an_effort_the_model_does_not_list_is_refused() {
+    let root = TempDir::new().unwrap();
+    write_connections(
+        root.path(),
+        r#"{"box": {"api": "openai-chat", "base_url": "http://127.0.0.1:9/v1", "auth": "none",
+                    "models": [{"id": "listed", "efforts": ["low"]}, {"id": "plain"}]}}"#,
+    );
+    let unknown = "it is not known which effort levels the model has";
+    for (model, problem) in [
+        ("listed", "the model has no effort level High"),
+        ("plain", unknown),
+        ("unlisted", unknown),
+    ] {
+        let mut args = vec!["--headless", "--connection", "box", "--model", model];
+        args.extend(["--effort", "high", "--prompt", "hello"]);
+        let output = mote(root.path(), &args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{model}");
+        assert!(stderr.contains(problem), "{model}: {stderr}");
+    }
+}
+
+#[test]
 fn listed_models_appear_only_when_the_endpoint_can_be_used() {
     let root = TempDir::new().unwrap();
     write_connections(
@@ -418,9 +516,12 @@ fn a_plugin_request_reaches_the_connection_it_names() {
         root.path(),
         &json!({
             "coding": {"api": "openai-responses", "base_url": format!("{coding}/v1"),
-                       "key_env": "MOTE_TEST_ENDPOINT_KEY", "models": [{"id": "coding-model"}]},
+                       "key_env": "MOTE_TEST_ENDPOINT_KEY",
+                       "models": [{"id": "coding-model", "efforts": ["low", "high"]},
+                                  {"id": "other-model", "efforts": ["max"]}]},
             "search": {"api": "anthropic-messages", "base_url": search,
-                       "key_env": "MOTE_TEST_SEARCH_KEY", "models": [{"id": "search-model"}]},
+                       "key_env": "MOTE_TEST_SEARCH_KEY",
+                       "models": [{"id": "search-model", "efforts": ["low"]}]},
             "locked": {"api": "anthropic-messages", "base_url": "http://127.0.0.1:9",
                        "key_env": "MOTE_TEST_UNSET_KEY", "models": [{"id": "search-model"}]},
         })
@@ -455,6 +556,7 @@ fn a_plugin_request_reaches_the_connection_it_names() {
     assert_eq!(asked.header("authorization"), None);
     assert_eq!(asked.body["model"], "search-model");
     assert!(asked.body.to_string().contains("side question"));
+    assert_eq!(asked.body["output_config"]["effort"], "low");
 
     let seen: Vec<Seen> = (0..4).map(|_| next(&coding_requests)).collect();
     for request in &seen {
@@ -467,6 +569,13 @@ fn a_plugin_request_reaches_the_connection_it_names() {
     let mut sides: Vec<&Value> = seen[1..3].iter().map(|seen| &seen.body["model"]).collect();
     sides.sort_by_key(|model| model.to_string());
     assert_eq!(sides, ["coding-model", "other-model"]);
+    for side in &seen[1..3] {
+        let effort = match side.body["model"].as_str() {
+            Some("coding-model") => "high",
+            _ => "max",
+        };
+        assert_eq!(side.body["reasoning"]["effort"], effort);
+    }
 
     // The turn goes on with its own model, and reads what each call gave.
     assert_eq!(seen[3].body["model"], "coding-model");

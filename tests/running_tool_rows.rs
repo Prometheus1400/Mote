@@ -65,6 +65,7 @@ impl Fixture {
             store_root,
             directory: self.path("work"),
             route: Some(PreparedRoute {
+                effort: Default::default(),
                 model: Arc::clone(&self.model) as Arc<dyn Model>,
                 resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
                 limits: Limits {

@@ -124,6 +124,7 @@ impl Driven {
             store_root: path("store"),
             directory: path("work"),
             route: Some(PreparedRoute {
+                effort: Default::default(),
                 model: Arc::new(Script(Mutex::new(answers.into()))),
                 resolver: Arc::new(Resolver),
                 limits: Limits {

@@ -26,8 +26,8 @@ use crate::contracts::{
     Call, Definition, Entry, Message, ModelError, Preview, ProviderMetadata, ProviderReplay, Reply,
     Request, Stop, ToolPreview, Usage,
 };
-use crate::effort::NativeEffort;
 use crate::images;
+use crate::providers::openai::reasoning_effort_value;
 use crate::providers::{DecodeSession, ResolvedModel, SessionUpdate, default_http_error};
 
 /// Upper bound on one SSE frame's accumulated `data:` payload.
@@ -58,13 +58,8 @@ impl ChatCompletionsDecoder {
                 "resolved model id is empty",
             ));
         }
-        if req.effort.native != NativeEffort::Omitted {
-            return Err(ModelError::with_code(
-                Stop::Failed,
-                "unsupported_effort",
-                "configured endpoints use the server's own reasoning effort",
-            ));
-        }
+        // Set only for a model whose entry lists efforts.
+        let effort = reasoning_effort_value(&req.effort.native)?;
         no_web_search(req)?;
         let tools = encode_tools(&req.tools)?;
         let history = encode_messages(&req.input, resolved, false);
@@ -85,6 +80,9 @@ impl ChatCompletionsDecoder {
         }
         if let Some(tokens) = max_output {
             body.insert("max_tokens".to_string(), tokens.into());
+        }
+        if let Some(effort) = effort {
+            body.insert("reasoning_effort".to_string(), effort.into());
         }
         Ok(body)
     }

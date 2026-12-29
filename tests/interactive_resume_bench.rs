@@ -74,6 +74,7 @@ async fn interactive_resume_probe() {
         store_root,
         directory: work,
         route: Some(PreparedRoute {
+            effort: Default::default(),
             model: Arc::new(NoModel),
             resolver: Arc::new(ScriptedResolver),
             limits: Limits {

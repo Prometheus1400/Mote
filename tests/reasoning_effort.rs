@@ -588,6 +588,7 @@ mod headless {
     };
     use mote::effort::{EffortChoice, EffortLevel, NativeEffort};
     use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute, ProviderActions};
+    use mote::providers::EffortRoute;
     use mote::providers::catalog::management::{ModelEntry, ModelKey};
     use mote::terminal::ProviderActionReply;
     use tempfile::TempDir;
@@ -744,6 +745,7 @@ mod headless {
             Box::pin(async move {
                 let model = model.ok_or_else(|| Fault::Invalid(format!("no route {key:?}")))?;
                 Ok(PreparedRoute {
+                    effort: EffortRoute::for_connection(&key.connection),
                     model: model as Arc<dyn Model>,
                     resolver: Arc::new(Address(ModelAddress {
                         model: key.model.clone(),
@@ -846,6 +848,7 @@ mod headless {
             store_root: env.store.clone(),
             directory: env.work.clone(),
             route: Some(PreparedRoute {
+                effort: EffortRoute::for_connection(&default.connection),
                 model: model as Arc<dyn Model>,
                 resolver: Arc::new(Address(ModelAddress {
                     model: default.model.clone(),
