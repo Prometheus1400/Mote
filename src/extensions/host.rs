@@ -73,7 +73,7 @@ mod store;
 mod tools;
 mod ui;
 mod validate;
-use validate::{command_words, only_fields, table_bool_field, table_string_field};
+use validate::{command_words, only_fields, table_string_field};
 mod values;
 use values::{json_as_array, json_to_lua, lua_to_json, mark_array, null_sentinel};
 
@@ -4284,6 +4284,35 @@ const ENTRY_FIELDS: [&str; 9] = [
     "name", "opts", "enabled", "plugins", "dir", "url", "branch", "tag", "commit",
 ];
 
+/// And an entry in `plugins`.
+const PLUGIN_FIELDS: [&str; 3] = ["name", "opts", "enabled"];
+
+/// Whether an entry is on, after saying what is wrong with it. It loads either
+/// way. Without `known`, its other fields are a module's own.
+fn entry_enabled(table: &Table, what: &str, known: Option<&[&str]>, shared: &Shared) -> bool {
+    if let Some(known) = known {
+        let given = table.pairs::<Value, Value>().flatten();
+        let fields: Vec<String> = given
+            .filter_map(|(field, _)| Some(field.as_string()?.to_string_lossy()))
+            .collect();
+        let fields = fields.iter().map(String::as_str);
+        if let Err(error) = crate::fields::only(fields, what, known) {
+            shared.diagnostic(Some(INIT_OWNER), error.to_string());
+        }
+    }
+    match table.get::<Value>("enabled") {
+        Ok(Value::Boolean(enabled)) => enabled,
+        Ok(Value::Nil) => true,
+        _ => {
+            shared.diagnostic(
+                Some(INIT_OWNER),
+                format!("{what}: `enabled` must be true or false, so it is on"),
+            );
+            true
+        }
+    }
+}
+
 fn process_spec_entry(
     lua: &Lua,
     entry: Value,
@@ -4330,17 +4359,8 @@ fn process_spec_entry(
             }
             let setup_fn = table.get::<Option<Function>>("setup").ok().flatten();
             // With `setup` it is a module, which may hold more than Mote reads.
-            if setup_fn.is_none() {
-                let given = table.pairs::<Value, Value>().flatten();
-                let fields: Vec<String> = given
-                    .filter_map(|(field, _)| Some(field.as_string()?.to_string_lossy()))
-                    .collect();
-                let fields = fields.iter().map(String::as_str);
-                if let Err(error) = crate::fields::only(fields, "a plugin entry", &ENTRY_FIELDS) {
-                    shared.diagnostic(Some(INIT_OWNER), error.to_string());
-                }
-            }
-            let enabled = table_bool_field(&table, "enabled").unwrap_or(true);
+            let known = setup_fn.is_none().then_some(&ENTRY_FIELDS[..]);
+            let enabled = entry_enabled(&table, "a plugin entry", known, shared);
             let opts = table_opts(&table);
             if let Some(repo) = repo_of_entry(&table, base_dir, shared) {
                 let list = table.get::<Option<Table>>("plugins").ok().flatten();
@@ -4488,12 +4508,15 @@ fn process_repo(
                     Ok(Value::Table(entry)) => {
                         let name = table_string_field(&entry, "name")
                             .or_else(|| entry.raw_get::<Option<String>>(1).ok().flatten());
+                        let what = match &name {
+                            Some(name) => {
+                                format!("{}: the entry for '{name}' in `plugins`", repo.name)
+                            }
+                            None => format!("{}: an entry in `plugins`", repo.name),
+                        };
+                        let enabled = entry_enabled(&entry, &what, Some(&PLUGIN_FIELDS), shared);
                         match name {
-                            Some(name) => wanted.push((
-                                name,
-                                table_bool_field(&entry, "enabled").unwrap_or(true),
-                                table_opts(&entry),
-                            )),
+                            Some(name) => wanted.push((name, enabled, table_opts(&entry))),
                             None => report(format!("{}: a plugin entry has no name", repo.name)),
                         }
                     }
@@ -6428,6 +6451,59 @@ return {
             call_ok(&loaded, "x.top", "all.get", CallbackKind::Export, vec![]).await,
             json!("renamed part shared")
         );
+    }
+
+    #[tokio::test]
+    async fn a_wrong_field_of_a_listed_plugin_is_reported_and_it_still_loads() {
+        let files = [
+            BASE,
+            TOP,
+            ("top/part.lua", "return 'part'"),
+            ("base/shared.lua", "return 'shared'"),
+        ];
+        let init = r#"return { { dir = "repo", plugins = {
+            { "x.base", options = { name = "renamed" } },
+            { "x.top", enabld = false },
+        } } }"#;
+        let loaded = load_repo(PAIR, &files, init).await;
+        let found = messages(&loaded);
+        for wanted in [
+            r#"the entry for 'x.base' in `plugins` has an unknown field "options""#,
+            r#"the entry for 'x.top' in `plugins` has an unknown field "enabld""#,
+            "it can have name, opts, enabled",
+        ] {
+            assert!(found.contains(wanted), "{wanted}: {found}");
+        }
+        assert_eq!(
+            call_ok(&loaded, "x.top", "all.get", CallbackKind::Export, vec![]).await,
+            json!("base part shared")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_enabled_that_is_not_true_or_false_is_reported_wherever_it_is() {
+        let init = r#"return {
+            { dir = "repo", plugins = { { "x.base", enabled = "no" } } },
+            { "./one.lua", enabled = 0 },
+            { name = "inline", enabled = "false",
+              setup = function() mote.commands.register("two", function() end) end },
+        }"#;
+        let one = (
+            "../one.lua",
+            r#"return { setup = function() mote.commands.register("one", function() end) end }"#,
+        );
+        let loaded = load_repo(PAIR, &[BASE, one], init).await;
+        let found = messages(&loaded);
+        let wanted = "`enabled` must be true or false, so it is on";
+        assert_eq!(found.matches(wanted).count(), 3, "{found}");
+        assert!(loaded.owners().contains(&"x.base".to_string()));
+        let mut names: Vec<_> = loaded
+            .command_registrations()
+            .into_iter()
+            .map(|command| command.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, ["one", "two"]);
     }
 
     #[tokio::test]

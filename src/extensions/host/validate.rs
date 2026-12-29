@@ -47,7 +47,3 @@ pub(super) fn command_words(lua: &Lua, list: &Table) -> Result<(String, Vec<Stri
 pub(super) fn table_string_field(table: &Table, field: &str) -> Option<String> {
     table.get::<Option<String>>(field).ok().flatten()
 }
-
-pub(super) fn table_bool_field(table: &Table, field: &str) -> Option<bool> {
-    table.get::<Option<bool>>(field).ok().flatten()
-}
