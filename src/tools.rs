@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
 use serde_json::{Value, json};
+use tokio::sync::watch;
 use tracing::Instrument;
 use tracing::field::Empty;
 
@@ -53,23 +54,44 @@ pub struct ToolOptions {
 /// The connected MCP servers, shared by every registry. Changing them
 /// changes the tools of the next step.
 #[derive(Clone, Default)]
-pub struct McpServers(Arc<RwLock<Vec<Arc<McpServerEntry>>>>);
+pub struct McpServers(Arc<SharedServers>);
+
+#[derive(Default)]
+struct SharedServers {
+    list: RwLock<Vec<Arc<McpServerEntry>>>,
+    /// Whether more servers are on the way. Sent at every change.
+    connecting: watch::Sender<bool>,
+}
 
 impl McpServers {
-    pub fn set(&self, servers: Vec<Arc<McpServerEntry>>) {
-        *self.0.write().unwrap() = servers;
+    pub fn set(&self, servers: Vec<Arc<McpServerEntry>>, connecting: bool) {
+        *self.0.list.write().unwrap() = servers;
+        self.0.connecting.send_replace(connecting);
     }
 
     pub(crate) fn snapshot(&self) -> Vec<Arc<McpServerEntry>> {
-        self.0.read().unwrap().clone()
+        self.0.list.read().unwrap().clone()
+    }
+
+    /// Wait until no server is connecting.
+    pub(crate) async fn settled(&self) {
+        let mut connecting = self.0.connecting.subscribe();
+        // The sender lives as long as `self`, so this cannot fail.
+        let _ = connecting.wait_for(|connecting| !connecting).await;
+    }
+
+    /// Told of every change.
+    pub(crate) fn changes(&self) -> watch::Receiver<bool> {
+        self.0.connecting.subscribe()
     }
 }
 
 impl From<Vec<McpServerEntry>> for McpServers {
     fn from(servers: Vec<McpServerEntry>) -> McpServers {
-        McpServers(Arc::new(RwLock::new(
-            servers.into_iter().map(Arc::new).collect(),
-        )))
+        McpServers(Arc::new(SharedServers {
+            list: RwLock::new(servers.into_iter().map(Arc::new).collect()),
+            connecting: Default::default(),
+        }))
     }
 }
 
@@ -724,6 +746,10 @@ fn parse_args(args: &str) -> JsonValue {
 }
 
 impl Tools for CheckedTools {
+    fn ready(&self) -> Pending<'_, ()> {
+        Box::pin(self.shared.mcp_servers.settled())
+    }
+
     fn definitions(&self) -> Vec<Definition> {
         // Synchronous advertisement: resolved index with configured
         // restrictions applied, hidden/excluded names omitted.

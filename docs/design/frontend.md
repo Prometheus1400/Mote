@@ -52,7 +52,9 @@ server and moves servers that need approval, sign-in or attention to the
 top. The preview shows the source and connection target for the selected
 server. Enter opens its actions, with the project entry shown on the
 approval action and tool names available under **Tools**. Actions run without
-blocking input, and the list refreshes when an action returns. Browser
+blocking input, and the list refreshes when an action returns. While a server
+is connecting, the list also refreshes when its state changes, and an open
+menu stays open. Browser
 sign-in closes the picker so the user can paste a callback address if needed.
 Commands with arguments still go through the command registry.
 

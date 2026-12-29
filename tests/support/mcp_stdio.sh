@@ -26,6 +26,9 @@ while IFS= read -r line; do
             ;;
         *tools/list*)
             if [ "$mode" = hang-list ]; then continue; fi
+            if [ "$mode" = gated ]; then
+                while [ ! -f "$record.go" ]; do sleep 0.02; done
+            fi
             schema='{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}'
             if [ "$mode" = bad-schema ]; then schema='{"type":"nonsense"}'; fi
             printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"get_issue","description":"Look up an issue by number.","inputSchema":%s}]}}\n' "$mid" "$schema"

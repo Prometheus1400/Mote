@@ -659,6 +659,8 @@ async fn run_headless(
         Fault::Invalid(reason) => anyhow::Error::msg(reason),
         fault => headless_fault(fault),
     };
+    // A session of another directory has servers of its own to wait for.
+    headless.mcp_settled().await;
     if let Some((name, arguments)) = invoke {
         let display = name.trim_start_matches('/');
         if display == COMMAND_RETRY && arguments.is_empty() {
@@ -890,16 +892,17 @@ fn fault_line(fault: &Fault) -> String {
     message.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Connect the configured MCP servers, all at once. One that fails is left
-/// out, and its reason comes back as a line for the user. A signal to stop
-/// meanwhile stops every server started so far and fails. Called only on the
-/// run path, never for `--help` or a login-only run.
-async fn start_mcp_servers(hub: &McpHub, directory: &Path) -> anyhow::Result<Vec<String>> {
+/// Connect the configured MCP servers, all at once, and wait. One that fails
+/// is left out, and its reason comes back as a line for the user. A signal to
+/// stop meanwhile stops every server started so far and fails. For a headless
+/// run, so that what it is asked first finds the tools; the terminal does not
+/// wait.
+async fn start_mcp_servers(hub: &Arc<McpHub>, directory: &Path) -> anyhow::Result<Vec<String>> {
     let mut signals = StopSignals::catch()?;
     let notes = tokio::select! {
         biased;
         () = signals.received() => None,
-        notes = hub.sync(directory, false) => Some(notes),
+        notes = async { hub.sync(directory, false).await.await } => Some(notes),
     };
     signals.release(&STOP_SIGNALS);
     let Some(notes) = notes else {
@@ -1240,12 +1243,17 @@ async fn run() -> anyhow::Result<()> {
     let hub = Arc::new(
         McpHub::new(files, cli.mcp_servers.clone(), CONNECT_TIMEOUT).with_browser(open_in_browser),
     );
-    let mcp_notes = match start_mcp_servers(&hub, &directory).await {
-        Ok(notes) => notes,
-        Err(error) => {
-            runtime.close().await;
-            return Err(error);
+    // Called only on the run path, never for `--help` or a login-only run.
+    let (mcp_notes, mcp_connecting) = if cli.headless {
+        match start_mcp_servers(&hub, &directory).await {
+            Ok(notes) => (notes, None),
+            Err(error) => {
+                runtime.close().await;
+                return Err(error);
+            }
         }
+    } else {
+        (Vec::new(), Some(hub.sync(&directory, false).await))
     };
     options.mcp_servers = hub.servers();
     let init = paths.resolve_init(cli.init.as_deref());
@@ -1299,6 +1307,7 @@ async fn run() -> anyhow::Result<()> {
         &cli,
         &planned,
         &mcp_notes,
+        mcp_connecting,
         terminal_settings_root,
         cache,
         json_output,
@@ -1371,6 +1380,7 @@ async fn open_and_run(
     cli: &Cli,
     planned: &PlannedSession,
     mcp_notes: &[String],
+    mcp_connecting: Option<Pending<'static, Vec<String>>>,
     settings_root: PathBuf,
     cache: PathBuf,
     json_output: Option<std::fs::File>,
@@ -1418,6 +1428,16 @@ async fn open_and_run(
                 }
             }
         });
+        let failed_servers = mcp_connecting.map(|connecting| {
+            let headless = Arc::clone(headless);
+            tokio::spawn(async move {
+                for note in connecting.await {
+                    if let Some(host) = headless.ui_host() {
+                        host.notice(note, "warning");
+                    }
+                }
+            })
+        });
         let terminal = run_real_with_startup_lines_and_theme(
             Arc::clone(headless),
             LoopConfig::default(),
@@ -1436,6 +1456,9 @@ async fn open_and_run(
         // must not cut the shutdown short.
         signals.release(&[libc::SIGINT, libc::SIGTERM]);
         news.abort();
+        if let Some(task) = failed_servers {
+            task.abort();
+        }
         ended?;
         // The terminal is restored by now, so this stays on screen. It may
         // also be closed, which `println!` would not survive.

@@ -235,6 +235,105 @@ fn mcp_picker_filters_servers_and_approves_the_reviewed_entry() {
     provider.check_exhausted();
 }
 
+/// An `--mcp` value for the fake server `docs`, which lists its tools once
+/// `calls.go` is there, and writes its process id to `server.pid`.
+fn gated_server(dir: &Path) -> String {
+    let script = dir.join("mcp_stdio.sh");
+    std::fs::write(&script, include_str!("support/mcp_stdio.sh")).unwrap();
+    let argv = json!([
+        "/bin/sh",
+        script,
+        dir.join("calls"),
+        "gated",
+        dir.join("server.pid")
+    ]);
+    format!("docs={argv}")
+}
+
+#[test]
+fn a_prompt_sent_while_an_mcp_server_connects_waits_for_its_tools() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let provider = FixtureProvider::start();
+    let server = gated_server(dir);
+    // Takes input although the server has not answered.
+    let mote = Program::launch(
+        dir,
+        &provider,
+        Plugins::default(),
+        &["--new", "s1", "--mcp", &server],
+        (80, 24),
+    );
+    mote.send("/mcp");
+    mote.shows("Connecting…");
+    mote.press("escape");
+    mote.shows("Write a message");
+
+    provider.reply("The answer.");
+    mote.send("a question");
+    mote.until("started the turn", |view| !view.text.contains("[idle]"));
+    assert!(provider.requests().is_empty());
+    std::fs::write(dir.join("calls.go"), "").unwrap();
+    mote.shows("The answer.");
+    let requests = provider.requests();
+    assert!(
+        requests[0]["tools"].to_string().contains("docs__get_issue"),
+        "{}",
+        requests[0]["tools"]
+    );
+    mote.quit();
+    provider.check_exhausted();
+}
+
+#[test]
+fn the_mcp_picker_shows_a_server_connect_and_quitting_stops_one_that_has_not() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let provider = FixtureProvider::start();
+    let server = gated_server(dir);
+    let missing = r#"gone=["/nonexistent/mote-mcp-missing"]"#;
+    let args = ["--new", "s1", "--mcp", server.as_str(), "--mcp", missing];
+    let mote = Program::launch(dir, &provider, Plugins::default(), &args, (80, 24));
+    mote.send("/mcp");
+    mote.shows("Connecting…");
+    std::fs::write(dir.join("calls.go"), "").unwrap();
+    // Without being opened again.
+    mote.shows("Connected · 1 tool");
+    mote.press("escape");
+    // Told once no server is connecting.
+    mote.shows("skipped: failed to start");
+    mote.quit();
+
+    std::fs::remove_file(dir.join("calls.go")).unwrap();
+    std::fs::remove_file(dir.join("server.pid")).unwrap();
+    let mote = Program::launch(
+        dir,
+        &provider,
+        Plugins::default(),
+        &["--new", "s2", "--mcp", &server],
+        (80, 24),
+    );
+    let started = Instant::now();
+    let pid: i32 = loop {
+        if let Some(pid) = std::fs::read_to_string(dir.join("server.pid"))
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+        {
+            break pid;
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "no server");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    mote.quit();
+    // SAFETY: signal 0 only asks whether the process is there.
+    let running = || unsafe { libc::kill(pid, 0) } == 0;
+    let quit = Instant::now();
+    while running() && quit.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!running(), "server {pid} survived mote");
+}
+
 /// About these tests, not about Mote, which has no chance to clean up here.
 #[test]
 fn a_scenario_that_stops_halfway_leaves_no_process_behind() {

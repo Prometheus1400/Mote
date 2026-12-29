@@ -1479,6 +1479,12 @@ pub trait Tools: Send + Sync {
     fn definitions(&self) -> Vec<Definition>;
     fn run(&self, call: Call) -> Pending<'_, Outcome>;
 
+    /// Wait for sources of tools that are still starting. The agent loop
+    /// does before it lists the tools of a step.
+    fn ready(&self) -> Pending<'_, ()> {
+        Box::pin(async {})
+    }
+
     /// Scoped, async definition listing for `ctx`'s call context.
     /// The default filters the synchronous definitions by
     /// [`Availability`] for `ctx.scope`. Listing is a pure read

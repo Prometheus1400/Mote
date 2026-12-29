@@ -955,9 +955,33 @@ impl HeadlessCore {
         }
     }
 
+    /// Tell the user what `connecting` ends with, in the VM open by then.
+    fn warn_later(&self, connecting: Pending<'static, Vec<String>>) {
+        let weak = self.weak_self();
+        tokio::spawn(async move {
+            let notes = connecting.await;
+            let Some(core) = weak.and_then(|weak| weak.upgrade()) else {
+                return;
+            };
+            let loaded = core.state.lock().unwrap().loaded.clone();
+            if let Some(loaded) = loaded {
+                for note in notes {
+                    loaded.notice(note, "warning");
+                }
+            }
+        });
+    }
+
     fn managed_mcp(&self) -> ResultOf<Arc<McpHub>> {
         self.mcp_hub()
             .ok_or_else(|| Fault::Invalid("MCP servers are not managed here".into()))
+    }
+
+    /// Wait until no MCP server is connecting. A turn does this itself.
+    pub async fn mcp_settled(&self) {
+        if let Some(hub) = self.mcp_hub() {
+            hub.settled().await;
+        }
     }
 
     /// `/mcp`: what to show for its arguments.
@@ -1430,9 +1454,7 @@ impl HeadlessCore {
         loaded.set_session_directory(descriptor.directory.clone());
         // A session of another directory has other project servers.
         if let Some(hub) = self.mcp_hub() {
-            for note in hub.sync(&descriptor.directory, false).await {
-                loaded.notice(note, "warning");
-            }
+            self.warn_later(hub.sync(&descriptor.directory, false).await);
         }
         let tools = self.build_tools(&loaded, descriptor.directory.clone(), direct_model);
         tools.set_history(Some(session.live_view()));
@@ -1886,16 +1908,15 @@ impl HeadlessCore {
             .await
             .ok_or_else(|| Fault::Invalid("no session is open to reload".into()))?;
         // Read the files again, and try the servers that failed.
-        if let Some(hub) = self.mcp_hub() {
-            let loaded = self.state.lock().unwrap().loaded.clone();
-            let notes = hub.sync(&self.directory(), true).await;
-            if let Some(loaded) = loaded {
-                for note in notes {
-                    loaded.notice(note, "warning");
-                }
-            }
-        }
+        let connecting = match self.mcp_hub() {
+            Some(hub) => Some(hub.sync(&self.directory(), true).await),
+            None => None,
+        };
         self.enter_again(&open).await?;
+        // The new VM is the one to tell.
+        if let Some(connecting) = connecting {
+            self.warn_later(connecting);
+        }
         Ok(())
     }
 
@@ -1928,6 +1949,9 @@ impl HeadlessCore {
         self.shutdown_session().await;
         self.retire_vm();
         self.retired_processes_ended().await;
+        if let Some(hub) = self.mcp_hub() {
+            hub.stop_connecting().await;
+        }
     }
 
     // -- turns --------------------------------------------------------
@@ -3867,6 +3891,10 @@ impl crate::terminal::SessionPort for PersistentHeadless {
 
     fn mcp_overview(&self) -> Pending<'_, ResultOf<McpOverview>> {
         Box::pin(async { Ok(self.core.managed_mcp()?.overview().await) })
+    }
+
+    fn mcp_overview_after(&self, seen: McpOverview) -> Pending<'_, ResultOf<McpOverview>> {
+        Box::pin(async move { Ok(self.core.managed_mcp()?.overview_after(&seen).await) })
     }
 
     fn mcp_action(
