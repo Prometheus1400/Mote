@@ -46,8 +46,6 @@ jobs:
       - uses: ./.github/actions/book
 
       - name: Build the site
-        env:
-          MDBOOK: ${{ runner.temp }}/mdbook
         run: python3 -B .github/book/build_site.py "$RUNNER_TEMP/site"
 
       - name: Keep the site for publishing

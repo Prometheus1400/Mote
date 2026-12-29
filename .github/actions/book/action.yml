@@ -13,6 +13,7 @@ runs:
           "https://github.com/rust-lang/mdBook/releases/download/$MDBOOK_VERSION/mdbook-$MDBOOK_VERSION-x86_64-unknown-linux-musl.tar.gz"
         echo "$MDBOOK_SHA256  $RUNNER_TEMP/mdbook.tar.gz" | sha256sum -c -
         tar -xzf "$RUNNER_TEMP/mdbook.tar.gz" -C "$RUNNER_TEMP"
+        echo "MDBOOK=$RUNNER_TEMP/mdbook" >> "$GITHUB_ENV"
     - name: Test the scripts
       shell: bash
       run: cd .github/book && python3 -B -m unittest
