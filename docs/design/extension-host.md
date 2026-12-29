@@ -91,6 +91,8 @@ A release is a git tag such as `v1.2.0`, so this works on any host. It fits when
 
 `mote plugins`, or `/plugins` in a session, lists, checks for updates, installs, updates, restores and cleans up checkouts ([`src/plugins.rs`](../../src/plugins.rs)). They live in `$XDG_DATA_HOME/mote/plugins`, and `plugins.lock.json` beside `init.lua` records the commits. Loading never touches the network. A checkout with local changes is never overwritten or deleted.
 
+`clean` also keeps a checkout when HEAD, a local branch or the stash has a commit that no remote-tracking branch or tag contains. Two commits don't count, because Mote or git put them there and upstream may have dropped them since: HEAD when it is the commit in the lockfile, and the tip of the branch that `git clone` made while its reflog shows that nothing has moved it. A checkout that stays keeps its lockfile entry, so a later `clean` decides the same way. Ignored files don't keep a checkout, and the report names them.
+
 A release build [embeds this Lua](../decisions/0057-embedded-luau-defaults.md). A debug build reads it from the repository, so `/reload` picks up your edits.
 
 ## Conflicts
