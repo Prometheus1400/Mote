@@ -2504,9 +2504,11 @@ impl HeadlessCore {
                 Some((current, session)) if *current == epoch => Arc::clone(session),
                 _ => return,
             };
+            let from = message.from.clone();
+            // Not in the task: two tasks can run in either order.
+            let accepted = session.message(message, wake);
             tokio::spawn(async move {
-                let from = message.from.clone();
-                if session.message(message, wake).await.is_ok() && wake && !session.is_busy() {
+                if accepted.await.is_ok() && wake && !session.is_busy() {
                     // Without a model the message waits for the next turn.
                     if let Err(fault) = core.require_model().await {
                         core.tell_waiting(&session, epoch, &from, &fault);

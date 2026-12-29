@@ -435,16 +435,27 @@ impl Session {
     /// next step. When idle, `wake` makes it ready to start a turn
     /// ([`Session::take_next_turn`]). Without `wake` it neither starts nor
     /// prolongs a turn, and joins the next step there is.
-    pub async fn message(&self, message: AgentMessage, wake: bool) -> ResultOf<()> {
+    ///
+    /// The call itself puts the message in the session's inbox, so messages
+    /// keep the order of the calls. The future waits for the session to accept
+    /// it.
+    pub fn message(
+        &self,
+        message: AgentMessage,
+        wake: bool,
+    ) -> impl Future<Output = ResultOf<()>> + Send + use<> {
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.cmd_tx
-            .send(Command::Message {
-                message,
-                wake,
-                reply: reply_tx,
-            })
-            .map_err(|_| self.closed_fault())?;
-        reply_rx.await.map_err(|_| self.closed_fault())?
+        let queued = self.cmd_tx.send(Command::Message {
+            message,
+            wake,
+            reply: reply_tx,
+        });
+        let save_rx = self.save_rx.clone();
+        async move {
+            let closed = || closed_fault(&save_rx);
+            queued.map_err(|_| closed())?;
+            reply_rx.await.map_err(|_| closed())?
+        }
     }
 
     /// Alias for [`Session::follow_up`] matching the frontend port
@@ -884,9 +895,14 @@ impl Session {
     }
 
     fn closed_fault(&self) -> Fault {
-        let current = self.save_rx.borrow().clone();
-        current.unwrap_or(Fault::StaleTurn)
+        closed_fault(&self.save_rx)
     }
+}
+
+/// Why the inbox no longer answers.
+fn closed_fault(save_rx: &watch::Receiver<Option<Fault>>) -> Fault {
+    let current = save_rx.borrow().clone();
+    current.unwrap_or(Fault::StaleTurn)
 }
 
 fn join_result<T>(result: Result<ResultOf<T>, JoinError>) -> ResultOf<T> {
