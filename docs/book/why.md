@@ -28,4 +28,4 @@ So I built Mote, with a small core in Rust and the rest open to change in Lua:
   to be asked, a few lines of Lua do that.
 
 To try it, [install and connect](start.md). To change it, start with the
-[recipes](recipes.md) or [write an extension](../writing-extensions.md).
+[recipes](recipes.md) or [write an extension](writing-extensions.md).

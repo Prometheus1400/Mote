@@ -6,7 +6,7 @@ Decision maker: Kaleb
 
 ## Context
 
-The user could not run a command without leaving Mote, or show the model its output without pasting it. [The UX research](../research/ux-gaps.md) ranked this low. Kaleb asked for it and agreed the behaviour: `!command` runs in the session directory and its output goes to the model with the next prompt, without starting a turn. `!!command` never reaches the model. Both are refused while a turn runs.
+The user could not run a command without leaving Mote, or show the model its output without pasting it. [The UX research](https://github.com/Prometheus1400/Mote/blob/e07de41c02fdb6c4d1ea53a26a414d8a9599284b/docs/research/ux-gaps.md) ranked this low. Kaleb asked for it and agreed the behaviour: `!command` runs in the session directory and its output goes to the model with the next prompt, without starting a turn. `!!command` never reaches the model. Both are refused while a turn runs.
 
 Codex records the run as a user message in history. Pi saves its own message type and, for `!!`, saves it and leaves it out of requests. Claude Code adds the run to context and by default answers it at once.
 

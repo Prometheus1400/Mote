@@ -1,6 +1,6 @@
 # Working on first-party plugins
 
-[Write an extension](../docs/writing-extensions.md) explains the API, and the [README](README.md) what is here.
+[Write an extension](../docs/book/writing-extensions.md) explains the API, and the [README](README.md) what is here.
 
 A new plugin needs its folder with `init.lua`, `types.lua`, `README.md` and `tests/`, an entry in [`mote-plugins.json`](../mote-plugins.json), and a row in the [README](README.md). Tests check the manifest and that each plugin has tests of its own.
 

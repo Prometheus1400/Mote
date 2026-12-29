@@ -52,8 +52,8 @@
 //!   valid replay for the target. Non-tool requests send no thinking
 //!   field for `Omitted`; their streamed reasoning still counts toward
 //!   usage. See
-//!   `docs/research/opencode-go.md` for the evidence and the
-//!   gateway-forwarding caveat.
+//!   `docs/design/providers.md#opencode-go` for the evidence and
+//!   the gateway-forwarding caveat.
 //! * Streaming uses `stream_options.include_usage` and completes only
 //!   on an explicit `[DONE]` after a valid `finish_reason`. Tool-call
 //!   argument fragments are accumulated by their streamed index,
@@ -72,7 +72,7 @@
 //! pay-as-you-go balance after Go usage limits instead of blocking.
 //! That fallback happens provider-side and cannot be prevented by this
 //! adapter; keep Use balance off when Go-only billing is required (see
-//! `docs/research/opencode-go.md`).
+//! `docs/design/providers.md#opencode-go`).
 //!
 //! Phase 7E wiring supplies the stable conversation session ID to
 //! [`OpenCodeGoDecoder::new`], uses an API-key connection for the Go

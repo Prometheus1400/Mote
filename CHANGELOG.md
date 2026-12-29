@@ -112,7 +112,7 @@ curl -fsSL https://raw.githubusercontent.com/Prometheus1400/Mote/main/install.sh
 - **Tools:** reading, writing and editing files, a shell, a mode in which the model writes code that calls the tools, and local MCP servers.
 - **For scripts:** `mote --headless` runs prompts without a terminal, and `--json` lets another program follow and steer.
 - **Updates:** Mote asks GitHub once a day for the newest release and tells you when there is one. `mote update` installs it. `MOTE_UPDATE_CHECK=off` stops the check.
-- **Your own extensions:** commands, tools, keys, views and whole replacements for parts of Mote. [Write an extension](https://github.com/Prometheus1400/Mote/blob/main/docs/writing-extensions.md) starts with three lines of Lua.
+- **Your own extensions:** commands, tools, keys, views and whole replacements for parts of Mote. [Write an extension](https://github.com/Prometheus1400/Mote/blob/main/docs/book/writing-extensions.md) starts with three lines of Lua.
 - **17 plugins** that you choose from, installed from git: looks to switch between, a footer, a todo list, subagents, background processes, web search, Vim editing, a context that folds finished work away, and more. [The list](https://github.com/Prometheus1400/Mote/blob/main/plugins/README.md).
 
 ### If you built Mote before this release

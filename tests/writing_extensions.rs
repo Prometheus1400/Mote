@@ -1,4 +1,4 @@
-//! The examples of `docs/writing-extensions.md` run as they are written there.
+//! The examples of `docs/book/writing-extensions.md` run as they are written there.
 //!
 //! A Lua block that starts with a file name is that file, and the JSON block
 //! with an `api` is the manifest of `tally`.
@@ -13,7 +13,7 @@ use serde_json::json;
 use crate::plugin_session::{Session, Store};
 use crate::plugin_terminal::Terminal;
 
-const GUIDE: &str = include_str!("../docs/writing-extensions.md");
+const GUIDE: &str = include_str!("../docs/book/writing-extensions.md");
 
 /// The code blocks of the guide in `language`.
 fn blocks(language: &str) -> Vec<&'static str> {

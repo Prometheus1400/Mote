@@ -5,7 +5,7 @@ Mote is a terminal coding agent you can change through Lua 5.4 extensions. Rust 
 ## Goals
 
 - **Everything replaceable, on equal terms.** Bundled Lua uses the public API that user plugins get. Replacing a tool, the context manager or the store needs no Rust build.
-- **Fast, and still fast in long sessions.** Startup should take under 50 ms. Routine updates must not cost more as the transcript grows. [Performance](../performance.md) has the measurements.
+- **Fast, and still fast in long sessions.** Startup should take under 50 ms. Routine updates must not cost more as the transcript grows. [Performance](../../experiments/README.md#performance) has the measurements.
 - **Native scrollback.** Finished output belongs to the terminal, not to a full-screen app.
 - **Full tool access.** Mote has [no built-in approval prompts](../decisions/0063-full-tool-access.md). Extensions can block or confirm calls.
 - **Honest outcomes.** Mote never reports a turn as finished before it is saved, never reruns a tool to recover, and says "unknown" when it cannot tell whether a change happened.
@@ -70,4 +70,4 @@ A failing extension loses only its own registrations or that one callback. The e
 
 ## Upstream references
 
-Mote borrows from two projects. [Codex](https://github.com/openai/codex) is the reference for terminal rendering and reusable Rust; imported code is listed in [`third_party/codex`](../../third_party/codex/README.md). [Pi](https://github.com/earendil-works/pi) is the reference for extension design. Where Mote differs, the [decision records](../decisions/README.md) say why.
+Mote borrows from two projects. [Codex](https://github.com/openai/codex) is the reference for terminal rendering and reusable Rust; imported code is listed in [`third_party/codex`](../../third_party/codex/README.md). [Pi](https://github.com/earendil-works/pi) is the reference for extension design. Where Mote differs, the design docs in this folder describe how Mote works now, and the [decision archive](../decisions/README.md) records what early choices were made against.

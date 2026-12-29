@@ -11,4 +11,4 @@
 - [`suite_layout.rs`](suite_layout.rs) fails when a file of the `agent`, `ui` or `plugins` suite names a first-party plugin. Only `bench` may, because its measurements check nothing.
 - **Never call a real model.** Queue each reply first. A request without one fails the test, and so does a reply that is left over.
 - **Wait for the event itself**, not for some time to pass. Use a manual clock for time. [Waiting](../docs/design/testing.md#waiting).
-- The examples of [Write an extension](../docs/writing-extensions.md) run in `writing_extensions.rs`, and those of the READMEs load in `doc_examples.rs`. [Examples in the documentation](../docs/design/testing.md#examples-in-the-documentation) says how to write one.
+- The examples of [Write an extension](../docs/book/writing-extensions.md) run in `writing_extensions.rs`, and those of the READMEs load in `doc_examples.rs`. [Examples in the documentation](../docs/design/testing.md#examples-in-the-documentation) says how to write one.

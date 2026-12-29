@@ -14,6 +14,45 @@ You need to do nothing else. Mote tells you when it reminds the model to fold, o
 | `/infinite-context recall ID` | One fold |
 | `/infinite-context cache` | Cached tokens, and what each fold saved |
 
-History is never changed, so you can remove the plugin at any time and go on with the same session.
+History is never changed. To stop using it, remove the plugin: Mote's own context manager reads the same history.
 
-[Infinite context](../../docs/design/infinite-context.md) has the options, the model's tools and how it works. What has not been checked is in [open work](../../docs/open-work.md#infinite-context).
+## Options
+
+These are the defaults. Give only what you want to change.
+
+```lua
+{ "mote.infinite-context", opts = {
+    preserve_recent_messages = 3,    -- never folded
+    preserve_recent_tokens = 5000,   -- never folded
+    min_range_chars = 5000,          -- smallest amount of original text per call
+    min_summary_chars = 50,
+    max_summary_chars = 20000,
+} }
+```
+
+## Tools for the model
+
+| Tool | Use |
+| --- | --- |
+| `infinite_context_compress` | Fold one or more finished ranges, each with a topic and a summary |
+| `infinite_context_recall` | Read a fold: its summary and child summaries, or the originals with `full = true`. Paged |
+| `infinite_context_search` | Search summaries and folded originals |
+| `infinite_context_status` | Show what can be folded, and why the last decision was made |
+| `infinite_context_cache` | Show cached token use and what each fold saved |
+
+Search scans; there is no index. It stops at 2,000 records or 1,000,000 bytes and returns a position to continue from, so "no match" may mean "not finished".
+
+## How it works
+
+It follows the behaviour of `billion-context@0.1.219`, without a proxy or a second agent loop. Code and Lua tests are in this folder.
+
+- **Tags.** Each message with text gets a tag like `<mem tokens="2.1K" type="tool:bash">175</mem>` in the model's input, so the model can name ranges. A [reply filter](../../docs/decisions/0091-reply-filters-and-prefixes.md) removes any tag the model copies into its answer.
+- **Folds.** A fold is a checkpoint entry in history. It must cover complete call groups and leave recent and active work alone. A summary replaces the range in place, as a user message marked as history. Folds can be folded again, up to three tiers.
+- **Reminders.** [`policy.lua`](policy.lua) decides when to suggest a fold, from growth and from how full the window is. It backs off when suggestions are ignored or folds fail. A reminder is added to the end of one request and is never saved. It counts when a request is prepared, not when the provider receives it.
+- **Pressure.** At 95% of the window, when a request does not fit, or when the [provider says it is too long](../../docs/decisions/0092-overflow-retry.md), the manager shortens the largest old messages. It keeps 2,000 bytes at each end, calls no model, and makes the same cuts in later requests.
+- **Context number.** The [shown figure](../../docs/design/frontend.md#context-use) is what the last request carried, so folds and cuts already in it are reflected. One made since shows at the next reply.
+- **Notices.** You see a [notice](../../docs/decisions/0089-minimal-native-look-and-notices.md) when a reminder is sent, reminders pause or messages are shortened.
+
+Resume rebuilds everything from history. A fork gets the folds made before its fork point and none made after.
+
+[The probe](../../experiments/06-session-resume/infinite-context.md) has the measurements.

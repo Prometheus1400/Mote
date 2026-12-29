@@ -3,7 +3,7 @@
 Everything a plugin can do goes through one global table, `mote`. This page says
 what it is for and where to look. The pages under it have every function and
 type. If you have not written an extension yet, start with
-[Write an extension](../writing-extensions.md), which builds one step by step.
+[Write an extension](writing-extensions.md), which builds one step by step.
 
 ## Why there is an API
 
@@ -152,4 +152,4 @@ One that computes for a long time holds everyone up.
   `function(ctx: Name): string` a function that gets a `Name` and returns text.
 - **In your editor**, [the same file](../../types/mote.lua) that these pages are
   made from gives you completion and checks.
-  [How to set it up](../writing-extensions.md#let-your-editor-help).
+  [How to set it up](writing-extensions.md#let-your-editor-help).

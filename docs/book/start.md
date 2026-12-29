@@ -13,7 +13,7 @@ in a directory you can recover with Git.
 > opening. Check the [release notes](../../CHANGELOG.md) before updating a
 > working setup.
 
-[Open work](../../docs/open-work.md) lists known defects and gaps. Mote's
+[Open issues](https://github.com/Prometheus1400/Mote/issues) lists known defects and gaps. Mote's
 provider adapters are tested against recorded replies rather than live
 services. Windows is untested. Mote is for macOS and Linux.
 
@@ -24,7 +24,7 @@ edit and test there. It does not prompt before `edit`, `write` or `shell`
 calls, and a stop cannot undo changes already made. Keep backups or a branch
 around changes you care about. If you want approvals or restrictions, add a
 tool check through a plugin; see [Extend with Lua](configuration.md#write-a-lua-extension)
-and the [extension guide](../../docs/writing-extensions.md#watch-the-session-or-stop-a-tool-call).
+and the [extension guide](writing-extensions.md#watch-the-session-or-stop-a-tool-call).
 
 Mote never reruns a tool call to recover a crash. A call with no recorded
 outcome is considered *unresolved*, and the model is told that it cannot know

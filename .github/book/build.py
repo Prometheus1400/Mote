@@ -55,7 +55,7 @@ def pages(root):
         ("Automation", "docs/book/automation.md", "automation.md", 0),
         ("Plugins", "plugins/README.md", "plugins.md", 0),
         *plugins,
-        ("Write an extension", "docs/writing-extensions.md", "writing-extensions.md", 0),
+        ("Write an extension", "docs/book/writing-extensions.md", "writing-extensions.md", 0),
         # The pages of the reference follow this one.
         ("Lua API", OVERVIEW, "lua-api.md", 0),
         ("Release notes", "CHANGELOG.md", "changelog.md", 0),

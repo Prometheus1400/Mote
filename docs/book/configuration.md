@@ -339,7 +339,7 @@ return {
 Enable it with `{ "./greet.lua", opts = { greeting = "Hi" } }`. Check Lua
 without the terminal with `mote --headless --invoke hello`; errors go to stderr
 and successful commands are not printed. The
-[extension guide](../../docs/writing-extensions.md) starts from three lines and
+[extension guide](writing-extensions.md) starts from three lines and
 covers tools, keys, events, sharing with other plugins and testing. The
 [public API types](../../types/mote.lua) list every function and field. A
 plugin that reaches the network or runs tools is trusted code with your
