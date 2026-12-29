@@ -2057,6 +2057,7 @@ impl HeadlessCore {
         }
         let session_for_check = Arc::clone(session);
         adapter
+            .with_effort_route(route.effort.clone())
             .with_identity(state.identity.clone())
             .with_directory(state.directory.clone())
             .with_idle_appender(self.idle_appender(epoch, None))
