@@ -1,7 +1,7 @@
 //! Offline wire fixtures for every advertised (route, model, level).
 //!
-//! The advertised set is read from the exact capability table: each
-//! candidate (route, model) is checked with `capability`, and every supported
+//! The advertised set is read from each connection's effort route: each
+//! candidate model is checked with `support`, and every supported
 //! level is resolved through the runtime route resolution and encoded by the
 //! provider's own request encoder. Nothing is sent: a level that cannot encode
 //! fails this test instead of being advertised. No credentials, network or
@@ -9,20 +9,19 @@
 
 use mote::contracts::{Entry, Limits, Message, Request};
 use mote::effort::{
-    ANTHROPIC_GENAI_MESSAGES, EffortChoice, EffortLevel, EffortSupport, OPENAI_RESPONSES_API_KEY,
-    OPENAI_RESPONSES_CHATGPT, OPENCODE_GO_COMPLETIONS, ResolveMode, ResolvedEffort, capability,
-    resolve_for_route,
+    EffortChoice, EffortLevel, EffortSupport, OPENAI_RESPONSES_API_KEY, ResolveMode,
+    ResolvedEffort, resolve_for_route,
 };
 use mote::providers::catalog::{API_KEY_CONNECTION_ID, OPENCODE_GO_CONNECTION_ID};
 use mote::providers::openai::OpenAiDecoder;
-use mote::providers::opencode_go::OpenCodeGoDecoder;
+use mote::providers::opencode_go::{DEEPSEEK_V4_1_FLASH_MODEL_ID, GoCatalog, OpenCodeGoDecoder};
 use mote::providers::shared_crate::to_genai_chat_request;
-use mote::providers::{ConnectionKind, ProviderDecoder, ResolvedModel};
+use mote::providers::{ConnectionKind, EffortRoute, ProviderDecoder, ResolvedModel};
 
 const CHATGPT_CONNECTION_ID: &str = "chatgpt";
 const ANTHROPIC_CONNECTION_ID: &str = "anthropic";
 
-/// Every model named in the capability table, on every route it could appear.
+/// Models checked on every route they could appear.
 const MODELS: [&str; 14] = [
     "gpt-5.1",
     "gpt-5.2",
@@ -31,7 +30,7 @@ const MODELS: [&str; 14] = [
     "gpt-6-sol",
     "gpt-6.1-sol",
     "gpt-6.3-astra",
-    "deepseek-v4.1-flash",
+    DEEPSEEK_V4_1_FLASH_MODEL_ID,
     "claude-opus-4-5",
     "claude-opus-4-5-20251101",
     "claude-sonnet-4-5",
@@ -40,33 +39,21 @@ const MODELS: [&str; 14] = [
     "claude-sonnet-4-6",
 ];
 
-/// (provider, protocol, connection id, connection kind) for each provider route.
-fn routes() -> [(&'static str, &'static str, &'static str, ConnectionKind); 4] {
+/// (provider, connection id, connection kind) for each provider route.
+fn routes() -> [(&'static str, &'static str, ConnectionKind); 4] {
     [
+        ("openai", API_KEY_CONNECTION_ID, ConnectionKind::ApiKey),
         (
             "openai",
-            OPENAI_RESPONSES_API_KEY,
-            API_KEY_CONNECTION_ID,
-            ConnectionKind::ApiKey,
-        ),
-        (
-            "openai",
-            OPENAI_RESPONSES_CHATGPT,
             CHATGPT_CONNECTION_ID,
             ConnectionKind::ChatGptSubscription,
         ),
         (
             "opencode-go",
-            OPENCODE_GO_COMPLETIONS,
             OPENCODE_GO_CONNECTION_ID,
             ConnectionKind::ApiKey,
         ),
-        (
-            "anthropic",
-            ANTHROPIC_GENAI_MESSAGES,
-            ANTHROPIC_CONNECTION_ID,
-            ConnectionKind::ApiKey,
-        ),
+        ("anthropic", ANTHROPIC_CONNECTION_ID, ConnectionKind::ApiKey),
     ]
 }
 
@@ -106,18 +93,16 @@ fn request(model: &str, connection: &str, effort: ResolvedEffort) -> Request {
 }
 
 /// Encode one resolved request with the provider's own encoder.
-fn encode(
-    provider: &str,
-    protocol: &str,
-    resolved: &ResolvedModel,
-    req: &Request,
-) -> Result<(), String> {
-    let outcome = match (provider, protocol) {
-        ("openai", _) => OpenAiDecoder::new().encode(resolved, req).map(|_| ()),
-        ("opencode-go", _) => OpenCodeGoDecoder::new("ses_fixture")
-            .encode(resolved, req)
-            .map(|_| ()),
-        ("anthropic", _) => to_genai_chat_request(resolved, req).map(|_| ()),
+fn encode(provider: &str, resolved: &ResolvedModel, req: &Request) -> Result<(), String> {
+    let outcome = match provider {
+        "openai" => OpenAiDecoder::new().encode(resolved, req).map(|_| ()),
+        "opencode-go" => OpenCodeGoDecoder::new(
+            GoCatalog::bundled().spec_or_unlisted(&resolved.model_id),
+            "ses_fixture",
+        )
+        .encode(resolved, req)
+        .map(|_| ()),
+        "anthropic" => to_genai_chat_request(resolved, req).map(|_| ()),
         other => panic!("no encoder registered for {other:?}"),
     };
     outcome.map_err(|error| format!("{error:?}"))
@@ -128,32 +113,28 @@ fn every_advertised_route_model_and_level_encodes_without_error() {
     let mut advertised = 0usize;
     let mut models_seen = std::collections::BTreeSet::new();
     let mut failures = Vec::new();
-    for (provider, protocol, connection, kind) in routes() {
+    for (provider, connection, kind) in routes() {
+        let route = EffortRoute::for_connection(connection);
         for model in MODELS {
-            let support = capability(provider, protocol, model);
+            let support = route.support(model);
             let Some(levels) = support.levels() else {
                 continue;
             };
             for &level in levels.levels() {
                 advertised += 1;
                 models_seen.insert(model);
-                let label = format!("{provider}/{protocol}/{connection}/{model}/{level:?}");
-                let effort = match resolve_for_route(
-                    provider,
-                    protocol,
-                    model,
-                    EffortChoice::Level(level),
-                    ResolveMode::Explicit,
-                ) {
-                    Ok(effort) => effort,
-                    Err(error) => {
-                        failures.push(format!("{label}: resolution {error:?}"));
-                        continue;
-                    }
-                };
+                let label = format!("{provider}/{connection}/{model}/{level:?}");
+                let effort =
+                    match route.resolve(model, EffortChoice::Level(level), ResolveMode::Explicit) {
+                        Ok(effort) => effort,
+                        Err(error) => {
+                            failures.push(format!("{label}: resolution {error:?}"));
+                            continue;
+                        }
+                    };
                 let resolved = resolved_model(provider, connection, kind.clone(), model);
                 let req = request(model, connection, effort);
-                if let Err(error) = encode(provider, protocol, &resolved, &req) {
+                if let Err(error) = encode(provider, &resolved, &req) {
                     failures.push(format!("{label}: encode {error}"));
                 }
             }
@@ -204,25 +185,23 @@ fn explicit_levels_reach_each_wire_shape() {
     let body: serde_json::Value = serde_json::from_slice(&body.body).unwrap();
     assert_eq!(body["reasoning"]["effort"], "none");
 
-    let go = resolve_for_route(
-        "opencode-go",
-        OPENCODE_GO_COMPLETIONS,
-        "deepseek-v4.1-flash",
-        EffortChoice::Level(EffortLevel::Max),
-        ResolveMode::Explicit,
-    )
-    .unwrap();
+    let go = EffortRoute::for_connection(OPENCODE_GO_CONNECTION_ID)
+        .resolve(
+            DEEPSEEK_V4_1_FLASH_MODEL_ID,
+            EffortChoice::Level(EffortLevel::Max),
+            ResolveMode::Explicit,
+        )
+        .unwrap();
     assert!(
         encode(
             "opencode-go",
-            OPENCODE_GO_COMPLETIONS,
             &resolved_model(
                 "opencode-go",
                 OPENCODE_GO_CONNECTION_ID,
                 ConnectionKind::ApiKey,
-                "deepseek-v4.1-flash"
+                DEEPSEEK_V4_1_FLASH_MODEL_ID
             ),
-            &request("deepseek-v4.1-flash", OPENCODE_GO_CONNECTION_ID, go),
+            &request(DEEPSEEK_V4_1_FLASH_MODEL_ID, OPENCODE_GO_CONNECTION_ID, go),
         )
         .is_ok()
     );

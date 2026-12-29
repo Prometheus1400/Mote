@@ -4,7 +4,10 @@ use mote::contracts::{Entry, Limits, Message, Reply, Request};
 use mote::providers::{
     ConnectionKind, ProviderDecoder, ResolvedModel,
     openai::OpenAiDecoder,
-    opencode_go::{CONNECTION_ID as OPENCODE_CONNECTION, OpenCodeGoDecoder},
+    opencode_go::{
+        CONNECTION_ID as OPENCODE_CONNECTION, DEEPSEEK_V4_1_FLASH_MODEL_ID, GoCatalog,
+        OpenCodeGoDecoder,
+    },
     shared_crate::to_genai_chat_request,
 };
 use serde_json::Value;
@@ -59,12 +62,19 @@ fn assistant_entry_between_users_keeps_its_role_on_provider_wires() {
     assert_eq!(openai["input"][1]["role"], "assistant");
     assert_eq!(openai["input"][1]["content"], summary);
     assert_eq!(openai["input"][2]["role"], "user");
-    let go = OpenCodeGoDecoder::new("session-test")
-        .encode(
-            &resolved("opencode-go", OPENCODE_CONNECTION, "deepseek-v4.1-flash"),
-            &request,
-        )
-        .unwrap();
+    let go = OpenCodeGoDecoder::new(
+        GoCatalog::bundled().spec_or_unlisted(DEEPSEEK_V4_1_FLASH_MODEL_ID),
+        "session-test",
+    )
+    .encode(
+        &resolved(
+            "opencode-go",
+            OPENCODE_CONNECTION,
+            DEEPSEEK_V4_1_FLASH_MODEL_ID,
+        ),
+        &request,
+    )
+    .unwrap();
     let go: Value = serde_json::from_slice(&go.body).unwrap();
     assert_eq!(go["messages"][0]["role"], "user");
     assert_eq!(go["messages"][1]["role"], "assistant");

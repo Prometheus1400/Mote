@@ -12,14 +12,17 @@ use futures_util::stream;
 use mote::contracts::{
     CancelToken, Fault, Message, Model, ModelError, Pending, Reply, Request, ResultOf, Stop,
 };
+use mote::effort::{EffortLevel, EffortSupport};
 use mote::headless::ProviderActions;
 use mote::providers::auth::{
     AccountRecord, AccountSignOut, AccountSource, AuthFailure, ModelDiscovery, TokenRefresher,
 };
-use mote::providers::catalog::management::ModelKey;
+use mote::providers::catalog::management::{CATALOG_CACHE_FILE, ModelKey};
 use mote::providers::endpoints::Endpoints;
 use mote::providers::openai::OpenAiDecoder;
-use mote::providers::opencode_go::SUPPORTED_MODEL_IDS;
+use mote::providers::opencode_go::{
+    DEEPSEEK_V4_1_FLASH_MODEL_ID, GoCatalog, GoModelDiscovery, GoModelSpec, GoProtocol,
+};
 use mote::providers::transport::{
     ByteStream, Transport, TransportError, TransportRequest, TransportResponse,
 };
@@ -327,6 +330,7 @@ fn open_runtime(
             endpoints: Arc::default(),
             anthropic_http: Arc::new(|_| Err(anyhow::anyhow!("offline test"))),
             browser: auth,
+            go_discovery: Arc::new(mote::providers::opencode_go::NoopGoDiscovery),
         },
     )
     .unwrap()
@@ -363,6 +367,698 @@ async fn attempt_ok(
             Arc::new(|_| {}),
         )
         .await
+}
+
+struct GoDiscoveryReply {
+    result: anyhow::Result<Vec<GoModelSpec>>,
+    gate: Option<watch::Receiver<bool>>,
+}
+
+struct ScriptedGoDiscovery {
+    replies: Mutex<VecDeque<GoDiscoveryReply>>,
+    keys: Mutex<Vec<Option<String>>>,
+    started: watch::Sender<usize>,
+}
+
+impl ScriptedGoDiscovery {
+    fn new() -> Arc<Self> {
+        let (started, _) = watch::channel(0);
+        Arc::new(Self {
+            replies: Mutex::new(VecDeque::new()),
+            keys: Mutex::new(Vec::new()),
+            started,
+        })
+    }
+
+    fn push(&self, result: anyhow::Result<Vec<GoModelSpec>>) {
+        self.replies
+            .lock()
+            .unwrap()
+            .push_back(GoDiscoveryReply { result, gate: None });
+    }
+
+    fn hold(&self, specs: Vec<GoModelSpec>) -> watch::Sender<bool> {
+        let (release, gate) = watch::channel(false);
+        self.replies.lock().unwrap().push_back(GoDiscoveryReply {
+            result: Ok(specs),
+            gate: Some(gate),
+        });
+        release
+    }
+
+    async fn wait_for_calls(&self, count: usize) {
+        let mut started = self.started.subscribe();
+        within(async {
+            while *started.borrow_and_update() < count {
+                started.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("Go discovery started");
+    }
+
+    fn keys(&self) -> Vec<Option<String>> {
+        self.keys.lock().unwrap().clone()
+    }
+
+    fn assert_drained(&self) {
+        assert!(
+            self.replies.lock().unwrap().is_empty(),
+            "unused Go discovery fixture"
+        );
+    }
+}
+
+impl GoModelDiscovery for ScriptedGoDiscovery {
+    fn fetch<'a>(
+        &'a self,
+        key: Option<String>,
+        cancel: CancelToken,
+    ) -> Pending<'a, anyhow::Result<Vec<GoModelSpec>>> {
+        let calls = {
+            let mut keys = self.keys.lock().unwrap();
+            keys.push(key);
+            keys.len()
+        };
+        self.started.send_replace(calls);
+        let reply = self
+            .replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("Go discovery requires a queued offline fixture");
+        Box::pin(async move {
+            if let Some(mut gate) = reply.gate {
+                while !*gate.borrow_and_update() {
+                    tokio::select! {
+                        _ = cancel.cancelled() => anyhow::bail!("fixture cancelled"),
+                        changed = gate.changed() => changed.expect("release Go discovery fixture"),
+                    }
+                }
+            }
+            reply.result
+        })
+    }
+}
+
+struct HeldGoTransport {
+    inner: Arc<TestTransport>,
+    gate: Mutex<Option<watch::Receiver<bool>>>,
+    sent: watch::Sender<bool>,
+}
+
+impl Transport for HeldGoTransport {
+    fn send<'a>(
+        &'a self,
+        request: TransportRequest,
+    ) -> Pending<'a, Result<TransportResponse, TransportError>> {
+        let response = self.inner.send(request);
+        let gate = self.gate.lock().unwrap().take();
+        self.sent.send_replace(true);
+        Box::pin(async move {
+            if let Some(mut gate) = gate {
+                while !*gate.borrow_and_update() {
+                    gate.changed().await.expect("release Go transport fixture");
+                }
+            }
+            response.await
+        })
+    }
+}
+
+fn go_spec(id: &str, protocol: GoProtocol) -> GoModelSpec {
+    let mut spec = GoModelSpec::unlisted(id);
+    spec.protocol = protocol;
+    spec.base_url = match protocol {
+        GoProtocol::Messages => "https://opencode.ai/inference/go/anthropic/v1",
+        GoProtocol::ChatCompletions | GoProtocol::Responses => {
+            "https://opencode.ai/inference/go/openai/v1"
+        }
+    }
+    .to_string();
+    spec.context_window = Some(180_000);
+    spec.max_output_tokens = Some(8_000);
+    spec.images = true;
+    spec.effort.support =
+        EffortSupport::validated(vec![EffortLevel::Off, EffortLevel::Low]).unwrap();
+    spec
+}
+
+fn open_go_runtime(
+    root: PathBuf,
+    transport: Arc<dyn Transport>,
+    discovery: Arc<ScriptedGoDiscovery>,
+    env: Arc<Mutex<HashMap<String, String>>>,
+) -> Arc<Runtime> {
+    open_go_runtime_with_http(
+        root,
+        transport,
+        discovery,
+        env,
+        Arc::new(|_| Err(anyhow::anyhow!("Go Messages HTTP sentinel"))),
+    )
+}
+
+fn open_go_runtime_with_http(
+    root: PathBuf,
+    transport: Arc<dyn Transport>,
+    discovery: Arc<ScriptedGoDiscovery>,
+    env: Arc<Mutex<HashMap<String, String>>>,
+    anthropic_http: launcher::runtime::AnthropicHttpFactory,
+) -> Arc<Runtime> {
+    let auth = FakeAuth::new(Vec::new());
+    Runtime::open(
+        root.join("store"),
+        "ses_before_open".to_string(),
+        false,
+        RuntimeDeps {
+            accounts: auth.clone(),
+            discovery: auth.clone(),
+            sign_out: auth.clone(),
+            refresher: auth.clone(),
+            env: Arc::new(move |name| env.lock().unwrap().get(name).cloned()),
+            client: launcher::ClientDeps {
+                transport,
+                decoder: Arc::new(OpenAiDecoder::new()),
+            },
+            endpoints: Arc::default(),
+            anthropic_http,
+            browser: auth,
+            go_discovery: discovery,
+        },
+    )
+    .unwrap()
+}
+
+fn go_env() -> Arc<Mutex<HashMap<String, String>>> {
+    Arc::new(Mutex::new(HashMap::from([(
+        "OPENCODE_GO_API_KEY".to_string(),
+        "fixture-go-key".to_string(),
+    )])))
+}
+
+#[tokio::test]
+async fn go_refresh_cache_restart_keeps_native_protocol_and_failed_discovery_keeps_cache() {
+    let root = TempDir::new().unwrap();
+    let transport = TestTransport::new();
+    let discovery = ScriptedGoDiscovery::new();
+    let specs = vec![
+        go_spec("fixture-chat", GoProtocol::ChatCompletions),
+        go_spec("fixture-responses", GoProtocol::Responses),
+        go_spec("fixture-messages", GoProtocol::Messages),
+    ];
+    discovery.push(Ok(specs.clone()));
+    let env = go_env();
+    let runtime = open_go_runtime(
+        root.path().to_path_buf(),
+        transport.clone(),
+        discovery.clone(),
+        env.clone(),
+    );
+    let entries = within(runtime.list_models(true)).await.unwrap().unwrap();
+    for spec in &specs {
+        assert!(entries.iter().any(|entry| entry.key.model == spec.id));
+    }
+    let cache_path = root.path().join("store").join(CATALOG_CACHE_FILE);
+    let cached = std::fs::read(&cache_path).unwrap();
+    let cache: serde_json::Value = serde_json::from_slice(&cached).unwrap();
+    let catalog = cache["catalogs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|catalog| catalog["connection"] == "opencode-go")
+        .unwrap();
+    let mut persisted: Vec<GoModelSpec> =
+        serde_json::from_value(catalog["go_models"].clone()).unwrap();
+    let mut expected = specs.clone();
+    persisted.sort_by(|a, b| a.id.cmp(&b.id));
+    expected.sort_by(|a, b| a.id.cmp(&b.id));
+    assert_eq!(persisted, expected);
+    assert!(!String::from_utf8_lossy(&cached).contains("fixture-go-key"));
+    runtime.close().await;
+
+    discovery.push(Err(anyhow::anyhow!("offline discovery unavailable")));
+    let restarted = open_go_runtime(
+        root.path().to_path_buf(),
+        transport.clone(),
+        discovery.clone(),
+        env,
+    );
+    assert_eq!(
+        discovery.keys().len(),
+        1,
+        "opening a runtime reads only the cache"
+    );
+    for refresh in [false, true] {
+        let entries = within(restarted.list_models(refresh))
+            .await
+            .unwrap()
+            .unwrap();
+        for spec in &specs {
+            assert!(entries.iter().any(|entry| entry.key.model == spec.id));
+            assert!(restarted.accepts_images("opencode-go", &spec.id));
+        }
+    }
+    for (id, body, suffix, field) in [
+        (
+            "fixture-chat",
+            go_sse("chat reply"),
+            "/chat/completions",
+            "messages",
+        ),
+        (
+            "fixture-responses",
+            openai_sse("responses reply"),
+            "/responses",
+            "input",
+        ),
+    ] {
+        let route = restarted
+            .prepare_route(&ModelKey::new("opencode-go", None, id))
+            .await
+            .unwrap();
+        assert_eq!(route.effort.support(id), specs[0].effort.support);
+        transport.push(body);
+        let reply = attempt_ok(&route.model, id, "opencode-go").await.unwrap();
+        assert!(reply.text.ends_with("reply"));
+        let capture = transport.captures().pop().unwrap();
+        assert!(capture.route.ends_with(suffix), "{}", capture.route);
+        assert_eq!(capture.connection, "opencode-go");
+        let body: serde_json::Value = serde_json::from_slice(&capture.body).unwrap();
+        assert_eq!(body["model"], id);
+        assert!(body[field].is_array(), "{body}");
+    }
+    let messages = restarted
+        .prepare_route(&ModelKey::new("opencode-go", None, "fixture-messages"))
+        .await;
+    let Err(Fault::Model(error)) = messages else {
+        panic!("Messages must use the injected Anthropic HTTP factory")
+    };
+    assert_eq!(error.code.as_deref(), Some("http_client_failed"));
+    assert!(
+        error
+            .message
+            .as_deref()
+            .unwrap()
+            .contains("Go Messages HTTP sentinel")
+    );
+    assert_eq!(
+        transport.captures().len(),
+        2,
+        "Messages never reaches the OpenAI transport"
+    );
+    assert_eq!(std::fs::read(cache_path).unwrap(), cached);
+    assert_eq!(
+        discovery.keys(),
+        vec![Some("fixture-go-key".to_string()); 2]
+    );
+    discovery.assert_drained();
+    assert!(transport.replies.lock().unwrap().is_empty());
+    restarted.close().await;
+}
+
+#[tokio::test]
+async fn go_shutdown_drops_pending_startup_discovery() {
+    let root = TempDir::new().unwrap();
+    let discovery = ScriptedGoDiscovery::new();
+    let release = discovery.hold(vec![go_spec("pending", GoProtocol::Responses)]);
+    let runtime = open_go_runtime(
+        root.path().to_path_buf(),
+        TestTransport::new(),
+        discovery.clone(),
+        go_env(),
+    );
+    runtime.start_background_refresh();
+    discovery.wait_for_calls(1).await;
+    within(runtime.close())
+        .await
+        .expect("shutdown cancels pending Go discovery");
+    assert!(release.is_closed(), "the discovery future was dropped");
+    discovery.assert_drained();
+}
+
+#[tokio::test]
+async fn go_web_search_is_rejected_before_any_native_adapter_sends() {
+    let root = TempDir::new().unwrap();
+    let discovery = ScriptedGoDiscovery::new();
+    let transport = TestTransport::new();
+    let specs = vec![
+        go_spec("chat", GoProtocol::ChatCompletions),
+        go_spec("responses", GoProtocol::Responses),
+        go_spec("messages", GoProtocol::Messages),
+    ];
+    discovery.push(Ok(specs.clone()));
+    let runtime = open_go_runtime_with_http(
+        root.path().to_path_buf(),
+        transport.clone(),
+        discovery.clone(),
+        go_env(),
+        Arc::new(|_| {
+            Ok(reqwest::Client::builder()
+                .proxy(reqwest::Proxy::all("http://127.0.0.1:1")?)
+                .build()?)
+        }),
+    );
+    runtime.list_models(true).await.unwrap();
+    for spec in specs {
+        let route = runtime
+            .prepare_route(&ModelKey::new("opencode-go", None, &spec.id))
+            .await
+            .unwrap();
+        let mut req = (*request(&spec.id, "opencode-go")).clone();
+        req.web_search = true;
+        let error = within(route.model.attempt(
+            Arc::new(req),
+            CancelToken::new(),
+            Arc::new(|_| {}),
+        ))
+        .await
+        .unwrap()
+        .expect_err("Go has no web search on any protocol");
+        assert_eq!(error.code.as_deref(), Some("web_search_unsupported"));
+    }
+    assert!(transport.captures().is_empty());
+    discovery.assert_drained();
+    runtime.close().await;
+}
+
+#[tokio::test]
+async fn go_discovery_requires_a_key_and_login_refreshes_with_the_stored_key() {
+    let root = TempDir::new().unwrap();
+    let discovery = ScriptedGoDiscovery::new();
+    let runtime = open_go_runtime(
+        root.path().to_path_buf(),
+        TestTransport::new(),
+        discovery.clone(),
+        Arc::new(Mutex::new(HashMap::new())),
+    );
+    runtime.start_background_refresh();
+    assert!(
+        within(runtime.list_models(true))
+            .await
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        discovery.keys().is_empty(),
+        "no credential means no discovery call"
+    );
+    discovery.push(Ok(vec![go_spec("fixture-login", GoProtocol::Responses)]));
+    runtime
+        .login(vec!["opencode-go".to_string()])
+        .await
+        .unwrap();
+    within(runtime.submit_secret("stored-go-key".to_string()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(discovery.keys(), vec![Some("stored-go-key".to_string())]);
+    assert!(
+        runtime
+            .list_models(false)
+            .await
+            .unwrap()
+            .iter()
+            .any(|entry| entry.key.model == "fixture-login")
+    );
+    discovery.assert_drained();
+    runtime.close().await;
+}
+
+#[tokio::test]
+async fn go_prepared_protocol_and_effort_stay_pinned_during_refresh_but_session_header_is_live() {
+    for (initial, next) in [
+        (GoProtocol::Responses, GoProtocol::ChatCompletions),
+        (GoProtocol::ChatCompletions, GoProtocol::Responses),
+    ] {
+        let root = TempDir::new().unwrap();
+        let discovery = ScriptedGoDiscovery::new();
+        let initial_spec = go_spec("fixture-switch", initial);
+        let mut next_spec = go_spec("fixture-switch", next);
+        next_spec.effort.support =
+            EffortSupport::validated(vec![EffortLevel::Off, EffortLevel::High]).unwrap();
+        discovery.push(Ok(vec![initial_spec.clone()]));
+        discovery.push(Ok(vec![next_spec.clone()]));
+        let transport = TestTransport::new();
+        let (release, gate) = watch::channel(false);
+        let (sent, mut received) = watch::channel(false);
+        let held = Arc::new(HeldGoTransport {
+            inner: transport.clone(),
+            gate: Mutex::new(Some(gate)),
+            sent,
+        });
+        let runtime = open_go_runtime(root.path().to_path_buf(), held, discovery.clone(), go_env());
+        runtime.list_models(true).await.unwrap();
+        let key = ModelKey::new("opencode-go", None, "fixture-switch");
+        let prepared = runtime.prepare_route(&key).await.unwrap();
+        runtime.session_opened(root.path(), "opened-after-preparation");
+        let first_header = Runtime::conversation_id(root.path(), "opened-after-preparation");
+        let fixture = |protocol, text| match protocol {
+            GoProtocol::Responses => openai_sse(text),
+            GoProtocol::ChatCompletions => go_sse(text),
+            GoProtocol::Messages => unreachable!(),
+        };
+        transport.push(fixture(initial, "pinned reply"));
+        let attempt = attempt_ok(&prepared.model, &key.model, &key.connection);
+        tokio::pin!(attempt);
+        assert!(futures_util::poll!(attempt.as_mut()).is_pending());
+        within(async {
+            while !*received.borrow_and_update() {
+                received.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        runtime.list_models(true).await.unwrap();
+        assert_eq!(
+            prepared.effort.support(&key.model),
+            initial_spec.effort.support
+        );
+        release.send(true).unwrap();
+        assert_eq!(within(attempt).await.unwrap().unwrap().text, "pinned reply");
+
+        runtime.session_opened(root.path(), "next-session");
+        let next_header = Runtime::conversation_id(root.path(), "next-session");
+        transport.push(fixture(initial, "same route"));
+        assert_eq!(
+            attempt_ok(&prepared.model, &key.model, &key.connection)
+                .await
+                .unwrap()
+                .text,
+            "same route"
+        );
+        let refreshed = runtime.prepare_route(&key).await.unwrap();
+        assert_eq!(
+            refreshed.effort.support(&key.model),
+            next_spec.effort.support
+        );
+        transport.push(fixture(next, "new route"));
+        assert_eq!(
+            attempt_ok(&refreshed.model, &key.model, &key.connection)
+                .await
+                .unwrap()
+                .text,
+            "new route"
+        );
+        let captures = transport.captures();
+        let suffix = |protocol| match protocol {
+            GoProtocol::Responses => "/responses",
+            GoProtocol::ChatCompletions => "/chat/completions",
+            GoProtocol::Messages => unreachable!(),
+        };
+        for (capture, protocol, session) in [
+            (&captures[0], initial, &first_header),
+            (&captures[1], initial, &next_header),
+            (&captures[2], next, &next_header),
+        ] {
+            assert!(
+                capture.route.ends_with(suffix(protocol)),
+                "{}",
+                capture.route
+            );
+            assert_eq!(
+                capture
+                    .headers
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case("x-opencode-session"))
+                    .map(|(_, value)| value),
+                Some(session)
+            );
+        }
+        assert_ne!(first_header, next_header);
+        discovery.assert_drained();
+        assert!(transport.replies.lock().unwrap().is_empty());
+        runtime.close().await;
+    }
+}
+
+#[tokio::test]
+async fn go_concurrent_explicit_refreshes_share_one_discovery() {
+    let root = TempDir::new().unwrap();
+    let discovery = ScriptedGoDiscovery::new();
+    let release = discovery.hold(vec![go_spec("fixture-coalesced", GoProtocol::Responses)]);
+    let runtime = open_go_runtime(
+        root.path().to_path_buf(),
+        TestTransport::new(),
+        discovery.clone(),
+        go_env(),
+    );
+    let first = runtime.list_models(true);
+    tokio::pin!(first);
+    assert!(futures_util::poll!(first.as_mut()).is_pending());
+    discovery.wait_for_calls(1).await;
+    let second = runtime.list_models(true);
+    tokio::pin!(second);
+    assert!(futures_util::poll!(second.as_mut()).is_pending());
+    assert_eq!(discovery.keys().len(), 1);
+    release.send(true).unwrap();
+    let (first, second) = within(async { tokio::join!(first, second) }).await.unwrap();
+    for entries in [first.unwrap(), second.unwrap()] {
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.key.model == "fixture-coalesced")
+        );
+    }
+    assert_eq!(discovery.keys().len(), 1);
+    discovery.assert_drained();
+    runtime.close().await;
+}
+
+#[tokio::test]
+async fn go_logout_rejects_an_inflight_catalog_and_removes_its_cache() {
+    let root = TempDir::new().unwrap();
+    let discovery = ScriptedGoDiscovery::new();
+    discovery.push(Ok(vec![go_spec(
+        "fixture-before-logout",
+        GoProtocol::Responses,
+    )]));
+    let runtime = open_go_runtime(
+        root.path().to_path_buf(),
+        TestTransport::new(),
+        discovery.clone(),
+        Arc::new(Mutex::new(HashMap::new())),
+    );
+    runtime
+        .login(vec!["opencode-go".to_string()])
+        .await
+        .unwrap();
+    runtime
+        .submit_secret("stored-go-key".to_string())
+        .await
+        .unwrap();
+    let release = discovery.hold(vec![go_spec(
+        "fixture-stale-logout",
+        GoProtocol::ChatCompletions,
+    )]);
+    let refreshing = runtime.list_models(true);
+    tokio::pin!(refreshing);
+    assert!(futures_util::poll!(refreshing.as_mut()).is_pending());
+    discovery.wait_for_calls(2).await;
+    runtime
+        .logout(vec!["opencode-go".to_string()])
+        .await
+        .unwrap();
+    release.send(true).unwrap();
+    assert!(within(refreshing).await.unwrap().unwrap().is_empty());
+    assert!(runtime.list_models(true).await.unwrap().is_empty());
+    assert_eq!(
+        discovery.keys().len(),
+        2,
+        "logout prevents another discovery"
+    );
+    let cache =
+        std::fs::read_to_string(root.path().join("store").join(CATALOG_CACHE_FILE)).unwrap();
+    assert!(!cache.contains("fixture-before-logout"));
+    assert!(!cache.contains("fixture-stale-logout"));
+    assert!(!runtime.accepts_images("opencode-go", "fixture-stale-logout"));
+    discovery.assert_drained();
+    runtime.close().await;
+}
+
+#[tokio::test]
+async fn go_key_replacement_installs_new_catalog_and_rejects_the_old_refresh() {
+    let root = TempDir::new().unwrap();
+    let discovery = ScriptedGoDiscovery::new();
+    discovery.push(Ok(vec![go_spec(
+        "fixture-old-key",
+        GoProtocol::ChatCompletions,
+    )]));
+    let transport = TestTransport::new();
+    let runtime = open_go_runtime(
+        root.path().to_path_buf(),
+        transport.clone(),
+        discovery.clone(),
+        Arc::new(Mutex::new(HashMap::new())),
+    );
+    runtime
+        .login(vec!["opencode-go".to_string()])
+        .await
+        .unwrap();
+    runtime
+        .submit_secret("old-go-key".to_string())
+        .await
+        .unwrap();
+    let release = discovery.hold(vec![go_spec(
+        "fixture-stale-key",
+        GoProtocol::ChatCompletions,
+    )]);
+    let refreshing = runtime.list_models(true);
+    tokio::pin!(refreshing);
+    assert!(futures_util::poll!(refreshing.as_mut()).is_pending());
+    discovery.wait_for_calls(2).await;
+    discovery.push(Ok(vec![go_spec("fixture-new-key", GoProtocol::Responses)]));
+    runtime
+        .login(vec!["opencode-go".to_string()])
+        .await
+        .unwrap();
+    within(runtime.submit_secret("new-go-key".to_string()))
+        .await
+        .unwrap()
+        .unwrap();
+    release.send(true).unwrap();
+    let entries = within(refreshing).await.unwrap().unwrap();
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.key.model == "fixture-new-key")
+    );
+    assert!(!entries.iter().any(
+        |entry| entry.key.model == "fixture-stale-key" || entry.key.model == "fixture-old-key"
+    ));
+    assert_eq!(
+        discovery.keys(),
+        vec![
+            Some("old-go-key".to_string()),
+            Some("old-go-key".to_string()),
+            Some("new-go-key".to_string())
+        ]
+    );
+    let cache =
+        std::fs::read_to_string(root.path().join("store").join(CATALOG_CACHE_FILE)).unwrap();
+    assert!(cache.contains("fixture-new-key"));
+    assert!(!cache.contains("fixture-stale-key"));
+    let route = runtime
+        .prepare_route(&ModelKey::new("opencode-go", None, "fixture-new-key"))
+        .await
+        .unwrap();
+    transport.push(openai_sse("new key reply"));
+    assert_eq!(
+        attempt_ok(&route.model, "fixture-new-key", "opencode-go")
+            .await
+            .unwrap()
+            .text,
+        "new key reply"
+    );
+    assert_eq!(
+        transport.header("authorization").as_deref(),
+        Some("Bearer new-go-key")
+    );
+    assert!(transport.captures()[0].route.ends_with("/responses"));
+    discovery.assert_drained();
+    assert!(transport.replies.lock().unwrap().is_empty());
+    runtime.close().await;
 }
 
 /// Each route is budgeted by its own model, and `connections.json` can change
@@ -402,6 +1098,7 @@ async fn routes_take_the_size_of_their_model_and_the_users_override() {
                 endpoints: Arc::new(endpoints),
                 anthropic_http: Arc::new(|_| Ok(reqwest::Client::new())),
                 browser: auth.clone(),
+                go_discovery: Arc::new(mote::providers::opencode_go::NoopGoDiscovery),
             },
         )
         .unwrap();
@@ -453,6 +1150,7 @@ fn explicit_refresh_sees_changed_upstream_and_coalesces_concurrent_refresh() {
                 endpoints: Arc::default(),
                 anthropic_http: Arc::new(|_| Err(anyhow::anyhow!("offline test"))),
                 browser: auth.clone(),
+                go_discovery: Arc::new(mote::providers::opencode_go::NoopGoDiscovery),
             },
         )
         .unwrap();
@@ -560,6 +1258,7 @@ fn login_secret_masked_logout_env_warning_and_revoked_routes_fail_closed() {
                 endpoints: Arc::default(),
                 anthropic_http: Arc::new(|_| Err(anyhow::anyhow!("offline test"))),
                 browser: auth.clone(),
+                go_discovery: Arc::new(mote::providers::opencode_go::NoopGoDiscovery),
             },
         )
         .unwrap();
@@ -670,6 +1369,7 @@ fn logout_cancels_account_scope_and_keeps_other_account() {
                 endpoints: Arc::default(),
                 anthropic_http: Arc::new(|_| Err(anyhow::anyhow!("offline test"))),
                 browser: auth.clone(),
+                go_discovery: Arc::new(mote::providers::opencode_go::NoopGoDiscovery),
             },
         )
         .unwrap();
@@ -799,7 +1499,7 @@ fn launch_key_uses_explicit_route_then_saved_default_and_fails_closed_when_logge
                 env.clone(),
             )
         };
-        let go_default = ModelKey::new("opencode-go", None, SUPPORTED_MODEL_IDS[0]);
+        let go_default = ModelKey::new("opencode-go", None, DEEPSEEK_V4_1_FLASH_MODEL_ID);
         let explicit = ModelKey::new(CHATGPT, Some("acct-1".to_string()), "gpt-test");
 
         let runtime = make();
@@ -862,6 +1562,7 @@ fn merged_models_include_local_key_entries_and_all_go_models_only_with_key() {
                 endpoints: Arc::default(),
                 anthropic_http: Arc::new(|_| Err(anyhow::anyhow!("offline test"))),
                 browser: auth.clone(),
+                go_discovery: Arc::new(mote::providers::opencode_go::NoopGoDiscovery),
             },
         )
         .unwrap();
@@ -873,23 +1574,20 @@ fn merged_models_include_local_key_entries_and_all_go_models_only_with_key() {
         let entries = runtime.list_models(false).await.unwrap();
         assert!(entries.iter().any(|entry| entry.key == api));
 
-        for model in SUPPORTED_MODEL_IDS {
-            assert!(
-                !entries
-                    .iter()
-                    .any(|entry| entry.key.connection == "opencode-go"
-                        && entry.key.model == *model)
-            );
-        }
+        assert!(
+            !entries
+                .iter()
+                .any(|entry| entry.key.connection == "opencode-go")
+        );
         runtime
             .login(vec!["opencode-go".to_string()])
             .await
             .unwrap();
         runtime.submit_secret("go-key".to_string()).await.unwrap();
         let entries = runtime.list_models(false).await.unwrap();
-        for model in SUPPORTED_MODEL_IDS {
+        for model in GoCatalog::bundled().specs() {
             assert!(entries.iter().any(|entry| {
-                entry.key.connection == "opencode-go" && entry.key.model == *model
+                entry.key.connection == "opencode-go" && entry.key.model == model.id
             }));
         }
         runtime.close().await;
@@ -927,6 +1625,7 @@ fn a_configured_endpoint_signs_in_answers_and_signs_out_like_a_built_in_one() {
                 endpoints: Arc::new(endpoints),
                 anthropic_http: Arc::new(|_| Err(anyhow::anyhow!("offline test"))),
                 browser: auth.clone(),
+                go_discovery: Arc::new(mote::providers::opencode_go::NoopGoDiscovery),
             },
         )
         .unwrap();
@@ -1019,6 +1718,7 @@ fn a_key_command_connection_ignores_stored_keys_and_needs_no_login() {
                     endpoints: Arc::new(endpoints),
                     anthropic_http: Arc::new(|_| Err(anyhow::anyhow!("offline test"))),
                     browser: auth.clone(),
+                    go_discovery: Arc::new(mote::providers::opencode_go::NoopGoDiscovery),
                 },
             )
             .unwrap()
@@ -1121,6 +1821,7 @@ fn go_session_header_is_stable_across_restarts_and_unique_across_projects() {
                     endpoints: Arc::default(),
                     anthropic_http: Arc::new(|_| Err(anyhow::anyhow!("offline test"))),
                     browser: auth.clone(),
+                    go_discovery: Arc::new(mote::providers::opencode_go::NoopGoDiscovery),
                 },
             )
             .unwrap()
@@ -1131,10 +1832,10 @@ fn go_session_header_is_stable_across_restarts_and_unique_across_projects() {
             .await
             .unwrap();
         runtime.submit_secret("go-key".to_string()).await.unwrap();
-        let key = ModelKey::new("opencode-go", None, SUPPORTED_MODEL_IDS[0]);
+        let key = ModelKey::new("opencode-go", None, DEEPSEEK_V4_1_FLASH_MODEL_ID);
         let route = runtime.prepare_route(&key).await.unwrap();
         transport.push(go_sse("hello"));
-        let reply = attempt_ok(&route.model, SUPPORTED_MODEL_IDS[0], "opencode-go")
+        let reply = attempt_ok(&route.model, DEEPSEEK_V4_1_FLASH_MODEL_ID, "opencode-go")
             .await
             .unwrap();
         assert_eq!(reply.text, "hello");
@@ -1143,13 +1844,13 @@ fn go_session_header_is_stable_across_restarts_and_unique_across_projects() {
         let first = transport.captures().remove(0);
         assert!(first.route.contains("chat/completions"), "{}", first.route);
         let body = String::from_utf8_lossy(&first.body);
-        assert!(body.contains(SUPPORTED_MODEL_IDS[0]), "{body}");
+        assert!(body.contains(DEEPSEEK_V4_1_FLASH_MODEL_ID), "{body}");
         runtime.close().await;
 
         let restarted = make(conversation_a.clone());
         let route = restarted.prepare_route(&key).await.unwrap();
         transport.push(go_sse("again"));
-        attempt_ok(&route.model, SUPPORTED_MODEL_IDS[0], "opencode-go")
+        attempt_ok(&route.model, DEEPSEEK_V4_1_FLASH_MODEL_ID, "opencode-go")
             .await
             .unwrap();
         assert_eq!(
@@ -1161,7 +1862,7 @@ fn go_session_header_is_stable_across_restarts_and_unique_across_projects() {
         let other = make(Runtime::conversation_id(&work_b, "session-1"));
         let route = other.prepare_route(&key).await.unwrap();
         transport.push(go_sse("other"));
-        attempt_ok(&route.model, SUPPORTED_MODEL_IDS[0], "opencode-go")
+        attempt_ok(&route.model, DEEPSEEK_V4_1_FLASH_MODEL_ID, "opencode-go")
             .await
             .unwrap();
         let headers: Vec<String> = transport
@@ -1214,6 +1915,7 @@ fn fail_closed_errors_are_typed_and_never_dispatch_another_route() {
                 endpoints: Arc::default(),
                 anthropic_http: Arc::new(|_| Err(anyhow::anyhow!("offline test"))),
                 browser: auth.clone(),
+                go_discovery: Arc::new(mote::providers::opencode_go::NoopGoDiscovery),
             },
         )
         .unwrap();

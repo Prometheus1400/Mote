@@ -18,7 +18,9 @@ use crate::providers::catalog::{
     API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID, OPENCODE_GO_CONNECTION_ID,
 };
 use crate::providers::endpoints::Endpoints;
+#[cfg(test)]
 use crate::providers::opencode_go::CHAT_COMPLETIONS_ENDPOINT;
+use crate::providers::opencode_go::is_allowed_go_route;
 
 /// Response body as a stream of byte chunks. Chunk boundaries carry no
 /// meaning; decoders buffer partial frames themselves.
@@ -512,34 +514,33 @@ impl ReqwestTransport {
     /// Pure request construction: the only validation network-free
     /// tests exercise. Exactly these connection/route pairs are allowed:
     /// `api-key` or `chatgpt` with [`PRODUCTION_ROUTE`], `opencode-go`
-    /// with [`CHAT_COMPLETIONS_ENDPOINT`], and a configured endpoint with
-    /// its own URL. Every other
+    /// with a route on the OpenCode Go plan (`/inference/go/.../chat/completions`
+    /// or `/responses`), and a configured endpoint with its own URL. Every other
     /// connection, route, or combination is rejected without echoing
     /// supplied values (a route could carry caller data). Header
     /// names/values are validated into reqwest types; failures likewise
     /// echo nothing.
     fn build_request(&self, req: &TransportRequest) -> Result<reqwest::Request, TransportError> {
-        let url = if req.connection_id == OPENCODE_GO_CONNECTION_ID
-            && req.route == CHAT_COMPLETIONS_ENDPOINT
-        {
-            CHAT_COMPLETIONS_ENDPOINT.to_string()
-        } else if (req.connection_id == API_KEY_CONNECTION_ID
-            || req.connection_id == CHATGPT_CONNECTION_ID)
-            && req.route == PRODUCTION_ROUTE
-        {
-            format!("{PRODUCTION_ORIGIN}{PRODUCTION_ROUTE}")
-        } else if let Some(endpoint) = self
-            .endpoints
-            .get(&req.connection_id)
-            .filter(|endpoint| endpoint.url() == req.route)
-        {
-            endpoint.url().to_string()
-        } else {
-            return Err(TransportError::failed(
-                "route_rejected",
-                "route is not permitted by the production transport",
-            ));
-        };
+        let url =
+            if req.connection_id == OPENCODE_GO_CONNECTION_ID && is_allowed_go_route(&req.route) {
+                req.route.clone()
+            } else if (req.connection_id == API_KEY_CONNECTION_ID
+                || req.connection_id == CHATGPT_CONNECTION_ID)
+                && req.route == PRODUCTION_ROUTE
+            {
+                format!("{PRODUCTION_ORIGIN}{PRODUCTION_ROUTE}")
+            } else if let Some(endpoint) = self
+                .endpoints
+                .get(&req.connection_id)
+                .filter(|endpoint| endpoint.url() == req.route)
+            {
+                endpoint.url().to_string()
+            } else {
+                return Err(TransportError::failed(
+                    "route_rejected",
+                    "route is not permitted by the production transport",
+                ));
+            };
         let mut builder = self.client_for(&req.connection_id).post(url);
         for (name, value) in &req.headers {
             let name = reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
@@ -788,6 +789,16 @@ mod tests {
                 CHAT_COMPLETIONS_ENDPOINT,
                 "https://opencode.ai/inference/go/openai/v1/chat/completions",
             ),
+            (
+                OPENCODE_GO_CONNECTION_ID,
+                "https://opencode.ai/inference/go/v1/chat/completions",
+                "https://opencode.ai/inference/go/v1/chat/completions",
+            ),
+            (
+                OPENCODE_GO_CONNECTION_ID,
+                "https://opencode.ai/inference/go/openai/v1/responses",
+                "https://opencode.ai/inference/go/openai/v1/responses",
+            ),
         ] {
             let built = transport
                 .build_request(&request_for(connection_id, route))
@@ -815,7 +826,7 @@ mod tests {
             ),
             (
                 OPENCODE_GO_CONNECTION_ID,
-                "https://opencode.ai/inference/go/v1/chat/completions",
+                "https://opencode.ai/inference/zen/v1/chat/completions",
             ),
             (
                 OPENCODE_GO_CONNECTION_ID,

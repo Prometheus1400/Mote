@@ -29,6 +29,9 @@ use crate::providers::catalog::{
 use crate::providers::chat_completions::{ChatCompletionsDecoder, ChatSession, Dialect};
 use crate::providers::model_sizes::{self, UNLISTED_LIMITS};
 use crate::providers::openai::{OpenAiDecoder, encode_body};
+use crate::providers::opencode_go::{
+    GoModelSpec, GoProtocol, SESSION_HEADER, is_allowed_go_route, validate_go_base_url,
+};
 use crate::providers::{
     DecodeSession, EffortRoute, EncodedRequest, ProviderDecoder, RequestAuth, ResolvedModel,
     encode_json,
@@ -133,6 +136,66 @@ pub struct EndpointModel {
     /// Effort levels the model can be asked for, lowest first. Without them it
     /// runs at the server's own effort.
     pub efforts: Option<SupportedEfforts>,
+}
+
+impl Endpoint {
+    /// Endpoint for one OpenCode Go model on the Go plan route. Never uses
+    /// `Endpoint::new` (which rejects the built-in connection name); the
+    /// `https://opencode.ai/inference/go/` billing boundary is checked here.
+    pub fn for_go(spec: &GoModelSpec, session_id: &str) -> anyhow::Result<Arc<Endpoint>> {
+        let base = validate_go_base_url(&spec.base_url)?;
+        let base = base.as_str().trim_end_matches('/');
+        let api = match spec.protocol {
+            GoProtocol::ChatCompletions => EndpointApi::OpenAiChat,
+            GoProtocol::Responses => EndpointApi::OpenAiResponses,
+            GoProtocol::Messages => EndpointApi::AnthropicMessages,
+        };
+        let url = api.url(base);
+        match api {
+            EndpointApi::AnthropicMessages => {
+                anyhow::ensure!(
+                    url.starts_with("https://opencode.ai/inference/go/")
+                        && url.ends_with("/messages"),
+                    "Go Anthropic URL is outside the OpenCode Go plan route"
+                );
+            }
+            EndpointApi::OpenAiChat | EndpointApi::OpenAiResponses => {
+                anyhow::ensure!(
+                    is_allowed_go_route(&url),
+                    "Go endpoint URL is outside the OpenCode Go plan route"
+                );
+            }
+        }
+        let auth = match api {
+            EndpointApi::AnthropicMessages => RequestAuth::Header("x-api-key".to_string()),
+            EndpointApi::OpenAiChat | EndpointApi::OpenAiResponses => RequestAuth::Bearer,
+        };
+        let max_output = spec.max_output_tokens.filter(|tokens| {
+            *tokens > 0
+                && spec
+                    .context_window
+                    .is_none_or(|window| (*tokens as usize) < window)
+        });
+        Ok(Arc::new(Endpoint {
+            name: OPENCODE_GO_CONNECTION_ID.to_string(),
+            api,
+            url,
+            auth,
+            key_env: Some("OPENCODE_GO_API_KEY".to_string()),
+            key_command: None,
+            headers: vec![
+                ("user-agent".to_string(), USER_AGENT.to_string()),
+                (SESSION_HEADER.to_string(), session_id.to_string()),
+            ],
+            models: vec![EndpointModel {
+                id: spec.id.clone(),
+                context_window: spec.context_window,
+                max_output_tokens: max_output,
+                images: spec.images,
+                efforts: spec.effort.support.levels().cloned(),
+            }],
+        }))
+    }
 }
 
 #[derive(Deserialize)]
@@ -438,6 +501,8 @@ pub struct Endpoints {
     configured: Vec<Arc<Endpoint>>,
     /// Sizes the user set for models on built-in connections.
     sizes: BTreeMap<ModelKey, usize>,
+    /// Discovered OpenCode Go chat models; bundled list until refreshed.
+    go: crate::providers::opencode_go::GoCatalog,
 }
 
 impl Endpoints {
@@ -479,11 +544,17 @@ impl Endpoints {
         Ok(())
     }
 
-    /// Whether `model` can be sent images. Every model Mote knows on a
-    /// built-in connection takes them. A configured server has to say so: one
-    /// that refuses an image would refuse each later request too, because the
-    /// image stays in history.
+    /// Shared OpenCode Go model catalog (bundled, cached, or refreshed).
+    pub fn go(&self) -> crate::providers::opencode_go::GoCatalog {
+        self.go.clone()
+    }
+
+    /// Whether a model accepts images. Go and configured models use their
+    /// metadata; other built-in connections accept them.
     pub fn accepts_images(&self, connection: &str, model: &str) -> bool {
+        if connection == OPENCODE_GO_CONNECTION_ID && self.get(connection).is_none() {
+            return self.go.lookup(model).is_some_and(|spec| spec.images);
+        }
         self.get(connection)
             .is_none_or(|endpoint| endpoint.model(model).is_some_and(|model| model.images))
     }
@@ -494,10 +565,31 @@ impl Endpoints {
         if let Some(endpoint) = self.get(connection) {
             return endpoint.budget(model);
         }
+        if connection == OPENCODE_GO_CONNECTION_ID {
+            return self.go_budget(&self.go.spec_or_unlisted(model));
+        }
         match self.sizes.get(&(connection.to_string(), model.to_string())) {
             Some(window) => (model_sizes::sized(*window), WindowSource::Stated),
             None => model_sizes::default_budget(connection, model),
         }
+    }
+
+    /// Budget from the same Go metadata snapshot used to prepare a route.
+    pub fn go_budget(&self, spec: &GoModelSpec) -> (Limits, WindowSource) {
+        let window = self
+            .sizes
+            .get(&(OPENCODE_GO_CONNECTION_ID.to_string(), spec.id.clone()))
+            .copied()
+            .or(spec.context_window)
+            .or_else(|| model_sizes::window_for(OPENCODE_GO_CONNECTION_ID, &spec.id));
+        let (mut limits, source) = match window {
+            Some(window) => (model_sizes::sized(window), WindowSource::Stated),
+            None => (UNLISTED_LIMITS, WindowSource::Budget),
+        };
+        if let Some(output) = spec.max_output_tokens {
+            limits.reserve = limits.reserve.min(output as usize);
+        }
+        (limits, source)
     }
 
     pub fn get(&self, name: &str) -> Option<&Arc<Endpoint>> {
@@ -512,6 +604,9 @@ impl Endpoints {
 
     /// Where the effort levels of `connection`'s models come from.
     pub fn effort_route(&self, connection: &str) -> EffortRoute {
+        if connection == OPENCODE_GO_CONNECTION_ID {
+            return EffortRoute::opencode_go(self.go.clone());
+        }
         match self.get(connection) {
             Some(endpoint) => EffortRoute::configured(Arc::clone(endpoint)),
             None => EffortRoute::for_connection(connection),
@@ -626,6 +721,68 @@ mod tests {
     }
 
     #[test]
+    fn go_models_keep_full_windows_output_caps_images_and_overrides() {
+        let endpoints = Endpoints::default();
+        let mut spec = GoModelSpec::unlisted("fixture");
+        spec.context_window = Some(2_000_000);
+        spec.max_output_tokens = Some(1024);
+        spec.images = true;
+        endpoints.go().replace(vec![spec.clone()]);
+        assert_eq!(
+            endpoints.budget(OPENCODE_GO_CONNECTION_ID, "fixture"),
+            (
+                Limits {
+                    window: 2_000_000,
+                    reserve: 1024,
+                    framing: UNLISTED_LIMITS.framing
+                },
+                WindowSource::Stated
+            )
+        );
+        assert!(endpoints.accepts_images(OPENCODE_GO_CONNECTION_ID, "fixture"));
+        assert!(!endpoints.accepts_images(OPENCODE_GO_CONNECTION_ID, "unlisted-future"));
+        assert_eq!(
+            endpoints.budget(OPENCODE_GO_CONNECTION_ID, "unlisted-future"),
+            (UNLISTED_LIMITS, WindowSource::Budget)
+        );
+        let configured = Endpoints::parse(
+            r#"{"opencode-go":{"models":[{"id":"fixture","context_window":32000}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(configured.go_budget(&spec).0.window, 32000);
+        assert_eq!(configured.go_budget(&spec).0.reserve, 1024);
+        let fallback = GoModelSpec::unlisted("deepseek-v4.1-flash");
+        assert_eq!(
+            endpoints.go_budget(&fallback).0.window,
+            model_sizes::window_for(OPENCODE_GO_CONNECTION_ID, &fallback.id).unwrap()
+        );
+    }
+
+    #[test]
+    fn go_messages_uses_go_plan_url_and_anthropic_auth() {
+        let spec = crate::providers::opencode_go::GoCatalog::bundled()
+            .lookup("claude-haiku-5-5")
+            .unwrap();
+        let endpoint = Endpoint::for_go(&spec, "conversation").unwrap();
+        assert_eq!(
+            endpoint.url(),
+            "https://opencode.ai/inference/go/anthropic/v1/messages"
+        );
+        assert_eq!(endpoint.api(), EndpointApi::AnthropicMessages);
+        assert_eq!(
+            endpoint.auth(),
+            &RequestAuth::Header("x-api-key".to_string())
+        );
+        assert_eq!(endpoint.max_output_tokens(&spec.id), Some(128000));
+        assert!(
+            endpoint
+                .headers()
+                .iter()
+                .any(|(name, value)| name == SESSION_HEADER && value == "conversation")
+        );
+    }
+
+    #[test]
     fn mistakes_name_the_connection_and_the_problem() {
         for (entry, problem) in [
             (r#"{"base_url": "http://x/v1"}"#, "missing field `api`"),
@@ -706,7 +863,7 @@ mod tests {
     fn a_built_in_connection_takes_model_sizes_and_nothing_else() {
         let endpoints = Endpoints::parse(
             r#"{"anthropic": {"models": [
-                {"id": "claude-opus-5-6", "context_window": 1000000},
+                {"id": "claude-opus-5-6", "context_window": 2000000},
                 {"id": "claude-next", "context_window": 16000}
             ]}}"#,
         )
@@ -719,12 +876,12 @@ mod tests {
         // The user's number wins over the cap, and reaches unlisted models.
         assert_eq!(
             budget("anthropic", "claude-opus-5-6"),
-            (1_000_000, 8_000, stated)
+            (2_000_000, 8_000, stated)
         );
         assert_eq!(budget("anthropic", "claude-next"), (16_000, 4_000, stated));
         assert_eq!(
             budget("opencode-go", "claude-opus-5-6").0,
-            100_000,
+            1_000_000,
             "another connection keeps its own size"
         );
         assert_eq!(endpoints.iter().count(), 0, "it is not an endpoint");

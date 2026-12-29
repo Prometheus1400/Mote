@@ -1,0 +1,639 @@
+[
+  {
+    "id": "beam-contributor",
+    "family": "beam",
+    "protocol": "chat-completions",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1048576,
+    "max_output_tokens": 131072,
+    "images": false,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "claude-haiku-5-5",
+    "family": "claude-haiku",
+    "protocol": "messages",
+    "base_url": "https://opencode.ai/inference/go/anthropic/v1",
+    "context_window": 1000000,
+    "max_output_tokens": 128000,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "off",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "deepseek-v4-pro",
+    "family": "deepseek-pro",
+    "protocol": "chat-completions",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1000000,
+    "max_output_tokens": 384000,
+    "images": false,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "off",
+          "high",
+          "max"
+        ]
+      },
+      "deepseek_thinking": true
+    }
+  },
+  {
+    "id": "deepseek-v4.1-flash",
+    "family": "deepseek-flash",
+    "protocol": "chat-completions",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1000000,
+    "max_output_tokens": 384000,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "off",
+          "low",
+          "high",
+          "max"
+        ]
+      },
+      "deepseek_thinking": true
+    }
+  },
+  {
+    "id": "deepseek-v4.1-flash-fast",
+    "family": "deepseek-flash-fast",
+    "protocol": "chat-completions",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1000000,
+    "max_output_tokens": 384000,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "off",
+          "low",
+          "high",
+          "max"
+        ]
+      },
+      "deepseek_thinking": true
+    }
+  },
+  {
+    "id": "glm-5.3",
+    "family": "glm",
+    "protocol": "chat-completions",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1000000,
+    "max_output_tokens": 131072,
+    "images": false,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "low",
+          "high",
+          "max"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "glm-5.3-fast",
+    "family": "glm",
+    "protocol": "chat-completions",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1000000,
+    "max_output_tokens": 131072,
+    "images": false,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "low",
+          "high",
+          "max"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "glm-5.3-flash",
+    "family": "glm-flash",
+    "protocol": "chat-completions",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1000000,
+    "max_output_tokens": 131072,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "low",
+          "high",
+          "max"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "glm-5.4",
+    "family": "glm",
+    "protocol": "chat-completions",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1000000,
+    "max_output_tokens": 131072,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "low",
+          "high",
+          "max"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "gpt-5.6-luna",
+    "family": "gpt-luna",
+    "protocol": "responses",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1050000,
+    "max_output_tokens": 128000,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "off",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "gpt-6-luna",
+    "family": "gpt-luna",
+    "protocol": "responses",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1050000,
+    "max_output_tokens": 128000,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "off",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "grok-4.7",
+    "family": "grok",
+    "protocol": "responses",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 500000,
+    "max_output_tokens": null,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "hy4",
+    "family": "hy",
+    "protocol": "chat-completions",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1048576,
+    "max_output_tokens": 65536,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "off",
+          "high"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "hy4-flash",
+    "family": "hy-flash",
+    "protocol": "chat-completions",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1048576,
+    "max_output_tokens": 65536,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "off",
+          "high"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "kimi-k3",
+    "family": "kimi",
+    "protocol": "chat-completions",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1048576,
+    "max_output_tokens": null,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "max"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "kimi-k3.1-pro",
+    "family": "kimi-pro",
+    "protocol": "chat-completions",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1048576,
+    "max_output_tokens": null,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "low",
+          "high",
+          "max"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "kimi-k3.1-pro-fast",
+    "family": "kimi-pro",
+    "protocol": "chat-completions",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1048576,
+    "max_output_tokens": null,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "low",
+          "high",
+          "max"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "kimi-k3.2-flash",
+    "family": "kimi-flash",
+    "protocol": "chat-completions",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1048576,
+    "max_output_tokens": null,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "low",
+          "high",
+          "max"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "longcat-2.5",
+    "family": "longcat",
+    "protocol": "chat-completions",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1000000,
+    "max_output_tokens": 262144,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "unknown"
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "mimo-v2.6-flash",
+    "family": "mimo-flash",
+    "protocol": "chat-completions",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1048576,
+    "max_output_tokens": 131072,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "unknown"
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "mimo-v2.6-pro",
+    "family": "mimo-pro",
+    "protocol": "chat-completions",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1048576,
+    "max_output_tokens": 131072,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "unknown"
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "minimax-m3",
+    "family": "minimax-m",
+    "protocol": "messages",
+    "base_url": "https://opencode.ai/inference/go/anthropic/v1",
+    "context_window": 1000000,
+    "max_output_tokens": 131072,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "unknown"
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "minimax-m3.1-flash",
+    "family": "minimax-m-flash",
+    "protocol": "chat-completions",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1000000,
+    "max_output_tokens": 524288,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "minimax-m4",
+    "family": "minimax-m",
+    "protocol": "chat-completions",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1000000,
+    "max_output_tokens": 262144,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "muse-ember-1.1",
+    "family": "muse-ember",
+    "protocol": "responses",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1048576,
+    "max_output_tokens": 270000,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "qwen3.7-plus",
+    "family": "qwen-plus",
+    "protocol": "messages",
+    "base_url": "https://opencode.ai/inference/go/anthropic/v1",
+    "context_window": 1000000,
+    "max_output_tokens": 65536,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "unknown"
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "qwen3.8-flash",
+    "family": "qwen-flash",
+    "protocol": "messages",
+    "base_url": "https://opencode.ai/inference/go/anthropic/v1",
+    "context_window": 1000000,
+    "max_output_tokens": 131072,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "off",
+          "low",
+          "medium",
+          "xhigh"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "qwen3.8-max",
+    "family": "qwen-max",
+    "protocol": "messages",
+    "base_url": "https://opencode.ai/inference/go/anthropic/v1",
+    "context_window": 1000000,
+    "max_output_tokens": 131072,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "off",
+          "low",
+          "medium",
+          "xhigh"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "qwen4-max",
+    "family": "qwen-max",
+    "protocol": "messages",
+    "base_url": "https://opencode.ai/inference/go/anthropic/v1",
+    "context_window": 1000000,
+    "max_output_tokens": 262144,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "off",
+          "low",
+          "high",
+          "xhigh"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "step-5",
+    "family": "step",
+    "protocol": "chat-completions",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 1000000,
+    "max_output_tokens": 65536,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "subq-savant-1.4",
+    "family": "subq-savant",
+    "protocol": "responses",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 4194304,
+    "max_output_tokens": null,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "low",
+          "high",
+          "max"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  },
+  {
+    "id": "subq-savant-1.5",
+    "family": "subq-savant",
+    "protocol": "responses",
+    "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "context_window": 4194304,
+    "max_output_tokens": null,
+    "images": true,
+    "effort": {
+      "support": {
+        "kind": "levels",
+        "levels": [
+          "low",
+          "high",
+          "max"
+        ]
+      },
+      "deepseek_thinking": false
+    }
+  }
+]
