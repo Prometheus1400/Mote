@@ -248,9 +248,17 @@ one that speaks streamable HTTP. The older SSE transport is not supported.
 stay out of the file.
 
 Mote also reads a project's `.mcp.json`, but starts its servers only after you
-approve them with `/mcp approve NAME`. `/mcp` shows each server, its state and
-its tools. For a remote server that needs a browser sign-in, type
-`/mcp login NAME`. For one launch, `--mcp 'github=["my-server","--stdio"]'`
+approve them. In the terminal, open `/mcp` for a searchable list of servers,
+with those that need attention first. Type to filter, use the arrow keys to
+move, and press Enter to see the selected server's actions and tools. Select
+**Approve and connect** to review the project entry, then press Enter to approve
+it. For a remote server that needs browser sign-in, choose **Sign in**. Escape
+goes back or closes the list.
+
+The typed commands still work, including `/mcp approve NAME` and
+`/mcp login NAME`. From a shell, `mote --headless --invoke mcp` prints the
+server report, and `mote --headless --invoke mcp --arg approve --arg NAME`
+saves an approval. For one launch, `--mcp 'github=["my-server","--stdio"]'`
 adds a local server without a file.
 
 A server's tool `edit` is named `github__edit` after its server, so it cannot

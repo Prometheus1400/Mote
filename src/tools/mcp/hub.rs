@@ -50,12 +50,48 @@ pub struct Reply {
     pub later: Option<Pending<'static, String>>,
 }
 
-enum State {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum State {
     Connected,
     Failed(String),
     Disabled,
     Unapproved,
     NeedsSignIn,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Overview {
+    pub servers: Vec<ServerStatus>,
+    pub problems: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServerStatus {
+    pub name: String,
+    pub source: String,
+    pub target: String,
+    pub state: State,
+    pub tools: Vec<String>,
+    pub browser_login: bool,
+    pub review: Option<Review>,
+}
+
+/// The declaration displayed for approval. Avoid printing it in debug output.
+#[derive(Clone, PartialEq)]
+pub struct Review(Declared);
+
+impl std::fmt::Debug for Review {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Review")
+            .field("name", &self.0.name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Review {
+    pub fn entry(&self) -> &Value {
+        &self.0.entry
+    }
 }
 
 struct Server {
@@ -277,11 +313,58 @@ impl McpHub {
         }
     }
 
+    pub async fn overview(&self) -> Overview {
+        let inner = self.inner.lock().await;
+        let servers = inner
+            .servers
+            .values()
+            .map(|server| ServerStatus {
+                name: server.declared.name.clone(),
+                source: server.declared.source.to_string(),
+                target: target(server),
+                state: server.state.clone(),
+                tools: server
+                    .connected
+                    .iter()
+                    .flat_map(|entry| &entry.tools)
+                    .map(|tool| tool.reference.original_name.clone())
+                    .collect(),
+                browser_login: server.config.as_ref().is_some_and(signs_in),
+                review: (server.state == State::Unapproved)
+                    .then(|| Review(server.declared.clone())),
+            })
+            .collect();
+        Overview {
+            servers,
+            problems: inner.problems.clone(),
+        }
+    }
+
+    /// Apply the same actions as the slash command. A picker approval also
+    /// checks that the declaration still matches what the user reviewed.
+    pub async fn run_action(
+        self: &Arc<Self>,
+        action: Action,
+        name: &str,
+        review: Option<&Review>,
+    ) -> anyhow::Result<Reply> {
+        if action == Action::Login {
+            return self.login(name).await;
+        }
+        let mut inner = self.inner.lock().await;
+        if let Some(review) = review
+            && inner.servers.get(name).map(|server| &server.declared) != Some(&review.0)
+        {
+            anyhow::bail!("mcp server {name:?} changed; review its current configuration");
+        }
+        let text = self.act(&mut inner, action, name).await?;
+        Ok(Reply { text, later: None })
+    }
+
     /// The arguments of `/mcp`.
     pub async fn command(self: &Arc<Self>, arguments: &[String]) -> anyhow::Result<Reply> {
         let done = |text: String| Reply { text, later: None };
         match arguments {
-            [action, name] if action == "login" => self.login(name).await,
             [action, name, url] if action == "login" => {
                 let waiting = self.logins.lock().unwrap().get(name).cloned();
                 let sent = waiting.is_some_and(|waiting| waiting.try_send(url.clone()).is_ok());
@@ -290,25 +373,23 @@ impl McpHub {
                 }
                 Ok(done(format!("{name}: signing in")))
             }
-            _ => {
-                let mut inner = self.inner.lock().await;
-                let text = match arguments {
-                    [] => report(&inner),
-                    [action, name] => {
-                        let action = match action.as_str() {
-                            "approve" => Action::Approve,
-                            "enable" => Action::Enable,
-                            "disable" => Action::Disable,
-                            "reconnect" => Action::Reconnect,
-                            "logout" => Action::Logout,
-                            other => anyhow::bail!("unknown action {other:?}; {USAGE}"),
-                        };
-                        self.act(&mut inner, action, name).await?
-                    }
-                    _ => anyhow::bail!(USAGE),
-                };
-                Ok(done(text))
+            [] => {
+                let inner = self.inner.lock().await;
+                Ok(done(report(&inner)))
             }
+            [action, name] => {
+                let action = match action.as_str() {
+                    "approve" => Action::Approve,
+                    "enable" => Action::Enable,
+                    "disable" => Action::Disable,
+                    "reconnect" => Action::Reconnect,
+                    "login" => Action::Login,
+                    "logout" => Action::Logout,
+                    other => anyhow::bail!("unknown action {other:?}; {USAGE}"),
+                };
+                self.run_action(action, name, None).await
+            }
+            _ => anyhow::bail!(USAGE),
         }
     }
 
@@ -404,6 +485,7 @@ impl McpHub {
                     anyhow::bail!("mcp server {name:?} is not enabled and approved");
                 }
             }
+            Action::Login => unreachable!("handled before applying local actions"),
             Action::Logout => {
                 let url = match server.config.as_ref().map(|config| &config.transport) {
                     Some(McpTransport::Http { url, .. }) => url,
@@ -460,12 +542,13 @@ impl McpHub {
 
 const USAGE: &str = "usage: /mcp [approve|enable|disable|reconnect|login|logout NAME]";
 
-#[derive(Clone, Copy)]
-enum Action {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
     Approve,
     Enable,
     Disable,
     Reconnect,
+    Login,
     Logout,
 }
 
@@ -771,6 +854,40 @@ mod tests {
         let notes = again.sync(dir.path(), true).await;
         assert!(notes[0].contains("is not approved"), "{notes:?}");
         assert!(connected(&again).is_empty());
+    }
+
+    #[tokio::test]
+    async fn picker_approval_applies_only_to_the_reviewed_declaration() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join(PROJECT_FILE);
+        let original = fake(dir.path(), "docs", "ok");
+        write(&project, json!({"docs": original}));
+        let hub = Arc::new(McpHub::new(files(dir.path()), Vec::new(), BOUND));
+        hub.sync(dir.path(), false).await;
+        let overview = hub.overview().await;
+        let old_review = overview.servers[0].review.as_ref().unwrap();
+
+        let mut changed = original;
+        changed["env"] = json!({"EXTRA": "1"});
+        write(&project, json!({"docs": changed}));
+        hub.sync(dir.path(), true).await;
+        let error = hub
+            .run_action(Action::Approve, "docs", Some(old_review))
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("changed"), "{error:#}");
+        assert!(connected(&hub).is_empty());
+
+        let current = hub.overview().await;
+        let review = current.servers[0].review.as_ref().unwrap();
+        assert!(
+            hub.run_action(Action::Approve, "docs", Some(review))
+                .await
+                .unwrap()
+                .text
+                .contains("connected")
+        );
     }
 
     #[tokio::test]
