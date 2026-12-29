@@ -1,8 +1,8 @@
 name: Site
 
 # The manual on GitHub Pages. A pull request builds it and publishes nothing.
-# From `main`, the root of the site is the newest release that has a manual,
-# and `dev/` is `main`. Until a release has one, both are `main`.
+# What is published from `main` has every release that has a manual, and `main`
+# itself under `dev/`; .github/book/build_site.py says where each one goes.
 #
 # Pages has to be turned on once by hand, or `deploy` fails: Settings, Pages,
 # Build and deployment, Source "GitHub Actions".
@@ -44,7 +44,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # The tags, to find the newest release.
+          # The tags, to build the manual of each release.
           fetch-depth: 0
 
       - name: Install mdBook
@@ -70,19 +70,7 @@ jobs:
       - name: Build the site
         env:
           MDBOOK: ${{ runner.temp }}/mdbook
-        run: |
-          site="$RUNNER_TEMP/site"
-          unreleased="Mote, unreleased (main)"
-          tag=$(git tag --list 'v*' --sort=-version:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed -n 1p || true)
-          if [ -n "$tag" ] && git cat-file -e "$tag:docs/book/book.toml" 2>/dev/null; then
-            git worktree add --detach "$RUNNER_TEMP/release" "$tag"
-            # With its own script, which knows the pages that release has.
-            python3 -B "$RUNNER_TEMP/release/.github/book/build.py" \
-              --title "Mote ${tag#v}" --ref "$tag" "$site"
-          else
-            python3 -B .github/book/build.py --title "$unreleased" "$site"
-          fi
-          python3 -B .github/book/build.py --title "$unreleased" --url /Mote/dev/ "$site/dev"
+        run: python3 -B .github/book/build_site.py "$RUNNER_TEMP/site"
 
       - name: Keep the site for publishing
         if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}

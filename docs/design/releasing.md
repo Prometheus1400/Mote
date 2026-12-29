@@ -29,6 +29,8 @@ Use versions such as `0.2.0`. A plugin pin such as `v0.*` skips pre-releases suc
 | `publish` | Makes the tag and the release, with archives and checksums | Run it again |
 | `macos` | Tests, builds for Apple silicon and adds that archive to the release | The release stays as it is. [Run it again](#when-there-is-no-mac) |
 
+After the release, the [site](testing.md#the-manual) is built again by itself. The new release gets its own copy of the manual, and the addresses without a version lead to it.
+
 If a run fails before `publish`, fix the cause in a pull request. Merging that tries the same version again.
 
 ### When there is no Mac
