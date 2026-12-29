@@ -23,7 +23,19 @@ test(
 	function()
 		says("'mote.infinite-context'", {
 			{ "infinite_context_compress", FOLD },
-			{ "infinite_context_compress", FOLD, "succeeded", "Compressed blocks:\nb1 [1–9] retry fix" },
+			{
+				"infinite_context_compress",
+				FOLD,
+				"succeeded",
+				"Compressed blocks: 1 of 1. Estimated savings: 580 tokens.\nb1 [1–9] retry fix",
+			},
+			{
+				"infinite_context_compress",
+				{ ranges = { FOLD.ranges[1], { first = 13, last = 18, summary = "t" } } },
+				"succeeded",
+				"Compressed blocks: 1 of 2. Estimated savings: 580 tokens.\nb1 [1–9] retry fix\nSkipped:\n13–18: protected",
+			},
+			{ "infinite_context_compress", FOLD, "succeeded", "Nothing folded: already folded" },
 			{ "infinite_context_compress", FOLD, "succeeded", "Compression failed: overlaps b1" },
 			{
 				"infinite_context_recall",
@@ -52,6 +64,10 @@ test(
 		}, {
 			" · folding 1 range · retry fix",
 			" • folded 1 range · retry fix",
+			" • folded 1 of 2 ranges",
+			"   13–18: protected",
+			" • skipped folding",
+			"   Nothing folded: already folded",
 			" • could not fold 1 range · retry fix",
 			"   Compression failed: overlaps b1",
 			" • recalled block b1 · 1 of 3 items",

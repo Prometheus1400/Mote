@@ -216,6 +216,20 @@ local function walk(mote, blocks, view, clips, on_record, on_block, on_message)
 	end, on_block)
 end
 
+function M.block_message(mote, blocks, block)
+	local message, depth = blocks.summary_message(block), block_depth(block)
+	local tag = string.format(
+		'<mem tokens="%s" type="block" range="%d-%d" depth="%d">%s</mem>\n',
+		size_label(mote.tokens.estimate_message(message)),
+		block.first,
+		block.last,
+		depth,
+		block.id
+	)
+	message.entry.text = tag .. message.entry.text
+	return message, depth
+end
+
 -- Returns the request items, one reference row per visible message, and the
 -- estimated cost. `clips` is a set of positions to show shortened.
 function M.build(mote, blocks, view, guidance, clips)
@@ -235,19 +249,11 @@ function M.build(mote, blocks, view, guidance, clips)
 			items[#items + 1] = { kind = "history", first = record.pos, last = record.pos, prefix = known.prefix }
 		end
 		total = total + tokens + known.extra
-		refs[#refs + 1] = { pos = record.pos, kind = record.entry.kind, tokens = tokens, tagged = known.prefix ~= nil }
+		refs[#refs + 1] =
+			{ pos = record.pos, kind = record.entry.kind, tokens = tokens + known.extra, tagged = known.prefix ~= nil }
 	end, function(block)
-		local message, depth = blocks.summary_message(block), block_depth(block)
-		local tag = string.format(
-			'<mem tokens="%s" type="block" range="%d-%d" depth="%d">%s</mem>\n',
-			size_label(mote.tokens.estimate_message(message)),
-			block.first,
-			block.last,
-			depth,
-			block.id
-		)
-		local tokens =
-			add_message({ kind = "conversation", entry = with_text(message.entry, tag .. message.entry.text) })
+		local message, depth = M.block_message(mote, blocks, block)
+		local tokens = add_message(message)
 		refs[#refs + 1] = {
 			pos = block.last,
 			first = block.first,

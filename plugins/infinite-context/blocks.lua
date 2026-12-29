@@ -2,6 +2,7 @@
 -- it never relies on globals installed by the module loader.
 return function(mote, opts)
 	local presentation = require("./presentation.lua")
+	local projection = require("./projection.lua")
 	opts = opts or {}
 	local function option(name, default)
 		local value = opts[name]
@@ -394,6 +395,7 @@ return function(mote, opts)
 				else
 					if not open then open = { kind = "group", first = r.pos, tokens = 0, chars = 0 } end
 					open.last = r.pos
+					if r.entry.kind == "tool" then open.results = (open.results or 0) + 1 end
 					open.tokens, open.chars = open.tokens + token_cost(r), open.chars + record_chars(r)
 					if base_protected[r.pos] then open.protected = true end
 					next_pos = math.max(next_pos, r.pos + 1)
@@ -418,210 +420,254 @@ return function(mote, opts)
 		return u and u.reason == "feedback" and "range crosses workflow.feedback" or BOUNDARY_ERR
 	end
 
-	-- Forward unit walk for sorted disjoint ranges (`cursor` is shared).
-	local function inspect_span(U, first, last, cursor)
-		local edges, units = U.edges, U.units
-		if edges[first - 1] ~= true or edges[last] ~= true then return nil, BOUNDARY_ERR, cursor end
-		while cursor <= #units and units[cursor].last < first do
-			cursor = cursor + 1
-		end
-		local j, tokens, chars, found = cursor, 0, 0, false
-		while j <= #units and units[j].first <= last do
-			local u = units[j]
-			if u.kind == "barrier" then
-				return nil, boundary_error(u), cursor
-			elseif u.kind == "block" then
-				if u.first < first or u.last > last then return nil, PARTIAL_ERR, cursor end
-			else
-				if u.first < first or u.last > last or not u.closed then return nil, BOUNDARY_ERR, cursor end
-				if u.protected then return nil, "range touches protected recent work", cursor end
-				tokens, chars, found = tokens + u.tokens, chars + u.chars, true
-			end
-			j = j + 1
-		end
-		return { tokens = tokens, chars = chars, found = found }, nil, cursor
-	end
-	local function normalize_range(U, bound, range, all_ids)
+	local function position_range(U, bound, range)
 		if
 			type(range) ~= "table"
 			or not integer(range.first)
 			or not integer(range.last)
 			or range.first > range.last
 			or range.last > bound
-			or type(range.topic) ~= "string"
-			or range.topic == ""
-			or #range.topic > MAX_TOPIC_BYTES
-			or type(range.summary) ~= "string"
-			or not range.summary:find("%S")
 		then
+			return nil
+		end
+		local first, last = range.first, range.last
+		local u = U.owner[first]
+		if u then first = u.first end
+		u = U.owner[last]
+		if u then last = u.last end
+		return first, last
+	end
+
+	local function range_fields(range)
+		if range.block_id ~= nil then return nil, "block_id revisions are not supported" end
+		local topic = range.topic == nil and "completed work" or range.topic
+		if type(topic) ~= "string" or topic == "" or #topic > MAX_TOPIC_BYTES then
+			return nil, "invalid compression range"
+		end
+		if type(range.summary) ~= "string" or not range.summary:find("%S") then
 			return nil, "invalid compression range"
 		end
 		local length = char_count(range.summary)
 		if length < min_summary_chars then
-			local msg = "summary too short (%d characters, minimum %d); keep the range's key information"
-			return nil, string.format(msg, length, min_summary_chars)
+			return nil, string.format("summary too short (%d characters, minimum %d)", length, min_summary_chars)
 		end
 		if length > max_summary_chars or #range.summary > MAX_SUMMARY_BYTES then
 			return nil, string.format("summary too long (%d characters, maximum %d)", length, max_summary_chars)
 		end
-		if range.block_id ~= nil then
-			if type(range.block_id) ~= "string" or not all_ids[range.block_id] then return nil, "unknown block_id" end
-			local b = all_ids[range.block_id]
-			if b.first ~= range.first or b.last ~= range.last then
-				return nil, "block revision must retain its exact range"
+		return topic, range.summary
+	end
+
+	-- Top-level walk: a candidate may hold whole blocks and closed live groups,
+	-- never barriers, partial blocks or protected groups. Metadata-only padding
+	-- around one block does not make it new evidence.
+	local function inspect_candidate(U, cursor, tokens, first, last)
+		if U.active and first <= U.active and U.active <= last then
+			return nil, "range contains the active user request", false
+		end
+		local children, source, chars, groups = {}, 0, 0, 0
+		local boundary, protected_group = false, false
+		for i = cursor, #U.units do
+			local u = U.units[i]
+			if u.first > last then
+				break
+			elseif u.kind == "barrier" then
+				return nil, boundary_error(u), false
+			elseif u.kind == "block" then
+				if u.first < first or u.last > last then return nil, PARTIAL_ERR, false end
+				children[#children + 1] = clone(u.block)
+				source = source + tokens[u.last]
+			else
+				if u.first < first or u.last > last or not u.closed then boundary = true end
+				if u.protected then protected_group = true end
+				for pos = math.max(first, u.first), math.min(last, u.last) do
+					source = source + (tokens[pos] or 0)
+				end
+				chars, groups = chars + u.chars, groups + 1
 			end
 		end
-		local pos = { range.first, range.last }
-		for i = 1, 2 do
-			local u = U.owner[pos[i]]
-			if u then pos[i] = i == 1 and u.first or u.last end
+		if groups == 0 and #children <= 1 then
+			if #children == 1 then return nil, "already folded", true end
+			return nil, "stale range has no retained evidence", true
 		end
-		return { first = pos[1], last = pos[2], topic = range.topic, summary = range.summary, block_id = range.block_id }
+		if boundary or U.edges[first - 1] ~= true or U.edges[last] ~= true then return nil, BOUNDARY_ERR, false end
+		if protected_group then return nil, "range touches protected recent work", false end
+		return { children = children, source = source, chars = chars }, nil, false
 	end
-	local function projected_cost(blocks, records)
-		local total = 0
-		for _, block in ipairs(blocks) do
-			total = total + summary_cost(block)
+
+	local block_api = { token_cost = token_cost, summary_message = summary_message }
+	local function persisted_clips()
+		local record = mote.history.latest(OWNER, "policy_version")
+		local payload = record and record.entry and record.entry.payload
+		local state = type(payload) == "table" and payload.policy_version == 1 and payload.state
+		local clips = {}
+		if type(state) == "table" and type(state.clipped) == "table" then
+			for _, pos in ipairs(state.clipped) do
+				if type(pos) == "number" then clips[pos] = true end
+			end
 		end
-		for _, record in ipairs(records) do
-			total = total + token_cost(record)
-		end
-		return total
+		return clips
 	end
+
 	local function compress(args)
-		if type(args) ~= "table" or type(args.ranges) ~= "table" or #args.ranges == 0 then
+		if type(args) ~= "table" or not array(args.ranges) or #args.ranges == 0 then
 			return nil, "ranges must be a non-empty array"
 		end
-		local current, pos = load()
-		if current == nil then return nil, pos end
 		local v, verr = view()
 		if v == nil then return nil, verr end
 		local U = units_of(v)
 		local bound = mote.history.bound()
-		local requested, ids, all_ids = {}, {}, {}
-		walk(current.blocks, function(block) all_ids[block.id] = block end, {})
-		for _, range in ipairs(args.ranges) do
-			local checked, cerr = normalize_range(U, bound, range, all_ids)
-			if not checked then return nil, cerr end
-			local id = checked.block_id
-			if id == nil then
-				local n = 1
-				repeat
-					id = "b" .. tostring(n)
-					n = n + 1
-				until not all_ids[id] and not ids[id]
+		local skipped, positioned = {}, {}
+		local function skip(index, label, reason, noop)
+			skipped[#skipped + 1] = { index = index, label = label, reason = reason, noop = noop == true }
+		end
+
+		-- Position checks first, then overlap clusters over normalized spans:
+		-- every member of a conflicting cluster is skipped together.
+		for index, range in ipairs(args.ranges) do
+			local first, last = position_range(U, bound, range)
+			if not first then
+				local label = type(range) == "table" and (tostring(range.first) .. "–" .. tostring(range.last))
+					or "range"
+				skip(index, label, "invalid compression range", false)
+			else
+				positioned[#positioned + 1] = { index = index, first = first, last = last, range = range }
 			end
-			if ids[id] then return nil, "duplicate block id" end
-			ids[id] = true
-			checked.id, checked.children = id, {}
-			requested[#requested + 1] = checked
 		end
-		table.sort(requested, function(a, b) return a.first < b.first end)
-		for i = 2, #requested do
-			if requested[i].first <= requested[i - 1].last then return nil, "ranges overlap" end
+		table.sort(positioned, function(a, b)
+			if a.first == b.first then return a.last < b.last end
+			return a.first < b.first
+		end)
+		local survivors, cursor = {}, 1
+		while cursor <= #positioned do
+			local stop, finish = cursor + 1, positioned[cursor].last
+			while stop <= #positioned and positioned[stop].first <= finish do
+				finish = math.max(finish, positioned[stop].last)
+				stop = stop + 1
+			end
+			if stop - cursor > 1 then
+				for k = cursor, stop - 1 do
+					local item = positioned[k]
+					skip(item.index, string.format("%d–%d", item.first, item.last), "ranges overlap", false)
+				end
+			else
+				survivors[#survivors + 1] = positioned[cursor]
+			end
+			cursor = stop
 		end
-		local root, candidates, revision_costs = current.blocks, {}, {}
-		for _, request in ipairs(requested) do
-			if all_ids[request.id] then revision_costs[request.id] = summary_cost(all_ids[request.id]) end
-			local children = {}
-			local function remove_recursive(list, collected)
-				local out, child_collected = {}, {}
-				for _, block in ipairs(list) do
-					if block.id == request.id then
-						for _, child in ipairs(block.children) do
-							collected[#collected + 1] = clone(child)
-						end
-					elseif block.first >= request.first and block.last <= request.last then
-						collected[#collected + 1] = clone(block)
-					elseif block.first <= request.last and request.first <= block.last then
-						return nil
+
+		-- Visible costs match what the model currently sees: tagged and clipped
+		-- records plus top-level block messages, never archived children.
+		local _, refs = projection.build(mote, block_api, v, nil, persisted_clips())
+		local tokens, used_ids = {}, {}
+		walk(v.blocks, function(block) used_ids[block.id] = true end, {})
+		for _, ref in ipairs(refs) do
+			tokens[ref.pos] = ref.tokens
+		end
+
+		local accepted, next_num, unit = {}, 1, 1
+		for _, item in ipairs(survivors) do
+			local label = string.format("%d–%d", item.first, item.last)
+			local topic, summary_or_reason = range_fields(item.range)
+			if not topic then
+				skip(item.index, label, summary_or_reason, false)
+			else
+				local summary = summary_or_reason
+				while U.units[unit] and U.units[unit].last < item.first do
+					unit = unit + 1
+				end
+				local info, ierr, noop = inspect_candidate(U, unit, tokens, item.first, item.last)
+				if not info then
+					skip(item.index, label, ierr, noop)
+				else
+					while used_ids["b" .. tostring(next_num)] do
+						next_num = next_num + 1
+					end
+					local block = {
+						id = "b" .. tostring(next_num),
+						first = item.first,
+						last = item.last,
+						topic = topic,
+						summary = summary,
+						children = info.children,
+					}
+					local replacement = mote.tokens.estimate_message(projection.block_message(mote, block_api, block))
+					if info.source <= replacement then
+						skip(item.index, label, "summary does not produce net token savings", false)
 					else
-						local copy = clone(block)
-						local new_children = remove_recursive(block.children, child_collected)
-						if new_children == nil then return nil end
-						copy.children = new_children
-						out[#out + 1] = copy
+						used_ids[block.id] = true
+						next_num = next_num + 1
+						accepted[#accepted + 1] = {
+							block = block,
+							fold = {
+								first = block.first,
+								last = block.last,
+								tier = block_depth(block),
+								source = info.source,
+								summary = replacement,
+								saved = info.source - replacement,
+							},
+							chars = info.chars,
+						}
 					end
 				end
-				for _, child in ipairs(child_collected) do
-					collected[#collected + 1] = child
-				end
-				return out
 			end
-			local new_root = remove_recursive(root, children)
-			if new_root == nil then return nil, PARTIAL_ERR end
-			request.children = children
-			candidates[#candidates + 1] = request
-			root = new_root
 		end
-		local fold_metrics, total_chars, originals_only, cursor = {}, 0, true, 1
-		for _, candidate in ipairs(candidates) do
-			if U.active and candidate.first <= U.active and U.active <= candidate.last then
-				return nil, "range contains the active user request"
-			end
-			local mass, merr, next_cursor = inspect_span(U, candidate.first, candidate.last, cursor)
-			if not mass then return nil, merr end
-			cursor = next_cursor
-			total_chars = total_chars + mass.chars
-			if #candidate.children > 0 or revision_costs[candidate.id] then originals_only = false end
-			local source_cost, found =
-				(revision_costs[candidate.id] or 0) + mass.tokens, revision_costs[candidate.id] ~= nil or mass.found
-			for _, child in ipairs(candidate.children) do
-				source_cost, found = source_cost + summary_cost(child), true
-			end
-			if not found then return nil, "stale range has no retained evidence" end
-			local replacement_cost = summary_cost(candidate)
-			if source_cost <= replacement_cost then return nil, "summary does not produce net token savings" end
-			fold_metrics[#fold_metrics + 1] = {
-				first = candidate.first,
-				last = candidate.last,
-				tier = block_depth(candidate),
-				source = source_cost,
-				summary = replacement_cost,
-				saved = source_cost - replacement_cost,
-			}
-			local placed = false
-			for index, block in ipairs(root) do
-				if candidate.first <= block.first then
-					table.insert(root, index, clone(candidate))
-					placed = true
-					break
-				end
-			end
-			if not placed then root[#root + 1] = clone(candidate) end
+
+		table.sort(skipped, function(a, b) return a.index < b.index end)
+		local rows, all_noop = {}, #skipped > 0
+		for _, entry in ipairs(skipped) do
+			rows[#rows + 1] = entry.label .. ": " .. entry.reason
+			if not entry.noop then all_noop = false end
 		end
-		if originals_only and total_chars < min_range_chars then
+
+		if #accepted == 0 then
+			local message = #skipped == 1 and skipped[1].reason
+				or (#rows > 0 and table.concat(rows, "; ") or "no valid ranges")
+			return nil, message, all_noop
+		end
+
+		-- The minimum counts only original characters in the accepted raw batch;
+		-- skipped or conflicting ranges contribute nothing and give no bypass.
+		local raw_chars, originals_only = 0, true
+		for _, item in ipairs(accepted) do
+			raw_chars = raw_chars + item.chars
+			if #item.block.children > 0 then originals_only = false end
+		end
+		if originals_only and raw_chars < min_range_chars then
 			return nil,
 				string.format(
 					"ranges too small (%d characters in total, minimum %d); combine more completed messages",
-					total_chars,
+					raw_chars,
 					min_range_chars
 				)
 		end
+
+		-- Merge accepted blocks with untouched top-level blocks in one pass.
+		local root, ai = {}, 1
+		for _, block in ipairs(v.blocks) do
+			while ai <= #accepted and accepted[ai].block.last < block.first do
+				root[#root + 1] = accepted[ai].block
+				ai = ai + 1
+			end
+			local inside = ai <= #accepted
+				and accepted[ai].block.first <= block.first
+				and block.last <= accepted[ai].block.last
+			if not inside then root[#root + 1] = block end
+		end
+		while ai <= #accepted do
+			root[#root + 1] = accepted[ai].block
+			ai = ai + 1
+		end
 		local ok, validation_error = validate_level(root, nil, {}, nil)
 		if not ok then return nil, validation_error end
-		local before = projected_cost(current.blocks, v.records)
-		local retained_after, after_ranges = {}, covered_ranges(root, {})
-		for _, record in ipairs(v.records) do
-			if not excluded(record.pos, after_ranges) then retained_after[#retained_after + 1] = record end
-		end
-		if projected_cost(root, retained_after) >= before then
-			return nil, "batch does not produce net token savings"
-		end
 		local ok_save, save_result = pcall(mote.history.record_extension, KIND, { version = 1, blocks = root })
 		if not ok_save then return nil, tostring(save_result) end
-		local receipt = {}
-		for _, requested_block in ipairs(requested) do
-			local function locate(list)
-				for _, block in ipairs(list) do
-					if block.id == requested_block.id then return block end
-					local nested = locate(block.children)
-					if nested then return nested end
-				end
-			end
-			receipt[#receipt + 1] = clone(locate(root))
+		local result_blocks, fold_metrics = {}, {}
+		for _, item in ipairs(accepted) do
+			result_blocks[#result_blocks + 1] = clone(item.block)
+			fold_metrics[#fold_metrics + 1] = item.fold
 		end
-		return { blocks = receipt, folds = fold_metrics }
+		return { blocks = result_blocks, folds = fold_metrics, skipped = rows }
 	end
 	local placeholder_cost
 	local candidates
@@ -684,9 +730,11 @@ return function(mote, opts)
 			local ok = run.chars >= min_range_chars and run.tokens >= 200 and edges[run.last] and edges[run.first - 1]
 			if ok then
 				last_t1 = add(1, run.first, run.last, run.tokens, run.chars)
+				last_t1.results = run.results
 			elseif last_t1 then
 				last_t1.last, last_t1.tokens = run.last, last_t1.tokens + run.tokens
 				last_t1.chars = last_t1.chars + run.chars
+				last_t1.results = last_t1.results + run.results
 				pending[1] = pending[1] + run.tokens
 			end
 			run = nil
@@ -708,6 +756,7 @@ return function(mote, opts)
 				else
 					run = { first = u.first, last = u.last, tokens = u.tokens, chars = u.chars }
 				end
+				run.results = (run.results or 0) + (u.results or 0)
 				if run.tokens > cap then flush_run() end
 			end
 		end

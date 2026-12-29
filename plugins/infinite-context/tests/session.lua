@@ -194,7 +194,16 @@ test("a suggestion is the last message of its request, and is not saved", functi
 	-- The system prompt, which the provider caches, does not change.
 	local function guidance(request) return request:match("input: %[.-%), %a+%(") end
 	eq(guidance(requests[3]), guidance(requests[1]))
-	lacks(table.concat(s:records()), "Infinite context suggestion")
+	has(guidance(requests[3]), "Fold consumed work, not live work")
+	local nudge
+	for _, text in ipairs(s:asked()[3]) do
+		if text:find("^Infinite context suggestion") then nudge = text end
+	end
+	assert(nudge and #nudge < 2000)
+	has(nudge, "Urgent context pressure")
+	has(nudge, "infinite_context_compress")
+	assert(select(2, nudge:lower():gsub("batch", "")) == 1)
+	lacks(table.concat(s:records()), "request-only, not saved")
 end)
 
 test("small tool groups across policy writes accumulate into a fold nudge", function()
@@ -217,8 +226,13 @@ test("small tool groups across policy writes accumulate into a fold nudge", func
 	end
 	assert(nudge, "small completed groups across policy records produced a fold reminder")
 	lacks(table.concat(s:records(), "\n"), "Infinite context suggestion")
-	local nf, nl = requests[nudge]:match("T1 positions (%d+)–(%d+)")
-	assert(nf and nl)
+	local nudge_text
+	for _, text in ipairs(s:asked()[nudge] or {}) do
+		if text:find("^Infinite context suggestion") then nudge_text = text end
+	end
+	local nf, nl = (nudge_text or ""):match("%- (%d+)–(%d+) %(")
+	assert(nf and nl, "nudge lists a compact numeric range")
+	has(nudge_text, "tool results")
 	s:inside(
 		[[
 		local first, last = ...
@@ -226,7 +240,7 @@ test("small tool groups across policy writes accumulate into a fold nudge", func
 		for _, r in ipairs(mote.history.read(first, last)) do
 			if r.pos > first and r.pos < last and r.entry.kind == "extension" and r.entry.entry_kind == "policy" then found = true end
 		end
-		assert(found, "suggested T1 range bridges persisted policy entries")
+		assert(found, "suggested range bridges persisted policy entries")
 	]],
 		tonumber(nf),
 		tonumber(nl)
@@ -239,7 +253,9 @@ test("small tool groups across policy writes accumulate into a fold nudge", func
 			summary = "Facts from small read outputs: markers and rotation port details preserved.",
 		},
 	}
-	has(s:call("infinite_context_compress", { ranges = ranges }), "Compressed blocks:")
+	local receipt = s:call("infinite_context_compress", { ranges = ranges })
+	has(receipt, "Compressed blocks: 1 of 1.")
+	lacks(receipt, "Skipped:")
 	s:expect_reply("after fold")
 	s:run("continue after fold")
 	has(s:requests()[#s:requests()], "small tool evidence")
