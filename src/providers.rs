@@ -44,6 +44,10 @@ use serde::{Deserialize, Serialize};
 use tracing::Instrument;
 use tracing::field::Empty;
 
+use crate::effort::{
+    self, EffortChoice, EffortResolveError, EffortSupport, ResolveMode, ResolvedEffort,
+};
+
 use crate::contracts::{
     CancelToken, DirectModel, DirectRequest, Fault, Limits, Model, ModelError, Pending, Preview,
     ProviderMetadata, Reply, Request, ResultOf, Stop,
@@ -67,12 +71,15 @@ pub enum ConnectionKind {
     ChatGptSubscription,
 }
 
-/// Effort capability identity of a route: provider tag plus wire protocol.
-/// An empty provider is an unknown route, which keeps provider defaults.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Effort capability identity of a route: provider tag plus wire protocol, or
+/// a configured endpoint. An empty provider is an unknown route, which keeps
+/// provider defaults.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct EffortRoute {
     pub provider: String,
     pub protocol: &'static str,
+    /// A configured endpoint, whose entry says what its models take.
+    endpoint: Option<Arc<endpoints::Endpoint>>,
 }
 
 impl EffortRoute {
@@ -94,6 +101,42 @@ impl EffortRoute {
         EffortRoute {
             provider: provider.to_string(),
             protocol,
+            endpoint: None,
+        }
+    }
+
+    /// Route identity for a configured endpoint.
+    pub fn configured(endpoint: Arc<endpoints::Endpoint>) -> EffortRoute {
+        EffortRoute {
+            provider: endpoint.name().to_string(),
+            protocol: "",
+            endpoint: Some(endpoint),
+        }
+    }
+
+    /// The effort levels `model` has on this route.
+    pub fn support(&self, model: &str) -> EffortSupport {
+        match &self.endpoint {
+            Some(endpoint) => endpoint.effort_support(model),
+            None => effort::capability(&self.provider, self.protocol, model),
+        }
+    }
+
+    /// What `choice` comes to for `model`, in the route's own terms.
+    pub fn resolve(
+        &self,
+        model: &str,
+        choice: EffortChoice,
+        mode: ResolveMode,
+    ) -> Result<ResolvedEffort, EffortResolveError> {
+        if self.endpoint.is_none() {
+            return effort::resolve_for_route(&self.provider, self.protocol, model, choice, mode);
+        }
+        // An endpoint's adapter sends the level itself.
+        let support = self.support(model);
+        match mode {
+            ResolveMode::Explicit => effort::resolve_explicit(choice, &support),
+            ResolveMode::Restored => effort::resolve_restored(choice, &support),
         }
     }
 

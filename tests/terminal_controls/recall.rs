@@ -30,6 +30,7 @@ async fn open(
         store_root: fx.store_root.clone(),
         directory: directory.to_path_buf(),
         route: Some(PreparedRoute {
+            effort: Default::default(),
             model: model as Arc<dyn Model>,
             resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
             limits: Limits {

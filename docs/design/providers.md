@@ -34,7 +34,7 @@ A **connection** is an account or key for one provider. A **route** is a connect
 - **Keys.** The variable in `key_env` comes first, then the key from `/login NAME`. With `"auth": "none"`, no credential is sent. A connection with a [`key_command`](#key-commands) has neither source.
 - **Budget.** `context_window` and `max_output_tokens` set the [request budget](session-runtime-and-agent-loop.md). Without them, the [defaults](#context-windows) apply. `genai` asks Anthropic-compatible servers for up to 64,000 output tokens for a model it does not know, so set `max_output_tokens` when the server refuses that.
 - **Silence.** A read may stall for ten minutes, against one minute for a built-in provider: a local model can take that long to read a prompt. Cancelling still works at once.
-- **Effort.** Mote does not know what these models support, so only the provider's default is available.
+- **Effort.** Only the user knows what these models take, so a model has the levels its `efforts` lists and no others. Without the list, and for an unlisted model, only the provider's default is available. The OpenAI formats send the level in their own field, with `off` as `none`. Anthropic-compatible servers get adaptive thinking and `output_config.effort`, or disabled thinking for `off`. Mote sets these fields itself, because `genai` chooses them by model name, which says nothing about another server's models. Token budgets are not offered.
 
 Compatible servers differ from the documented format. [`chat_completions.rs`](../../src/providers/chat_completions.rs) holds the shared Chat Completions code, with a strict dialect for OpenCode Go and a compatible one for these endpoints. The compatible one accepts a missing `[DONE]`, choice index or tool-call index, `stop` after a tool call, and running usage totals. It still needs an explicit finish reason, and releases no tool call from a reply that was cut off. Chat Completions reasoning goes back to the server under the field name it arrived in. An unsigned Anthropic-compatible thinking block is not replayable.
 
@@ -104,7 +104,7 @@ When the provider supplies readable thinking, the adapter collects it apart from
 | Chat Completions, including OpenCode Go | Text in `reasoning_content` or `reasoning`, not tags in answer prose |
 | OpenAI Responses and ChatGPT | Streamed and completed reasoning summaries, never raw reasoning or encrypted content |
 
-Mote requests automatic Responses summaries on known reasoning routes or when a non-off effort is explicitly set. It does not set an effort just to ask for a summary. Configured endpoints use their own defaults. A provider that returns no readable thinking leaves nothing to display.
+Mote requests automatic Responses summaries on known reasoning routes or when a non-off effort is explicitly set. It does not set an effort just to ask for a summary. A configured endpoint's models are not known routes, so only a set effort asks. A provider that returns no readable thinking leaves nothing to display.
 
 ## Requests from extensions
 

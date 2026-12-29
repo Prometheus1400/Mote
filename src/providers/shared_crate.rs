@@ -125,6 +125,15 @@ pub fn to_genai_chat_request(
     resolved: &ResolvedModel,
     req: &Request,
 ) -> Result<(ChatRequest, ChatOptions), ModelError> {
+    let effort = anthropic_effort(&resolved.model_id, &req.effort)?;
+    genai_request(resolved, req, effort)
+}
+
+fn genai_request(
+    resolved: &ResolvedModel,
+    req: &Request,
+    effort: AnthropicEffort,
+) -> Result<(ChatRequest, ChatOptions), ModelError> {
     if resolved.model_id.trim().is_empty() {
         return Err(ModelError::with_code(
             Stop::Failed,
@@ -141,7 +150,6 @@ pub fn to_genai_chat_request(
     if !req.tools.is_empty() {
         mark_for_cache(&mut system, &mut messages);
     }
-    let effort = anthropic_effort(&resolved.model_id, &req.effort)?;
 
     let mut chat_req = ChatRequest::new(messages);
     if let Some(system) = system {
@@ -162,6 +170,9 @@ pub fn to_genai_chat_request(
     }
     if let Some(max_tokens) = effort.max_tokens {
         options = options.with_max_tokens(max_tokens);
+    }
+    if let Some(body) = effort.extra_body {
+        options = options.with_extra_body(body);
     }
     Ok((chat_req, options))
 }
@@ -192,6 +203,32 @@ const MIN_THINKING_BUDGET: u32 = 1024;
 struct AnthropicEffort {
     reasoning: Option<ReasoningEffort>,
     max_tokens: Option<u32>,
+    /// Fields put into the request body as they are.
+    extra_body: Option<serde_json::Value>,
+}
+
+/// Effort for a configured endpoint. genai picks the thinking fields by model
+/// name, which says nothing about another server's models, so they are set
+/// here: adaptive thinking with the listed level.
+fn endpoint_effort(effort: &ResolvedEffort) -> Result<AnthropicEffort, ModelError> {
+    let extra_body = match &effort.native {
+        NativeEffort::Omitted => None,
+        NativeEffort::Level(EffortLevel::Off) => Some(json!({"thinking": {"type": "disabled"}})),
+        NativeEffort::Level(level) if *level != EffortLevel::Minimal => Some(json!({
+            "thinking": {"type": "adaptive", "display": "summarized"},
+            "output_config": {"effort": level},
+        })),
+        _ => {
+            return Err(unsupported_effort(
+                "effort has no mapping for an Anthropic-compatible server",
+            ));
+        }
+    };
+    Ok(AnthropicEffort {
+        reasoning: None,
+        max_tokens: None,
+        extra_body,
+    })
 }
 
 /// Map a resolved effort onto genai's Anthropic reasoning settings.
@@ -276,6 +313,7 @@ fn anthropic_effort(model: &str, effort: &ResolvedEffort) -> Result<AnthropicEff
     Ok(AnthropicEffort {
         reasoning,
         max_tokens,
+        extra_body: None,
     })
 }
 
@@ -1710,8 +1748,13 @@ impl AnthropicGenaiModel {
             ));
         }
 
-        let (chat_request, mut options) =
-            to_genai_chat_request(resolved, req).map_err(|e| stamp(e, resolved))?;
+        let effort = match &self.custom {
+            Some(_) => endpoint_effort(&req.effort),
+            None => anthropic_effort(&resolved.model_id, &req.effort),
+        };
+        let (chat_request, mut options) = effort
+            .and_then(|effort| genai_request(resolved, req, effort))
+            .map_err(|e| stamp(e, resolved))?;
         if let Some(tokens) = self
             .custom
             .as_ref()

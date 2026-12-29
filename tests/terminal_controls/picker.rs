@@ -215,6 +215,7 @@ impl ProviderActions for ScriptedActions {
             let model =
                 model.ok_or_else(|| Fault::Invalid(format!("model route unavailable: {key:?}")))?;
             Ok(PreparedRoute {
+                effort: Default::default(),
                 model: model as Arc<dyn Model>,
                 resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
                 limits,
@@ -281,6 +282,7 @@ fn headless_with_actions_init(
         store_root: fx.store_root.clone(),
         directory: fx.work.clone(),
         route: Some(PreparedRoute {
+            effort: Default::default(),
             model: launch as Arc<dyn Model>,
             resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
             limits: Limits {

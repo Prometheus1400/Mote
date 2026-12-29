@@ -401,6 +401,8 @@ pub struct InjectedDirectModel {
     model: Arc<dyn Model>,
     resolver: Arc<dyn ModelResolver>,
     preview: Arc<dyn Fn(Preview) + Send + Sync>,
+    /// Without one, the connection's name says what its models take.
+    effort_route: Option<crate::providers::EffortRoute>,
 }
 
 impl InjectedDirectModel {
@@ -413,7 +415,16 @@ impl InjectedDirectModel {
             model,
             resolver,
             preview,
+            effort_route: None,
         }
+    }
+
+    pub fn with_effort_route(
+        mut self,
+        route: crate::providers::EffortRoute,
+    ) -> InjectedDirectModel {
+        self.effort_route = Some(route);
+        self
     }
 }
 
@@ -422,6 +433,7 @@ impl DirectModel for InjectedDirectModel {
         let model = self.model.clone();
         let resolver = self.resolver.clone();
         let preview = self.preview.clone();
+        let effort_route = self.effort_route.clone();
         Box::pin(async move {
             let started = std::time::Instant::now();
             let parent = Span::current();
@@ -453,16 +465,12 @@ impl DirectModel for InjectedDirectModel {
                 record_span.record("model", tracing::field::display(&model_name));
                 // The caller settles the requested choice; the target's own
                 // capability decides the native mapping and output room.
-                let route = crate::providers::EffortRoute::for_connection(&connection);
+                let route = effort_route
+                    .unwrap_or_else(|| crate::providers::EffortRoute::for_connection(&connection));
                 let choice = req.effort.unwrap_or_default();
-                let resolved = crate::effort::resolve_for_route(
-                    &route.provider,
-                    route.protocol,
-                    &model_name,
-                    choice,
-                    crate::effort::ResolveMode::Restored,
-                )
-                .map_err(|_| Fault::Invalid("effort resolution failed".into()))?;
+                let resolved = route
+                    .resolve(&model_name, choice, crate::effort::ResolveMode::Restored)
+                    .map_err(|_| Fault::Invalid("effort resolution failed".into()))?;
                 record_span.record(
                     "effort",
                     resolved

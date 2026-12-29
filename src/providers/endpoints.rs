@@ -21,6 +21,7 @@ use serde::Deserialize;
 
 use crate::context_usage::WindowSource;
 use crate::contracts::{Limits, ModelError, Request};
+use crate::effort::{EffortLevel, EffortSupport, SupportedEfforts};
 use crate::providers::ANTHROPIC_CONNECTION_ID;
 use crate::providers::catalog::{
     API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID, OPENCODE_GO_CONNECTION_ID,
@@ -29,7 +30,8 @@ use crate::providers::chat_completions::{ChatCompletionsDecoder, ChatSession, Di
 use crate::providers::model_sizes::{self, UNLISTED_LIMITS};
 use crate::providers::openai::{OpenAiDecoder, encode_body};
 use crate::providers::{
-    DecodeSession, EncodedRequest, ProviderDecoder, RequestAuth, ResolvedModel, encode_json,
+    DecodeSession, EffortRoute, EncodedRequest, ProviderDecoder, RequestAuth, ResolvedModel,
+    encode_json,
 };
 
 /// User-owned endpoint file under the config root.
@@ -128,6 +130,9 @@ pub struct EndpointModel {
     /// Whether the model can be sent images.
     #[serde(default)]
     pub images: bool,
+    /// Effort levels the model can be asked for, lowest first. Without them it
+    /// runs at the server's own effort.
+    pub efforts: Option<SupportedEfforts>,
 }
 
 #[derive(Deserialize)]
@@ -210,6 +215,17 @@ impl Endpoint {
         }
         let headers = validate_headers(spec.headers, &auth)?;
         validate_models(&spec.models)?;
+        if spec.api == EndpointApi::AnthropicMessages
+            && let Some(model) = spec.models.iter().find(|model| {
+                let efforts = model.efforts.as_ref();
+                efforts.is_some_and(|levels| levels.contains(EffortLevel::Minimal))
+            })
+        {
+            anyhow::bail!(
+                "model `{}` lists the effort `minimal`, which anthropic-messages does not have",
+                model.id
+            );
+        }
         Ok(Endpoint {
             name: name.to_string(),
             api: spec.api,
@@ -269,6 +285,14 @@ impl Endpoint {
 
     pub fn max_output_tokens(&self, model: &str) -> Option<u32> {
         self.model(model)?.max_output_tokens
+    }
+
+    /// What `model` can be asked for. Only the file can say.
+    pub fn effort_support(&self, model: &str) -> EffortSupport {
+        match self.model(model).and_then(|model| model.efforts.clone()) {
+            Some(levels) => EffortSupport::Levels(levels),
+            None => EffortSupport::Unknown,
+        }
     }
 
     /// Budget for `model`, and what its window stands for.
@@ -393,6 +417,7 @@ fn built_in_sizes(name: &str, spec: BuiltInSpec) -> anyhow::Result<Vec<(ModelKey
             context_window: Some(model.context_window),
             max_output_tokens: None,
             images: true,
+            efforts: None,
         })
         .collect();
     validate_models(&models)?;
@@ -483,6 +508,14 @@ impl Endpoints {
 
     pub fn iter(&self) -> impl Iterator<Item = &Arc<Endpoint>> {
         self.configured.iter()
+    }
+
+    /// Where the effort levels of `connection`'s models come from.
+    pub fn effort_route(&self, connection: &str) -> EffortRoute {
+        match self.get(connection) {
+            Some(endpoint) => EffortRoute::configured(Arc::clone(endpoint)),
+            None => EffortRoute::for_connection(connection),
+        }
     }
 }
 
@@ -716,6 +749,33 @@ mod tests {
                 Endpoints::parse(&format!("{{\"anthropic\": {entry}}}")).unwrap_err()
             );
             assert!(error.contains("connection `anthropic`"), "{error}");
+            assert!(error.contains(problem), "{error} should mention {problem}");
+        }
+    }
+
+    #[test]
+    fn efforts_are_read_in_order_and_only_where_the_api_has_them() {
+        let entry = |api: &str, efforts: &str| {
+            one(&format!(
+                r#"{{"api": "{api}", "base_url": "http://x",
+                    "models": [{{"id": "a", "efforts": {efforts}}}]}}"#
+            ))
+        };
+        let support = entry("openai-chat", r#"["off", "minimal", "max"]"#)
+            .unwrap()
+            .effort_support("a");
+        assert_eq!(
+            support.levels().unwrap().levels(),
+            [EffortLevel::Off, EffortLevel::Minimal, EffortLevel::Max]
+        );
+        for (api, efforts, problem) in [
+            ("openai-chat", "[]", "no effort levels"),
+            ("openai-chat", r#"["high", "low"]"#, "out of order"),
+            ("openai-chat", r#"["low", "low"]"#, "listed twice"),
+            ("openai-chat", r#"["huge"]"#, "unknown variant"),
+            ("anthropic-messages", r#"["minimal"]"#, "`minimal`"),
+        ] {
+            let error = format!("{:#}", entry(api, efforts).unwrap_err());
             assert!(error.contains(problem), "{error} should mention {problem}");
         }
     }

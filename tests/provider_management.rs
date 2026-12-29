@@ -1461,6 +1461,7 @@ mod terminal_management {
             store_root: store_root.clone(),
             directory: work,
             route: Some(PreparedRoute {
+                effort: Default::default(),
                 model: Arc::new(UnusedModel),
                 resolver: Arc::new(InitialResolver),
                 limits: mote::providers::model_sizes::UNLISTED_LIMITS,

@@ -2197,6 +2197,7 @@ mod tests {
                 store_root,
                 directory,
                 route: Some(PreparedRoute {
+                    effort: Default::default(),
                     model,
                     resolver: resolver.clone(),
                     limits,

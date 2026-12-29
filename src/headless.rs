@@ -206,6 +206,8 @@ pub struct PreparedRoute {
     pub model: Arc<dyn Model>,
     pub resolver: Arc<dyn ModelResolver>,
     pub limits: Limits,
+    /// Where the effort levels of the route's models come from.
+    pub effort: EffortRoute,
 }
 
 /// Injectable provider-management seam wired by Phase 7E. Authentication
@@ -273,7 +275,7 @@ impl ActiveRoute {
             resolver: prepared.resolver,
             alias: Some(key.model.clone()),
             limits: prepared.limits,
-            effort: EffortRoute::for_connection(&key.connection),
+            effort: prepared.effort,
             key: Some(key),
         }
     }
@@ -373,13 +375,14 @@ impl DirectModel for RoutedDirectModel {
                 (route_effort, address.model.clone())
             } else {
                 let target = resolver.resolve(req.model.as_deref())?;
-                (
-                    EffortRoute::for_connection(&target.connection),
-                    target.model,
-                )
+                let identity = if target.connection == address.connection {
+                    route_effort
+                } else {
+                    EffortRoute::for_connection(&target.connection)
+                };
+                (identity, target.model)
             };
-            let support =
-                crate::effort::capability(&identity.provider, identity.protocol, &target_model);
+            let support = identity.support(&target_model);
             let choice = match req.effort {
                 Some(explicit) => {
                     crate::effort::resolve_explicit(explicit, &support).map_err(|error| {
@@ -394,14 +397,9 @@ impl DirectModel for RoutedDirectModel {
                 None => default_effort_for(&support),
             };
             req.effort = Some(choice);
-            let resolved = crate::effort::resolve_for_route(
-                &identity.provider,
-                identity.protocol,
-                &target_model,
-                choice,
-                crate::effort::ResolveMode::Restored,
-            )
-            .map_err(|_| Fault::Invalid("effort resolution failed".into()))?;
+            let resolved = identity
+                .resolve(&target_model, choice, crate::effort::ResolveMode::Restored)
+                .map_err(|_| Fault::Invalid("effort resolution failed".into()))?;
             // A catalog key pins direct requests to that exact address
             // (including the account behind the prepared model) instead
             // of asking the resolver to re-pick it.
@@ -434,8 +432,10 @@ impl DirectModel for RoutedDirectModel {
                     Err(error) => Err(Fault::Model(error)),
                 };
             }
-            let inner: Arc<dyn DirectModel> =
-                Arc::new(InjectedDirectModel::new(model, resolver, Arc::new(|_| {})));
+            let inner: Arc<dyn DirectModel> = Arc::new(
+                InjectedDirectModel::new(model, resolver, Arc::new(|_| {}))
+                    .with_effort_route(identity),
+            );
             ConversationAliasModel { inner, alias }
                 .request(req, cancel)
                 .await
@@ -1207,7 +1207,7 @@ impl HeadlessCore {
                 alias: self.cfg.model_alias.clone(),
                 limits: prepared.limits.clone(),
                 key: None,
-                effort: EffortRoute::unknown(),
+                effort: prepared.effort.clone(),
             }),
             // Connected once the session is open, if a model is chosen.
             (None, _) => None,
@@ -3184,11 +3184,7 @@ impl HeadlessCore {
     /// Capability of the active route; unknown without an installed route.
     fn current_effort_support(&self) -> crate::effort::EffortSupport {
         match self.state.lock().unwrap().route.clone() {
-            Some(route) => crate::effort::capability(
-                &route.effort.provider,
-                route.effort.protocol,
-                &route.address.model,
-            ),
+            Some(route) => route.effort.support(&route.address.model),
             None => crate::effort::EffortSupport::Unknown,
         }
     }
@@ -3286,11 +3282,7 @@ impl HeadlessCore {
     fn effort_route_identity(&self) -> (EffortRoute, String, crate::effort::EffortSupport) {
         match self.state.lock().unwrap().route.clone() {
             Some(route) => {
-                let support = crate::effort::capability(
-                    &route.effort.provider,
-                    route.effort.protocol,
-                    &route.address.model,
-                );
+                let support = route.effort.support(&route.address.model);
                 (route.effort, route.address.model, support)
             }
             None => (
@@ -3312,14 +3304,9 @@ impl HeadlessCore {
         let session = self.effort_session()?;
         let state = session.effort_state().await?;
         let (route, model, support) = self.effort_route_identity();
-        let next = crate::effort::resolve_for_route(
-            &route.provider,
-            route.protocol,
-            &model,
-            state.selected,
-            crate::effort::ResolveMode::Restored,
-        )
-        .map_err(|_| Fault::Invalid("effort resolution failed".into()))?;
+        let next = route
+            .resolve(&model, state.selected, crate::effort::ResolveMode::Restored)
+            .map_err(|_| Fault::Invalid("effort resolution failed".into()))?;
         Ok(crate::contracts::EffortStatus {
             state,
             support,
@@ -3361,18 +3348,13 @@ impl HeadlessCore {
     ) -> ResultOf<(Arc<Session>, crate::contracts::EffortChange)> {
         let session = self.effort_session()?;
         let (route, model, support) = self.effort_route_identity();
-        let resolved = crate::effort::resolve_for_route(
-            &route.provider,
-            route.protocol,
-            &model,
-            choice,
-            crate::effort::ResolveMode::Explicit,
-        )
-        .map_err(|error| {
-            Fault::Invalid(format!(
-                "effort {choice} rejected: {error:?} (support {support:?})"
-            ))
-        })?;
+        let resolved = route
+            .resolve(&model, choice, crate::effort::ResolveMode::Explicit)
+            .map_err(|error| {
+                Fault::Invalid(format!(
+                    "effort {choice} rejected: {error:?} (support {support:?})"
+                ))
+            })?;
         let diagnostic = serde_json::json!({
             "model": model,
             "effective": resolved.effective,
@@ -4302,6 +4284,7 @@ mod tests {
                     reserve: 1_000,
                     framing: 100,
                 },
+                effort: EffortRoute::unknown(),
             }),
             model_alias: None,
             observe: Arc::new(|_, _| {}),

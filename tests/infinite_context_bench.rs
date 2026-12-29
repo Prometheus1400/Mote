@@ -174,6 +174,7 @@ async fn benchmark_infinite_context_resume_sizes() {
         store_root: store.clone(),
         directory: work,
         route: Some(PreparedRoute {
+            effort: Default::default(),
             model: model.clone(),
             resolver: Arc::new(Resolver),
             limits: Limits {

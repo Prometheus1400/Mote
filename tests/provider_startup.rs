@@ -439,6 +439,7 @@ async fn provider_startup_probe() {
             store_root,
             directory: work_dir,
             route: Some(PreparedRoute {
+                effort: Default::default(),
                 model,
                 resolver,
                 limits,

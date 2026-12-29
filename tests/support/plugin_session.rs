@@ -147,6 +147,7 @@ impl Session {
             store_root: root.join("store"),
             directory: root.join("work"),
             route: Some(PreparedRoute {
+                effort: Default::default(),
                 model: Arc::clone(model) as Arc<dyn Model>,
                 resolver: Arc::new(Resolver),
                 limits,

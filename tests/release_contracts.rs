@@ -185,6 +185,7 @@ impl Fx {
             store_root: self.store_root.clone(),
             directory: self.work.clone(),
             route: Some(PreparedRoute {
+                effort: Default::default(),
                 model,
                 resolver,
                 limits: limits(),

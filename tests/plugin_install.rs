@@ -56,6 +56,7 @@ async fn plugins_command_installs_and_reload_enables_the_plugin() {
         store_root: path("store"),
         directory: path("work"),
         route: Some(PreparedRoute {
+            effort: Default::default(),
             model: model.clone(),
             resolver: Arc::new(Resolver),
             limits: Limits {

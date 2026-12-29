@@ -722,6 +722,7 @@ fn gated_headless(fx: &Fixture, model: Arc<QueueModel>) -> Arc<PersistentHeadles
         store_root: fx.store_root.clone(),
         directory: fx.work.clone(),
         route: Some(PreparedRoute {
+            effort: Default::default(),
             model: model as Arc<dyn Model>,
             resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
             limits: Limits {
