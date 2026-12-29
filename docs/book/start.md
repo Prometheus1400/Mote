@@ -61,11 +61,11 @@ stop the check.
 
 ### Install from source
 
-For another platform or a commit not yet released, install with Rust and a C
-compiler. A checkout is also the way to build and change Mote itself.
+For another platform or a commit not yet released, install with a C compiler and
+Rust 1.95 or newer. A checkout is also the way to build and change Mote itself.
 
 ```sh
-cargo install --locked --git https://github.com/Prometheus1400/Mote
+cargo install --locked --git https://github.com/Prometheus1400/Mote mote
 ```
 
 With a source build, plugin entries without a pin follow releases. If your

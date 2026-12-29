@@ -22,7 +22,7 @@ Use versions such as `0.2.0`. A plugin pin such as `v0.*` skips pre-releases suc
 
 | Job | What | When it fails |
 | --- | --- | --- |
-| `plan` | Finds the version and its notes | No release. A version without notes fails here |
+| `plan` | Finds the version and its notes | No release. A version without notes, or whose notes [miss a pull request](#when-the-notes-miss-a-pull-request), fails here |
 | `test` | The offline tests on Linux | No release |
 | `licences` | The licence texts of the crates and the C code in them. Fails for a licence that is not in [`about.toml`](../../.github/release/about.toml) | No release |
 | `linux` | Builds for x86-64 and ARM on Ubuntu 22.04, then installs from the archive | No release |
@@ -30,6 +30,10 @@ Use versions such as `0.2.0`. A plugin pin such as `v0.*` skips pre-releases suc
 | `macos` | Tests, builds for Apple silicon and adds that archive to the release | The release stays as it is. [Run it again](#when-there-is-no-mac) |
 
 If a run fails before `publish`, fix the cause in a pull request. Merging that tries the same version again.
+
+### When the notes miss a pull request
+
+The tag takes in everything on `main`, and the next notes start after it. So a pull request that is merged after the notes were written would be in no notes. The [check](../../.github/release/check_notes.sh) fails for one that they are made from: a `feat`, a `fix`, a `perf` or one that breaks something. Run `prepare.sh` for the same version again, which writes its notes anew, and open a pull request with the result. That includes a `fix` that repairs a failed release.
 
 ### When there is no Mac
 

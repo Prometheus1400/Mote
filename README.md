@@ -70,11 +70,11 @@ older. The request says nothing about you or your project, and nothing is
 installed until you run `mote update`. Set `MOTE_UPDATE_CHECK=off` to stop the
 check.
 
-**From source**, for other systems or the newest changes, with the current
-stable [Rust](https://rustup.rs) and a C compiler:
+**From source**, for other systems or the newest changes, with a C compiler and
+[Rust](https://rustup.rs) 1.95 or newer:
 
 ```sh
-cargo install --locked --git https://github.com/Prometheus1400/Mote
+cargo install --locked --git https://github.com/Prometheus1400/Mote mote
 ```
 
 Plugins without a pin follow releases. With a Mote that is newer than the last
