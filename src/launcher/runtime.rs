@@ -33,8 +33,8 @@ use mote::providers::catalog::{
 use mote::providers::endpoints::{Endpoint, EndpointApi, EndpointDecoder, Endpoints};
 use mote::providers::key_command::KeyCommands;
 use mote::providers::opencode_go::{
-    CONNECTION_ID as OPENCODE_GO_CONNECTION_ID, OpenCodeGoDecoder,
-    PROVIDER as OPENCODE_GO_PROVIDER, SUPPORTED_MODEL_IDS,
+    CONNECTION_ID as OPENCODE_GO_CONNECTION_ID, GoCatalog, GoModelDiscovery, GoModelSpec,
+    OpenCodeGoDecoder, PROVIDER as OPENCODE_GO_PROVIDER,
 };
 use mote::providers::shared_crate::{ANTHROPIC_PROVIDER, AnthropicGenaiModel};
 use mote::providers::transport::{ENDPOINT_READ_TIMEOUT, PROVIDER_READ_TIMEOUT};
@@ -73,6 +73,8 @@ pub struct RuntimeDeps {
     pub endpoints: Arc<Endpoints>,
     pub anthropic_http: AnthropicHttpFactory,
     pub browser: Arc<dyn BrowserLogin>,
+    /// Source of OpenCode Go's model list (HTTP in production, stub in tests).
+    pub go_discovery: Arc<dyn GoModelDiscovery>,
 }
 
 type SharedResult<T> = Result<T, AuthFailure>;
@@ -307,6 +309,28 @@ impl ModelDiscovery for CoordinatedDiscovery {
     }
 }
 
+struct CancellableGoDiscovery {
+    inner: Arc<dyn GoModelDiscovery>,
+    shutdown: CancelToken,
+}
+
+impl GoModelDiscovery for CancellableGoDiscovery {
+    fn fetch<'a>(
+        &'a self,
+        key: Option<String>,
+        cancel: CancelToken,
+    ) -> Pending<'a, anyhow::Result<Vec<GoModelSpec>>> {
+        Box::pin(async move {
+            let linked = CancelToken::linked([cancel.clone(), self.shutdown.clone()]);
+            tokio::select! {
+                biased;
+                _ = linked.cancelled() => Err(anyhow::anyhow!("Go discovery cancelled")),
+                result = self.inner.fetch(key, linked.clone()) => result,
+            }
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 struct LogoutMark {
     connection: String,
@@ -469,13 +493,14 @@ impl RuntimeState {
         Fault::Model(error)
     }
 
-    fn composite_deps(&self) -> ClientDeps {
+    fn composite_deps(&self, go: Option<GoModelSpec>) -> ClientDeps {
         ClientDeps {
             transport: self.transport.clone(),
             decoder: Arc::new(CompositeDecoder {
                 openai: self.openai_decoder.clone(),
                 endpoints: self.endpoints.clone(),
                 conversation: self.conversation.clone(),
+                go,
             }),
         }
     }
@@ -490,7 +515,12 @@ impl RuntimeState {
     }
 
     fn merged_models(&self) -> Result<Vec<ModelEntry>, SettingsError> {
-        let mut entries = self.settings.models();
+        let mut entries: Vec<_> = self
+            .settings
+            .models()
+            .into_iter()
+            .filter(|entry| entry.key.connection != OPENCODE_GO_CONNECTION_ID)
+            .collect();
         let remembered = self.remembered.lock().unwrap().clone();
         let preferred = self.settings.preferred();
         let default = self.settings.default_model();
@@ -516,8 +546,8 @@ impl RuntimeState {
                 continue;
             }
             if connection == OPENCODE_GO_CONNECTION_ID {
-                for model in SUPPORTED_MODEL_IDS {
-                    let key = ModelKey::new(connection, None, *model);
+                for spec in self.endpoints.go().specs() {
+                    let key = ModelKey::new(connection, None, spec.id);
                     if !entries.iter().any(|entry| entry.key == key) {
                         entries.push(self.local_entry(key));
                     }
@@ -644,6 +674,13 @@ impl Model for GuardedModel {
             let result = async {
                 if let Some(error) = state.revocation_error(&key, snapshot) {
                     return Err(error);
+                }
+                if key.connection == OPENCODE_GO_CONNECTION_ID && req.web_search {
+                    return Err(ModelError::with_code(
+                        Stop::Failed,
+                        "web_search_unsupported",
+                        "this connection cannot search the web",
+                    ));
                 }
                 let result = inner.attempt(req, cancel, emit).await;
                 if let Some(error) = state.revocation_error(&key, snapshot) {
@@ -781,13 +818,10 @@ struct CompositeDecoder {
     openai: Arc<dyn ProviderDecoder>,
     endpoints: Arc<Endpoints>,
     conversation: Arc<RwLock<String>>,
+    go: Option<GoModelSpec>,
 }
 
 impl CompositeDecoder {
-    fn is_go(resolved: &ResolvedModel) -> bool {
-        resolved.connection_id == OPENCODE_GO_CONNECTION_ID
-    }
-
     fn endpoint(&self, resolved: &ResolvedModel) -> Option<EndpointDecoder> {
         self.endpoints
             .get(&resolved.connection_id)
@@ -807,8 +841,8 @@ impl ProviderDecoder for CompositeDecoder {
     ) -> Result<EncodedRequest, ModelError> {
         if let Some(endpoint) = self.endpoint(resolved) {
             endpoint.encode(resolved, req)
-        } else if Self::is_go(resolved) {
-            OpenCodeGoDecoder::new(self.conversation_id()).encode(resolved, req)
+        } else if let Some(spec) = &self.go {
+            OpenCodeGoDecoder::new(spec.clone(), self.conversation_id()).encode(resolved, req)
         } else {
             self.openai.encode(resolved, req)
         }
@@ -817,8 +851,8 @@ impl ProviderDecoder for CompositeDecoder {
     fn session(&self, resolved: &ResolvedModel) -> Box<dyn DecodeSession> {
         if let Some(endpoint) = self.endpoint(resolved) {
             endpoint.session(resolved)
-        } else if Self::is_go(resolved) {
-            OpenCodeGoDecoder::new(self.conversation_id()).session(resolved)
+        } else if let Some(spec) = &self.go {
+            OpenCodeGoDecoder::new(spec.clone(), self.conversation_id()).session(resolved)
         } else {
             self.openai.session(resolved)
         }
@@ -903,6 +937,10 @@ impl Runtime {
             deps.sign_out,
             deps.endpoints.clone(),
             deps.env,
+            Arc::new(CancellableGoDiscovery {
+                inner: deps.go_discovery,
+                shutdown: coordinator.shutdown.clone(),
+            }),
         )?);
         let state = Arc::new(RuntimeState {
             settings: settings.clone(),
@@ -1042,35 +1080,51 @@ impl Runtime {
                 ),
             ));
         }
-        let deps = self.state.composite_deps();
         let credentials: Arc<dyn CredentialSource> = Arc::new(DynamicKeySource {
             connection: key.connection.clone(),
             state: self.state.clone(),
             key: key.clone(),
             snapshot,
         });
-        let speaks_anthropic = match &endpoint {
-            Some(endpoint) => endpoint.api() == EndpointApi::AnthropicMessages,
-            None => key.connection == ANTHROPIC_CONNECTION_ID,
+        let go_spec = if key.connection == OPENCODE_GO_CONNECTION_ID {
+            Some(self.state.endpoints.go().spec_or_unlisted(&key.model))
+        } else {
+            None
         };
-        if key.connection == OPENCODE_GO_CONNECTION_ID
-            && !SUPPORTED_MODEL_IDS.contains(&key.model.as_str())
-        {
-            return Err(self.state.key_error(
-                key,
-                Stop::Failed,
-                "unsupported_model",
-                "model id is not a verified OpenCode Go model",
-            ));
-        }
+        let deps = self.state.composite_deps(go_spec.clone());
+        let effort = match &go_spec {
+            Some(spec) => {
+                mote::providers::EffortRoute::opencode_go(GoCatalog::from_specs(vec![spec.clone()]))
+            }
+            None => self.state.endpoints.effort_route(&key.connection),
+        };
+        let go_endpoint = match &go_spec {
+            Some(spec) => {
+                let session_id = self.state.conversation.read().unwrap().clone();
+                Some(Endpoint::for_go(spec, &session_id).map_err(|error| {
+                    self.state.key_error(
+                        key,
+                        Stop::Failed,
+                        "invalid_configuration",
+                        format!("{error:#}"),
+                    )
+                })?)
+            }
+            None => None,
+        };
+        let speaks_anthropic = match (&endpoint, &go_endpoint) {
+            (_, Some(go_endpoint)) => go_endpoint.api() == EndpointApi::AnthropicMessages,
+            (Some(endpoint), None) => endpoint.api() == EndpointApi::AnthropicMessages,
+            (None, None) => key.connection == ANTHROPIC_CONNECTION_ID,
+        };
         let catalog = self
-            .single_model_catalog(key)
+            .single_model_catalog(key, go_spec.as_ref())
             .map_err(|error| self.catalog_error(key, error))?;
         let (inner_model, inner_resolver, limits) = if speaks_anthropic {
             let resolved = catalog.entries()[0].clone();
-            let read_timeout = match &endpoint {
-                Some(_) => ENDPOINT_READ_TIMEOUT,
-                None => PROVIDER_READ_TIMEOUT,
+            let read_timeout = match (&endpoint, &go_endpoint) {
+                (None, None) => PROVIDER_READ_TIMEOUT,
+                _ => ENDPOINT_READ_TIMEOUT,
             };
             let http = (self.state.anthropic_http)(read_timeout).map_err(|error| {
                 self.state.key_error(
@@ -1080,11 +1134,25 @@ impl Runtime {
                     format!("{error:#}"),
                 )
             })?;
-            let adapter = match endpoint {
-                Some(endpoint) => {
-                    AnthropicGenaiModel::for_endpoint(resolved, credentials, http, endpoint)
+            let adapter = if let Some(go_endpoint) = go_endpoint {
+                let conversation = self.state.conversation.clone();
+                AnthropicGenaiModel::for_endpoint(resolved, credentials, http, go_endpoint).map(
+                    |adapter| {
+                        adapter.with_header_source(Arc::new(move || {
+                            vec![(
+                                mote::providers::opencode_go::SESSION_HEADER.to_string(),
+                                conversation.read().unwrap().clone(),
+                            )]
+                        }))
+                    },
+                )
+            } else {
+                match endpoint {
+                    Some(endpoint) => {
+                        AnthropicGenaiModel::for_endpoint(resolved, credentials, http, endpoint)
+                    }
+                    None => AnthropicGenaiModel::with_http_client(resolved, credentials, http),
                 }
-                None => AnthropicGenaiModel::with_http_client(resolved, credentials, http),
             }
             .map_err(|error| self.catalog_error(key, error))?;
             let limits = catalog.entries()[0].limits.clone();
@@ -1112,7 +1180,7 @@ impl Runtime {
             model,
             resolver,
             limits,
-            effort: self.state.endpoints.effort_route(&key.connection),
+            effort,
         })
     }
 
@@ -1124,8 +1192,15 @@ impl Runtime {
     }
 
     /// Catalog holding exactly the chosen model, as its own default.
-    fn single_model_catalog(&self, key: &ModelKey) -> Result<ConfiguredCatalog, CatalogError> {
-        let (limits, _) = self.state.endpoints.budget(&key.connection, &key.model);
+    fn single_model_catalog(
+        &self,
+        key: &ModelKey,
+        go_spec: Option<&GoModelSpec>,
+    ) -> Result<ConfiguredCatalog, CatalogError> {
+        let (limits, _) = match go_spec {
+            Some(spec) => self.state.endpoints.go_budget(spec),
+            None => self.state.endpoints.budget(&key.connection, &key.model),
+        };
         let mut catalog = ConfiguredCatalog::new();
         catalog.add_connection(
             &key.connection,
@@ -1160,7 +1235,7 @@ impl Runtime {
         let discovery: Arc<dyn ModelDiscovery> = Arc::new(CoordinatedDiscovery {
             coordinator: self.state.coordinator.clone(),
         });
-        let deps = self.state.composite_deps();
+        let deps = self.state.composite_deps(None);
         if self.state.headless {
             let result = super::prepare_chatgpt_launcher(
                 &key.model,
@@ -1727,8 +1802,11 @@ impl ProviderActions for Runtime {
 
     fn typed_model_connections(&self) -> ResultOf<Vec<String>> {
         let mut typed = Vec::new();
-        // OpenCode Go serves only the models Mote lists.
-        for connection in [API_KEY_CONNECTION_ID, ANTHROPIC_CONNECTION_ID] {
+        for connection in [
+            API_KEY_CONNECTION_ID,
+            ANTHROPIC_CONNECTION_ID,
+            OPENCODE_GO_CONNECTION_ID,
+        ] {
             if self.has_key(connection)? {
                 typed.push(connection.to_string());
             }
@@ -1798,6 +1876,9 @@ impl ProviderActions for Runtime {
                 .save_key(&connection, &secret)
                 .map_err(RuntimeState::setting_fault)?;
             *self.state.pending_secret.lock().unwrap() = None;
+            if connection == OPENCODE_GO_CONNECTION_ID {
+                let _ = self.settings.refresh().await;
+            }
             Ok(ProviderActionReply::Connected {
                 message: format!("stored API key for {connection}"),
                 connection,

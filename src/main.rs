@@ -966,6 +966,7 @@ fn open_production_runtime(
         endpoints,
         anthropic_http: Arc::new(anthropic_http_client),
         browser: Arc::new(SiwcBrowser { backend }),
+        go_discovery: Arc::new(mote::providers::opencode_go::HttpGoDiscovery),
     };
     let runtime = launcher::runtime::Runtime::open_paths(
         paths.config.clone(),

@@ -34,6 +34,9 @@ use crate::providers::auth::{
     ModelDiscovery, PrivateApiKeyStore, SiwcBackend, classify_siwc,
 };
 use crate::providers::endpoints::Endpoints;
+use crate::providers::opencode_go::{
+    GoModelDiscovery, GoModelSpec, HttpGoDiscovery, NoopGoDiscovery,
+};
 
 use super::{
     API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID, OPENAI_PROVIDER, OPENCODE_GO_CONNECTION_ID,
@@ -143,6 +146,8 @@ struct CachedCatalog {
     available: bool,
     #[serde(default)]
     models: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    go_models: Vec<GoModelSpec>,
 }
 
 fn default_available() -> bool {
@@ -196,6 +201,7 @@ struct Inner {
     credentials: PrivateApiKeyStore,
     accounts: Arc<dyn AccountSource>,
     discovery: Arc<dyn ModelDiscovery>,
+    go_discovery: Arc<dyn GoModelDiscovery>,
     sign_out: Arc<dyn AccountSignOut>,
     endpoints: Arc<Endpoints>,
     env: EnvLookup,
@@ -236,6 +242,7 @@ impl ProviderSettings {
             sign_out,
             Arc::new(endpoints),
             env,
+            Arc::new(HttpGoDiscovery),
         )
     }
 
@@ -250,6 +257,7 @@ impl ProviderSettings {
         sign_out: Arc<dyn AccountSignOut>,
         endpoints: Arc<Endpoints>,
         env: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+        go_discovery: Arc<dyn GoModelDiscovery>,
     ) -> Result<ProviderSettings, SettingsError> {
         Self::open_inner(
             config_root,
@@ -260,6 +268,7 @@ impl ProviderSettings {
             sign_out,
             endpoints,
             env,
+            go_discovery,
         )
     }
 
@@ -282,6 +291,7 @@ impl ProviderSettings {
             sign_out,
             Arc::default(),
             env,
+            Arc::new(NoopGoDiscovery),
         )
     }
 
@@ -294,6 +304,7 @@ impl ProviderSettings {
         sign_out: Arc<dyn AccountSignOut>,
         endpoints: Arc<Endpoints>,
         env: EnvLookup,
+        go_discovery: Arc<dyn GoModelDiscovery>,
     ) -> Result<ProviderSettings, SettingsError> {
         siwc::store::PrivateFiles::open(&data_root).map_err(|error| {
             store_failure(
@@ -305,6 +316,7 @@ impl ProviderSettings {
             .map_err(|failure| store_failure("credential store could not be opened", failure))?;
         let settings = load_settings(&config_root.join(SETTINGS_FILE))?;
         let cache = load_cache(&cache_root.join(CATALOG_CACHE_FILE))?;
+        sync_go_catalog(&endpoints, &cache);
         Ok(ProviderSettings {
             inner: Arc::new(Inner {
                 config_root,
@@ -321,6 +333,7 @@ impl ProviderSettings {
                 credentials,
                 accounts,
                 discovery,
+                go_discovery,
                 sign_out,
                 endpoints,
                 env,
@@ -490,10 +503,21 @@ impl ProviderSettings {
                 "API key must not be empty".to_string(),
             ));
         }
+        let mut state = lock_state(&self.inner);
         self.inner
             .credentials
             .save(connection_id, key)
-            .map_err(|failure| store_failure("credential could not be saved", failure))
+            .map_err(|failure| store_failure("credential could not be saved", failure))?;
+        if connection_id == OPENCODE_GO_CONNECTION_ID {
+            bump_generation(&mut state);
+            state
+                .cache
+                .catalogs
+                .retain(|catalog| catalog.connection != connection_id);
+            sync_go_catalog(&self.inner.endpoints, &state.cache);
+            persist_cache(&self.inner.cache_root, &state.cache)?;
+        }
+        Ok(())
     }
 
     /// Remove stored access for one connection. For a key connection
@@ -517,13 +541,15 @@ impl ProviderSettings {
                 .remove(connection_id)
                 .map_err(|failure| store_failure("credential could not be removed", failure))?;
             let mut state = lock_state(&self.inner);
-            invalidate_logout_scope(
+            let result = invalidate_logout_scope(
                 &self.inner.config_root,
                 &self.inner.cache_root,
                 &mut state,
                 connection_id,
                 None,
-            )?;
+            );
+            sync_go_catalog(&self.inner.endpoints, &state.cache);
+            result?;
             return Ok(LogoutOutcome {
                 connection: connection_id.to_string(),
                 account: None,
@@ -635,6 +661,7 @@ impl ProviderSettings {
         bump_generation(&mut state);
         state.settings = settings;
         state.cache = cache;
+        sync_go_catalog(&self.inner.endpoints, &state.cache);
         Ok(())
     }
 
@@ -657,6 +684,36 @@ enum RefreshOutcome {
 }
 
 impl Inner {
+    async fn run_go_refresh(self: &Arc<Self>) -> Option<CachedCatalog> {
+        let settings = ProviderSettings {
+            inner: self.clone(),
+        };
+        let key = settings.key(OPENCODE_GO_CONNECTION_ID).ok().flatten()?;
+        let result = self.go_discovery.fetch(Some(key), CancelToken::new()).await;
+        match result {
+            Ok(specs) => {
+                let models = crate::providers::opencode_go::GoCatalog::from_specs(specs);
+                let go_models = models.specs();
+                if go_models.is_empty() {
+                    return None;
+                }
+                Some(CachedCatalog {
+                    connection: OPENCODE_GO_CONNECTION_ID.to_string(),
+                    account: None,
+                    provider: OPENCODE_GO_CONNECTION_ID.to_string(),
+                    account_label: None,
+                    available: true,
+                    models: go_models.iter().map(|model| model.id.clone()).collect(),
+                    go_models,
+                })
+            }
+            Err(error) => {
+                tracing::debug!(error = %format!("{error:#}"), "OpenCode Go model discovery failed; keeping existing catalog");
+                None
+            }
+        }
+    }
+
     fn start_refresh(self: &Arc<Self>) -> watch::Receiver<Option<Result<(), SettingsError>>> {
         let mut state = lock_state(self);
         if let Some(in_flight) = &state.refresh.in_flight {
@@ -671,7 +728,7 @@ impl Inner {
 
         let inner = Arc::clone(self);
         tokio::spawn(async move {
-            let outcome = inner.run_refresh().await;
+            let outcome = tokio::join!(inner.run_refresh(), inner.run_go_refresh());
             let result = inner.finish_refresh(id, start_generation, outcome);
             let _ = tx.send_replace(Some(result));
         });
@@ -734,6 +791,7 @@ impl Inner {
                             account_label: account.label,
                             available: true,
                             models: unique,
+                            go_models: Vec::new(),
                         });
                     }
                 }
@@ -757,7 +815,7 @@ impl Inner {
         &self,
         id: u64,
         start_generation: u64,
-        outcome: Result<RefreshOutcome, SettingsError>,
+        outcome: (Result<RefreshOutcome, SettingsError>, Option<CachedCatalog>),
     ) -> Result<(), SettingsError> {
         let mut state = lock_state(self);
         let ours = state
@@ -770,10 +828,25 @@ impl Inner {
             // A logout/account change invalidated this run; discard it.
             Ok(())
         } else {
-            match outcome {
-                Ok(RefreshOutcome::Unchanged) => Ok(()),
-                Ok(RefreshOutcome::Replace(built)) => {
-                    apply_chatgpt_catalogs(&self.cache_root, &mut state, built)
+            let (chatgpt, go) = outcome;
+            let mut candidate = state.cache.clone();
+            if let Ok(RefreshOutcome::Replace(built)) = &chatgpt {
+                candidate
+                    .catalogs
+                    .retain(|catalog| catalog.connection != CHATGPT_CONNECTION_ID);
+                candidate.catalogs.extend(built.iter().cloned());
+            }
+            if let Some(go) = go {
+                candidate
+                    .catalogs
+                    .retain(|catalog| catalog.connection != OPENCODE_GO_CONNECTION_ID);
+                candidate.catalogs.push(go);
+            }
+            match persist_cache(&self.cache_root, &candidate) {
+                Ok(()) => {
+                    state.cache = candidate;
+                    sync_go_catalog(&self.endpoints, &state.cache);
+                    chatgpt.map(|_| ())
                 }
                 Err(error) => Err(error),
             }
@@ -785,28 +858,14 @@ impl Inner {
     }
 }
 
-fn apply_chatgpt_catalogs(
-    root: &Path,
-    state: &mut SettingsState,
-    built: Vec<CachedCatalog>,
-) -> Result<(), SettingsError> {
-    let old_cache = state.cache.clone();
-
-    let mut catalogs: Vec<CachedCatalog> = state
-        .cache
+fn sync_go_catalog(endpoints: &Endpoints, cache: &ModelCache) {
+    let specs = cache
         .catalogs
         .iter()
-        .filter(|catalog| catalog.connection != CHATGPT_CONNECTION_ID)
-        .cloned()
+        .filter(|catalog| catalog.connection == OPENCODE_GO_CONNECTION_ID)
+        .flat_map(|catalog| catalog.go_models.iter().cloned())
         .collect();
-    catalogs.extend(built.iter().cloned());
-    state.cache.catalogs = catalogs;
-
-    let result = persist_cache(root, &state.cache);
-    if result.is_err() {
-        state.cache = old_cache;
-    }
-    result
+    endpoints.go().replace(specs);
 }
 
 async fn wait_for_refresh(
@@ -1156,6 +1215,7 @@ mod tests {
             sign_out,
             Arc::default(),
             env,
+            Arc::new(NoopGoDiscovery),
         )
         .unwrap()
     }

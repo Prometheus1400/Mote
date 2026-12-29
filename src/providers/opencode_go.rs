@@ -1,94 +1,29 @@
-//! Phase 7D: the OpenCode Go adapter.
+//! OpenCode Go discovery and native-protocol routing.
 //!
-//! OpenCode Go is a subscription served through the OpenCode Console
-//! gateway. The documented external-harness path authenticates with a
-//! Console API key (`Authorization: Bearer oc_sk_...`) against the Go
-//! base URL `https://opencode.ai/inference/go`; the pay-as-you-go base
-//! URL is a different billing plan and is never used here (ADR 0067).
-//!
-//! This adapter chooses the direct Chat Completions wire format listed
-//! for `deepseek-v4.1-flash`, against the exact Go endpoint
-//! [`CHAT_COMPLETIONS_ENDPOINT`]. It implements the existing
-//! [`ProviderDecoder`] / [`DecodeSession`] pair so the shared
-//! [`crate::providers::ProviderClient`] and injected transport (including
-//! [`crate::providers::FixtureTransport`]) are reused unchanged.
-//!
-//! Invariants owned here:
-//!
-//! * Only API-key connections are accepted; the documented Go flow for
-//!   external harnesses is a Console API key, not an OAuth/device
-//!   sign-in. The encoder rejects subscription-token connections before
-//!   anything is sent.
-//! * Every request carries the stable `x-opencode-session` header and
-//!   an explicit `mote/<version>` User-Agent (the Go docs require both
-//!   a per-conversation session identity and identification by the
-//!   calling agent). Header values are validated before encoding.
-//! * Request history is encoded as Chat Completions messages:
-//!   instructions as one system message, user text, assistant text and
-//!   `tool_calls` (preserving call IDs, names and raw argument strings),
-//!   and tool outcomes keyed by the exact call ID. Function tools are
-//!   top-level `{type: "function", function: {name, parameters}}`;
-//!   invalid or duplicate schemas/names fail encoding before send.
-//!   DeepSeek thinking mode is enabled by default and, whenever a
-//!   request carries `tools`, requires every previous assistant turn's
-//!   `reasoning_content` to be passed back or the API returns 400.
-//!   Streamed `reasoning_content` is kept as opaque continuation data
-//!   in `Reply.replay` (version 1, one `{"reasoning_content": ...}`
-//!   payload item, bound to this provider, connection and model) and
-//!   re-sent on every earlier assistant turn whose replay validates for
-//!   the target. Reasoning is never shown as answer text.
-//!   Effort maps from `request.effort.native`: `Boolean(false)` (off)
-//!   sends `thinking: {type: "disabled"}`; `Level(x)` sends
-//!   `thinking: {type: "enabled"}` with `reasoning_effort` `low`, `high`
-//!   or `max` (minimal and low map to low; medium, high and xhigh map to
-//!   high, per DeepSeek's documented aliases). When thinking is enabled,
-//!   every emitted assistant turn without a valid replay for the target
-//!   (old sessions, model switches, turns whose reply had no reasoning)
-//!   gets `reasoning_content: ""`, following Pi's DeepSeek handling. Foreign,
-//!   cross-model or malformed payload content is never copied into it.
-//!   For `Omitted`, tool-bearing requests keep today's
-//!   `thinking: disabled` unless the history is safe: at least one
-//!   replayed assistant turn and every emitted assistant turn carries a
-//!   valid replay for the target. Non-tool requests send no thinking
-//!   field for `Omitted`; their streamed reasoning still counts toward
-//!   usage. See
-//!   `docs/design/providers.md#opencode-go` for the evidence and
-//!   the gateway-forwarding caveat.
-//! * Streaming uses `stream_options.include_usage` and completes only
-//!   on an explicit `[DONE]` after a valid `finish_reason`. Tool-call
-//!   argument fragments are accumulated by their streamed index,
-//!   cross-checked for stable IDs/names, and validated (ID, name,
-//!   non-empty parseable JSON arguments, unique call IDs) before any
-//!   call is released. Interruption, early EOF, malformed chunks,
-//!   truncation, limits and failure events never release calls.
-//! * Provider error messages are never copied into `ModelError`; only
-//!   sanitized raw codes/types and typed stops are kept. Quota/balance
-//!   failures map to [`Stop::Limit`]; an unavailable Go entitlement maps
-//!   to [`Stop::AuthDenied`]; rate limits without a quota code stay
-//!   transient.
-//!
-//! Billing caveat (from the Go docs): turning on **Use balance** on the
-//! Go subscription page makes the provider fall back to the workspace's
-//! pay-as-you-go balance after Go usage limits instead of blocking.
-//! That fallback happens provider-side and cannot be prevented by this
-//! adapter; keep Use balance off when Go-only billing is required (see
-//! `docs/design/providers.md#opencode-go`).
-//!
-//! Phase 7E wiring supplies the stable conversation session ID to
-//! [`OpenCodeGoDecoder::new`], uses an API-key connection for the Go
-//! subscription, and must allow this exact absolute route through the
-//! production transport. Production credentials are never read by this
-//! module.
+//! Models come from the Go model list, with a bundled offline snapshot.
+//! Chat Completions and Responses reuse the shared provider client; Messages
+//! uses the Anthropic adapter. All routes stay under OpenCode Go billing,
+//! carry a stable conversation header, and never fall back to pay-as-you-go.
+//! DeepSeek-family chat models keep their thinking and reasoning replay rules.
 
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
+
+use anyhow::Context as _;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::contracts::{ModelError, Request, Stop};
-use crate::effort::{EffortLevel, NativeEffort};
+use crate::contracts::{CancelToken, ModelError, Pending, Request, Stop};
+use crate::effort::{EffortLevel, EffortSupport, NativeEffort};
 use crate::providers::{
     ConnectionKind, DecodeSession, EncodedRequest, ProviderDecoder, RequestAuth, ResolvedModel,
     catalog::{OPENCODE_GO_CONNECTION_ID, OPENCODE_GO_PROVIDER},
-    chat_completions::{ChatSession, Dialect, EncodedHistory, encode_messages, encode_tools},
+    chat_completions::{
+        ChatCompletionsDecoder, ChatSession, Dialect, EncodedHistory, encode_messages, encode_tools,
+    },
     encode_json,
+    endpoints::{Endpoint, EndpointDecoder},
+    model_sizes,
 };
 
 /// Provider identity stamped onto replies and errors for this adapter.
@@ -100,11 +35,6 @@ pub const CONNECTION_ID: &str = OPENCODE_GO_CONNECTION_ID;
 /// The verified direct API model id for DeepSeek V4.1 Flash 1214 on
 /// OpenCode Go's Chat Completions endpoint.
 pub const DEEPSEEK_V4_1_FLASH_MODEL_ID: &str = "deepseek-v4.1-flash";
-
-/// Model ids this adapter is verified to request. The OpenCode/Pi
-/// selection prefix (`opencode-go/...`) and the free variant are not
-/// direct Go model ids.
-pub const SUPPORTED_MODEL_IDS: &[&str] = &[DEEPSEEK_V4_1_FLASH_MODEL_ID];
 
 /// Exact Go-plan Chat Completions endpoint from the Console harness and
 /// Go documentation. The pay-as-you-go endpoint is a different billing
@@ -120,100 +50,23 @@ pub const SESSION_HEADER: &str = "x-opencode-session";
 /// identify itself rather than use a generic HTTP/SDK user agent.
 pub const USER_AGENT: &str = concat!("mote/", env!("CARGO_PKG_VERSION"));
 
-/// The OpenCode Go adapter. Stateless per attempt; the stable session
-/// ID and User-Agent are conversation/configuration properties owned
-/// by the caller.
-#[derive(Clone, Debug)]
-pub struct OpenCodeGoDecoder {
-    session_id: String,
-    user_agent: String,
+fn go_chat_headers(session_id: &str, user_agent: &str) -> Vec<(String, String)> {
+    vec![
+        ("content-type".to_string(), "application/json".to_string()),
+        ("accept".to_string(), "text/event-stream".to_string()),
+        (SESSION_HEADER.to_string(), session_id.to_string()),
+        ("user-agent".to_string(), user_agent.to_string()),
+    ]
 }
 
-impl OpenCodeGoDecoder {
-    /// Create an adapter that sends `session_id` as the stable
-    /// `x-opencode-session` header on every request. `session_id`
-    /// should be generated once per conversation and reused for all
-    /// turns and retries.
-    pub fn new(session_id: impl Into<String>) -> OpenCodeGoDecoder {
-        OpenCodeGoDecoder {
-            session_id: session_id.into(),
-            user_agent: USER_AGENT.to_string(),
-        }
-    }
-
-    /// Override the default `mote/<version>` User-Agent. The value is
-    /// validated before encoding.
-    pub fn with_user_agent(mut self, user_agent: impl Into<String>) -> OpenCodeGoDecoder {
-        self.user_agent = user_agent.into();
-        self
-    }
-}
-
-impl ProviderDecoder for OpenCodeGoDecoder {
-    fn encode(
-        &self,
-        resolved: &ResolvedModel,
-        req: &Request,
-    ) -> Result<EncodedRequest, ModelError> {
-        encode_request(self, resolved, req)
-    }
-
-    fn session(&self, resolved: &ResolvedModel) -> Box<dyn DecodeSession> {
-        Box::new(ChatSession::new(resolved, Dialect::Strict))
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Encoding.
-// ---------------------------------------------------------------------------
-
-fn encode_request(
-    decoder: &OpenCodeGoDecoder,
+/// Chat Completions body with DeepSeek `thinking` semantics. Used for every
+/// DeepSeek-family model on OpenCode Go (`family` starting with `deepseek`).
+fn deepseek_chat_body(
     resolved: &ResolvedModel,
     req: &Request,
-) -> Result<EncodedRequest, ModelError> {
-    if resolved.provider != PROVIDER {
-        return Err(ModelError::with_code(
-            Stop::Failed,
-            "unsupported_provider",
-            "OpenCode Go adapter requires the opencode-go provider",
-        ));
-    }
-    if resolved.connection_id != CONNECTION_ID {
-        return Err(ModelError::with_code(
-            Stop::Failed,
-            "unsupported_connection",
-            "OpenCode Go adapter requires the opencode-go connection",
-        ));
-    }
-    if resolved.kind != ConnectionKind::ApiKey {
-        return Err(ModelError::with_code(
-            Stop::Failed,
-            "unsupported_connection_kind",
-            "OpenCode Go requires an API-key connection",
-        ));
-    }
+) -> Result<Map<String, Value>, ModelError> {
     super::chat_completions::no_web_search(req)?;
-
-    validate_session_id(&decoder.session_id)?;
-    validate_user_agent(&decoder.user_agent)?;
-
-    if resolved.model_id.is_empty() {
-        return Err(ModelError::with_code(
-            Stop::Failed,
-            "invalid_model",
-            "resolved model id is empty",
-        ));
-    }
-    if !SUPPORTED_MODEL_IDS.contains(&resolved.model_id.as_str()) {
-        return Err(ModelError::with_code(
-            Stop::Failed,
-            "unsupported_model",
-            "resolved model id is not a verified OpenCode Go model",
-        ));
-    }
     let model = resolved.model_id.clone();
-
     let tools = encode_tools(&req.tools)?;
     let native = req.effort.native.clone();
     let history = encode_messages(&req.input, resolved, fills_reasoning(&native));
@@ -240,18 +93,7 @@ fn encode_request(
             );
         }
     }
-
-    Ok(EncodedRequest {
-        route: CHAT_COMPLETIONS_ENDPOINT.to_string(),
-        headers: vec![
-            ("content-type".to_string(), "application/json".to_string()),
-            ("accept".to_string(), "text/event-stream".to_string()),
-            (SESSION_HEADER.to_string(), decoder.session_id.clone()),
-            ("user-agent".to_string(), decoder.user_agent.clone()),
-        ],
-        auth: RequestAuth::Bearer,
-        body: encode_json(body)?,
-    })
+    Ok(body)
 }
 
 fn validate_session_id(value: &str) -> Result<(), ModelError> {
@@ -349,6 +191,599 @@ fn deepseek_effort(level: EffortLevel) -> &'static str {
 }
 
 // ---------------------------------------------------------------------------
+// Discovery, catalog and per-model routing.
+// ---------------------------------------------------------------------------
+
+/// OpenCode Go's discovery endpoint (OpenAI-style model list).
+pub const MODELS_ENDPOINT: &str = "https://opencode.ai/inference/go/v1/models";
+
+const OPENAI_GO_BASE_URL: &str = "https://opencode.ai/inference/go/openai/v1";
+const GO_URL_PREFIX: &str = "/inference/go/";
+
+/// Wire protocol a Go model speaks natively.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GoProtocol {
+    ChatCompletions,
+    Responses,
+    Messages,
+}
+
+/// Effort behavior of one Go model on its native protocol.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoEffortSpec {
+    pub support: EffortSupport,
+    /// Use DeepSeek's `thinking` object and `reasoning_content` pass-back.
+    pub deepseek_thinking: bool,
+}
+
+/// One OpenCode Go chat model from discovery, cache, or the bundled snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoModelSpec {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<String>,
+    pub protocol: GoProtocol,
+    pub base_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
+    pub images: bool,
+    pub effort: GoEffortSpec,
+}
+
+fn level_from_api(value: &str) -> Option<EffortLevel> {
+    match value {
+        "none" => Some(EffortLevel::Off),
+        "minimal" => Some(EffortLevel::Minimal),
+        "low" => Some(EffortLevel::Low),
+        "medium" => Some(EffortLevel::Medium),
+        "high" => Some(EffortLevel::High),
+        "xhigh" => Some(EffortLevel::XHigh),
+        "max" => Some(EffortLevel::Max),
+        _ => None,
+    }
+}
+
+fn ordered_unique(levels: impl IntoIterator<Item = EffortLevel>) -> Vec<EffortLevel> {
+    let present: Vec<EffortLevel> = levels.into_iter().collect();
+    EffortLevel::ORDERED
+        .into_iter()
+        .filter(|level| present.contains(level))
+        .collect()
+}
+
+fn support_of(levels: impl IntoIterator<Item = EffortLevel>) -> EffortSupport {
+    EffortSupport::validated(ordered_unique(levels)).unwrap_or(EffortSupport::Unknown)
+}
+
+impl GoModelSpec {
+    /// Normalize one `/v1/models` item, or `None` when it is not a chat model
+    /// or speaks none of Mote's native protocols on the Go plan route.
+    pub fn from_discovery(item: &Value) -> Option<GoModelSpec> {
+        if item.get("type").and_then(Value::as_str) != Some("chat") {
+            return None;
+        }
+        let apis = item.get("api")?.as_object()?;
+        let supported = ["chat-completions", "responses", "messages"];
+        let recommended = item.get("recommended_api").and_then(Value::as_str);
+        let key = match recommended {
+            Some(rec) if supported.contains(&rec) && apis.contains_key(rec) => rec,
+            _ => supported.iter().copied().find(|p| apis.contains_key(*p))?,
+        };
+        if key == "chat-completions"
+            && apis
+                .get(key)?
+                .get("compatibility")
+                .and_then(|value| value.get("reasoning_field"))
+                .and_then(Value::as_str)
+                .is_some_and(|field| !["reasoning_content", "reasoning"].contains(&field))
+        {
+            return None;
+        }
+        let base_url = apis.get(key)?.get("base_url")?.as_str()?;
+        validate_go_base_url(base_url).ok()?;
+        let protocol = match key {
+            "chat-completions" => GoProtocol::ChatCompletions,
+            "responses" => GoProtocol::Responses,
+            _ => GoProtocol::Messages,
+        };
+        let base_url = base_url.trim_end_matches('/').to_string();
+
+        let limit = item.get("limit").and_then(Value::as_object);
+        let context_window = limit
+            .and_then(|limit| limit.get("context"))
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .filter(|window| *window > 0);
+        let max_output_tokens = limit
+            .and_then(|limit| limit.get("output"))
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|output| {
+                *output > 0 && context_window.is_none_or(|window| (*output as usize) < window)
+            });
+        let images = item
+            .get("modalities")
+            .and_then(|m| m.get("input"))
+            .and_then(Value::as_array)
+            .is_some_and(|inputs| {
+                inputs
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|input| input == "image" || input.starts_with("image/"))
+            });
+
+        let reasoning = item
+            .get("capabilities")
+            .and_then(|c| c.get("reasoning"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let family = item
+            .get("family")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let family_prefix = family.as_deref().unwrap_or("");
+        let deepseek_thinking =
+            protocol == GoProtocol::ChatCompletions && family_prefix.starts_with("deepseek");
+        let raw_effort: Vec<String> = reasoning
+            .get("effort")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mapped = ordered_unique(raw_effort.iter().filter_map(|s| level_from_api(s)));
+        let has_none = raw_effort.iter().any(|s| s == "none");
+        let toggle = reasoning.get("toggle").and_then(Value::as_bool) == Some(true);
+
+        let support = if reasoning.get("supported").and_then(Value::as_bool) == Some(false) {
+            EffortSupport::Unsupported
+        } else {
+            match protocol {
+                GoProtocol::ChatCompletions if deepseek_thinking => {
+                    let rest: Vec<_> = mapped
+                        .into_iter()
+                        .filter(|l| *l != EffortLevel::Off)
+                        .collect();
+                    support_of(std::iter::once(EffortLevel::Off).chain(rest))
+                }
+                GoProtocol::ChatCompletions | GoProtocol::Responses => {
+                    // `Off` is only offered when the model accepts `reasoning_effort: "none"`.
+                    let levels: Vec<_> = mapped
+                        .into_iter()
+                        .filter(|l| *l != EffortLevel::Off || has_none)
+                        .collect();
+                    support_of(levels)
+                }
+                GoProtocol::Messages => {
+                    // `endpoint_effort`/`budget` never sends `minimal` on Anthropic.
+                    let non_minimal: Vec<_> = mapped
+                        .into_iter()
+                        .filter(|l| *l != EffortLevel::Minimal)
+                        .collect();
+                    if non_minimal.is_empty() {
+                        EffortSupport::Unknown
+                    } else if toggle || non_minimal.contains(&EffortLevel::Off) {
+                        let rest: Vec<_> = non_minimal
+                            .into_iter()
+                            .filter(|l| *l != EffortLevel::Off)
+                            .collect();
+                        support_of(std::iter::once(EffortLevel::Off).chain(rest))
+                    } else {
+                        support_of(non_minimal)
+                    }
+                }
+            }
+        };
+
+        let spec = GoModelSpec {
+            id: item.get("id")?.as_str()?.to_string(),
+            family,
+            protocol,
+            base_url,
+            context_window,
+            max_output_tokens,
+            images,
+            effort: GoEffortSpec {
+                support,
+                deepseek_thinking,
+            },
+        };
+        spec.is_valid_base().then_some(spec)
+    }
+
+    /// Fallback spec for an `opencode-go:MODEL_ID` the catalog cache missed:
+    /// OpenAI Chat Completions, provider-default effort, known size if any.
+    pub fn unlisted(model_id: &str) -> GoModelSpec {
+        Self {
+            id: model_id.to_string(),
+            family: None,
+            protocol: GoProtocol::ChatCompletions,
+            base_url: OPENAI_GO_BASE_URL.to_string(),
+            context_window: model_sizes::window_for(CONNECTION_ID, model_id),
+            max_output_tokens: None,
+            images: false,
+            effort: GoEffortSpec {
+                support: EffortSupport::Unknown,
+                deepseek_thinking: false,
+            },
+        }
+    }
+
+    pub(crate) fn is_valid_base(&self) -> bool {
+        !self.id.is_empty()
+            && !self.id.contains(char::is_whitespace)
+            && validate_go_base_url(&self.base_url).is_ok()
+            && self.context_window.is_none_or(|window| window > 0)
+            && self.max_output_tokens.is_none_or(|output| {
+                output > 0
+                    && self
+                        .context_window
+                        .is_none_or(|window| (output as usize) < window)
+            })
+    }
+}
+
+fn parse_models_value(value: &Value) -> Vec<GoModelSpec> {
+    let list = value
+        .get("data")
+        .and_then(Value::as_array)
+        .or_else(|| value.as_array());
+    let mut by_id: BTreeMap<String, GoModelSpec> = BTreeMap::new();
+    if let Some(list) = list {
+        for item in list {
+            if let Some(spec) = GoModelSpec::from_discovery(item) {
+                by_id.entry(spec.id.clone()).or_insert(spec);
+            }
+        }
+    }
+    by_id.into_values().collect()
+}
+
+fn parse_models_text(text: &[u8]) -> anyhow::Result<Vec<GoModelSpec>> {
+    let value: Value = serde_json::from_slice(text).context("parsing OpenCode Go model list")?;
+    Ok(parse_models_value(&value))
+}
+
+fn bundled_specs() -> Vec<GoModelSpec> {
+    let specs: Vec<GoModelSpec> = serde_json::from_str(include_str!("opencode_go_models.json"))
+        .expect("bundled opencode_go_models.json is valid");
+    specs.into_iter().filter(|s| s.is_valid_base()).collect()
+}
+
+fn specs_map(specs: Vec<GoModelSpec>) -> BTreeMap<String, GoModelSpec> {
+    specs.into_iter().map(|s| (s.id.clone(), s)).collect()
+}
+
+/// Shared OpenCode Go model catalog: bundled offline baseline, optionally
+/// backed by a cached discovery snapshot that refreshes replace. Clones
+/// share the same state, so every holder of an `Endpoints` sees updates.
+#[derive(Clone)]
+pub struct GoCatalog {
+    models: Arc<RwLock<BTreeMap<String, GoModelSpec>>>,
+}
+
+impl Default for GoCatalog {
+    fn default() -> Self {
+        Self::bundled()
+    }
+}
+
+impl std::fmt::Debug for GoCatalog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GoCatalog")
+            .field("models", &self.specs().len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for GoCatalog {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.models, &other.models) || self.specs() == other.specs()
+    }
+}
+
+impl Eq for GoCatalog {}
+
+impl GoCatalog {
+    pub fn bundled() -> GoCatalog {
+        Self::from_specs(bundled_specs())
+    }
+
+    /// An independent catalog snapshot, used to pin a prepared route's effort.
+    pub fn from_specs(specs: Vec<GoModelSpec>) -> GoCatalog {
+        GoCatalog {
+            models: Arc::new(RwLock::new(specs_map(
+                specs
+                    .into_iter()
+                    .filter(GoModelSpec::is_valid_base)
+                    .collect(),
+            ))),
+        }
+    }
+
+    pub fn lookup(&self, model_id: &str) -> Option<GoModelSpec> {
+        self.models.read().unwrap().get(model_id).cloned()
+    }
+
+    /// Every known Go model, sorted by ID.
+    pub fn specs(&self) -> Vec<GoModelSpec> {
+        self.models.read().unwrap().values().cloned().collect()
+    }
+
+    pub fn spec_or_unlisted(&self, model_id: &str) -> GoModelSpec {
+        self.lookup(model_id)
+            .unwrap_or_else(|| GoModelSpec::unlisted(model_id))
+    }
+
+    /// Install the persisted discovery catalog, or the bundled snapshot
+    /// when no usable cache is present. Persistence and generation checks
+    /// belong to `ProviderSettings`' shared catalog refresh lifecycle.
+    pub(crate) fn replace(&self, specs: Vec<GoModelSpec>) {
+        let valid: Vec<_> = specs
+            .into_iter()
+            .filter(GoModelSpec::is_valid_base)
+            .collect();
+        *self.models.write().unwrap() = specs_map(if valid.is_empty() {
+            bundled_specs()
+        } else {
+            valid
+        });
+    }
+}
+
+/// Source of OpenCode Go's chat model list (injected in tests; HTTP in
+/// production so offline tests never contact `opencode.ai`).
+pub trait GoModelDiscovery: Send + Sync {
+    fn fetch<'a>(
+        &'a self,
+        key: Option<String>,
+        cancel: CancelToken,
+    ) -> Pending<'a, anyhow::Result<Vec<GoModelSpec>>>;
+}
+
+/// Discovery stub that performs no I/O and returns an empty list (offline tests).
+pub struct NoopGoDiscovery;
+
+impl GoModelDiscovery for NoopGoDiscovery {
+    fn fetch<'a>(
+        &'a self,
+        _key: Option<String>,
+        _cancel: CancelToken,
+    ) -> Pending<'a, anyhow::Result<Vec<GoModelSpec>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+/// Production discovery against `https://opencode.ai/inference/go/v1/models`.
+pub struct HttpGoDiscovery;
+
+impl GoModelDiscovery for HttpGoDiscovery {
+    fn fetch<'a>(
+        &'a self,
+        key: Option<String>,
+        cancel: CancelToken,
+    ) -> Pending<'a, anyhow::Result<Vec<GoModelSpec>>> {
+        Box::pin(async move {
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(30))
+                .build()?;
+            let fetch = async move {
+                let mut request = client
+                    .get(MODELS_ENDPOINT)
+                    .header("user-agent", USER_AGENT)
+                    .header("accept", "application/json");
+                if let Some(key) = key.as_deref().map(str::trim).filter(|key| !key.is_empty()) {
+                    request = request.bearer_auth(key);
+                }
+                let response = request
+                    .send()
+                    .await
+                    .context("requesting OpenCode Go models")?
+                    .error_for_status()
+                    .context("OpenCode Go model list returned an error status")?;
+                let bytes = response
+                    .bytes()
+                    .await
+                    .context("reading OpenCode Go model list")?;
+                anyhow::ensure!(
+                    bytes.len() <= 16 * 1024 * 1024,
+                    "OpenCode Go model list too large"
+                );
+                parse_models_text(&bytes)
+            };
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(anyhow::anyhow!("cancelled")),
+                result = fetch => result,
+            }
+        })
+    }
+}
+
+/// Strict billing boundary for a Go base URL: `https://opencode.ai` on
+/// default port, no credentials/query/fragment, path (after URL
+/// normalization, so `/inference/go/../v1` fails) under `/inference/go/`.
+pub fn validate_go_base_url(raw: &str) -> anyhow::Result<reqwest::Url> {
+    let url = reqwest::Url::parse(raw).context("base_url is not a valid URL")?;
+    anyhow::ensure!(url.scheme() == "https", "Go base_url must use https");
+    anyhow::ensure!(
+        url.host_str() == Some("opencode.ai"),
+        "Go base_url host must be opencode.ai"
+    );
+    anyhow::ensure!(
+        url.port().is_none(),
+        "Go base_url must use the default port"
+    );
+    anyhow::ensure!(
+        url.username().is_empty() && url.password().is_none(),
+        "Go base_url must not carry credentials"
+    );
+    anyhow::ensure!(
+        url.query().is_none() && url.fragment().is_none(),
+        "Go base_url must not carry a query or fragment"
+    );
+    anyhow::ensure!(
+        !url.path().contains('%'),
+        "Go base_url must not contain escaped path segments"
+    );
+    anyhow::ensure!(
+        url.path().starts_with(GO_URL_PREFIX),
+        "Go base_url must be under /inference/go/"
+    );
+    Ok(url)
+}
+
+/// Whether a full request route is a permitted OpenCode Go chat/responses URL.
+pub fn is_allowed_go_route(raw: &str) -> bool {
+    let Ok(url) = validate_go_base_url(raw) else {
+        return false;
+    };
+    url.path().ends_with("/chat/completions") || url.path().ends_with("/responses")
+}
+
+fn validate_go_connection(resolved: &ResolvedModel) -> Result<(), ModelError> {
+    if resolved.provider != PROVIDER {
+        return Err(ModelError::with_code(
+            Stop::Failed,
+            "unsupported_provider",
+            "OpenCode Go adapter requires the opencode-go provider",
+        ));
+    }
+    if resolved.connection_id != CONNECTION_ID {
+        return Err(ModelError::with_code(
+            Stop::Failed,
+            "unsupported_connection",
+            "OpenCode Go adapter requires the opencode-go connection",
+        ));
+    }
+    if resolved.kind != ConnectionKind::ApiKey {
+        return Err(ModelError::with_code(
+            Stop::Failed,
+            "unsupported_connection_kind",
+            "OpenCode Go requires an API-key connection",
+        ));
+    }
+    Ok(())
+}
+
+fn invalid_go_route_error() -> ModelError {
+    ModelError::with_code(
+        Stop::Failed,
+        "unsupported_route",
+        "route is not an OpenCode Go plan endpoint",
+    )
+}
+
+/// Decoder for OpenCode Go's `chat-completions` and `responses` models,
+/// chosen per model from the [`GoCatalog`]. (`messages` models use
+/// `AnthropicGenaiModel` instead.) DeepSeek-family chat models keep
+/// DeepSeek thinking semantics; other chat models send `reasoning_effort`
+/// and use the compatible Chat Completions stream dialect.
+#[derive(Clone, Debug)]
+pub struct OpenCodeGoDecoder {
+    spec: GoModelSpec,
+    session_id: String,
+    user_agent: String,
+}
+
+impl OpenCodeGoDecoder {
+    pub fn new(spec: GoModelSpec, session_id: impl Into<String>) -> OpenCodeGoDecoder {
+        OpenCodeGoDecoder {
+            spec,
+            session_id: session_id.into(),
+            user_agent: USER_AGENT.to_string(),
+        }
+    }
+
+    pub fn with_user_agent(mut self, user_agent: impl Into<String>) -> Self {
+        self.user_agent = user_agent.into();
+        self
+    }
+}
+
+impl ProviderDecoder for OpenCodeGoDecoder {
+    fn encode(
+        &self,
+        resolved: &ResolvedModel,
+        req: &Request,
+    ) -> Result<EncodedRequest, ModelError> {
+        validate_go_connection(resolved)?;
+        super::chat_completions::no_web_search(req)?;
+        validate_session_id(&self.session_id)?;
+        validate_user_agent(&self.user_agent)?;
+        if resolved.model_id.trim().is_empty() {
+            return Err(ModelError::with_code(
+                Stop::Failed,
+                "invalid_model",
+                "resolved model id is empty",
+            ));
+        }
+        if self.spec.id != resolved.model_id {
+            return Err(ModelError::with_code(
+                Stop::Failed,
+                "unsupported_model",
+                "selected Go metadata does not match the resolved model",
+            ));
+        }
+        match self.spec.protocol {
+            GoProtocol::Responses => {
+                let endpoint = Endpoint::for_go(&self.spec, &self.session_id)
+                    .map_err(|_| invalid_go_route_error())?;
+                EndpointDecoder::new(endpoint).encode(resolved, req)
+            }
+            GoProtocol::ChatCompletions => {
+                let route = format!(
+                    "{}/chat/completions",
+                    self.spec.base_url.trim_end_matches('/')
+                );
+                if !is_allowed_go_route(&route) {
+                    return Err(invalid_go_route_error());
+                }
+                let body = if self.spec.effort.deepseek_thinking {
+                    let mut body = deepseek_chat_body(resolved, req)?;
+                    if let Some(tokens) = self.spec.max_output_tokens {
+                        body.insert("max_tokens".to_string(), tokens.into());
+                    }
+                    body
+                } else {
+                    ChatCompletionsDecoder::encode_body(resolved, req, self.spec.max_output_tokens)?
+                };
+                Ok(EncodedRequest {
+                    route,
+                    headers: go_chat_headers(&self.session_id, &self.user_agent),
+                    auth: RequestAuth::Bearer,
+                    body: encode_json(body)?,
+                })
+            }
+            GoProtocol::Messages => Err(ModelError::with_code(
+                Stop::Failed,
+                "unsupported_decoder",
+                "OpenCode Go messages models use the Anthropic adapter",
+            )),
+        }
+    }
+
+    fn session(&self, resolved: &ResolvedModel) -> Box<dyn DecodeSession> {
+        match self.spec.protocol {
+            GoProtocol::Responses => super::openai::OpenAiDecoder::new().session(resolved),
+            GoProtocol::ChatCompletions if self.spec.effort.deepseek_thinking => {
+                Box::new(ChatSession::new(resolved, Dialect::Strict))
+            }
+            GoProtocol::ChatCompletions | GoProtocol::Messages => {
+                Box::new(ChatSession::new(resolved, Dialect::Compatible))
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Offline tests.
 // ---------------------------------------------------------------------------
 
@@ -372,6 +807,164 @@ mod tests {
     };
 
     const MODEL_ID: &str = DEEPSEEK_V4_1_FLASH_MODEL_ID;
+
+    #[test]
+    fn discovery_filters_protocols_and_preserves_model_metadata() {
+        // Curated from Go discovery on 2026-12-29, without credentials.
+        let models = parse_models_text(&fixture("models.json")).unwrap();
+        assert_eq!(models.len(), 7);
+        let catalog = GoCatalog::from_specs(models.clone());
+        for id in [
+            "gemini-4-argon",
+            "iceman-contributor-free",
+            "text-embedding-3-small",
+            "jev-1.14",
+        ] {
+            assert!(catalog.lookup(id).is_none(), "{id}");
+        }
+        for model in models {
+            assert_eq!(Some(model.clone()), GoCatalog::bundled().lookup(&model.id));
+        }
+        let gpt = catalog.lookup("gpt-6-luna").unwrap();
+        assert_eq!(gpt.protocol, GoProtocol::Responses);
+        assert!(gpt.images);
+        assert!(gpt.context_window.unwrap() > model_sizes::DEFAULT_CAP);
+        assert_eq!(
+            catalog.lookup("claude-haiku-5-5").unwrap().protocol,
+            GoProtocol::Messages
+        );
+        assert_eq!(
+            catalog.lookup("longcat-2.5").unwrap().effort.support,
+            EffortSupport::Unknown
+        );
+        assert_eq!(
+            catalog.lookup("minimax-m3").unwrap().effort.support,
+            EffortSupport::Unknown
+        );
+    }
+
+    #[test]
+    fn discovery_selects_supported_protocols_and_sanitizes_limits() {
+        let mut model = json!({
+            "id": "model", "type": "chat", "recommended_api": "responses",
+            "api": {
+                "chat-completions": {"base_url": OPENAI_GO_BASE_URL},
+                "responses": {"base_url": OPENAI_GO_BASE_URL}
+            },
+            "limit": {"context": 2000000, "output": 2000000},
+            "capabilities": {"reasoning": {"supported": false}}
+        });
+        let spec = GoModelSpec::from_discovery(&model).unwrap();
+        assert_eq!(spec.protocol, GoProtocol::Responses);
+        assert_eq!(spec.context_window, Some(2000000));
+        assert_eq!(spec.max_output_tokens, None);
+        assert_eq!(spec.effort.support, EffortSupport::Unsupported);
+        model["limit"]["output"] = json!(1024);
+        assert_eq!(
+            GoModelSpec::from_discovery(&model)
+                .unwrap()
+                .max_output_tokens,
+            Some(1024)
+        );
+        model["limit"] = json!({"context": 0, "output": 0});
+        let spec = GoModelSpec::from_discovery(&model).unwrap();
+        assert_eq!((spec.context_window, spec.max_output_tokens), (None, None));
+        model["id"] = json!("bad model");
+        assert!(GoModelSpec::from_discovery(&model).is_none());
+        assert!(parse_models_text(b"not json").is_err());
+    }
+
+    #[test]
+    fn discovery_and_encoding_refuse_other_billing_routes() {
+        for url in [
+            "https://opencode.ai/inference/openai/v1",
+            "https://opencode.ai/inference/go",
+            "https://opencode.ai/inference/go/../openai/v1",
+            "https://opencode.ai/inference/go/%2f../openai/v1",
+            "https://opencode.ai.evil.test/inference/go/v1",
+            "http://opencode.ai/inference/go/v1",
+            "https://opencode.ai:8443/inference/go/v1",
+            "https://key@opencode.ai/inference/go/v1",
+            "https://opencode.ai/inference/go/v1?key=bad",
+            "https://opencode.ai/inference/go/v1#fragment",
+        ] {
+            assert!(validate_go_base_url(url).is_err(), "{url}");
+            let item = json!({"id": "model", "type": "chat", "api": {"chat-completions": {"base_url": url}}});
+            assert!(GoModelSpec::from_discovery(&item).is_none(), "{url}");
+        }
+    }
+
+    #[test]
+    fn non_deepseek_chat_sends_only_supported_native_effort() {
+        let spec = GoCatalog::bundled().lookup("glm-5.3").unwrap();
+        let route =
+            crate::providers::EffortRoute::opencode_go(GoCatalog::from_specs(vec![spec.clone()]));
+        let mut resolved = resolved(ConnectionKind::ApiKey);
+        resolved.model_id = spec.id.clone();
+        let mut req = request();
+        req.model = spec.id.clone();
+        req.effort = route
+            .resolve(
+                &spec.id,
+                EffortChoice::Level(EffortLevel::High),
+                ResolveMode::Explicit,
+            )
+            .unwrap();
+        let decoder = OpenCodeGoDecoder::new(spec, "session");
+        let encoded = decoder.encode(&resolved, &req).unwrap();
+        let body: Value = serde_json::from_slice(&encoded.body).unwrap();
+        assert_eq!(body["reasoning_effort"], "high");
+        assert!(body.get("thinking").is_none());
+        req.effort = ResolvedEffort::default();
+        let body: Value =
+            serde_json::from_slice(&decoder.encode(&resolved, &req).unwrap().body).unwrap();
+        assert!(body.get("reasoning_effort").is_none());
+        assert!(body.get("thinking").is_none());
+    }
+
+    #[test]
+    fn responses_and_unlisted_models_use_native_go_routes() {
+        for spec in [
+            GoCatalog::bundled().lookup("gpt-6-luna").unwrap(),
+            GoModelSpec::unlisted("future-chat"),
+        ] {
+            let mut resolved = resolved(ConnectionKind::ApiKey);
+            resolved.model_id = spec.id.clone();
+            let mut req = request();
+            req.model = spec.id.clone();
+            let decoder = OpenCodeGoDecoder::new(spec.clone(), "stable-session");
+            let encoded = decoder.encode(&resolved, &req).unwrap();
+            assert!(is_allowed_go_route(&encoded.route));
+            let body: Value = serde_json::from_slice(&encoded.body).unwrap();
+            assert_eq!(body["model"], spec.id);
+            assert!(body.get("thinking").is_none());
+            assert!(body.get("reasoning_effort").is_none());
+            assert!(
+                encoded
+                    .headers
+                    .iter()
+                    .any(|(name, value)| name == SESSION_HEADER && value == "stable-session")
+            );
+            if spec.protocol == GoProtocol::Responses {
+                assert!(encoded.route.ends_with("/responses"));
+                assert!(body.get("input").is_some());
+                assert!(body.get("messages").is_none());
+                let mut session = decoder.session(&resolved);
+                assert!(matches!(session.push(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n", &|_| {}), SessionUpdate::Completed(_)));
+            } else {
+                assert!(encoded.route.ends_with("/chat/completions"));
+                assert_eq!(spec.effort.support, EffortSupport::Unknown);
+                assert!(body.get("messages").is_some());
+            }
+        }
+    }
+
+    fn deepseek_decoder(session: &str) -> OpenCodeGoDecoder {
+        OpenCodeGoDecoder::new(
+            GoCatalog::bundled().spec_or_unlisted(DEEPSEEK_V4_1_FLASH_MODEL_ID),
+            session,
+        )
+    }
 
     fn resolved(kind: ConnectionKind) -> ResolvedModel {
         ResolvedModel {
@@ -488,17 +1081,22 @@ mod tests {
 
     #[test]
     fn a_web_search_is_refused_before_sending() {
-        let mut searching = request();
-        searching.web_search = true;
-        let error = OpenCodeGoDecoder::new("ses_stable_123")
-            .encode(&resolved(ConnectionKind::ApiKey), &searching)
-            .expect_err("no search here");
-        assert_eq!(error.code.as_deref(), Some("web_search_unsupported"));
+        for spec in GoCatalog::bundled().specs() {
+            let mut searching = request();
+            searching.model = spec.id.clone();
+            searching.web_search = true;
+            let mut resolved = resolved(ConnectionKind::ApiKey);
+            resolved.model_id = spec.id.clone();
+            let error = OpenCodeGoDecoder::new(spec, "session")
+                .encode(&resolved, &searching)
+                .expect_err("no search here");
+            assert_eq!(error.code.as_deref(), Some("web_search_unsupported"));
+        }
     }
 
     #[test]
     fn encode_go_chat_completions_preserves_history_and_tools() {
-        let decoder = OpenCodeGoDecoder::new("ses_stable_123");
+        let decoder = deepseek_decoder("ses_stable_123");
         let mut req = request();
         // The OpenCode/Pi selection prefix is never sent as the model id;
         // the resolved direct model id is authoritative.
@@ -561,14 +1159,15 @@ mod tests {
                     }
                 }],
                 "tool_choice": "auto",
-                "thinking": {"type": "disabled"}
+                "thinking": {"type": "disabled"},
+                "max_tokens": 384000
             })
         );
     }
 
     #[test]
     fn encode_without_tools_or_instructions_omits_optional_fields() {
-        let decoder = OpenCodeGoDecoder::new("ses_plain").with_user_agent("mote-test/1.0");
+        let decoder = deepseek_decoder("ses_plain").with_user_agent("mote-test/1.0");
         let req = Request {
             web_search: false,
             effort: Default::default(),
@@ -595,7 +1194,8 @@ mod tests {
                 "model": MODEL_ID,
                 "stream": true,
                 "stream_options": {"include_usage": true},
-                "messages": [{"role": "user", "content": "ping"}]
+                "messages": [{"role": "user", "content": "ping"}],
+                "max_tokens": 384000
             })
         );
         assert!(body.get("tools").is_none());
@@ -605,7 +1205,7 @@ mod tests {
 
     #[test]
     fn encode_rejects_unsupported_connections_and_invalid_inputs() {
-        let decoder = OpenCodeGoDecoder::new("ses_1");
+        let decoder = deepseek_decoder("ses_1");
         let mut subscription = resolved(ConnectionKind::ChatGptSubscription);
         subscription.model_id = MODEL_ID.to_string();
         let error = decoder
@@ -640,18 +1240,18 @@ mod tests {
             unsupported_model.model_id = name.to_string();
             let error = decoder
                 .encode(&unsupported_model, &request())
-                .expect_err("unverified model is unsupported");
+                .expect_err("model metadata must match the resolved model");
             assert_eq!(error.stop, Stop::Failed, "{name}");
             assert_eq!(error.code.as_deref(), Some("unsupported_model"), "{name}");
         }
 
-        let bad_session = OpenCodeGoDecoder::new("ses_bad\r\nX-Injected: 1");
+        let bad_session = deepseek_decoder("ses_bad\r\nX-Injected: 1");
         let error = bad_session
             .encode(&resolved(ConnectionKind::ApiKey), &request())
             .expect_err("CRLF session rejected");
         assert_eq!(error.code.as_deref(), Some("invalid_session_id"));
 
-        let empty_session = OpenCodeGoDecoder::new("");
+        let empty_session = deepseek_decoder("");
         let error = empty_session
             .encode(&resolved(ConnectionKind::ApiKey), &request())
             .expect_err("empty session rejected");
@@ -709,7 +1309,7 @@ mod tests {
 
     #[test]
     fn streams_text_tools_usage_and_explicit_done_across_byte_splits() {
-        let decoder = OpenCodeGoDecoder::new("ses_stable_123");
+        let decoder = deepseek_decoder("ses_stable_123");
         let mut session = decoder.session(&resolved(ConnectionKind::ApiKey));
         let bytes = fixture("tool_calls_usage.sse");
         let (update, previews) = feed(&mut session, &bytes, 7);
@@ -772,7 +1372,7 @@ mod tests {
         bytes.extend_from_slice(
             b"data: {\"id\":\"chatcmpl_plain\",\"model\":\"deepseek-v4.1-flash\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: [DONE]\r\n\r\n",
         );
-        let decoder = OpenCodeGoDecoder::new("ses_plain");
+        let decoder = deepseek_decoder("ses_plain");
         let mut session = decoder.session(&resolved(ConnectionKind::ApiKey));
         let (update, previews) = feed(&mut session, &bytes, 1);
         let reply = completed(update);
@@ -788,7 +1388,7 @@ mod tests {
 
     #[test]
     fn interrupted_tool_stream_releases_no_calls() {
-        let decoder = OpenCodeGoDecoder::new("ses_interrupted");
+        let decoder = deepseek_decoder("ses_interrupted");
         let mut session = decoder.session(&resolved(ConnectionKind::ApiKey));
         let bytes = fixture("interrupted_tool_call.sse");
         let (update, previews) = feed(&mut session, &bytes, 5);
@@ -825,7 +1425,7 @@ mod tests {
         let stream = String::from_utf8(stream)
             .expect("utf8")
             .replace("data: [DONE]\n\n", "");
-        let decoder = OpenCodeGoDecoder::new("ses_no_done");
+        let decoder = deepseek_decoder("ses_no_done");
         let mut session = decoder.session(&resolved(ConnectionKind::ApiKey));
         let (update, _) = feed(&mut session, stream.as_bytes(), 11);
         assert_eq!(update, SessionUpdate::Pending);
@@ -836,7 +1436,7 @@ mod tests {
 
     #[test]
     fn quota_stream_failure_is_limit_without_leaking_provider_text() {
-        let decoder = OpenCodeGoDecoder::new("ses_quota");
+        let decoder = deepseek_decoder("ses_quota");
         let mut session = decoder.session(&resolved(ConnectionKind::ApiKey));
         let bytes = fixture("quota_error.sse");
         let (update, _) = feed(&mut session, &bytes, 4);
@@ -850,7 +1450,7 @@ mod tests {
 
     #[test]
     fn malformed_or_incomplete_tool_streams_release_no_calls() {
-        let decoder = OpenCodeGoDecoder::new("ses_bad_call");
+        let decoder = deepseek_decoder("ses_bad_call");
         let cases: Vec<(&str, Vec<Value>, Stop, &str)> = vec![
             (
                 "missing finish reason",
@@ -1182,7 +1782,7 @@ mod tests {
 
     #[test]
     fn http_errors_map_go_statuses_and_preserve_only_safe_codes() {
-        let decoder = OpenCodeGoDecoder::new("ses_http");
+        let decoder = deepseek_decoder("ses_http");
         let http_error = |status: u16, body: &[u8]| {
             let mut session = decoder.session(&resolved(ConnectionKind::ApiKey));
             session.http_error(status, body)
@@ -1254,7 +1854,7 @@ mod tests {
 
     #[tokio::test]
     async fn provider_client_posts_exact_go_endpoint_with_isolated_api_key() {
-        let decoder = OpenCodeGoDecoder::new("ses_stable_123");
+        let decoder = deepseek_decoder("ses_stable_123");
         let resolved = resolved(ConnectionKind::ApiKey);
         let req = Request {
             web_search: false,
@@ -1329,7 +1929,7 @@ mod tests {
 
     #[tokio::test]
     async fn provider_client_maps_go_http_entitlement_error_without_leaking_text() {
-        let decoder = OpenCodeGoDecoder::new("ses_stable_123");
+        let decoder = deepseek_decoder("ses_stable_123");
         let resolved = resolved(ConnectionKind::ApiKey);
         let req = Request {
             web_search: false,
@@ -1371,14 +1971,9 @@ mod tests {
     // ----- Reasoning continuation and effort mapping -----------------------
 
     fn effort_for(level: EffortLevel) -> ResolvedEffort {
-        crate::effort::resolve_for_route(
-            PROVIDER,
-            crate::effort::OPENCODE_GO_COMPLETIONS,
-            MODEL_ID,
-            EffortChoice::Level(level),
-            ResolveMode::Explicit,
-        )
-        .expect("Go route supports this level")
+        crate::providers::EffortRoute::for_connection(CONNECTION_ID)
+            .resolve(MODEL_ID, EffortChoice::Level(level), ResolveMode::Explicit)
+            .expect("Go route supports this level")
     }
 
     fn native(native: NativeEffort) -> ResolvedEffort {
@@ -1436,7 +2031,7 @@ mod tests {
         input: Vec<Message>,
         tools: Vec<Definition>,
     ) -> Result<Value, ModelError> {
-        let decoder = OpenCodeGoDecoder::new("ses_effort");
+        let decoder = deepseek_decoder("ses_effort");
         let req = Request {
             web_search: false,
             effort,
@@ -1461,7 +2056,7 @@ mod tests {
 
     #[test]
     fn streamed_reasoning_becomes_versioned_replay_for_tool_and_text_turns() {
-        let decoder = OpenCodeGoDecoder::new("ses_replay");
+        let decoder = deepseek_decoder("ses_replay");
         let tool_bytes = sse_chunks(&tool_stream_chunks());
         let mut session = decoder.session(&resolved(ConnectionKind::ApiKey));
         let (update, previews) = feed(&mut session, &tool_bytes, 11);
@@ -1654,7 +2249,7 @@ mod tests {
 
     #[tokio::test]
     async fn reasoning_reply_round_trips_into_next_request_with_effort() {
-        let decoder = OpenCodeGoDecoder::new("ses_round_trip");
+        let decoder = deepseek_decoder("ses_round_trip");
         let resolved = resolved(ConnectionKind::ApiKey);
         let effort = effort_for(EffortLevel::High);
         let transport = Arc::new(FixtureTransport::new());

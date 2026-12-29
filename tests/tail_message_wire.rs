@@ -5,7 +5,10 @@ use mote::contracts::{Entry, Limits, Message, Request};
 use mote::providers::{
     ConnectionKind, ProviderDecoder, ResolvedModel,
     openai::OpenAiDecoder,
-    opencode_go::{CONNECTION_ID as OPENCODE_CONNECTION, OpenCodeGoDecoder},
+    opencode_go::{
+        CONNECTION_ID as OPENCODE_CONNECTION, DEEPSEEK_V4_1_FLASH_MODEL_ID, GoCatalog,
+        OpenCodeGoDecoder,
+    },
     shared_crate::to_genai_chat_request,
 };
 use serde_json::{Value, json};
@@ -82,8 +85,15 @@ async fn a_user_message_after_a_tool_result_stays_last_on_every_wire() {
     assert!(!system.contains(TAIL));
 
     let go = encoded(
-        OpenCodeGoDecoder::new("s1"),
-        resolved("opencode-go", OPENCODE_CONNECTION, "deepseek-v4.1-flash"),
+        OpenCodeGoDecoder::new(
+            GoCatalog::bundled().spec_or_unlisted(DEEPSEEK_V4_1_FLASH_MODEL_ID),
+            "s1",
+        ),
+        resolved(
+            "opencode-go",
+            OPENCODE_CONNECTION,
+            DEEPSEEK_V4_1_FLASH_MODEL_ID,
+        ),
         &request,
     );
     let messages = go["messages"].as_array().unwrap();

@@ -43,7 +43,7 @@ use mote::providers::auth::{
 };
 use mote::providers::catalog::management::{CATALOG_CACHE_FILE, ModelKey, SETTINGS_FILE};
 use mote::providers::catalog::{CHATGPT_CONNECTION_ID, OPENCODE_GO_CONNECTION_ID};
-use mote::providers::opencode_go::SUPPORTED_MODEL_IDS;
+use mote::providers::opencode_go::DEEPSEEK_V4_1_FLASH_MODEL_ID;
 use mote::providers::{
     DecodeSession, EncodedRequest, ProviderDecoder, ResolvedModel, SessionUpdate, Transport,
     TransportError, TransportRequest, TransportResponse,
@@ -388,6 +388,7 @@ async fn provider_startup_probe() {
         endpoints: Arc::default(),
         anthropic_http,
         browser: Arc::new(StrictBrowserLogin),
+        go_discovery: Arc::new(mote::providers::opencode_go::NoopGoDiscovery),
     };
     let conversation = Runtime::conversation_id(&work_dir, "s1");
     let runtime = Runtime::open(settings_root, conversation, false, deps)
@@ -404,7 +405,7 @@ async fn provider_startup_probe() {
         "opencode-go" => Some(ModelKey::new(
             OPENCODE_GO_CONNECTION_ID,
             None,
-            SUPPORTED_MODEL_IDS[0],
+            DEEPSEEK_V4_1_FLASH_MODEL_ID,
         )),
         _ => unreachable!(),
     };

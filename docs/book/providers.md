@@ -17,14 +17,19 @@ details.
 | OpenAI API | `/login api-key` | `OPENAI_API_KEY` | `mote`, then `/model api-key:MODEL_ID` |
 | Anthropic API | `/login anthropic` | `ANTHROPIC_API_KEY` | `mote`, then `/model anthropic:MODEL_ID` |
 
-The ChatGPT connection never reads an API key. OpenCode Go has one model,
-`deepseek-v4.1-flash`. Mote can also launch with one route for a single run:
+The ChatGPT connection never reads an API key. OpenCode Go discovers its chat
+models and uses each model's native API. It keeps a cached catalog and ships
+an offline snapshot, so `/models` still works when discovery is unavailable.
+Mote can also launch with one route for a single run:
 `mote --connection NAME --model MODEL_ID`. Without a connected model, the
 session still opens for reading and naming, but a prompt is refused and
 nothing is saved. In the terminal, the draft stays in place while `/login`
 opens. Choose a model in `/models` to use it now and make it the default for
-new sessions. On `api-key`, `anthropic` and configured connections, `/models`
-and `/model` accept a `connection:model-id` that is not listed.
+new sessions. On `api-key`, `anthropic`, `opencode-go` and configured
+connections, `/models` and `/model` accept a `connection:model-id` that is not
+listed. An unlisted Go model uses Chat Completions with provider-default effort;
+a discovered one uses its own protocol and settings. Go requests stay on the
+Go plan endpoint, never the pay-as-you-go endpoint.
 
 Credentials live in Mote's data directory, not in `init.lua`, `connections.json`,
 history or error texts. The `/login` picker lists the built-in connections and
@@ -166,17 +171,20 @@ Each model has its own request budget. Mote takes the first known size:
    }
    ```
 
-2. For a built-in connection, Mote's own model-size list, up to 272,000 tokens
-   and never past a point where the provider starts charging more for the
-   whole request. OpenAI does above 272,000; Claude Haiku 5.5 does above
+2. For OpenCode Go, the full discovered or bundled window, then Mote's own
+   model-size list without a cap.
+3. For other built-in connections, Mote's own model-size list, up to 272,000
+   tokens and never past a point where the provider starts charging more for
+   the whole request. OpenAI does above 272,000; Claude Haiku 5.5 does above
    100,000. A setting in `connections.json` does not have those limits.
-3. 100,000 tokens when the size is unknown.
+4. 100,000 tokens when the size is unknown.
 
 A known-size model leaves 8,000 tokens free for its reply, or a quarter of a
 small window. Unknown-size models leave 1,000. A configured endpoint without a
 `context_window` gets no known window and Mote cannot show a fullness
-percentage. The size list ships with Mote and is never downloaded. New models
-get 100,000 until updated or set by hand. See
+percentage. Go refreshes its model metadata; the fallback size list ships
+with Mote. Models absent from both get 100,000 until updated or set by hand.
+See
 [context windows](../../docs/design/providers.md#context-windows).
 
 ## Reasoning effort and thinking
@@ -190,13 +198,15 @@ resumed session keeps it if the model supports it. During a turn, a new effort
 applies from the next step; a retry keeps the level the failed request used.
 Switching models or resuming maps a saved level to the nearest supported one.
 Asking for an unsupported level fails before a new session opens. Effort is
-reserved as part of the reply output budget.
+reserved as part of the reply output budget. Go offers only the levels in its
+model metadata. A model with an unknown effort mapping, including a toggle
+without named levels, uses the provider's default.
 
 If the provider sends readable thinking summaries, Mote can show them with
 Ctrl+T. Ctrl+T is display-only and does not change effort or expand tools.
 Providers differ: Anthropic supplies readable thinking chunks, Chat
-Completions and OpenCode Go supply reasoning content, and Responses and ChatGPT
-supply reasoning summaries. Raw reasoning, signatures and encrypted content
+Completions supplies reasoning content, and Responses and ChatGPT supply
+reasoning summaries. Go follows each model's native protocol. Raw reasoning, signatures and encrypted content
 are never displayed. A provider that sends no readable thinking leaves nothing
 to show. See [reasoning effort](../../docs/design/providers.md#reasoning-effort).
 

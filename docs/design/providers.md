@@ -9,7 +9,7 @@ A **connection** is an account or key for one provider. A **route** is a connect
 | `api-key` | [OpenAI Responses](../../src/providers/openai.rs) | |
 | `chatgpt` | The [same adapter](../decisions/0066-openai-responses-adapter.md) | Browser sign-in. Never reads an API key |
 | `anthropic` | [`genai` crate](../../src/providers/shared_crate.rs) | |
-| `opencode-go` | [Chat Completions](../../src/providers/opencode_go.rs) | One model, `deepseek-v4.1-flash`. See [OpenCode Go](#opencode-go) |
+| `opencode-go` | [Per-model protocol](../../src/providers/opencode_go.rs) | Chat Completions, Responses or Messages. See [OpenCode Go](#opencode-go) |
 | Any name in `connections.json` | The one its `api` names | See [configured endpoints](#configured-endpoints) |
 
 **No adapter has been checked against a live service.** Tests use recorded formats, an in-memory transport and scripted servers on loopback.
@@ -36,16 +36,31 @@ A **connection** is an account or key for one provider. A **route** is a connect
 - **Silence.** A read may stall for ten minutes, against one minute for a built-in provider: a local model can take that long to read a prompt. Cancelling still works at once.
 - **Effort.** Only the user knows what these models take, so a model has the levels its `efforts` lists and no others. Without the list, and for an unlisted model, only the provider's default is available. The OpenAI formats send the level in their own field, with `off` as `none`. Anthropic-compatible servers get adaptive thinking and `output_config.effort`, or disabled thinking for `off`. Mote sets these fields itself, because `genai` chooses them by model name, which says nothing about another server's models. Token budgets are not offered.
 
-Compatible servers differ from the documented format. [`chat_completions.rs`](../../src/providers/chat_completions.rs) holds the shared Chat Completions code, with a strict dialect for OpenCode Go and a compatible one for these endpoints. The compatible one accepts a missing `[DONE]`, choice index or tool-call index, `stop` after a tool call, and running usage totals. It still needs an explicit finish reason, and releases no tool call from a reply that was cut off. Chat Completions reasoning goes back to the server under the field name it arrived in. An unsigned Anthropic-compatible thinking block is not replayable.
+Compatible servers differ from the documented format. [`chat_completions.rs`](../../src/providers/chat_completions.rs) holds the shared Chat Completions code, with a strict dialect for Go's DeepSeek models and a compatible one for other Go chat models and configured endpoints. The compatible one accepts a missing `[DONE]`, choice index or tool-call index, `stop` after a tool call, and running usage totals. It still needs an explicit finish reason, and releases no tool call from a reply that was cut off. Chat Completions reasoning goes back to the server under the field name it arrived in. An unsigned Anthropic-compatible thinking block is not replayable.
 
 ## OpenCode Go
 
-OpenCode Go serves one model, `deepseek-v4.1-flash`, through [Chat Completions](../../src/providers/opencode_go.rs) on the Go endpoint `https://opencode.ai/inference/go/openai/v1/chat/completions`. Mote never falls back to `https://opencode.ai/inference/openai/v1/chat/completions`, which is billed pay-as-you-go ([0067](../decisions/0067-explicit-billing-switch.md)). Facts below come from the [Go](https://opencode.ai/docs/console/go/), [models](https://opencode.ai/docs/console/models/) and [inference](https://opencode.ai/docs/console/api/inference) docs, read 2026-12-22; **none has been checked against the live service**.
+Mote discovers chat models at `https://opencode.ai/inference/go/v1/models`, using the Go key when connected. Discovery uses the same coalesced refresh and `models-cache.json` persistence as ChatGPT. A failed refresh keeps the last catalog; without a usable cache, [`opencode_go_models.json`](../../src/providers/opencode_go_models.json) supplies an offline snapshot. Logout and key replacement invalidate pending refreshes and cached Go metadata. Discovery is skipped without a Go key.
 
-- **Sign-in.** A Console API key (`oc_sk_…`) as `Authorization: Bearer <token>` on an `api-key` connection. The docs show no OAuth or device flow for external harnesses.
-- **Headers.** `User-Agent: mote/<version>` (Go asks for a client-specific name, not a generic SDK one) and a stable `x-opencode-session: ses_…` per Mote session.
-- **Model.** Only `deepseek-v4.1-flash` is allowed: workspace **Privacy › Regions** must allow **Global**. Prefixed selection names (`opencode-go/...`), `-free` (HTTP 403 for external harnesses) and `-fast` / `-ultra-fast` (separate IDs) are rejected before anything is sent.
-- **Usage and errors.** Requests set `stream_options.include_usage` and read `prompt_tokens`, `completion_tokens` and cached/reasoning details, ignoring gateway cost and allowance fields. `401` is an invalid key; `403` with `EntitlementError` ("OpenCode Go subscription required.") maps to `AuthDenied`; `402` (insufficient balance) maps to `Limit`; `429` and `502`/`503`/`504` stay transient. Provider message text is never copied into user-facing errors.
+The snapshot comes from the discovery response read on 2026-12-29. **No inference request has been checked against the live service.** Go's [Console documentation](https://opencode.ai/docs/console/go/) describes account-side billing and access; a catalog entry does not prove access.
+
+```mermaid
+flowchart LR
+    Discovery[Go discovery] --> Cache[Shared catalog refresh and disk cache]
+    Bundled[Bundled snapshot] --> Catalog[Go model metadata]
+    Cache --> Catalog
+    Catalog --> Route[Prepared route snapshot]
+    Route --> Chat[Chat Completions codec]
+    Route --> Responses[Responses codec]
+    Route --> Messages[Anthropic adapter]
+```
+
+- **Protocols.** Each model chooses its recommended supported API and Go base URL: Chat Completions, Responses or Messages. Decision and embedding models, Google-native APIs and unsupported chat reasoning fields are omitted. Requests must stay on HTTPS `opencode.ai` under `/inference/go/`; discovery cannot redirect billing to `/inference/` or another host ([0067](../decisions/0067-explicit-billing-switch.md)).
+- **Sign-in and headers.** A Console API key (`oc_sk_…`) on an API-key connection. Chat Completions, Responses and discovery use Bearer auth; Messages uses `x-api-key`. Inference requests send `User-Agent: mote/<version>` and a stable `x-opencode-session` per Mote session, including when a prepared route is rebound to a newly opened session.
+- **Metadata.** Each model carries its context window, useful output cap, image support and effort levels. Go uses the full discovered window, without the built-in 272,000-token cap. An output limit at or above the context window is not treated as a separate output cap. Explicit sizes in `connections.json` win; missing sizes fall back to `model_sizes.json`, then the unlisted-model budget.
+- **Effort.** DeepSeek chat models retain their thinking toggle and reasoning replay rules. Other chat models use `reasoning_effort`, Responses uses `reasoning.effort`, and Messages uses the existing adaptive-thinking adapter. Only metadata-backed levels are offered. A toggle without known levels, such as `longcat-2.5`, leaves effort at the provider's default.
+- **Typed models.** `opencode-go:MODEL_ID` is accepted even if discovery missed it. A known model uses its metadata; an unlisted ID uses Go Chat Completions and provider-default effort. Model spelling is passed through, not rewritten into another ID.
+- **Usage and errors.** Each protocol uses its existing usage parser and typed errors. Chat Completions requests ask for usage and ignore gateway cost and allowance fields. `401` and `403` deny access; `402` maps to `Limit`; `429` and `502`/`503`/`504` stay transient. Provider message text is never copied into user-facing errors.
 - **Billing fallback.** In Console, enabling **Use balance** on the **Go subscription** page (on by default for Go Teams) makes Go fall back to the workspace's pay-as-you-go balance after Go limits run out instead of blocking. That happens provider-side: Mote cannot stop it. Users who want Go requests to stop at the limit must turn **Use balance** off in Console.
 - **Thinking with tools.** DeepSeek thinking mode is on by default and requires every earlier assistant turn's `reasoning_content` back when tools are present, or the API returns HTTP 400. With effort `Omitted` and tools, Mote keeps `thinking: disabled` unless every emitted assistant turn carries valid replay; with a level set, an assistant turn without valid replay (old session, model switch, reply without reasoning) is sent with `reasoning_content: ""`. That last rule departs from the general "do not manufacture missing material" rule and follows Pi's DeepSeek handling (commit `f2b1a589b`, `packages/ai/src/api/openai-completions.ts` around line 1302). Whether the Go gateway forwards `thinking`, `reasoning_effort` and `reasoning_content` and accepts that empty placeholder is unverified; a live check should send one tool request and one plain request.
 
@@ -67,12 +82,13 @@ A server that refuses the key does not make Mote run the command again within th
 Each model has its own [request budget](session-runtime-and-agent-loop.md#a-step). Mote takes the first of these that is known:
 
 1. The `context_window` in `connections.json`. For a built-in connection an entry can hold only this: `{"anthropic": {"models": [{"id": "claude-opus-5-6", "context_window": 1000000}]}}`.
-2. For a built-in connection, the size in Mote's own list, up to 272,000 tokens and never past the point where the provider starts to charge more for the whole request. OpenAI does that above 272,000 tokens and Claude Haiku 5.5 above 100,000. An entry in `connections.json` goes past both.
-3. 100,000 tokens.
+2. For OpenCode Go, the full discovered or bundled window, then the uncapped size in Mote's own list.
+3. For other built-in connections, the size in Mote's own list, up to 272,000 tokens and never past the point where the provider starts to charge more for the whole request. OpenAI does that above 272,000 tokens and Claude Haiku 5.5 above 100,000. An entry in `connections.json` goes past both.
+4. 100,000 tokens.
 
 A model with a known size keeps 8,000 tokens free for the reply, or a quarter of a small window. Others keep 1,000. When a configured endpoint gives no size, the server may hold far less than 100,000, so Mote [shows no percentage](frontend.md#context-use).
 
-The [list](../../src/providers/model_sizes.json) ships with Mote, which never fetches one while it runs. It comes from [models.dev](../../third_party/models.dev/README.md), and a script there refreshes it. models.dev does not cover ChatGPT accounts, so [`model_sizes.rs`](../../src/providers/model_sizes.rs) holds the sizes Pi lists for them. A model released after the last refresh gets 100,000 until it is added or set by hand. No size has been checked against a live service.
+The fallback [size list](../../src/providers/model_sizes.json) ships with Mote; only Go fetches model-size metadata while running. It comes from [models.dev](../../third_party/models.dev/README.md), and a script there refreshes it. models.dev does not cover ChatGPT accounts, so [`model_sizes.rs`](../../src/providers/model_sizes.rs) holds the sizes Pi lists for them. A model absent from both discovery and the size list gets 100,000 until it is added or set by hand. No size has been checked against a live service.
 
 ## Choosing a model
 
@@ -83,7 +99,7 @@ A route is used only while its connection has the key or sign-in it needs. Other
 - In the terminal the draft stays and `/login` opens. It lists the built-in connections and those in `connections.json`, says which are billed per use or by plan, and marks the connected ones. A key from the environment is shown by the variable's name, never its value.
 - After signing in, Mote connects the chosen or default model on that connection. If there is neither, it opens `/models` filtered to the connection. It never sends the kept draft by itself.
 - Headless says why and exits with an error. `--new ID` has already created its session by then.
-- For `api-key`, `anthropic` and configured connections, `/models` and `/model` accept a `connection:model-id` that is not listed.
+- For `api-key`, `anthropic`, `opencode-go` and configured connections, `/models` and `/model` accept a `connection:model-id` that is not listed.
 
 `/models` works only between turns. The [session records the choice](../decisions/0084-host-owned-model-selection.md) as a `mote.model` entry and waits for the save before switching. If that fails, the old route stays. Command-line and default choices are not recorded. Extensions can use models but cannot change the conversation's model.
 
@@ -103,7 +119,7 @@ Rust holds them. Keys and accounts live in the data directory, apart from settin
 - Asking for an unsupported level is an error. After a model switch or a resume, a saved level is mapped to the nearest supported one, and the footer shows both.
 - Effort counts against the reply's token reserve, so it is settled before the context budget.
 
-Two behaviours to know about. Mote requests encrypted OpenAI continuation items only when effort is set explicitly. OpenCode Go gets an empty `reasoning_content` for earlier turns that have none, which follows Pi and is unverified.
+Two behaviours to know about. Mote requests encrypted OpenAI continuation items only when effort is set explicitly. Go's DeepSeek models get an empty `reasoning_content` for earlier turns that have none when explicit thinking needs it, which follows Pi and is unverified.
 
 ### Readable thinking
 

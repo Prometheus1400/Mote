@@ -6,7 +6,6 @@ use std::fmt;
 
 pub const OPENAI_RESPONSES_API_KEY: &str = "openai-responses-api-key";
 pub const OPENAI_RESPONSES_CHATGPT: &str = "openai-responses-chatgpt";
-pub const OPENCODE_GO_COMPLETIONS: &str = "openai-completions-opencode-go";
 pub const ANTHROPIC_GENAI_MESSAGES: &str = "anthropic-messages-genai";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -326,10 +325,6 @@ pub fn resolve_for_route(
         (OPENAI_RESPONSES_API_KEY | OPENAI_RESPONSES_CHATGPT, _, level) => {
             resolved.native = NativeEffort::Level(level)
         }
-        (OPENCODE_GO_COMPLETIONS, _, EffortLevel::Off) => {
-            resolved.native = NativeEffort::Boolean(false)
-        }
-        (OPENCODE_GO_COMPLETIONS, _, level) => resolved.native = NativeEffort::Level(level),
         (
             ANTHROPIC_GENAI_MESSAGES,
             "claude-opus-4-5"
@@ -407,12 +402,6 @@ pub fn capability(provider: &str, protocol: &str, model: &str) -> EffortSupport 
             EffortLevel::XHigh,
             EffortLevel::Max,
         ],
-        ("opencode-go", OPENCODE_GO_COMPLETIONS, "deepseek-v4.1-flash") => &[
-            EffortLevel::Off,
-            EffortLevel::Low,
-            EffortLevel::High,
-            EffortLevel::Max,
-        ],
         (
             "anthropic",
             ANTHROPIC_GENAI_MESSAGES,
@@ -465,14 +454,5 @@ mod tests {
         .unwrap();
         assert_eq!(resolved.native, NativeEffort::Budget(2048));
         assert_eq!(resolved.output_reserve, 3072);
-        let go = resolve_for_route(
-            "opencode-go",
-            OPENCODE_GO_COMPLETIONS,
-            "deepseek-v4.1-flash",
-            EffortChoice::Level(EffortLevel::Off),
-            ResolveMode::Explicit,
-        )
-        .unwrap();
-        assert_eq!(go.native, NativeEffort::Boolean(false));
     }
 }

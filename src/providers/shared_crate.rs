@@ -1462,6 +1462,8 @@ fn classify_genai_kind(error: &genai::Error) -> ModelError {
 // Live adapter.
 // ---------------------------------------------------------------------------
 
+type HeaderSource = Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>;
+
 /// Live Anthropic [`Model`] (and [`DirectModel`]) over a genai
 /// client bound to the Anthropic adapter.
 ///
@@ -1495,6 +1497,7 @@ pub struct AnthropicGenaiModel {
     preview: Arc<dyn Fn(Preview) + Send + Sync>,
     /// A configured Anthropic-compatible server, instead of Anthropic.
     custom: Option<Arc<Endpoint>>,
+    headers: Option<HeaderSource>,
     /// Test-only base URL (`.../v1/`) so a local fixture server can
     /// receive the exact wire body. Never set in production.
     #[cfg(test)]
@@ -1536,6 +1539,7 @@ impl AnthropicGenaiModel {
             http,
             preview: Arc::new(|_| {}),
             custom: None,
+            headers: None,
             #[cfg(test)]
             endpoint: None,
         })
@@ -1555,6 +1559,7 @@ impl AnthropicGenaiModel {
             http,
             preview: Arc::new(|_| {}),
             custom: None,
+            headers: None,
             #[cfg(test)]
             endpoint: None,
         })
@@ -1576,9 +1581,16 @@ impl AnthropicGenaiModel {
             http,
             preview: Arc::new(|_| {}),
             custom: Some(endpoint),
+            headers: None,
             #[cfg(test)]
             endpoint: None,
         })
+    }
+
+    /// Refresh conversation-owned headers when an attempt starts.
+    pub fn with_header_source(mut self, source: HeaderSource) -> Self {
+        self.headers = Some(source);
+        self
     }
 
     /// Where and how this attempt authenticates.
@@ -1593,6 +1605,15 @@ impl AnthropicGenaiModel {
         )];
         headers.retain(|(name, _)| !endpoint.headers().iter().any(|(own, _)| own == name));
         headers.extend(endpoint.headers().iter().cloned());
+        if let Some(source) = &self.headers {
+            let current = source();
+            headers.retain(|(name, _)| {
+                !current
+                    .iter()
+                    .any(|(own, _)| own.eq_ignore_ascii_case(name))
+            });
+            headers.extend(current);
+        }
         headers.extend(endpoint.auth().header(&secret));
         AuthData::RequestOverride {
             url: endpoint.url().to_string(),
@@ -3035,6 +3056,58 @@ mod tests {
         let mut resolved = anthropic_resolved();
         resolved.model_id = model.to_string();
         resolved
+    }
+
+    #[test]
+    fn go_messages_keeps_native_auth_and_live_conversation_headers() {
+        use crate::providers::opencode_go::{CONNECTION_ID, GoCatalog, SESSION_HEADER};
+        let spec = GoCatalog::bundled().lookup("claude-haiku-5-5").unwrap();
+        let mut resolved = route(&spec.id);
+        resolved.connection_id = CONNECTION_ID.to_string();
+        resolved.provider = CONNECTION_ID.to_string();
+        let endpoint = Endpoint::for_go(&spec, "initial").unwrap();
+        let current = Arc::new(Mutex::new("initial".to_string()));
+        let read = current.clone();
+        let model = AnthropicGenaiModel::for_endpoint(
+            resolved,
+            Arc::new(credentials()),
+            reqwest::Client::new(),
+            endpoint,
+        )
+        .unwrap()
+        .with_header_source(Arc::new(move || {
+            vec![(SESSION_HEADER.to_string(), read.lock().unwrap().clone())]
+        }));
+        for session in ["first-session", "resumed-session"] {
+            *current.lock().unwrap() = session.to_string();
+            let AuthData::RequestOverride { url, headers } = model.auth("fixture-key".to_string())
+            else {
+                panic!("Go Messages must override the Anthropic endpoint");
+            };
+            assert_eq!(
+                url,
+                "https://opencode.ai/inference/go/anthropic/v1/messages"
+            );
+            let headers: Vec<_> = headers.into_iter().collect();
+            assert_eq!(
+                headers
+                    .iter()
+                    .filter(|(name, _)| name == SESSION_HEADER)
+                    .count(),
+                1
+            );
+            assert!(
+                headers
+                    .iter()
+                    .any(|(name, value)| name == SESSION_HEADER && value == session)
+            );
+            assert!(
+                headers
+                    .iter()
+                    .any(|(name, value)| name == "x-api-key" && value == "fixture-key")
+            );
+            assert!(headers.iter().all(|(name, _)| name != "authorization"));
+        }
     }
 
     fn effort_for(model: &str, level: EffortLevel) -> ResolvedEffort {

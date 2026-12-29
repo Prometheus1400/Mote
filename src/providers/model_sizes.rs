@@ -68,6 +68,18 @@ fn listed(connection: &str, model: &str) -> Option<ModelSize> {
     LISTED.get(connection)?.get(model).copied()
 }
 
+/// models.dev context window for a model on any known connection, used
+/// before the unlisted default when a provider has no size for it.
+pub(super) fn window_for(connection: &str, model: &str) -> Option<usize> {
+    listed(connection, model)
+        .or_else(|| {
+            LISTED
+                .values()
+                .find_map(|models| models.get(model).copied())
+        })
+        .map(|size| size.context)
+}
+
 /// Limits for a window of known size.
 pub(super) fn sized(window: usize) -> Limits {
     Limits {
@@ -99,7 +111,16 @@ mod tests {
     use super::*;
     use crate::providers::ANTHROPIC_CONNECTION_ID;
     use crate::providers::catalog::{API_KEY_CONNECTION_ID, OPENCODE_GO_CONNECTION_ID};
-    use crate::providers::opencode_go::SUPPORTED_MODEL_IDS;
+    use crate::providers::opencode_go::DEEPSEEK_V4_1_FLASH_MODEL_ID;
+
+    #[test]
+    fn a_go_model_without_discovered_limits_can_use_another_connections_size() {
+        assert_eq!(
+            window_for(OPENCODE_GO_CONNECTION_ID, "claude-opus-5-6"),
+            listed(ANTHROPIC_CONNECTION_ID, "claude-opus-5-6").map(|size| size.context)
+        );
+        assert!(window_for(OPENCODE_GO_CONNECTION_ID, "claude-opus-5-6").is_some());
+    }
 
     #[test]
     fn a_window_is_the_model_size_up_to_the_cap_and_the_price_step() {
@@ -132,9 +153,7 @@ mod tests {
                 OPENCODE_GO_CONNECTION_ID
             ]
         );
-        for model in SUPPORTED_MODEL_IDS {
-            assert!(listed(OPENCODE_GO_CONNECTION_ID, model).is_some());
-        }
+        assert!(listed(OPENCODE_GO_CONNECTION_ID, DEEPSEEK_V4_1_FLASH_MODEL_ID).is_some());
         for (model, size) in LISTED.values().flatten() {
             assert!(size.context > REPLY_ROOM, "{model}");
             assert!(

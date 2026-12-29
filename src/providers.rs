@@ -80,6 +80,8 @@ pub struct EffortRoute {
     pub protocol: &'static str,
     /// A configured endpoint, whose entry says what its models take.
     endpoint: Option<Arc<endpoints::Endpoint>>,
+    /// OpenCode Go's per-model catalog (protocols and effort lists differ by model).
+    go: Option<opencode_go::GoCatalog>,
 }
 
 impl EffortRoute {
@@ -94,7 +96,7 @@ impl EffortRoute {
                 crate::effort::OPENAI_RESPONSES_CHATGPT
             }
             ("openai", ConnectionKind::ApiKey) => crate::effort::OPENAI_RESPONSES_API_KEY,
-            ("opencode-go", _) => crate::effort::OPENCODE_GO_COMPLETIONS,
+            ("opencode-go", _) => return Self::opencode_go(opencode_go::GoCatalog::bundled()),
             ("anthropic", _) => crate::effort::ANTHROPIC_GENAI_MESSAGES,
             _ => return EffortRoute::unknown(),
         };
@@ -102,6 +104,7 @@ impl EffortRoute {
             provider: provider.to_string(),
             protocol,
             endpoint: None,
+            go: None,
         }
     }
 
@@ -111,11 +114,27 @@ impl EffortRoute {
             provider: endpoint.name().to_string(),
             protocol: "",
             endpoint: Some(endpoint),
+            go: None,
+        }
+    }
+
+    /// Route identity for OpenCode Go, whose models carry per-model effort lists.
+    pub fn opencode_go(go: opencode_go::GoCatalog) -> EffortRoute {
+        EffortRoute {
+            provider: opencode_go::PROVIDER.to_string(),
+            protocol: "",
+            endpoint: None,
+            go: Some(go),
         }
     }
 
     /// The effort levels `model` has on this route.
     pub fn support(&self, model: &str) -> EffortSupport {
+        if let Some(go) = &self.go {
+            return go
+                .lookup(model)
+                .map_or(EffortSupport::Unknown, |spec| spec.effort.support);
+        }
         match &self.endpoint {
             Some(endpoint) => endpoint.effort_support(model),
             None => effort::capability(&self.provider, self.protocol, model),
@@ -129,7 +148,7 @@ impl EffortRoute {
         choice: EffortChoice,
         mode: ResolveMode,
     ) -> Result<ResolvedEffort, EffortResolveError> {
-        if self.endpoint.is_none() {
+        if self.endpoint.is_none() && self.go.is_none() {
             return effort::resolve_for_route(&self.provider, self.protocol, model, choice, mode);
         }
         // An endpoint's adapter sends the level itself.
