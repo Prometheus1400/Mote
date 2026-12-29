@@ -116,10 +116,9 @@ the same in a launch. `--effort` is not saved, but `/reload` and `/rewind` keep
 it. A change is saved with the session only as a `mote.effort` record, so a
 resumed session keeps it if the model supports it. During a turn, a new effort
 applies from the next step; a retry keeps the level the failed request used.
-Switching models or resuming
-maps a saved level to the nearest supported one. Asking for an unsupported
-level fails before a new session opens. Effort is reserved as part of the reply
-output budget.
+Switching models or resuming maps a saved level to the nearest supported one.
+Asking for an unsupported level fails before a new session opens. Effort is
+reserved as part of the reply output budget.
 
 If the provider sends readable thinking summaries, Mote can show them with
 Ctrl+T. Ctrl+T is display-only and does not change effort or expand tools.

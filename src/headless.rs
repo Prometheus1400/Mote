@@ -1258,14 +1258,18 @@ impl HeadlessCore {
     /// single-shot: a second retirement attempt (or the plain
     /// `retire_vm` path) finds nothing installed and bumps nothing.
     fn begin_retirement(&self) {
-        let mut state = self.state.lock().unwrap();
-        // Drop the generation's registry with the VM: its
-        // dispatcher runs on the retiring host and its
-        // life-cycle closures must not stay reachable.
-        state.commands = None;
-        if let Some(loaded) = state.loaded.take() {
+        let loaded = {
+            let mut state = self.state.lock().unwrap();
+            // Drop the generation's registry with the VM: its
+            // dispatcher runs on the retiring host and its
+            // life-cycle closures must not stay reachable.
+            state.commands = None;
+            let loaded = state.loaded.take();
+            state.retired.extend(loaded.clone());
+            loaded
+        };
+        if let Some(loaded) = loaded {
             loaded.host.bump_generation();
-            state.retired.push(loaded);
         }
     }
 
