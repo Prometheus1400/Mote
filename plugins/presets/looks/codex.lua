@@ -53,6 +53,7 @@ return function(mote)
 
 	-- Options for the other plugins.
 	return {
+		margin = { left = 1 },
 		tools = {
 			layout = "blocks",
 			notices = {
@@ -103,11 +104,12 @@ return function(mote)
 		},
 		dock = {
 			heading = "Background tasks",
+			marker = "› ",
 			icons = { running = "•" },
 			border = { "┌", "─", "┐", "│", "└", "┘" },
 			tokens = {
 				heading = "text.primary",
-				selected = "text.primary",
+				selected = "accent",
 				title = "text.primary",
 				icons = { running = "text.muted" },
 			},
@@ -118,7 +120,7 @@ return function(mote)
 				marker = "› ",
 				preview = { border = { "┌", "─", "┐", "│", "└", "┘" } },
 				words = { waiting = "Waiting for you" },
-				tokens = { mark = "text.muted" },
+				tokens = { mark = "text.muted", marker = "accent" },
 			},
 		},
 		todo = {
@@ -132,7 +134,7 @@ return function(mote)
 			header = false,
 			marker = "› ",
 			words = { steering = "↳ next · ", follow_up = "↳ " },
-			tokens = { marker = "text.primary", selected = "text.primary" },
+			tokens = { marker = "accent", selected = "text.primary" },
 		},
 		line = {
 			lines = { { left = { "model", "thinking", "cwd", "context", "*" } } },

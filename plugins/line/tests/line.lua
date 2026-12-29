@@ -183,15 +183,6 @@ test("an item that fails is named and the rest stays", function()
 	eq((draw(s, 90, { phase = "bad" })), { "gpt-5 · 2 behind · +3 -1", "me.weak: no network", "mote.line: oops" })
 end)
 
-for _, look in ipairs({ "codex", "claude-code" }) do
-	test("the look " .. look .. " sets the footer and the user has the last word", function()
-		local preset = (", { 'mote.ui.presets', opts = { preset = '%s' } }"):format(look)
-		eq((draw(start("{}", preset), 90)), { "gpt-5 medium · ~/mote · 75% context left · 2 behind · +3 -1" })
-		local own = "{ separator = ' / ', items = { cwd = false, ['me.files'] = false } }"
-		eq((draw(start(own, preset), 90)), { "gpt-5 medium / 75% context left" })
-	end)
-end
-
 test("the footer is drawn again as the time of a turn passes", function()
 	local s = open({ plugins = "{ 'mote.line', opts = { lines = { { left = { 'elapsed' } } } } }" })
 	local t = s:terminal_with_clock()

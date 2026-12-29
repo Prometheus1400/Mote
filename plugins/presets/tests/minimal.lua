@@ -1,5 +1,5 @@
 -- The mote-minimal look: one summary line per call or run of calls, native
--- detail when expanded, and native composer, messages and pickers throughout.
+-- detail when expanded, and a compact live area with native messages.
 
 local function start(plugins)
 	return open({
@@ -195,9 +195,14 @@ test("expanded calls return nothing of their own so native detail draws", functi
 	eq(spans, nil)
 end)
 
-test("composer, messages and thinking stay native", function()
-	local s = start()
-	eq(s:draw("composer", {}), nil)
+test("the composer has breathing room on the plain background and messages stay native", function()
+	local s = start("{ 'mote.ui.presets', opts = { preset = 'mote-minimal' } }")
+	local t = s:terminal()
+	t:shows({ "› ", "Write a message…" })
+	local live = t:live()
+	eq(#live.rows, 3)
+	eq(live.painted, { false, false, false })
+	t:close()
 	eq(s:draw("messages", { role = "user", text = "hello" }), nil)
 	eq(s:draw("messages", { role = "thinking", text = "thinking" }), nil)
 end)
@@ -319,5 +324,23 @@ test("ctrl+o unfolds a folded group line to native detail and back in a real ses
 		)
 	end)
 	s:settled_after(2)
+	t:close()
+end)
+
+test("minimal activity skips routine completion and keeps failure status", function()
+	local s = start("'mote.activity', { 'mote.ui.presets', opts = { preset = 'mote-minimal' } }")
+	local function activity()
+		local rows = s:view("activity", { width = 80, now_ms = 0, data = {} })
+		return table.concat(rows, "\n")
+	end
+	s:expect_reply("done", { input_tokens = 120, output_tokens = 20 })
+	s:run("go")
+	eq(activity():match("%S"), nil)
+
+	s:expect_failure()
+	local t = s:terminal()
+	t:send("try again")
+	t:shows("failed")
+	s:eventually(function() eq(activity(), " failed") end)
 	t:close()
 end)
