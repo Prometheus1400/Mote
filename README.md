@@ -13,8 +13,13 @@ bindings and the look.
   commands with your permissions, and shows no approval prompts. Add checks
   with a plugin if you want them.
 
+It began with an agent that got slow in long sessions, and with parts of it that
+could be hooked into but not replaced. [Why Mote exists](docs/book/why.md) tells
+the story.
+
 ## The manual
 
+- [Why Mote exists](docs/book/why.md) says what it is for, and for whom.
 - [Install and connect](docs/book/start.md) covers installation, the beta's
   limits and connecting a model.
 - [Recipes](docs/book/recipes.md) has whole `init.lua` files to copy.
