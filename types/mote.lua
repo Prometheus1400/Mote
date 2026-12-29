@@ -1844,7 +1844,7 @@ function MoteSqliteDb:transaction(steps) end
 function MoteSqliteDb:close() end
 
 ---@class MoteProcessSpec
----@field command string|string[]  a command line for the shell, or a program and its arguments
+---@field command string|string[]  a command line for the shell, or a program and its arguments as a list of strings with no gaps
 ---@field cwd? string  default the session's folder, which a relative path starts from
 ---@field env? table<string, string>  added to Mote's environment
 ---@field input? boolean  keep standard input open for `write`; otherwise it is empty
