@@ -96,7 +96,6 @@ end)
 for name, wanted in pairs({
 	codex = "Todo 0/2\n  □ one\n  □ two",
 	["claude-code"] = "  ☐ one\n  ☐ two",
-	quiet = "Todo 0/2\n│ ○ one\n╰ ○ two",
 }) do
 	test("the list in the look " .. name, function()
 		local s = open({ plugins = ("'mote.todo', { 'mote.ui.presets', opts = { preset = '%s' } }"):format(name) })

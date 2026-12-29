@@ -2,57 +2,7 @@
 
 Code: [`src/frontend/`](../../src/frontend), [`plugins/presets/`](../../plugins/presets), [`bundled/themes/`](../../bundled/themes) · [Frontend](frontend.md#views-from-plugins) · [Plugin guide](../../plugins/README.md)
 
-A **preset**, or look, is one Lua file that makes UI calls and returns options for the plugins that draw the rest, such as [`mote.tools`](../../plugins/tools/README.md) and [`mote.line`](../../plugins/line/README.md). Mote's own look is native Rust and needs no preset ([visual language](visual-language.md)). The plugin `mote.ui.presets` ships four more, and `/preset` switches between them and [your own](../../plugins/presets/README.md#make-your-own). You can make the same calls directly in `init.lua`. Use `/theme` to choose among 14 first-party color themes without changing the layout. Load policy is in [decision 0086](../decisions/0086-required-components-and-plugins.md); the [plugin guide](../../plugins/README.md) gives the setup steps.
-
-## The quiet preset
-
-This is the design of [`quiet`](../../plugins/presets/looks/quiet.lua), a look of `mote.ui.presets`. Its tool calls are the `summary` layout of [`mote.tools`](../../plugins/tools/README.md).
-
-Keep Pi’s compactness and borrow Codex’s distinction between an answer and the work behind it. Give code and assistant prose the most space. Use whitespace and muted labels before adding boxes. Reserve strong colors for meaningful changes, focus and failures. Include words or symbols so color is never the only signal. Tool icons use Nerd Font glyphs. Keep the tool names readable even if the terminal lacks those glyphs.
-
-In Mote's own look and `quiet`, user messages and the editor share a padded, borderless band. In `codex` the marker of both is at the left edge of that band. `claude-code` draws a message as one shaded row and the editor between two rules. A switch redraws the messages already sent. Assistant prose stays on the terminal background, with one blank row before each reply. The preset supplies that space once per message, not once per streaming update. Tool summaries use muted labels and a red failure mark. Inline diffs keep their own addition and removal highlights.
-
-The editor follows the transcript. When a picker closes or a draft shrinks, unused rows belong below the footer. Only content that runs out of room pushes earlier rows into native scrollback.
-
-Visual reference: [Pi](https://github.com/earendil-works/pi), installed `@earendil-works/pi-coding-agent` 1.10.0, inspected 2026-12-22 (package revision unavailable). The layout follows a user-provided screenshot of Pi with Catppuccin Mocha. I also checked `dist/modes/interactive/theme/dark.json` and `components/{user-message,assistant-message,tool-execution}.js` under the same interactive directory. Mote expresses those choices in Lua 5.4 rather than adding Pi’s widgets or importing its renderer.
-
-The tool layout follows the user's local Pi `quiet-transcript` extension, not stock Pi. Reference: `draw.ts`, `summary.ts`, `output.ts` and `diff-blocks.ts`, inspected 2026-12-23 (revision unavailable). The preset groups routine work by kind, labels `SKILL.md` reads by skill, and hides successful `todo` calls. Commands and Code Mode join the reads around them, so a run between two replies or edits is one row. It has counts, failures and the time taken, but no file names or commands: those are in the activity row while a call runs, and in the expanded transcript. When the row does not fit, each kind gets its own. Edits, writes and failures stay visible. The expanded transcript shows the recorded inputs and results, including calls left out of the summary.
-
-```text
- Add support for configurable retry limits.
-
-
-  I'll check how retries are currently handled.
-
- ▸ 󰈙 read 2 ·  shell · 0.4s
-
- 󰏫 edit  src/agent_loop.rs  +1 -1
- │ 142   let retry = RetryPolicy {
- │ 143 -     max_attempts: 3,
- │ 143 +     max_attempts: config.max_attempts,
- ╰ 144   };
-
- ▸  shell · 1.2s
-
-  Retry limits are now configurable through RetryPolicy.
-  The existing default remains three attempts.
-
- Write a message…
-
-  ~/Projects/Mote  main                  12% context · OpenCode Go
-```
-
-During a turn, keep the draft visible. Show what is running and how long it has taken: the turn first, then the call with its own time and how many wait behind it. The last call stays until the next reply, so the row does not flicker between steps. When space runs out, drop secondary metadata before clipping the active input line.
-
-```text
- ▸ 󰈙 read 2 ·  shell 2 · 2 running
-
- ⠹ 12s · 1.2K out ·  cargo test --locked · 3s · +1
-
- Write a message…
-
-  main                         deepseek-v4.1-flash · 18% context
-```
+A **preset**, or look, is one Lua file that makes UI calls and returns options for the plugins that draw the rest, such as [`mote.tools`](../../plugins/tools/README.md) and [`mote.line`](../../plugins/line/README.md). Mote's own look is native Rust and needs no preset ([visual language](visual-language.md)). The plugin `mote.ui.presets` ships the `codex`, `claude-code` and `mote-minimal` looks, and `/preset` switches between them and [your own](../../plugins/presets/README.md#make-your-own). You can make the same calls directly in `init.lua`. Use `/theme` to choose among 14 first-party color themes without changing the layout. Load policy is in [decision 0086](../decisions/0086-required-components-and-plugins.md); the [plugin guide](../../plugins/README.md) gives the setup steps.
 
 Moving through `/theme` previews a palette on live surfaces only. Confirming one [rebuilds the transcript](frontend.md#scrollback-and-the-live-area) in the new colors.
 
@@ -219,19 +169,19 @@ end)
 
 One plugin draws the whole footer. For a footer that several plugins can add to, use [`mote.line`](../../plugins/line/README.md): a plugin exports `line_items`, a look offers options for it with `ui.options`, and your options decide the rows, order and colours. The looks of the presets plugin do that, and have no footer without it. The hook accepts several rows, is called again when its context changes, and `mote.ui.request_refresh("<status>")` asks for one more call.
 
-To share a look, put those calls in a [plugin’s `setup` function](extension-host.md) and load it like any other plugin. Enable the presets plugin with the `quiet` look to fill in untouched surfaces, or leave it out for a complete replacement:
+To share a look, put those calls in a [plugin’s `setup` function](extension-host.md) and load it like any other plugin. Enable the presets plugin with the `codex` look to fill in untouched surfaces, or leave it out for a complete replacement:
 
 ```lua
--- init.lua: quiet fills in untouched surfaces, minimal overrides some
+-- init.lua: codex fills in untouched surfaces, minimal overrides some
 return {
-    { "Prometheus1400/Mote", plugins = { { "mote.ui.presets", opts = { preset = "quiet" } } } },
+    { "Prometheus1400/Mote", plugins = { { "mote.ui.presets", opts = { preset = "codex" } } } },
     { "./presets/minimal.lua" },
 }
 ```
 
 Mote resolves each hook independently. Direct calls in `init.lua` take priority over user plugins, which take priority over Mote's own. The presets are a user plugin here. Within a tier, the last successful registration wins, so list your plugin after them. Failed setup publishes nothing. A broken callback produces a diagnostic and a readable fallback for that surface. Independent widgets, custom tool views and editor replacements keep working.
 
-The `messages` callback receives `role = "thinking"` only when thinking is shown. Return prefix rows to change the label or `nil` for the native **Thinking** label. The native label and body share the same indentation. `quiet`, `codex` and `claude-code` supply their own prefixes: `quiet` omits the heading and uses its one-column prose indent; `codex` uses an italic `• Thinking` heading above a two-column body; `claude-code` uses an italic `⏺ Thinking` heading and its `⎿` result marker before the body. `mote-minimal` keeps the native label. The body renders Markdown with its text and code kept in `message.thinking`; a look does not receive the thinking text through this hook.
+The `messages` callback receives `role = "thinking"` only when thinking is shown. Return prefix rows to change the label or `nil` for the native **Thinking** label. The native label and body share the same indentation. `codex` uses an italic `• Thinking` heading above a two-column body. `claude-code` uses an italic `⏺ Thinking` heading and its `⎿` result marker before the body. `mote-minimal` keeps the native label. The body renders Markdown with its text and code kept in `message.thinking`; a look does not receive the thinking text through this hook.
 
 The `composer` callback can set `background` to a theme token and `padding` to a table with `left`, `right`, `top` and `bottom` cell counts. Set `border = false` and `prompt = ""` for a band without rules or a prompt marker.
 
@@ -262,7 +212,6 @@ mote.tools.register({ name = "deploy", handler = run, display = {
 | Native | `• deployed shop · to eu-west` |
 | `codex` | `• Deployed shop (to eu-west)` |
 | `claude-code` | `⏺ Deploy(shop)` with `⎿  Deployed shop (to eu-west)` below |
-| `quiet` | `deployed shop · to eu-west`; several calls become a count under the label |
 | `mote-minimal` | `• started dev server` |
 
 - **When:** it runs each time the call is drawn, also for old sessions. Derive the answer from the call alone. It does not run while the model is still writing the arguments. Return `nil` to leave a call to the other hints.

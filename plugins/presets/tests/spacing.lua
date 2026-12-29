@@ -1,7 +1,7 @@
 -- One blank row between the blocks of the transcript in each preset, the same
 -- live, replayed and resumed, and a composer that does not move up in a turn.
 
-local LOOKS = { "quiet", "codex", "claude-code" }
+local LOOKS = { "codex", "claude-code" }
 local WIDTHS = { 20, 40, 100 }
 local KINDS = { "user", "prose", "ok", "failed", "unknown" }
 -- The last answer of a session, and a draft that says the screen is drawn.
@@ -26,12 +26,6 @@ local function is_tool(kind) return kind == "ok" or kind == "failed" or kind == 
 local function marker(kind, index)
 	local names = { user = "USERMARK", prose = "PROSEMARK", ok = "README", failed = "missing", unknown = "nosuch" }
 	return names[kind] .. index
-end
-
--- The one row of quiet says that a call read something, not what.
-local function shown(look, expanded, kind, index)
-	if look == "quiet" and kind == "ok" and not expanded then return "\u{f0219} read" end
-	return marker(kind, index)
 end
 
 local function call(kind, index)
@@ -259,8 +253,8 @@ for _, look in ipairs(LOOKS) do
 						local case = ("%s: %s then %s"):format(context, first, second)
 						-- The second prose starts a turn, so its prompt follows the first.
 						local markers = {
-							shown(look, expanded, first, 1),
-							(first == "prose" and second == "prose") and "PROMPT" or shown(look, expanded, second, 2),
+							marker(first, 1),
+							(first == "prose" and second == "prose") and "PROMPT" or marker(second, 2),
 						}
 						local count = blanks(slice, 1, #slice.rows) - inside_group(slice, first, second, markers)
 						eq(count, blocks(first, second) - 1, case .. listed(slice))
@@ -274,7 +268,7 @@ for _, look in ipairs(LOOKS) do
 		-- nobody answered, in another place.
 		test("a session that ends without an answer looks the same again in " .. mode, function()
 			for _, last in ipairs({ "user", "ok", "failed", "unknown" }) do
-				local markers = { marker("prose", 1), shown(look, expanded, last, 2) }
+				local markers = { marker("prose", 1), marker(last, 2) }
 				local paths = three_paths(on(look), script_pair("prose", last), 100, expanded, markers[2])
 				for _, path in ipairs(paths) do
 					local screen = path[2].screen
@@ -461,9 +455,9 @@ local SCENARIOS = {
 
 for _, look in ipairs(LOOKS) do
 	for name, play in pairs(SCENARIOS) do
-		-- Known gap: a reply with no text commits nothing, and these looks put
-		-- a gap row above the working row that goes at turn end.
-		if not (name == "an empty reply" and (look == "quiet" or look == "codex")) then
+		-- An empty reply in the Codex look leaves no row to replace the gap
+		-- above the working row when the turn ends.
+		if not (name == "an empty reply" and look == "codex") then
 			for _, fresh in ipairs({ false, true }) do
 				if not fresh or name == "prose and a tool" then
 					local case = ("%s in %s%s"):format(name, look, fresh and ", in a new session" or "")
@@ -559,7 +553,7 @@ for _, look in ipairs(LOOKS) do
 		for _, write in ipairs(writes) do
 			lacks(listed(write), "ARGSMARK")
 		end
-		local read = look == "quiet" and " read" or "README1"
+		local read = "README1"
 		local columns = {}
 		for _, screen in ipairs(screens) do
 			if find(screen, "SCENARIO") then

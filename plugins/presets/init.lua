@@ -20,7 +20,6 @@ local MAX_NAME = 32
 
 local BUILT_IN = {
 	{ name = NATIVE, build = function() return {} end },
-	{ name = "quiet", build = require("./looks/quiet.lua") },
 	{ name = "codex", build = require("./looks/codex.lua") },
 	{ name = "claude-code", build = require("./looks/claude-code.lua") },
 	{ name = "mote-minimal", build = require("./looks/mote-minimal.lua") },

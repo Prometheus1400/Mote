@@ -485,8 +485,8 @@ fn is_tool(kind: Kind) -> bool {
 
 /// Checks the separation between two blocks. Adjacent tool calls form one
 /// tool group by design, so a tool pair must stay unbroken. Tool rows can
-/// collapse or truncate their names (quiet at 20 columns), so a tool block
-/// is located only when its marker is visible; the total blank-row count
+/// collapse or truncate their names, so a tool block is located only when
+/// its marker is visible. The total blank-row count
 /// in `matrix` still applies then. Prose and user markers are always shown,
 /// so those pairs must be located.
 /// Blank rows inside the tool group that a tool pair forms, from the first

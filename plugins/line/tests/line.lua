@@ -94,7 +94,7 @@ test("it shows facts and the items of every plugin", function()
 end)
 
 test("thinking visibility follows effort in every look", function()
-	for _, look in ipairs({ "default", "quiet", "codex", "claude-code" }) do
+	for _, look in ipairs({ "default", "codex", "claude-code" }) do
 		local preset = look ~= "default" and (", { 'mote.ui.presets', opts = { preset = '%s' } }"):format(look)
 		local s = start("{}", preset)
 		local rows, spans = draw(s, 120, { thinking_visible = true })

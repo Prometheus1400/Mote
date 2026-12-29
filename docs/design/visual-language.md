@@ -167,7 +167,7 @@ selection and search keep working.
   line takes the place of that blank row, directly under the newest reply or
   call. Only a prompt with no output yet keeps a gap above the line. Live content
   that is discarded leaves blank rows until new output fills them. The one
-  exception is a reply with no text on quiet and codex, which gives back the
+  exception is a reply with no text in the Codex look, which gives back the
   gap row above the running line.
 - **Native look: no activity row, no footer.** With no plugin loaded, the
   native look draws neither a working row nor a footer. [`mote.activity`](../../plugins/activity/README.md)

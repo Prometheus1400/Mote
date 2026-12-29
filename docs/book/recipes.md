@@ -22,13 +22,12 @@ return {
 }
 ```
 
-## A quiet screen
+## Compact tool summaries
 
 ```lua
 return {
     { "Prometheus1400/Mote", plugins = {
-        "mote.line", "mote.tools", "mote.activity",
-        { "mote.ui.presets", opts = { preset = "quiet" } },
+        { "mote.tools", opts = { layout = "summary" } },
     } },
 }
 ```

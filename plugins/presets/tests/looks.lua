@@ -1,7 +1,7 @@
 -- What each look draws of tool calls, messages, the footer, notices and the
 -- composer. The calls are records in the shape of the `tool_group` context.
 
-local LOOKS = { "quiet", "codex", "claude-code" }
+local LOOKS = { "codex", "claude-code" }
 local WIDTHS = { 20, 40, 100 }
 
 -- A session on `look`, with the plugins that leave their drawing to it.
@@ -512,7 +512,7 @@ test("the footer shows nothing for what is unknown", function()
 end)
 
 test("a long notice wraps onto indented rows and keeps every word", function()
-	local notice = "presets: mote (current), quiet, codex, claude-code. Switch with /preset <name>."
+	local notice = "presets: mote (current), codex, claude-code. Switch with /preset <name>."
 	local function words(text)
 		local out = {}
 		for word in text:gmatch("%S+") do
@@ -562,7 +562,6 @@ test("each look gives the working row and the dock its own marks", function()
 		mote.extensions.export("dock_rows", function() return { { id = "a", label = "server" } } end)
 	end },]]
 	for _, case in ipairs({
-		{ "quiet", "⠋ working", "server" },
 		{ "codex", "• Working (ctrl+c to interrupt)", "Background tasks" },
 		{ "claude-code", "✻ Working… (ctrl+c to interrupt)", "Background tasks", "❯ ⏺ server" },
 	}) do

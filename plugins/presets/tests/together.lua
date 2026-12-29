@@ -34,7 +34,6 @@ end, { scope = 'global', shortcut = 'ctrl+x' })]==]
 
 for _, case in ipairs({
 	{ "mote", "◇ Server exited", "\n  … 1 earlier line", "\n  one\n" },
-	{ "quiet", "◇ Server exited", "\n  … 1 earlier line", "\n  one\n" },
 	{ "codex", "• Server exited", "\n  └ … +1 line", "\n  └ one\n" },
 	{ "claude-code", "⏺ Server exited", "\n  ⎿  … +3 lines (ctrl+o", "\n  ⎿  one\n" },
 }) do
@@ -58,7 +57,6 @@ end
 
 for _, case in ipairs({
 	{ "mote", "\n ▌ /probe-one    the first\n   /probe-three  the third", "▌ apple" },
-	{ "quiet", "\n /probe-one    the first\n /probe-three  the third", "› apple" },
 	{ "codex", "\n\n  /probe-one    the first\n  /probe-three  the third", "› apple" },
 	{ "claude-code", "─\n  /probe-one    the first\n  /probe-three  the third", "❯ apple" },
 }) do

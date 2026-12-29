@@ -45,7 +45,7 @@ end)
 
 for look, wanted in pairs({
 	mote = "Mote ",
-	quiet = "Mote ",
+
 	codex = "│ >_ Mote (v",
 	["claude-code"] = "│ ✻ Welcome to Mote",
 }) do

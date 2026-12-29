@@ -109,7 +109,6 @@ end)
 for look, case in pairs({
 	["claude-code"] = { "⎿   Queued: idea", "queued" },
 	codex = { "↳ idea", "queued" },
-	quiet = { "↳ 1 queued", "⧗" },
 }) do
 	test("the queue in the look " .. look, function()
 		local _, t = start("{}", (", { 'mote.ui.presets', opts = { preset = '%s' } }"):format(look))
@@ -157,7 +156,7 @@ test("any plugin hears of the queue and can send the draft", function()
 end)
 
 -- The rows for work in progress come from one place, whatever is installed.
-for _, look in ipairs({ "claude-code", "codex", "quiet", "mote" }) do
+for _, look in ipairs({ "claude-code", "codex", "mote" }) do
 	test("the working row is that of the activity plugin in the look " .. look, function()
 		local s, t = start(
 			"{}",

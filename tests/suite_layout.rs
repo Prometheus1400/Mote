@@ -164,7 +164,7 @@ fn no_rust_source_names_a_preset() {
         let source = fs::read_to_string(&path).unwrap();
         // Test modules sit at the end of each file.
         let production = source.split("#[cfg(test)]").next().unwrap();
-        for name in ["quiet", "codex", "claude-code"] {
+        for name in ["codex", "claude-code"] {
             for quote in ['"', '\''] {
                 let literal = format!("{quote}{name}{quote}");
                 if production.contains(&literal) {
