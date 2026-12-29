@@ -861,6 +861,13 @@ impl ToolGroupTracker {
         }
     }
 
+    /// Whether calls are waiting in a group that is not printed yet.
+    pub fn is_open(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|group| !group.calls.is_empty())
+    }
+
     /// Follow the transcript's mode: a change re-renders the open group.
     pub fn set_expanded(&mut self, expanded: bool) {
         if self.expanded != expanded {

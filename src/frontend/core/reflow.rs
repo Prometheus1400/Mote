@@ -344,6 +344,7 @@ async fn replay_inner<P: SessionPort + 'static>(
                 tone: ReplayNoticeTone::Muted,
                 owner: None,
                 persist: false,
+                above_group: false,
                 saved: false,
             },
             width,
@@ -552,18 +553,26 @@ async fn render_replay_rows(
             .collect()
     };
 
+    // Saved notices come from the session's own records, so a resumed or
+    // forked session shows them where they were posted.
+    let saved_notices = persisted_notices(records, snapshot.boundary.session.clone());
+    // A group of calls stops at anything printed between them. A notice
+    // posted while it was open was printed above it, and stops nothing.
+    let mut breaks: Vec<Pos> = snapshot
+        .notices
+        .iter()
+        .filter(|notice| notice.session == snapshot.boundary.session)
+        .chain(&saved_notices)
+        .filter(|notice| !notice.above_group)
+        .map(|notice| notice.after)
+        .collect();
+    breaks.extend(selected_streams.iter().map(|(stream, _)| stream.after));
+    breaks.extend(snapshot.runs.iter().map(|run| run.after));
+
     let mut rows_by_pos: BTreeMap<Pos, Vec<StyledLine>> = BTreeMap::new();
     let mut tail_rows = Vec::new();
     if let (Some(loaded), Some(summary)) = (host, summary) {
         summary.clear_pending_calls();
-        let mut breaks: Vec<Pos> = snapshot
-            .notices
-            .iter()
-            .filter(|notice| notice.session == snapshot.boundary.session)
-            .map(|notice| notice.after)
-            .collect();
-        breaks.extend(selected_streams.iter().map(|(stream, _)| stream.after));
-        breaks.extend(snapshot.runs.iter().map(|run| run.after));
         let blocks = summary
             .render_page_styled_with_breaks(
                 loaded,
@@ -599,7 +608,70 @@ async fn render_replay_rows(
 
     let first_pos = records.first().map(|record| record.pos);
     let last_pos = records.last().map(|record| record.pos).unwrap_or(0);
+    // Every notice, in the order posted: unsaved ones with the rows their
+    // notifier drew, then saved ones.
+    let mut notices: Vec<(&ReplayNotice, Vec<StyledLine>)> = Vec::new();
+    for notice in &snapshot.notices {
+        if notice.session != snapshot.boundary.session {
+            continue;
+        }
+        if notice.after > 0 {
+            match first_pos {
+                Some(first) if notice.after >= first => {}
+                _ => continue,
+            }
+        }
+        // A notifier's rows replace the native ones. Without a notifier, or
+        // when it answers nil, the native look draws; no rows hides it.
+        let rows = match notice_rows.get(&notice.order) {
+            Some(Some(rows)) => rows.clone(),
+            _ => replay_notice_rows(notice, width, snapshot.transcript.gutter),
+        };
+        notices.push((notice, rows));
+    }
+    for notice in &saved_notices {
+        let render = match host {
+            Some(loaded) => {
+                crate::terminal::frontend::ui::render_notice(
+                    loaded,
+                    &snapshot.theme,
+                    notice,
+                    width,
+                    true,
+                    snapshot.now_ms,
+                )
+                .await
+                .rows
+            }
+            None => None,
+        };
+        let rows =
+            render.unwrap_or_else(|| replay_notice_rows(notice, width, snapshot.transcript.gutter));
+        notices.push((notice, rows));
+    }
+    notices.retain(|(_, rows)| !rows.is_empty());
+    notices.sort_by_key(|(notice, _)| (notice.after, notice.order));
+
     let mut events: Vec<KeyedRows> = Vec::new();
+    // Notices that go above a group, by the record with its first call.
+    let mut above: BTreeMap<Pos, Vec<KeyedRows>> = BTreeMap::new();
+    for (notice, rows) in notices {
+        let start = notice.above_group.then(|| {
+            group_start(
+                records,
+                notice.after,
+                &breaks,
+                snapshot.view.thinking_visible,
+            )
+        });
+        match start.flatten() {
+            Some(pos) => {
+                let rows = (pos, 0, pos, BlockKind::Notice, rows);
+                above.entry(pos).or_default().push(rows);
+            }
+            None => events.push((notice.after, 1, notice.order, BlockKind::Notice, rows)),
+        }
+    }
     for record in records {
         if snapshot.view.thinking_visible
             && let Entry::Assistant(reply) = &record.entry
@@ -628,16 +700,26 @@ async fn render_replay_rows(
             }
             _ => 0,
         };
+        let notices_above = above.remove(&record.pos).unwrap_or_default();
         if prose_rows > 0 && prose_rows < rows.len() {
             let mut rows = rows;
             let calls = rows.split_off(prose_rows);
             events.push((record.pos, 0, record.pos, BlockKind::Prose, rows));
+            events.extend(notices_above);
             events.push((record.pos, 0, record.pos, BlockKind::ToolGroup, calls));
         } else {
             // A `!` run's block follows the expanded view like a tool call.
             let rows = shell_view::record_rows(&record.entry, width, snapshot.view.expanded)
                 .unwrap_or(rows);
-            events.push((record.pos, 0, record.pos, record_block_kind(record), rows));
+            let drawn = (record.pos, 0, record.pos, record_block_kind(record), rows);
+            // With nothing but text here, the group's rows are elsewhere.
+            if prose_rows > 0 {
+                events.push(drawn);
+                events.extend(notices_above);
+            } else {
+                events.extend(notices_above);
+                events.push(drawn);
+            }
         }
     }
     for (stream, source) in selected_streams {
@@ -651,27 +733,6 @@ async fn render_replay_rows(
         let body = markdown::render(source, body_width, &snapshot.markdown_style);
         let lines = apply_message_prefix(&snapshot.prefixes.assistant, body, true);
         events.push((stream.after, 1, stream.order, BlockKind::Prose, lines));
-    }
-    for notice in &snapshot.notices {
-        if notice.session != snapshot.boundary.session {
-            continue;
-        }
-        if notice.after > 0 {
-            match first_pos {
-                Some(first) if notice.after >= first => {}
-                _ => continue,
-            }
-        }
-        // A notifier's rows replace the native ones. Without a notifier, or
-        // when it answers nil, the native look draws; no rows hides it.
-        let rows = match notice_rows.get(&notice.order) {
-            Some(Some(rows)) => rows.clone(),
-            _ => replay_notice_rows(notice, width, snapshot.transcript.gutter),
-        };
-        if rows.is_empty() {
-            continue;
-        }
-        events.push((notice.after, 1, notice.order, BlockKind::Notice, rows));
     }
     for run in &snapshot.runs {
         if run.session != snapshot.boundary.session {
@@ -688,31 +749,6 @@ async fn render_replay_rows(
             snapshot.view.expanded,
         );
         events.push((run.after, 1, run.order, BlockKind::Shell, rows));
-    }
-    // Saved notices come from the session's own records, so a resumed or
-    // forked session shows them where they were posted.
-    for notice in persisted_notices(records, snapshot.boundary.session.clone()) {
-        let render = match host {
-            Some(loaded) => {
-                crate::terminal::frontend::ui::render_notice(
-                    loaded,
-                    &snapshot.theme,
-                    &notice,
-                    width,
-                    true,
-                    snapshot.now_ms,
-                )
-                .await
-                .rows
-            }
-            None => None,
-        };
-        let rows = render
-            .unwrap_or_else(|| replay_notice_rows(&notice, width, snapshot.transcript.gutter));
-        if rows.is_empty() {
-            continue;
-        }
-        events.push((notice.after, 1, notice.order, BlockKind::Notice, rows));
     }
     if !tail_rows.is_empty() {
         events.push((last_pos, 2, 0, BlockKind::ToolGroup, tail_rows));
@@ -744,6 +780,39 @@ async fn render_replay_rows(
         ));
     }
     (rebuilt, previous)
+}
+
+/// The record that holds the first call of the group open after position
+/// `after`, or `None` when no group is open there. What ends a group is what
+/// ends one in [`ToolHistorySummaryState`].
+fn group_start(
+    records: &[Record],
+    after: Pos,
+    breaks: &[Pos],
+    thinking_visible: bool,
+) -> Option<Pos> {
+    let split = breaks.iter().copied().filter(|&at| at < after).max();
+    let mut start = None;
+    for record in records {
+        if record.pos > after || split.is_some_and(|split| record.pos <= split) {
+            continue;
+        }
+        match &record.entry {
+            Entry::User(_) | Entry::Message(_) => start = None,
+            Entry::Assistant(reply) => {
+                if !reply.text.trim().is_empty()
+                    || (thinking_visible && !reply.thinking.trim().is_empty())
+                {
+                    start = None;
+                }
+                if !reply.calls.is_empty() {
+                    start.get_or_insert(record.pos);
+                }
+            }
+            Entry::Tool(_) | Entry::Extension(_) => {}
+        }
+    }
+    start
 }
 
 /// Rows of every session notice as its notifier draws them on replay.
@@ -801,6 +870,11 @@ pub(super) fn persisted_notices(
                 .get("owner")
                 .and_then(|owner| owner.as_str())
                 .map(str::to_string);
+            let above_group = ext
+                .payload
+                .get("above_group")
+                .and_then(|above| above.as_bool())
+                .unwrap_or(false);
             Some(ReplayNotice {
                 session: session.clone(),
                 after: record.pos,
@@ -809,6 +883,7 @@ pub(super) fn persisted_notices(
                 tone,
                 owner,
                 persist: true,
+                above_group,
                 saved: true,
             })
         })

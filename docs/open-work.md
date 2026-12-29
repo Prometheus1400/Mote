@@ -31,6 +31,7 @@ Agreed with Kaleb on 2026-12-28. Mote and its plugins get one version, one tag a
 ## Gaps
 
 - [Writing an extension](writing-extensions.md): nothing outside a clone of Mote can run a plugin's Lua tests. A plugin that `init.lua` loads by path cannot be given a name, so its exports are found under that path. `mote --headless --invoke` does not print the notices of a plugin's command.
+- Headless runs, `--json` included, neither show nor save plugin notices, `persist = true` ones too: only the terminal takes them from the extension host (found by reading `take_notices` and its callers, not tried). A resumed session in the terminal does not have them.
 - [`mote.subagents`](../plugins/subagents/README.md) does not show progress inside its tool call, how many agents an agent has started, or permission prompts from an agent.
 
 - [Model sizes](design/providers.md#context-windows) have to be refreshed by hand, and nothing says when the list is old. ChatGPT sizes are copied from Pi's list.

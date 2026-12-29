@@ -16,6 +16,8 @@ The session owns the conversation. The loop runs one step at a time for it. Only
 | Retry | Idle | Start a turn on the history as it stands ([below](#retrying)) |
 | Cancel | During a turn | Stop the turn. Ignored once the final save has started |
 
+Saved [notices](../decisions/0089-minimal-native-look-and-notices.md) and effort choices are recorded during a turn too: no request carries them, so they cannot change what the turn is doing. Any other record from outside a turn is refused with "busy" until it ends.
+
 A client attaches by getting [the current state and a subscription together](../decisions/0046-frontend-snapshot-and-subscription.md), so nothing is missed or seen twice. A client that falls behind attaches again.
 
 ## Driving a session from another program

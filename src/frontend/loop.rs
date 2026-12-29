@@ -279,6 +279,17 @@ async fn track_record(
     (closing, bridge.feed_tool_record(record))
 }
 
+/// Put `notices` after everything the batch already draws: a diagnostic about
+/// a failed save goes below its notice. An attach that follows stays after
+/// them, so they belong to the session they are about.
+fn after_drawn(effects: &mut Vec<Effect>, notices: Vec<Effect>) {
+    let drawn = effects
+        .iter()
+        .rposition(|effect| matches!(effect, Effect::Commit(_) | Effect::Notice(_)))
+        .map_or(0, |at| at + 1);
+    effects.splice(drawn..drawn, notices);
+}
+
 /// Draw a plugin's message with the look, before the core prints its record.
 async fn draw_agent_message(core: &mut TerminalCore, loaded: &Loaded, record: &Record) {
     let Entry::Message(message) = &record.entry else {
@@ -1007,6 +1018,7 @@ where
             pending_effects.extend(core.watch_context(bridge.appearance(), footer));
         }
         drop(current_host);
+        core.set_group_open(bridge.group_open());
         // Notices posted by handlers that return no effects of their own.
         pending_effects.splice(0..0, core.take_notice_effects());
         if !pending_effects.is_empty() || !pending_closing_commits.is_empty() {
@@ -1026,7 +1038,7 @@ where
                     ),
                 }
             }
-            effects.splice(0..0, core.take_notice_effects());
+            after_drawn(&mut effects, core.take_notice_effects());
             let mut commit_batches = std::mem::take(&mut pending_closing_commits);
             let mut effects = std::collections::VecDeque::from(effects);
             while let Some(effect) = effects.pop_front() {
@@ -2015,6 +2027,7 @@ where
                             draw_agent_message(&mut core, loaded, record).await;
                         }
                         core.set_tracker_active(tracker_owns_record);
+                        core.set_group_open(bridge.group_open());
                         effects.extend(core.on_live(event));
                         pending_effects.extend(effects);
                     }
@@ -2932,6 +2945,22 @@ mod tests {
             live_events,
             source_never_eof: false,
         }
+    }
+
+    #[test]
+    fn a_diagnostic_goes_after_its_notice_and_before_an_attach() {
+        let mut effects = vec![Effect::Notice(1), Effect::Attach];
+        after_drawn(&mut effects, vec![Effect::Notice(2)]);
+        assert_eq!(
+            effects,
+            [Effect::Notice(1), Effect::Notice(2), Effect::Attach]
+        );
+        let mut effects = vec![Effect::Attach, Effect::Notice(1)];
+        after_drawn(&mut effects, vec![Effect::Notice(2)]);
+        assert_eq!(
+            effects,
+            [Effect::Attach, Effect::Notice(1), Effect::Notice(2)]
+        );
     }
 
     #[tokio::test]

@@ -3997,16 +3997,7 @@ impl crate::terminal::SessionPort for PersistentHeadless {
         payload: serde_json::Value,
     ) -> Pending<'_, ResultOf<crate::contracts::Pos>> {
         let core = Arc::clone(&self.core);
-        Box::pin(async move {
-            let session = core.open_session_arc()?;
-            session
-                .append_extension(
-                    crate::contracts::NOTICE_OWNER.to_string(),
-                    crate::contracts::NOTICE_KIND.to_string(),
-                    payload,
-                )
-                .await
-        })
+        Box::pin(async move { core.open_session_arc()?.record_notice(payload).await })
     }
 
     fn queue(&self) -> Vec<PendingInput> {

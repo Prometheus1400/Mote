@@ -2318,7 +2318,8 @@ pub const EFFORT_KIND: &str = "selected";
 pub const EFFORT_REQUESTED_KEY: &str = "requested";
 
 /// Owner of the records that save a `persist = true` notice. Kind
-/// [`NOTICE_KIND`], payload `{text, level, owner}`.
+/// [`NOTICE_KIND`], payload `{text, level, owner, above_group}`. The last is
+/// true when the notice was printed above a group of calls still open.
 pub const NOTICE_OWNER: &str = "mote.notice";
 /// Kind of a saved notice record.
 pub const NOTICE_KIND: &str = "notice";

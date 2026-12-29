@@ -163,10 +163,10 @@ pub trait SessionPort: Send + Sync {
     fn steer(&self, turn: TurnId, text: String) -> Pending<'_, ResultOf<ControlReply>>;
     /// Queue a prompt to start its own turn after the current one.
     fn followup(&self, text: String) -> Pending<'_, ResultOf<ControlReply>>;
-    /// Save a `persist = true` notice with the open session. The payload is
-    /// `{text, level, owner}` of kind [`crate::contracts::NOTICE_KIND`]. The
-    /// default has no session store, so it fails and the notice is shown for
-    /// this run only.
+    /// Save a `persist = true` notice with the open session, during a turn or
+    /// between turns. The payload is described at
+    /// [`crate::contracts::NOTICE_OWNER`]. The default has no session store,
+    /// so it fails and the notice is shown for this run only.
     fn save_notice(
         &self,
         _payload: serde_json::Value,

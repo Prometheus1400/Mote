@@ -74,6 +74,8 @@ mod markdown_stream;
 mod markdown_terminal;
 #[path = "../message_prefixes.rs"]
 mod message_prefixes;
+#[path = "../notices.rs"]
+mod notices;
 #[path = "../plugin_picker.rs"]
 mod plugin_picker;
 #[path = "../reflow_scheduler.rs"]
