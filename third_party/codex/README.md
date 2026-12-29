@@ -10,8 +10,9 @@ Licensed under Apache-2.0 (`LICENSE`) with the Ratatui MIT notice preserved in
 
 - `codex-rs/tui/src/custom_terminal.rs`: `DrawCommand`, `diff_buffers`,
   `ModifierDiff`, and the cell/style drawing portion of `draw`, adapted in
-  `src/frontend/writer/diff.rs`. Mote omits OSC 8 hyperlinks, images/pets and
-  the optional color-disable flag, and emits relative vertical cursor movement
+  `src/frontend/writer/diff.rs`. Mote omits images/pets and the optional
+  color-disable flag, writes OSC 8 hyperlinks from its own spans (its own code,
+  in `src/frontend/link.rs` and `src/frontend/writer/frame.rs`), and emits relative vertical cursor movement
   with column-only horizontal movement so Mote's cursor-relative top-anchored
   inline geometry remains authoritative. Relevant `diff_buffers` unit tests
   from the same file are adapted in the module's test section.

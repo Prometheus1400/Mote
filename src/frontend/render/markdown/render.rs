@@ -514,6 +514,7 @@ fn span_with_style(text: impl Into<String>, style: &TextStyle, extra: Attributes
         token: style.token.clone(),
         attributes: style.attributes.merge(extra),
         background: style.background.clone(),
+        url: None,
     }
 }
 
@@ -540,6 +541,7 @@ fn push_span(
         token: token.clone(),
         attributes,
         background: bg.cloned(),
+        url: None,
     });
 }
 

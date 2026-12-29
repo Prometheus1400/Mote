@@ -35,6 +35,7 @@ use ratatui::layout::{Position, Rect, Size};
 use ratatui::style::{Color as RatColor, Modifier, Style};
 
 use crate::terminal::frontend::clock::Clock;
+use crate::terminal::frontend::link::{self, OpenLink};
 use crate::terminal::frontend::styled::{
     self, Color, Palette, ResolvedStyle, StyledLine, sanitize_styled_lines,
 };
@@ -42,6 +43,9 @@ use crate::terminal::frontend::terminal_modes::TerminalModes;
 
 mod caret;
 mod diff;
+mod frame;
+
+use frame::LiveFrame;
 
 pub(crate) use caret::restore_after_panic;
 
@@ -727,7 +731,7 @@ pub struct RatatuiSink<W: Write> {
     /// Input modes this sink hands over with the terminal. Fixtures that
     /// only render have none.
     modes: Option<TerminalModes>,
-    prev_live: Option<Buffer>,
+    prev_live: Option<LiveFrame>,
     pointer_capture: bool,
     screen: Size,
     viewport: Rect,
@@ -1066,8 +1070,8 @@ impl<W: Write> RatatuiSink<W> {
         Ok(())
     }
 
-    fn render_rows_buffer(&self, area: Rect, rows: &[styled::TypedLine]) -> Buffer {
-        let mut buffer = Buffer::empty(area);
+    fn render_rows(&self, area: Rect, rows: &[styled::TypedLine]) -> LiveFrame {
+        let mut frame = LiveFrame::new(Buffer::empty(area));
         for (row_index, line) in rows.iter().take(area.height as usize).enumerate() {
             let y = area.y + row_index as u16;
             for (column, cell) in line.cells.iter().take(area.width as usize).enumerate() {
@@ -1078,7 +1082,15 @@ impl<W: Write> RatatuiSink<W> {
                     continue;
                 }
                 let x = area.x + column as u16;
-                buffer.set_stringn(
+                frame.set_link(x, y, cell.link.as_ref());
+                // The columns a wide glyph covers lead where it does.
+                for (extra, next) in line.cells.iter().enumerate().skip(column + 1) {
+                    if !next.symbol.is_empty() || extra >= area.width as usize {
+                        break;
+                    }
+                    frame.set_link(area.x + extra as u16, y, next.link.as_ref());
+                }
+                frame.cells.set_stringn(
                     x,
                     y,
                     &cell.symbol,
@@ -1087,7 +1099,7 @@ impl<W: Write> RatatuiSink<W> {
                 );
             }
         }
-        buffer
+        frame
     }
 
     /// Write one laid-out styled row starting at the current cursor
@@ -1115,6 +1127,7 @@ impl<W: Write> RatatuiSink<W> {
             return Ok(());
         };
         let mut current_style: Option<ResolvedStyle> = None;
+        let mut open = OpenLink::default();
         for cell in &line.cells[..=last] {
             if cell.symbol.is_empty() {
                 continue;
@@ -1123,9 +1136,11 @@ impl<W: Write> RatatuiSink<W> {
                 self.set_style(cell.style)?;
                 current_style = Some(cell.style);
             }
+            open.set(&mut self.backend, cell.link.as_ref())?;
             write!(self.backend, "{}", cell.symbol)?;
         }
-        Ok(())
+        // Closed within the row, so a scroll or a clear is outside the link.
+        open.set(&mut self.backend, None)
     }
 
     /// Used display columns of one laid-out committed row. Plain
@@ -1153,9 +1168,10 @@ impl<W: Write> RatatuiSink<W> {
     /// upward wipes only live rows and never touches committed history above
     /// them. Leaves the cursor on the top cleared row when `true` is returned.
     fn clear_old_live(&mut self) -> io::Result<bool> {
-        let Some(buffer) = self.prev_live.take() else {
+        let Some(frame) = self.prev_live.take() else {
             return Ok(false);
         };
+        let buffer = frame.cells;
         let width = self.screen.width.max(1);
         let heights = Self::live_reflow_heights(&buffer, width);
         let rows = heights
@@ -1257,10 +1273,10 @@ impl<W: Write> RatatuiSink<W> {
         if known_had_live.is_none() && target_fits {
             let area = Rect::new(0, self.history_rows, width, desired_height);
             if let Some(previous) = self.prev_live.as_ref()
-                && previous.area == area
+                && previous.cells.area == area
             {
-                let next = self.render_rows_buffer(area, &planned);
-                let commands = diff::diff_buffers(previous, &next);
+                let mut next = self.render_rows(area, &planned);
+                let commands = next.diff_from(previous);
                 if commands.is_empty() {
                     self.prev_live = Some(next);
                     self.viewport = area;
@@ -1268,7 +1284,8 @@ impl<W: Write> RatatuiSink<W> {
                     // The caret can move while no cell changes.
                     return self.place_cursor(caret, desired_height);
                 }
-                let start_row = previous.area.y + previous.area.height.saturating_sub(1);
+                let start_row =
+                    previous.cells.area.y + previous.cells.area.height.saturating_sub(1);
                 let end_row = area.y + area.height.saturating_sub(1);
                 let end_column = planned
                     .get(shown.saturating_sub(1))
@@ -1280,6 +1297,7 @@ impl<W: Write> RatatuiSink<W> {
                 diff::draw_relative(
                     &mut self.backend,
                     commands.into_iter(),
+                    |x, y| next.link(x, y),
                     start_row,
                     end_row,
                     end_column,
@@ -1336,7 +1354,7 @@ impl<W: Write> RatatuiSink<W> {
             .history_rows
             .min(screen_height.saturating_sub(desired_height));
         let area = Rect::new(0, self.history_rows, width, desired_height);
-        let next = self.render_rows_buffer(area, planned);
+        let next = self.render_rows(area, planned);
         self.prev_live = Some(next);
         self.backend.cursor = Some(Position {
             x: column - 1,
@@ -1476,8 +1494,8 @@ impl<W: Write> RatatuiSink<W> {
         let old_live = self
             .prev_live
             .as_ref()
-            .map(|buffer| {
-                Self::live_reflow_heights(buffer, new_width)
+            .map(|frame| {
+                Self::live_reflow_heights(&frame.cells, new_width)
                     .into_iter()
                     .sum::<usize>()
             })
@@ -1556,6 +1574,13 @@ impl<W: Write> RatatuiSink<W> {
         self.restored = true;
         let mut first_error = None;
         if let Err(error) = self.leave_caret() {
+            first_error = Some(error);
+        }
+        // A failed write can leave a link open, which a style reset keeps.
+        if self.failed
+            && let Err(error) = self.backend.write_all(link::CLOSE)
+            && first_error.is_none()
+        {
             first_error = Some(error);
         }
         // The cursor is back on the last row of the live frame. Move the shell

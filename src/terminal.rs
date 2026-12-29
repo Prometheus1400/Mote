@@ -213,6 +213,7 @@ impl TerminalModeGuard<io::Stdout> {
                 if let Some(keyboard) = state {
                     let mut out = io::stdout();
                     let _ = crossterm::queue!(out, crossterm::terminal::EndSynchronizedUpdate);
+                    let _ = out.write_all(frontend::link::CLOSE);
                     frontend::writer::restore_after_panic(&mut out);
                     let _ = restore_terminal_output(&mut out, true);
                     let _ = keyboard.pop(&mut out);

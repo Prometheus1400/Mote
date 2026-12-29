@@ -12,6 +12,7 @@ pub mod composer_elements;
 pub mod core;
 pub mod external_editor;
 pub mod input;
+pub mod link;
 pub mod list_picker;
 #[path = "loop.rs"]
 pub mod loop_;
@@ -35,6 +36,7 @@ pub mod writer;
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use core::{Effect, PagePurpose, PageToken, TerminalCore};
 pub use input::{CrosstermInput, InputEvent, InputSource, QueueInput, SharedQueueInput};
+pub use link::Link;
 pub use loop_::{LoopConfig, run_terminal};
 pub use picker::{
     MaskedPrompt, ModelPicker, ProviderActionReply, ProviderOverview, SecretInput, model_label,

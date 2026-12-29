@@ -64,6 +64,8 @@ mod file_mentions;
 mod group_trace;
 #[path = "../keyboard_appearance.rs"]
 mod keyboard_appearance;
+#[path = "../links.rs"]
+mod links;
 #[path = "../looks.rs"]
 mod looks;
 #[path = "../markdown_stream.rs"]
