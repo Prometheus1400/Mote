@@ -4,13 +4,14 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
-use tracing::{Event as TraceEvent, Instrument};
+use tracing::subscriber::NoSubscriber;
+use tracing::{Dispatch, Event as TraceEvent, Instrument};
 use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::{Layer, Registry};
 
@@ -193,8 +194,21 @@ struct CaptureSubscriber {
     capture: Arc<Mutex<Capture>>,
 }
 
+/// Make `tracing` ask every subscriber about a new trace point.
+///
+/// It remembers for the whole process whether a trace point is on. While there
+/// is one subscriber, it asks only the thread that reaches the point first. That
+/// can be another test, which has none, and the point is then off for the test
+/// that captures too. With these two there is never only one.
+fn keep_trace_points_on() {
+    static OTHERS: LazyLock<[Dispatch; 2]> =
+        LazyLock::new(|| [(); 2].map(|()| Dispatch::new(NoSubscriber::new())));
+    LazyLock::force(&OTHERS);
+}
+
 impl CaptureSubscriber {
     fn install() -> (Arc<Mutex<Capture>>, tracing::subscriber::DefaultGuard) {
+        keep_trace_points_on();
         let capture = Arc::new(Mutex::new(Capture::default()));
         let subscriber = Registry::default().with(CaptureSubscriber {
             capture: Arc::clone(&capture),
