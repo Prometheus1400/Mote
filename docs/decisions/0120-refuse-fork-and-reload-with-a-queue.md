@@ -1,7 +1,8 @@
 # 0120. Refuse to fork or reload while messages are queued
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-29
+Decision maker: Kaleb
 
 ## Context
 
