@@ -133,7 +133,7 @@ impl HeadlessCore {
             return Ok(());
         };
         if session.effort_state().await?.selected == EffortChoice::ProviderDefault {
-            self.restore_session_effort(&session, true).await?;
+            self.restore_session_effort(&session, true, None).await?;
         }
         Ok(())
     }

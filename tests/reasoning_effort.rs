@@ -1113,6 +1113,101 @@ mod headless {
         resume_and_fork_follow_the_selection_record(true).await;
     }
 
+    /// `--effort` is in no history, so going into the same session again has to
+    /// bring it along.
+    async fn reload_keeps_a_launch_effort(saved: bool) {
+        let env = env(false, None);
+        let api = key(API, "gpt-5.2");
+        let script = Script::new(vec![text("hi")]);
+        let actions = Actions::new(vec![(api.clone(), script.clone())], &api);
+
+        let hl = open(&env, &actions, &api, script.clone());
+        hl.set_launch_effort(high()).unwrap();
+        if saved {
+            hl.create("s1").await.unwrap();
+        } else {
+            hl.start().await.unwrap();
+        }
+        hl.reload().await.unwrap();
+        assert_eq!(settle(&hl).await.selected, high());
+        hl.turn("hi".into()).await.unwrap();
+        assert_eq!(script.efforts(), vec![high()]);
+        hl.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn reload_keeps_a_launch_effort_in_a_saved_session() {
+        reload_keeps_a_launch_effort(true).await;
+    }
+
+    #[tokio::test]
+    async fn reload_keeps_a_launch_effort_in_an_unsaved_session() {
+        reload_keeps_a_launch_effort(false).await;
+    }
+
+    #[tokio::test]
+    async fn reload_keeps_an_effort_that_is_still_being_saved() {
+        let env = env(false, None);
+        let api = key(API, "gpt-5.2");
+        let script = Script::new(Vec::new());
+        let actions = Actions::new(vec![(api.clone(), script.clone())], &api);
+
+        let hl = open(&env, &actions, &api, script.clone());
+        hl.create("s1").await.unwrap();
+        // Accepted, and not confirmed yet.
+        hl.request_effort(high()).await.unwrap();
+        hl.reload().await.unwrap();
+        assert_eq!(settle(&hl).await.selected, high());
+        hl.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_resume_comes_back_with_the_launch_effort() {
+        let env = env(true, None);
+        let api = key(API, "gpt-5.2");
+        let script = Script::new(Vec::new());
+        let actions = Actions::new(vec![(api.clone(), script.clone())], &api);
+
+        // A session that is listed, and fails once it is being opened.
+        let broken = open(&env, &actions, &api, script.clone());
+        broken.create("broken").await.unwrap();
+        broken.set_effort(low()).await.unwrap();
+        broken.shutdown().await;
+        let file = env.store.join("broken.jsonl");
+        let records = std::fs::read_to_string(&file).unwrap();
+        let damaged = records.replace(r#""requested":"low""#, r#""requested":"lot""#);
+        assert_ne!(damaged, records);
+        std::fs::write(&file, damaged).unwrap();
+
+        let hl = open(&env, &actions, &api, script.clone());
+        hl.set_launch_effort(high()).unwrap();
+        hl.create("s1").await.unwrap();
+        let fault = hl.switch_session("broken").await.unwrap_err();
+        assert!(format!("{fault:?}").contains("effort"), "{fault:?}");
+        assert_eq!(hl.session_id().as_deref(), Some("s1"));
+        assert_eq!(settle(&hl).await.selected, high());
+        hl.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_rewind_comes_back_with_the_launch_effort() {
+        let env = env(false, None);
+        let api = key(API, "gpt-5.2");
+        let script = Script::new(vec![text("one")]);
+        let actions = Actions::new(vec![(api.clone(), script.clone())], &api);
+
+        let hl = open(&env, &actions, &api, script.clone());
+        hl.set_launch_effort(high()).unwrap();
+        hl.create("s1").await.unwrap();
+        hl.turn("first".into()).await.unwrap();
+        let first = hl.rewind_targets().await.unwrap()[0].prompt;
+        *actions.refuse.lock().unwrap() = 1;
+        hl.rewind(first).await.unwrap_err();
+        assert_eq!(hl.session_id().as_deref(), Some("s1"));
+        assert_eq!(settle(&hl).await.selected, high());
+        hl.shutdown().await;
+    }
+
     #[tokio::test]
     async fn launch_override_applies_once_and_leaves_no_record() {
         let env = env(true, None);

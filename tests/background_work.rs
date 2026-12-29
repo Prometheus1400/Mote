@@ -392,6 +392,88 @@ async fn reload_and_shutdown_stop_processes_before_they_return() {
     );
 }
 
+/// Starts, from the next VM on, a plugin that notes as it loads whether a
+/// process of the session before still runs.
+///
+/// That process is [`slow_to_stop`], which holds the file `held` until it ends.
+fn watch_the_next_load(session: &Session) -> impl Fn() -> String + use<> {
+    let root = session.root.path();
+    let (held, seen) = (root.join("held"), root.join("seen"));
+    let plugin = format!(
+        r#"return {{ setup = function()
+            local seen = assert(io.open("{seen}", "a"))
+            seen:write(io.open("{held}") and "held;" or "free;")
+            seen:close()
+        end }}"#,
+        seen = seen.display(),
+        held = held.display(),
+    );
+    std::fs::write(root.join("watch.lua"), plugin).unwrap();
+    std::fs::write(
+        root.join("user.lua"),
+        "return { './runner.lua', './watch.lua' }",
+    )
+    .unwrap();
+    move || std::fs::read_to_string(&seen).unwrap_or_default()
+}
+
+/// Start a process that takes a moment to stop, and return its pid.
+async fn slow_to_stop(session: &Session) -> serde_json::Value {
+    let held = session.root.path().join("held");
+    session
+        .run(
+            &r#"
+            local slow = mote.process.spawn({ command =
+                "trap 'sleep 0.3; rm HELD; exit 0' TERM; : > HELD; echo up; while :; do sleep 0.05; done" })
+            while not slow:output():find("up") do slow:wait(10) end
+            out.pid = slow.pid
+            "#
+            .replace("HELD", held.to_str().unwrap()),
+        )
+        .await;
+    session.out().await["pid"].clone()
+}
+
+#[tokio::test]
+async fn new_starts_after_the_old_processes_ended() {
+    let session = Session::open(vec![]).await;
+    let loads = watch_the_next_load(&session);
+    let pid = slow_to_stop(&session).await;
+    session.headless.new_session(None).await.unwrap();
+    assert!(!alive(&pid), "/new left the process running");
+    assert_eq!(loads(), "free;");
+}
+
+#[tokio::test]
+async fn a_rewind_starts_after_the_old_processes_ended() {
+    let session = Session::open(vec![ok()]).await;
+    session.headless.turn("hi".into()).await.unwrap();
+    let prompt = session.headless.rewind_targets().await.unwrap()[0].prompt;
+    let loads = watch_the_next_load(&session);
+    let pid = slow_to_stop(&session).await;
+    session.headless.rewind(prompt).await.unwrap();
+    assert!(!alive(&pid), "/rewind left the process running");
+    assert_eq!(loads(), "free;");
+}
+
+/// A failed save retires the VM at once, so the next one has to wait.
+#[tokio::test]
+async fn a_session_after_a_failed_save_starts_after_the_old_processes_ended() {
+    let session = Session::open(vec![ok()]).await;
+    session.headless.turn("saved".into()).await.unwrap();
+    let loads = watch_the_next_load(&session);
+    let pid = slow_to_stop(&session).await;
+    // Another writer's bytes make the store refuse the next record.
+    let file = session.root.path().join("store/s1.jsonl");
+    let mut file = std::fs::OpenOptions::new().append(true).open(file).unwrap();
+    std::io::Write::write_all(&mut file, b"other\n").unwrap();
+    let failed = session.headless.turn("lost".into()).await;
+    assert!(matches!(failed, Err(Fault::Save(_))), "{failed:?}");
+    session.headless.new_session(None).await.unwrap();
+    assert!(!alive(&pid), "the process of the failed session still runs");
+    assert_eq!(loads(), "free;");
+}
+
 #[tokio::test]
 async fn a_message_wakes_an_idle_agent_and_names_its_sender() {
     let session = Session::open(vec![ok(), ok()]).await;

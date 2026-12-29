@@ -74,6 +74,7 @@ Rust holds them. Keys and accounts live in the data directory, apart from settin
 [Effort](../decisions/0085-first-class-effort.md) is session state that Rust owns: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or the provider's default. Each model lists the levels it supports.
 
 - Shift+Tab, `/effort`, `--effort` and `mote.effort` all go through the same operation. A choice is saved as a `mote.effort` entry before a request uses it. `--effort` is not saved.
+- `/reload` keeps the level in use, saved or not, and so does `/rewind`. So does coming back after a `/resume`, `/new` or `/rewind` that failed. `--effort` is [only for the session the launch opens](../decisions/0085-first-class-effort.md), so another session does not get it.
 - The level is fixed when a step is prepared. A change during a turn applies from the next step, and a retry keeps the old level.
 - Asking for an unsupported level is an error. After a model switch or a resume, a saved level is mapped to the nearest supported one, and the footer shows both.
 - Effort counts against the reply's token reserve, so it is settled before the context budget.

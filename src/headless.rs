@@ -463,6 +463,8 @@ pub struct PersistentConfig {
 
 struct State {
     loaded: Option<Arc<Loaded>>,
+    /// Retired VMs whose plugin processes may still be ending.
+    retired: Vec<Arc<Loaded>>,
     backend: Option<Arc<LuaSessionBackend>>,
     byte_store: Option<Arc<FileByteStore>>,
     default_store: bool,
@@ -512,10 +514,6 @@ struct State {
     launch_effort: Option<EffortChoice>,
     /// Who the agent is (`--identity`), for every session of this run.
     identity: Option<String>,
-    /// Selection carried across a reload of the same session.
-    effort_carry: Option<EffortChoice>,
-    /// Model carried into the next session entered, over what its history says.
-    model_carry: Option<ModelKey>,
     /// A session started by `/rewind` whose history does not yet record the
     /// model and effort carried into it.
     unrecorded_choices: Option<String>,
@@ -554,6 +552,7 @@ impl PersistentHeadless {
             mcp: Mutex::new(None),
             state: Mutex::new(State {
                 loaded: None,
+                retired: Vec::new(),
                 backend: None,
                 byte_store: None,
                 default_store: false,
@@ -579,8 +578,6 @@ impl PersistentHeadless {
                 shutting_down: false,
                 launch_effort: None,
                 identity: None,
-                effort_carry: None,
-                model_carry: None,
                 unrecorded_choices: None,
             }),
             op_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -1149,8 +1146,10 @@ impl HeadlessCore {
     }
 
     /// Build a fresh VM and install it (no substitution for required
-    /// services). Any previous VM must already be retired.
+    /// services). Any previous VM must already be retired, and its processes
+    /// end before the new one loads.
     async fn open_vm(&self) -> ResultOf<()> {
+        self.retired_processes_ended().await;
         let launch = self.launch_model.lock().unwrap().clone();
         let initial = match (&self.cfg.route, launch) {
             (Some(prepared), Some(key)) => Some(ActiveRoute::keyed(prepared.clone(), key)),
@@ -1237,12 +1236,11 @@ impl HeadlessCore {
         Ok(())
     }
 
-    /// Retire the current VM and wait until the processes its plugins
-    /// started have ended, so a reloaded plugin can use the same port.
-    async fn retire_vm_and_wait(&self) {
-        let loaded = self.state.lock().unwrap().loaded.clone();
-        self.retire_vm();
-        if let Some(loaded) = loaded {
+    /// Wait until the processes that retired VMs' plugins started have
+    /// ended, so the next VM's plugins can use the same ports.
+    async fn retired_processes_ended(&self) {
+        let retired = std::mem::take(&mut self.state.lock().unwrap().retired);
+        for loaded in retired {
             loaded.processes_ended().await;
         }
     }
@@ -1266,7 +1264,9 @@ impl HeadlessCore {
             // dispatcher runs on the retiring host and its
             // life-cycle closures must not stay reachable.
             state.commands = None;
-            state.loaded.take()
+            let loaded = state.loaded.take();
+            state.retired.extend(loaded.clone());
+            loaded
         };
         if let Some(loaded) = loaded {
             loaded.host.bump_generation();
@@ -1345,6 +1345,7 @@ impl HeadlessCore {
         id: &str,
         fresh: bool,
         read_history: bool,
+        choices: &rewind::Choices,
     ) -> ResultOf<SessionDescriptor> {
         let (backend, loaded, direct_model) = {
             let state = self.state.lock().unwrap();
@@ -1431,12 +1432,18 @@ impl HeadlessCore {
         if let Some(actions) = actions {
             actions.session_opened(&descriptor.directory, id);
         }
-        if let Err(fault) = self.restore_session_route(&session, read_history).await {
+        if let Err(fault) = self
+            .restore_session_route(&session, read_history, choices.model.as_ref())
+            .await
+        {
             self.begin_retirement();
             self.finish_retirement().await;
             return Err(fault);
         }
-        if let Err(fault) = self.restore_session_effort(&session, read_history).await {
+        if let Err(fault) = self
+            .restore_session_effort(&session, read_history, choices.effort)
+            .await
+        {
             self.begin_retirement();
             self.finish_retirement().await;
             return Err(fault);
@@ -1459,11 +1466,16 @@ impl HeadlessCore {
 
     /// Internal enter: shut down, retire, fresh VM, open. Callers
     /// hold the operation guard; never calls another public operation.
-    async fn enter(&self, id: &str, fresh: bool) -> ResultOf<SessionDescriptor> {
+    async fn enter(
+        &self,
+        id: &str,
+        fresh: bool,
+        choices: &rewind::Choices,
+    ) -> ResultOf<SessionDescriptor> {
         self.shutdown_session().await;
-        self.retire_vm_and_wait().await;
+        self.retire_vm();
         self.open_vm().await?;
-        self.open_session(id, fresh, true).await
+        self.open_session(id, fresh, true, choices).await
     }
 
     // -- public lifecycle -------------------------------------------
@@ -1481,30 +1493,35 @@ impl HeadlessCore {
         directory: &std::path::Path,
     ) -> ResultOf<SessionDescriptor> {
         self.shutdown_session().await;
-        self.retire_vm_and_wait().await;
+        self.retire_vm();
         self.open_vm().await?;
         let descriptor = self.backend().create(id, directory).await?;
-        self.open_session(&descriptor.id, true, false).await
+        self.open_session(&descriptor.id, true, false, &Default::default())
+            .await
     }
 
     /// Open a fresh session. The store hears of it with the first record, so
     /// closing Mote without a prompt leaves nothing behind.
     pub async fn start(&self) -> ResultOf<SessionDescriptor> {
         let _op = self.try_op()?;
-        self.enter_unsaved(unsaved(generated_session_id(), self.cfg.directory.clone()))
-            .await
+        let session = unsaved(generated_session_id(), self.cfg.directory.clone());
+        self.enter_unsaved(session, &Default::default()).await
     }
 
     /// Internal start: as [`Self::enter_new`], without saving it yet. A
     /// session with a parent in its lineage is a fork the store has not copied.
-    async fn enter_unsaved(&self, session: SessionDescriptor) -> ResultOf<SessionDescriptor> {
+    async fn enter_unsaved(
+        &self,
+        session: SessionDescriptor,
+        choices: &rewind::Choices,
+    ) -> ResultOf<SessionDescriptor> {
         self.shutdown_session().await;
         self.retire_vm();
         self.open_vm().await?;
         let id = session.id.clone();
         let new = session.lineage.parent.is_none();
         self.backend().open_unsaved(session).await?;
-        self.open_session(&id, new, !new).await
+        self.open_session(&id, new, !new, choices).await
     }
 
     /// The open session, to enter again after its VM is retired.
@@ -1513,7 +1530,7 @@ impl HeadlessCore {
         Some(OpenNow {
             id: state.session_id.clone()?,
             fresh: state.session_fresh,
-            choices: None,
+            choices: Default::default(),
             unsaved: state
                 .backend
                 .as_ref()
@@ -1525,14 +1542,11 @@ impl HeadlessCore {
     async fn enter_again(&self, open: &OpenNow) -> ResultOf<SessionDescriptor> {
         // Closing first saves what is still on its way to the store.
         self.shutdown_session().await;
-        self.carry(open.choices.as_ref());
         let unsaved = open.unsaved.lock().unwrap().clone();
-        let entered = match unsaved {
-            Some(session) => self.enter_unsaved(session).await,
-            None => self.enter(&open.id, open.fresh).await,
-        };
-        self.carry(None);
-        entered
+        match unsaved {
+            Some(session) => self.enter_unsaved(session, &open.choices).await,
+            None => self.enter(&open.id, open.fresh, &open.choices).await,
+        }
     }
 
     /// The store of the open VM.
@@ -1642,7 +1656,7 @@ impl HeadlessCore {
             )));
         }
         let previous = self.open_to_return_to().await;
-        match self.enter(id, false).await {
+        match self.enter(id, false, &Default::default()).await {
             Ok(descriptor) => Ok(descriptor),
             Err(fault) => Err(self.reopen(previous, fault).await),
         }
@@ -1653,7 +1667,7 @@ impl HeadlessCore {
         let _op = self.try_op()?;
         let previous = self.open_to_return_to().await;
         let session = unsaved(generated_session_id(), self.directory());
-        let descriptor = match self.enter_unsaved(session).await {
+        let descriptor = match self.enter_unsaved(session, &Default::default()).await {
             Ok(descriptor) => descriptor,
             Err(fault) => return Err(self.reopen(previous, fault).await),
         };
@@ -1793,7 +1807,7 @@ impl HeadlessCore {
     /// tail exactly once.
     pub async fn resume(&self, id: &str) -> ResultOf<SessionDescriptor> {
         let _op = self.try_op()?;
-        self.enter(id, false).await
+        self.enter(id, false, &Default::default()).await
     }
 
     /// Fork the current session at a confirmed boundary and enter
@@ -1829,7 +1843,7 @@ impl HeadlessCore {
                 id: None,
             })
             .await?;
-        self.enter(&child.id, false).await
+        self.enter(&child.id, false, &Default::default()).await
     }
 
     /// Reload: retire the VM (idle callbacks cancelled), shut the
@@ -1848,17 +1862,6 @@ impl HeadlessCore {
             .open_to_return_to()
             .await
             .ok_or_else(|| Fault::Invalid("no session is open to reload".into()))?;
-        // Reload preserves the in-memory selection, including launch-only
-        // values that have no history record.
-        let carried = match self.session() {
-            Some(session) => session
-                .effort_state()
-                .await
-                .ok()
-                .map(|state| state.selected),
-            None => None,
-        };
-        self.state.lock().unwrap().effort_carry = carried;
         // Read the files again, and try the servers that failed.
         if let Some(hub) = self.mcp_hub() {
             let loaded = self.state.lock().unwrap().loaded.clone();
@@ -1869,9 +1872,7 @@ impl HeadlessCore {
                 }
             }
         }
-        let result = self.enter_again(&open).await;
-        self.state.lock().unwrap().effort_carry = None;
-        result?;
+        self.enter_again(&open).await?;
         Ok(())
     }
 
@@ -1902,7 +1903,8 @@ impl HeadlessCore {
         }
         let _op = Arc::clone(&self.op_lock).lock_owned().await;
         self.shutdown_session().await;
-        self.retire_vm_and_wait().await;
+        self.retire_vm();
+        self.retired_processes_ended().await;
     }
 
     // -- turns --------------------------------------------------------
@@ -2966,7 +2968,12 @@ impl HeadlessCore {
     /// catalog cache, so a missing or unavailable account yields the
     /// action's typed stub/failure instead of silently switching
     /// providers or spending credit.
-    async fn restore_session_route(&self, session: &Session, read_history: bool) -> ResultOf<()> {
+    async fn restore_session_route(
+        &self,
+        session: &Session,
+        read_history: bool,
+        carried: Option<&ModelKey>,
+    ) -> ResultOf<()> {
         let launch = self.launch_model.lock().unwrap().clone();
         if let Some(key) = launch {
             // An explicit route wins. Connect it if the caller did not.
@@ -2977,10 +2984,9 @@ impl HeadlessCore {
             }
             return Ok(());
         }
-        let carried = self.state.lock().unwrap().model_carry.take();
         if let (Some(key), Some(actions)) = (carried, self.provider_actions()) {
-            let prepared = actions.prepare_route(&key).await?;
-            self.install_route(prepared, key);
+            let prepared = actions.prepare_route(key).await?;
+            self.install_route(prepared, key.clone());
             return Ok(());
         }
         let record = if !read_history {
@@ -3029,14 +3035,16 @@ impl HeadlessCore {
     }
 
     /// Effort precedence at activation: launch override (initial
-    /// activation only), then the selection carried over a reload, then
+    /// activation only), then the selection the session is entered with, then
     /// the latest recorded selection at or before the confirmed position,
     /// then the application default. No record is written here.
-    async fn restore_session_effort(&self, session: &Session, read_history: bool) -> ResultOf<()> {
-        let (launch, carried) = {
-            let mut state = self.state.lock().unwrap();
-            (state.launch_effort.take(), state.effort_carry.take())
-        };
+    async fn restore_session_effort(
+        &self,
+        session: &Session,
+        read_history: bool,
+        carried: Option<EffortChoice>,
+    ) -> ResultOf<()> {
+        let launch = self.state.lock().unwrap().launch_effort.take();
         if let Some(choice) = launch {
             // Without a route there is nothing to check the level against; it
             // is mapped to a supported one when a model is connected.
@@ -3668,8 +3676,8 @@ struct OpenNow {
     id: String,
     fresh: bool,
     unsaved: UnsavedSession,
-    /// Model and effort its history does not record yet.
-    choices: Option<rewind::Choices>,
+    /// What to enter it with, where its history would give something else.
+    choices: rewind::Choices,
 }
 
 /// An empty session, not saved yet.
