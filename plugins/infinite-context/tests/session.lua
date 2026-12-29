@@ -100,6 +100,10 @@ test("tags that the model copies reach neither the screen nor the history", func
 	t:shows("No worries. a < b, <b>bold</b>.", "<mem")
 	gate:release()
 	t:printed("No worries.")
+	-- The reply is printed before its turn ends, and until then "again" would
+	-- be a correction of that turn.
+	s:settled_after(1)
+	t:handled()
 	s:expect_reply("ok")
 	t:send("again")
 	t:printed("ok")
