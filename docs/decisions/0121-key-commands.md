@@ -1,7 +1,8 @@
 # 0121. Get a configured endpoint's key from a command
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-29
+Decision maker: Kaleb
 
 ## Context
 
