@@ -3,7 +3,7 @@ use std::fs::{File, FileType, Metadata, OpenOptions};
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Map, Value, json};
 
@@ -20,6 +20,35 @@ pub struct NativeTools {
     report_sink: Arc<Mutex<Option<ReportSink>>>,
     /// Where `read` keeps the images it returns.
     images: Option<ImageStore>,
+    files: Arc<FileLock>,
+}
+
+/// Held by `edit` from its read to its replacement, and by `write` while it
+/// replaces, so that parallel calls cannot drop each other's changes. One lock
+/// for every path also covers symlinks and hard links to a file. Other
+/// processes do not take it.
+#[derive(Default)]
+struct FileLock {
+    held: Mutex<()>,
+    /// Told when a call finds the lock taken, so a test can wait for that.
+    #[cfg(test)]
+    contended: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<()>>,
+}
+
+impl FileLock {
+    fn hold(&self) -> MutexGuard<'_, ()> {
+        #[cfg(test)]
+        if let Some(contended) = self.contended.get()
+            && matches!(
+                self.held.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            )
+        {
+            let _ = contended.send(());
+        }
+        // It guards no data, so a panic while it was held leaves nothing broken.
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl NativeTools {
@@ -28,6 +57,7 @@ impl NativeTools {
             root,
             report_sink: Arc::new(Mutex::new(None)),
             images: None,
+            files: Arc::default(),
         }
     }
 
@@ -120,6 +150,7 @@ impl NativeTools {
             anyhow::bail!("invalid arguments: `old` must not be empty");
         }
         let full = self.resolve(path)?;
+        let _held = self.files.hold();
         let snapshot = read_whole(&full, path)?;
         let old_bytes = old.as_bytes();
         let (first, ambiguous) = locate(&snapshot, old_bytes);
@@ -141,7 +172,9 @@ impl NativeTools {
 
     /// Checked commit shared by checked editors: invoke `before_commit`,
     /// then write only if the file still matches the snapshot it was
-    /// read as. A competing write in between is a conflict.
+    /// read as. A competing write in between is a conflict. The caller holds
+    /// the file lock, so such a writer is outside these tools; one that
+    /// writes after the comparison is still overwritten.
     fn commit_checked(
         &self,
         path: &str,
@@ -168,6 +201,7 @@ impl NativeTools {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("failed to create parent directory for {path}"))?;
         }
+        let _held = self.files.hold();
         replace_file(&full, path, content.as_bytes())?;
         Ok(format!("Wrote {path}."))
     }
@@ -208,6 +242,7 @@ impl Tools for NativeTools {
             root: self.root.clone(),
             report_sink: Arc::clone(&self.report_sink),
             images: self.images.clone(),
+            files: Arc::clone(&self.files),
         };
         Box::pin(async move {
             if ctx.cancel.is_cancelled() {
@@ -1112,6 +1147,150 @@ mod tests {
             outcome.content
         );
         assert_eq!(std::fs::read(dir.path().join("README.md")).unwrap(), other);
+    }
+
+    /// A receiver that hears each time a call finds the file lock taken.
+    fn contention(tools: &NativeTools) -> tokio::sync::mpsc::UnboundedReceiver<()> {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        tools.files.contended.set(sender).unwrap();
+        receiver
+    }
+
+    /// An edit is held before it commits while a second change to the same
+    /// file starts. The second has to wait, so that neither is lost.
+    #[tokio::test]
+    async fn a_change_waits_for_an_edit_of_the_same_file_and_both_land() {
+        let edit_beta = |path: &str| {
+            let args = json!({"path": path, "old": "beta", "new": "BETA"});
+            call("second", "edit", args)
+        };
+        let write = call(
+            "second",
+            "write",
+            json!({"path": "file.txt", "content": "written\n"}),
+        );
+        let mut cases = vec![
+            ("edit", edit_beta("file.txt"), "ALPHA BETA\n"),
+            ("write", write, "written\n"),
+        ];
+        if cfg!(unix) {
+            cases.push(("symlink", edit_beta("link.txt"), "ALPHA BETA\n"));
+        }
+        for (name, second, expected) in cases {
+            let dir = tempdir().unwrap();
+            let path = dir.path().join("file.txt");
+            std::fs::write(&path, "alpha beta\n").unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink("file.txt", dir.path().join("link.txt")).unwrap();
+            let tools = Arc::new(NativeTools::new(dir.path().to_path_buf()));
+            let mut contended = contention(&tools);
+            let (reached, held) = tokio::sync::oneshot::channel();
+            let (release, released) = std::sync::mpsc::channel();
+            let first = tokio::task::spawn_blocking({
+                let tools = Arc::clone(&tools);
+                move || {
+                    let args = json!({"path": "file.txt", "old": "alpha", "new": "ALPHA"});
+                    tools.dispatch(&call("first", "edit", args), |_| {
+                        reached.send(()).unwrap();
+                        released.recv_timeout(DEADLOCK).unwrap();
+                    })
+                }
+            });
+            held.await.unwrap();
+            let mut second = tokio::spawn(async move { tools.run(second).await });
+            // Either it waits for the lock, or it has got past the first edit.
+            let early = tokio::time::timeout(DEADLOCK, async {
+                tokio::select! {
+                    _ = contended.recv() => None,
+                    outcome = &mut second => Some(outcome.unwrap()),
+                }
+            })
+            .await
+            .expect("deadlock: the second change neither waited nor returned");
+            release.send(()).unwrap();
+            let second = match early {
+                Some(outcome) => outcome,
+                None => second.await.unwrap(),
+            };
+            let first = first.await.unwrap();
+
+            assert_eq!(first.status, Status::Succeeded, "{name}: {}", first.content);
+            assert_eq!(
+                second.status,
+                Status::Succeeded,
+                "{name}: {}",
+                second.content
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), expected, "{name}");
+        }
+    }
+
+    /// The path a model takes: a script's parallel calls, each through a
+    /// clone of the tools, wait for the one lock. The test holds it until
+    /// both do.
+    #[tokio::test]
+    async fn parallel_edits_from_a_script_share_one_lock() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("file.txt");
+        std::fs::write(&path, "alpha beta\n").unwrap();
+        let native = NativeTools::new(dir.path().to_path_buf());
+        let mut contended = contention(&native);
+        let files = Arc::clone(&native.files);
+        let tools = crate::tools::CheckedTools::new(
+            Arc::new(native) as Arc<dyn Tools>,
+            None,
+            vec![],
+            vec![],
+            vec![],
+        );
+        let code = "const done = await Promise.all([ \
+            tools.edit({path: 'file.txt', old: 'alpha', new: 'ALPHA'}), \
+            tools.edit({path: 'file.txt', old: 'beta', new: 'BETA'})]); \
+            return done.map((one) => one.status).join(' ');";
+
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (taken, holding) = tokio::sync::oneshot::channel();
+        let holder = std::thread::spawn(move || {
+            let _held = files.hold();
+            taken.send(()).unwrap();
+            let _ = released.recv_timeout(DEADLOCK);
+        });
+        holding.await.unwrap();
+        let script = tools.run(call("c1", "codemode", json!({"code": code})));
+        tokio::pin!(script);
+        let waited = tokio::time::timeout(DEADLOCK, async {
+            for _ in 0..2 {
+                tokio::select! {
+                    _ = contended.recv() => {}
+                    outcome = &mut script => panic!("an edit did not wait: {}", outcome.content),
+                }
+            }
+        })
+        .await;
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        waited.expect("deadlock: the edits did not reach the lock");
+        let outcome = script.await;
+
+        assert_eq!(outcome.content, "succeeded succeeded");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "ALPHA BETA\n");
+    }
+
+    #[tokio::test]
+    async fn a_panic_while_an_edit_holds_the_lock_does_not_block_later_ones() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("file.txt");
+        std::fs::write(&path, "alpha\n").unwrap();
+        let tools = NativeTools::new(dir.path().to_path_buf());
+        let args = json!({"path": "file.txt", "old": "alpha", "new": "omega"});
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tools.dispatch(&call("e1", "edit", args.clone()), |_| panic!("broken edit"))
+        }));
+        assert!(panicked.is_err());
+
+        let outcome = run(&tools, "e2", "edit", args).await;
+        assert_eq!(outcome.status, Status::Succeeded, "{}", outcome.content);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "omega\n");
     }
 
     #[tokio::test]
