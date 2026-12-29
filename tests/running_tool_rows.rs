@@ -311,7 +311,9 @@ async fn escape_mid_call_shows_the_call_unresolved_once() {
     assert_eq!(count(&after, "· $ "), 1, "{after}");
     assert_eq!(count(&after, "unresolved"), 1, "{after}");
     assert_eq!(count(&after, "outcome unknown"), 1, "{after}");
-    assert_eq!(count(&after, "STOPPED"), 1, "{after}");
+    assert_eq!(count(&after, r#"OUT""PUT_STOPPED;"#), 1, "{after}");
+    // Esc can come before the command has printed.
+    assert!(count(&after, "OUTPUT_STOPPED") <= 1, "{after}");
     terminal.stop().await;
     hl.shutdown().await;
 }
