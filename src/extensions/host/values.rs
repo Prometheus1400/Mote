@@ -5,7 +5,7 @@
 use mlua::{Lua, MultiValue, Table, Value};
 use serde_json::json;
 
-use super::lua_error;
+use super::{lua_error, runtime_err};
 use crate::contracts::JsonValue;
 
 pub(super) fn mark_array(lua: &Lua, table: &Table) -> mlua::Result<()> {
@@ -107,16 +107,29 @@ fn table_to_json(table: &Table, depth: usize) -> anyhow::Result<JsonValue> {
                 })
             });
     if array_like {
-        let mut indexed: Vec<(i64, Value)> = pairs
-            .into_iter()
-            .filter_map(|(key, value)| match key {
-                Value::Integer(n) => Some((n, value)),
-                _ => None,
-            })
-            .collect();
+        // A marked array can have been changed since, so what JSON cannot say
+        // is refused rather than dropped or closed up.
+        let mut indexed = Vec::with_capacity(pairs.len());
+        for (key, value) in pairs {
+            match key {
+                Value::Integer(n) if n >= 1 => indexed.push((n, value)),
+                Value::String(name) => anyhow::bail!(
+                    "cannot convert to JSON: an array has the key \"{}\"",
+                    name.to_string_lossy()
+                ),
+                other => anyhow::bail!(
+                    "cannot convert to JSON: an array has the key {}",
+                    other.to_string().map_err(lua_error)?
+                ),
+            }
+        }
         indexed.sort_by_key(|(n, _)| *n);
-        let mut out = Vec::new();
-        for (_, value) in indexed {
+        let mut out = Vec::with_capacity(indexed.len());
+        for (position, (n, value)) in (1..).zip(indexed) {
+            anyhow::ensure!(
+                n == position,
+                "cannot convert to JSON: an array has a gap at position {position}"
+            );
             out.push(lua_to_json_depth(&value, depth + 1)?);
         }
         return Ok(JsonValue::Array(out));
@@ -150,8 +163,10 @@ pub(super) fn json_to_lua(lua: &Lua, value: &JsonValue) -> mlua::Result<Value> {
         JsonValue::Number(number) => {
             if let Some(int) = number.as_i64() {
                 Value::Integer(int)
-            } else if let Some(uint) = number.as_u64() {
-                Value::Integer(uint as i64)
+            } else if number.is_u64() {
+                return Err(runtime_err(format!(
+                    "the number {number} does not fit a Lua integer"
+                )));
             } else {
                 Value::Number(number.as_f64().unwrap_or(0.0))
             }
@@ -181,5 +196,102 @@ pub(super) fn json_as_array(value: JsonValue) -> JsonValue {
     match value {
         JsonValue::Object(fields) if fields.is_empty() => JsonValue::Array(Vec::new()),
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_integer_that_lua_cannot_hold_is_refused_rather_than_wrapped() {
+        let lua = Lua::new();
+        let largest = json_to_lua(&lua, &json!(i64::MAX)).unwrap();
+        assert_eq!(largest, Value::Integer(i64::MAX));
+        for number in [i64::MAX as u64 + 1, u64::MAX] {
+            let error = json_to_lua(&lua, &json!({ "ids": [number] })).unwrap_err();
+            let wanted = format!("the number {number} does not fit a Lua integer");
+            assert!(error.to_string().contains(&wanted), "{error}");
+        }
+    }
+
+    fn encoded(lua: &Lua, chunk: &str) -> anyhow::Result<String> {
+        let value: Value = lua.load(chunk).eval().map_err(lua_error)?;
+        Ok(serde_json::to_string(&lua_to_json(&value)?)?)
+    }
+
+    /// A VM with `array`, which decodes JSON as `mote.json.decode` does, and `null`.
+    fn vm() -> Lua {
+        let lua = Lua::new();
+        let decode = lua
+            .create_function(|lua, text: String| {
+                let json = serde_json::from_str(&text).map_err(mlua::Error::external)?;
+                json_to_lua(lua, &json)
+            })
+            .unwrap();
+        lua.globals().set("decode", decode).unwrap();
+        lua.globals()
+            .set("null", null_sentinel(&lua).unwrap())
+            .unwrap();
+        lua
+    }
+
+    #[test]
+    fn a_json_array_that_would_lose_data_is_refused() {
+        let lua = vm();
+        for (chunk, wanted) in [
+            (
+                "local t = decode('[1,2,3]'); t[2] = nil; return t",
+                "a gap at position 2",
+            ),
+            (
+                "local t = decode('[]'); t[3] = true; return t",
+                "a gap at position 1",
+            ),
+            (
+                "local t = decode('[1]'); t.name = 'x'; return t",
+                "the key \"name\"",
+            ),
+            ("local t = decode('[1]'); t[0] = 'x'; return t", "the key 0"),
+            (
+                "local t = decode('[1]'); t[1.5] = 'x'; return t",
+                "the key 1.5",
+            ),
+            (
+                "local t = decode('[]'); t.name = 'x'; return { nested = t }",
+                "the key \"name\"",
+            ),
+        ] {
+            let error = encoded(&lua, chunk).unwrap_err().to_string();
+            assert!(error.contains(wanted), "{chunk}: {error}");
+        }
+    }
+
+    #[test]
+    fn json_arrays_that_are_whole_stay_as_they_are() {
+        let lua = vm();
+        for (chunk, wanted) in [
+            (
+                "local t = decode('[1,2]'); t[#t + 1] = 3; return t",
+                "[1,2,3]",
+            ),
+            (
+                "local t = decode('[1,2,3]'); table.remove(t, 2); return t",
+                "[1,3]",
+            ),
+            ("local t = decode('[1,2]'); t[2] = nil; return t", "[1]"),
+            ("return decode('[]')", "[]"),
+            ("return decode('{}')", "{}"),
+            (
+                "return decode('{\"a\":[null,{},[]]}')",
+                "{\"a\":[null,{},[]]}",
+            ),
+            (
+                "local t = decode('[1]'); t[2] = null; t[3] = 3; return t",
+                "[1,null,3]",
+            ),
+        ] {
+            assert_eq!(encoded(&lua, chunk).unwrap(), wanted, "{chunk}");
+        }
     }
 }

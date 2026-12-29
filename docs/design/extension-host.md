@@ -73,6 +73,8 @@ Mote never scans folders for plugins. Each embedded plugin has [a load policy](.
 
 **Each thing has one name.** A field that Mote does not know is an error that lists the ones it does, so a typo or a guess can't be ignored without a word. A plugin entry with one is reported and still loads. In `setup` it fails the plugin. In what a callback returns it fails that answer: a view says so in its place, a key goes to Mote, and a call whose check answered with one does not run. When you add a field to the API, don't accept a second name for it.
 
+**A value is not changed on its way between Lua and JSON.** What the other side cannot hold is an error that names it: decoding an integer above the largest Lua integer, or encoding an array from `mote.json.decode` or `mote.json.array` that has a named key or a gap.
+
 `opts` reaches `setup` as the Lua value you wrote, so it can hold functions. When several entries name the same plugin, their options merge: tables key by key, lists replaced whole. `opts = function(opts) ... end` gets the options so far, to change them or return new ones. So an imported look can set a plugin up, and your own entry after it can adjust it.
 
 **Your own code needs no plugin manager.** Files, folders and functions load straight from `init.lua`, with no manifest, lockfile or git. Start a relative path with `./`, since `owner/repo` means GitHub.
