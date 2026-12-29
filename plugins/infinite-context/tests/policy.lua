@@ -183,29 +183,12 @@ test("P09–P18: pressure fallback safety and stall", function()
 		2
 	)
 	expect("P15b", { base = 100000, by_tier = {}, revision = 0 }, facts(130000, 80000, 75000), "send", "growth", 1)
-	expect(
-		"P16a",
-		{ base = 99000, aborts = 1, debt = 21500, by_tier = {}, revision = 0 },
-		facts(100000, 50000),
-		"hold",
-		"cadence"
-	)
-	expect(
-		"P16b",
-		{ base = 99000, aborts = 2, debt = 21500, by_tier = {}, revision = 0 },
-		facts(100000, 50000),
-		"send",
-		"growth",
-		1
-	)
-	expect(
-		"P16c",
-		{ base = 99000, aborts = 2, debt = 1, by_tier = {}, revision = 0 },
-		facts(100000, 100000),
-		"send",
-		"growth",
-		1
-	)
+	local anchored = { base = 100000, shown = 100000, by_tier = { [1] = 100000 }, revision = 0 }
+	expect("P16a", anchored, facts(122499, 50000), "hold", "cadence")
+	expect("P16b", anchored, facts(122500, 50000), "send", "growth", 1)
+	local f16 = facts(90000, 50000, 0, 0, { step = 1 })
+	local clean = policy.commit(policy.initial(), f16, policy.decide(policy.initial(), f16))
+	assert(clean.aborts == nil and clean.debt == nil, "cadence state kept abort debt")
 	expect("P17a", policy.initial(), facts(150000, 8000, 0, 0, { tools_ready = false }), "hold", "unavailable")
 	expect("P17b", policy.initial(), facts(150000, 8000, 0, 0, { compacting = true }), "hold", "unavailable")
 	expect(
@@ -230,12 +213,21 @@ test("P19–P20: estimate and fallback preparation cadence", function()
 	expect("P19c", s, f3, "send", "pressure", 1, true)
 	local replay = policy.commit(s, f3, policy.decide(s, f3))
 	eq(replay, policy.commit(s, f3, policy.decide(s, f3)), "P19 retry changed state")
-	expect("P19d", replay, facts(150000, 5000, 5000, 0, { step = 4 }), "send", "pressure", 1, true)
-	local fresh = policy.commit(
+	local f4 = facts(150000, 5000, 5000, 0, { source = "estimate", step = 4, now_ms = 1001000 })
+	expect("P19d", replay, f4, "hold", "cadence")
+	local held4 = policy.commit(replay, f4, policy.decide(replay, f4))
+	assert(held4.estimates == replay.estimates + 1, "held estimate step did not advance estimate streak")
+	expect(
+		"P19d-expiry",
 		replay,
-		facts(150000, 5000, 5000, 0, { step = 4 }),
-		policy.decide(replay, facts(150000, 5000, 5000, 0, { step = 4 }))
+		facts(150000, 5000, 5000, 0, { source = "estimate", step = 4, now_ms = 1600000 }),
+		"send",
+		"pressure",
+		1,
+		true
 	)
+	local f_fresh = facts(150000, 5000, 5000, 0, { step = 5, now_ms = 1002000 })
+	local fresh = policy.commit(held4, f_fresh, policy.decide(held4, f_fresh))
 	assert(fresh.estimates == 0, "fresh usage did not reset estimate streak")
 	local start = policy.initial()
 	local f = facts(149999, 5000, 0, 0, { step = 1, now_ms = 1000000 })
@@ -284,12 +276,23 @@ end)
 test("P21–P22: ignored and failure breaker events", function()
 	local s = policy.initial()
 	for i = 1, 5 do
-		local f = facts(150000, 5000, 5000, 0, { step = i, now_ms = 1000000 + i })
-		local d = expect("P21-send-" .. i, s, f, "send", "pressure", 1, true)
+		local f = facts(375000 + (i - 1) * 22500, 0, 30000, 0, {
+			window = 500000,
+			judging = 450000,
+			step = i,
+			now_ms = 1000000 + i,
+		})
+		local d = expect("P21-send-" .. i, s, f, "send", "pressure", 2, true)
 		s = policy.commit(s, f, d)
 		s = policy.observe(s, { id = i, kind = "ignored", now_ms = 1000000 + i })
 	end
-	expect("P21-muted", s, facts(150000, 5000, 5000, 0, { step = 6, now_ms = 1000006 }), "hold", "ignored")
+	expect(
+		"P21-muted",
+		s,
+		facts(465000, 0, 30000, 0, { window = 500000, judging = 450000, step = 6, now_ms = 1000006 }),
+		"hold",
+		"ignored"
+	)
 	assert(
 		policy.commit(s, facts(150000, 5000, 5000, 0, { step = 6 }), { action = "hold" }).ignored == 5,
 		"quiet step changed ignored count"
@@ -327,9 +330,8 @@ test("P21–P22: ignored and failure breaker events", function()
 		short.targets[1].first == rescue.targets[1].first and short.targets[1].last == rescue.targets[1].last,
 		"short rescue changed target"
 	)
-	local invalid = policy.observe(policy.initial(), { id = 1, kind = "failure", now_ms = 1000000, invalidated = true })
-	invalid.failures = 3
-	expect("P22d", invalid, facts(150000, 8000, 0, 0), "hold", "breaker")
+	local retried_failure = policy.observe(prepared, { id = 4, kind = "failure", now_ms = 1000004 })
+	expect("P22d", retried_failure, facts(190000, 8000, 0, 0, { step = 4 }), "hold", "breaker")
 	assert(
 		policy.observe(b, { id = 4, kind = "fold", now_ms = 1000004, tier = 1, saved = 499 }).failures == 3,
 		"499 cleared breaker"
@@ -341,6 +343,7 @@ test("P21–P22: ignored and failure breaker events", function()
 		"breaker expired at 600000"
 	)
 	assert(policy.observe(b, { id = 4, kind = "activity", now_ms = 1600004 }).failures == 0, "breaker survived >600000")
+	assert(policy.breaker_armed(b, 1600003) and not policy.breaker_armed(b, 1600004), "breaker_armed expiry mismatch")
 end)
 
 test("P23: sparse json tier keys and rendering use selected ranges", function()
@@ -428,4 +431,108 @@ test("reminders render compact routine/urgent text within bounds", function()
 	local short = policy.render({ action = "send", targets = flood, rescue = true, short_rescue = true }, {})
 	assert(#short < #rescued and #rescued < 2000 and rescued:find("do not retry", 1, true))
 	assert(short:find("Stop on failure; do not retry.", 1, true) and policy.render({ action = "hold" }, {}) == "")
+end)
+
+test("pressure bands escalate past ignored mute once and never bypass breaker", function()
+	-- Mute from ignoring growth below 70% holds there, but entering the 70% band
+	-- gives one fresh warning.
+	local muted0 = {
+		by_tier = {},
+		ignored = 5,
+		muted_at = 1000000,
+		base = 90000,
+		shown = 90000,
+		shown_at = 1000000,
+		band = 0,
+		revision = 0,
+	}
+	expect("band0-muted", muted0, facts(120000, 50000), "hold", "ignored")
+	expect("enter-band1", muted0, facts(140000, 0, 25000, 0), "send", "escalation", 2, true)
+
+	-- Five ignored pressure nudges in band 2 (75%–95%), each with fresh growth.
+	local s = policy.initial()
+	for i = 1, 5 do
+		local f = facts(375000 + (i - 1) * 22500, 0, 30000, 0, {
+			window = 500000,
+			judging = 450000,
+			step = i,
+			now_ms = 2000000 + i,
+		})
+		s = policy.commit(s, f, policy.decide(s, f))
+		s = policy.observe(s, { id = i, kind = "ignored", now_ms = 2000000 + i })
+	end
+	assert(s.muted_at ~= nil and s.ignored == 5 and s.band == 2, "pressure nudges did not mute in band 2")
+	expect(
+		"band2-muted",
+		s,
+		facts(465000, 0, 30000, 0, { window = 500000, judging = 450000, step = 6, now_ms = 2000010 }),
+		"hold",
+		"ignored"
+	)
+	local emergency_f = facts(475000, 0, 30000, 0, { window = 500000, judging = 450000, step = 7, now_ms = 2000020 })
+	local em = expect("enter-band3", s, emergency_f, "send", "emergency", 2, true)
+	local after_em = policy.commit(s, emergency_f, em)
+	assert(after_em.muted_at ~= nil and after_em.ignored == 5 and after_em.band == 3, "band warning cleared mute")
+	expect(
+		"band3-bounded",
+		after_em,
+		facts(478000, 0, 30000, 0, { window = 500000, judging = 450000, step = 8, now_ms = 2000030 }),
+		"hold",
+		"ignored"
+	)
+	for _, state in ipairs({
+		{ failures = 3, rescued = true, by_tier = {}, band = 2, muted_at = 1000000 },
+		{ failures = 3, rescued = true, by_tier = {}, band = 2 },
+	}) do
+		expect("breaker-95", state, facts(190000, 0, 8000, 0), "hold", "breaker")
+	end
+
+	-- A smaller window that never grows FLOOR still gets a pressure nudge after expiry.
+	local small_f = facts(150000, 8000, 0, 0, { step = 1, now_ms = 1000000 })
+	local small_s = policy.commit(policy.initial(), small_f, policy.decide(policy.initial(), small_f))
+	expect(
+		"small-window-paced",
+		small_s,
+		facts(155000, 8000, 0, 0, { step = 2, now_ms = 1000000 + 599999 }),
+		"hold",
+		"cadence"
+	)
+	expect(
+		"small-window-expiry",
+		small_s,
+		facts(155000, 8000, 0, 0, { step = 3, now_ms = 1000000 + 600000 }),
+		"send",
+		"pressure",
+		1,
+		true
+	)
+end)
+
+test("target cap selects largest ranges in history order and charges only shown mass", function()
+	local spans = {}
+	for i = 1, 12 do
+		spans[#spans + 1] = { tier = 1, first = i * 100, last = i * 100 + 9, tokens = 10000, chars = 5000, ids = {} }
+	end
+	spans[#spans + 1] = { tier = 1, first = 1300, last = 1309, tokens = 50000, chars = 5000, ids = {} }
+	spans[#spans + 1] = { tier = 1, first = 1400, last = 1409, tokens = 10000, chars = 5000, ids = {} }
+	spans[#spans + 1] = { tier = 1, first = 1500, last = 1509, tokens = 50000, chars = 5000, ids = {} }
+	local c = { spans = spans, protected = {}, pending = { 230000, 0, 0 }, counts = { 0, 0, 0 } }
+	local f = facts(150000, 0, 0, 0)
+	f.candidates = c
+	local d = policy.decide(policy.initial(), f)
+	assert(d.action == "send" and d.tier == 1 and #d.targets == 12, "target cap did not limit send to 12")
+	for k = 1, 10 do
+		assert(d.targets[k].first == k * 100, "equal-size tie not kept in history order")
+	end
+	assert(d.targets[11].first == 1300 and d.targets[12].first == 1500, "largest spans not selected first")
+	local committed = policy.commit(policy.initial(), f, d)
+	assert(committed.offered_t1 == 200000, "offered mass counted undisplayed targets")
+	assert(
+		policy.observe(committed, { id = 1, kind = "fold", now_ms = 1000000, tier = 1, saved = 99999 }).stalled,
+		"fold below half shown mass did not stall"
+	)
+	assert(
+		not policy.observe(committed, { id = 1, kind = "fold", now_ms = 1000000, tier = 1, saved = 100000 }).stalled,
+		"undisplayed mass was charged to stall"
+	)
 end)

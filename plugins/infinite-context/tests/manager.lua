@@ -65,11 +65,11 @@ local SETUP = [==[
 		require("../manager.lua").setup(setmetatable(own, { __index = mote }), { preserve_recent_tokens = 0 }, blocks, m.runtime)
 
 		-- Prepare a request. The text of its last item when that is a suggestion.
-		function m.prepare(remaining, window)
+		function m.prepare(remaining, window, tools)
 			m.items = m.context.select({
 				session_id = "s1", generation = 1, owner = "mote.infinite-context", through = #m.records,
 				guidance = "Stable guidance prefix", remaining_tokens = remaining or 200,
-				tools = { { name = "infinite_context_compress" }, { name = "infinite_context_recall" }, { name = "infinite_context_search" } },
+				tools = tools or { { name = "infinite_context_compress" }, { name = "infinite_context_recall" }, { name = "infinite_context_search" } },
 				model = { model = "test-model", connection = "test-connection",
 					limits = { window = window or 200, reserve = 0, framing = 0 } },
 			})
@@ -82,6 +82,14 @@ local SETUP = [==[
 			end
 		end
 		function m.saved() return m.records[#m.records].entry.payload.state end
+		function m.state()
+			for i = #m.records, 1, -1 do
+				local entry = m.records[i].entry
+				if entry.kind == "extension" and entry.owner == "mote.infinite-context" and entry.entry_kind == "policy" then
+					return entry.payload.state
+				end
+			end
+		end
 		return m
 	end
 ]==]
@@ -125,7 +133,7 @@ inside(
 		local outcome = message.entry and message.entry.outcome
 		return outcome and math.max(1, #outcome.content // 4) or 1
 	end
-	m.add_policy({ by_tier = {}, ignored = 5, muted_at = os.time() * 1000, base = 150, last_estimate = 9,
+	m.add_policy({ by_tier = {}, ignored = 5, muted_at = os.time() * 1000, band = 3, base = 150, last_estimate = 9,
 		last_reported = 150, last_sample_pos = 8, last_step = 0 })
 	eq(m.prepare(1200, 2000), nil)
 	local short = m.items[2].message.entry.outcome.content
@@ -139,7 +147,7 @@ inside(
 	[[
 	local m = manager(10)
 	-- Past the two steps the policy waits for a fresh usage report.
-	m.add_policy({ by_tier = {}, ignored = 5, muted_at = os.time() * 1000, base = 150, last_estimate = 9,
+	m.add_policy({ by_tier = {}, ignored = 5, muted_at = os.time() * 1000, band = 2, base = 150, last_estimate = 9,
 		last_reported = 150, last_sample_pos = 8, last_step = 0, estimates = 2 })
 	m.prepare()
 	local said = { "warning: Fold reminders are paused: the model ignored the last ones. See /infinite-context." }
@@ -237,5 +245,161 @@ inside(
 		eq(m.saved().ignored, 1)
 	end
 	eq(m.runtime.snapshot.facts.meter.source, "estimate")
+]]
+)
+
+inside(
+	"compress alone enables nudges, other context tools without compress do not",
+	[[
+	local m = manager(8)
+	has(m.prepare(200, 200, { { name = "infinite_context_compress" } }), "Infinite context suggestion")
+	eq(m.runtime.snapshot.decision.action, "send")
+
+	m = manager(8)
+	eq(m.prepare(200, 200, { { name = "infinite_context_recall" }, { name = "infinite_context_search" } }), nil)
+	eq(m.runtime.snapshot.decision.reason, "unavailable")
+
+	m = manager(8)
+	eq(m.prepare(200, 200, {}), nil)
+	eq(m.runtime.snapshot.decision.reason, "unavailable")
+]]
+)
+
+inside(
+	"only genuine compression failures count and feed one rescue",
+	[[
+	local function compress_call(id)
+		return reply("", 150, { { id = id, name = "infinite_context_compress", args = "{}" } })
+	end
+	local function outcome(id, status, content)
+		return { kind = "tool", outcome = { id = id, status = status, content = content } }
+	end
+
+	local m = manager(8)
+	m.prepare()
+	m.add(compress_call("f1"))
+	m.add(result("f1", "Compression failed: rejected"))
+	m.prepare()
+	eq({ m.state().failures, m.state().ignored }, { 1, 0 }, "genuine failure counted")
+
+	m.add(compress_call("noop"))
+	m.add(result("noop", "Nothing folded: range already folded"))
+	m.prepare()
+	eq({ m.state().failures, m.state().ignored }, { 1, 0 }, "harmless no-op fed failure or ignored")
+
+	m.add(compress_call("cancelled"))
+	m.add(outcome("cancelled", "cancelled", "cancelled before dispatch: the tool did not run"))
+	m.prepare()
+	eq({ m.state().failures, m.state().ignored }, { 1, 0 }, "cancelled compress fed failure")
+
+	m.add(compress_call("unresolved"))
+	m.add(outcome("unresolved", "unresolved", "outcome unknown: cancellation grace expired"))
+	m.prepare()
+	eq({ m.state().failures, m.state().ignored }, { 1, 0 }, "unresolved compress fed failure")
+
+	m.add(compress_call("f2"))
+	m.add(result("f2", "Compression failed: rejected"))
+	m.prepare()
+	m.add(compress_call("f3"))
+	m.add(result("f3", "Compression failed: rejected"))
+	eq(m.state().failures, 2)
+	local rescue_text = m.prepare()
+	eq(m.state().failures, 3)
+	assert(rescue_text, m.runtime.snapshot.decision.reason)
+	has(rescue_text, "One recovery attempt")
+	eq(m.runtime.snapshot.decision.action, "send")
+	eq(m.runtime.snapshot.decision.rescue, true, "rescue decision flag for tools")
+
+	for _ = 1, 3 do
+		m.prepare()
+		assert(not m.runtime.snapshot.decision.rescue, "breaker bypassed after one rescue")
+	end
+	eq({ m.runtime.snapshot.decision.action, m.runtime.snapshot.decision.reason }, { "hold", "breaker" })
+	eq(m.runtime.snapshot.decision.rescue, false, "breaker hold still flagged rescue")
+]]
+)
+
+inside(
+	"ignored counts only meaningful responses to the latest delivered nudge",
+	[[
+	-- Zero-output response is not an answer to the nudge.
+	local m = manager(8)
+	has(m.prepare(), "Infinite context suggestion")
+	local zero = reply("", 150, {})
+	zero.reply.usage.output_tokens = 0
+	m.add(zero)
+	m.prepare()
+	eq(m.state().ignored, 0, "zero-output reply counted as ignored")
+
+	-- The cancellation follows the assistant request in history.
+	m = manager(8)
+	m.prepare()
+	m.add(reply("", 150, { { id = "r1", name = "read", args = "{}" } }))
+	m.add({ kind = "tool", outcome = { id = "r1", status = "cancelled", content = "cancelled" } })
+	m.prepare()
+	eq(m.state().ignored, 0, "cancelled turn counted as ignored")
+
+	-- A new user message before any answer breaks the nudge's attribution.
+	m = manager(8)
+	m.prepare()
+	m.add({ kind = "user", text = "new instruction" })
+	m.add(reply("working on it", 150, {}))
+	m.prepare()
+	eq(m.state().ignored, 0, "intervening user message counted as ignored")
+
+	-- A meaningful non-context response counts once, even with zero/missing usage.
+	m = manager(8)
+	m.prepare()
+	m.add(reply("I will keep editing instead", 150, {}))
+	m.prepare()
+	eq(m.state().ignored, 1, "meaningful response to nudge not counted")
+	m.prepare()
+	eq(m.state().ignored, 1, "one response counted twice")
+
+	m = manager(8)
+	m.prepare()
+	local zero_usage = reply("Real text despite zero usage", 150, {})
+	zero_usage.reply.usage.output_tokens = 0
+	m.add(zero_usage)
+	m.prepare()
+	eq(m.state().ignored, 1, "real text discarded because output_tokens was 0")
+
+	m = manager(8)
+	m.prepare()
+	local no_usage = reply("Real text without usage report", 150, {})
+	no_usage.reply.usage = nil
+	m.add(no_usage)
+	m.prepare()
+	eq(m.state().ignored, 1, "real text discarded because usage was missing")
+
+	-- An abandoned nudge followed by a nudge-free retry preparation is not charged.
+	m = manager(8)
+	m.prepare()
+	m.candidates = NONE
+	m.prepare()
+	m.add(reply("late answer", 150, {}))
+	m.prepare()
+	eq(m.state().ignored, 0, "reply to nudge-free retry charged to old nudge")
+]]
+)
+
+inside(
+	"emergency band warns once after ignored mute and does not bypass breaker",
+	[[
+	local now = os.time() * 1000
+	local m = manager(8, 195)
+	m.add_policy({ by_tier = {}, ignored = 5, muted_at = now, band = 2, base = 195, shown = 195, shown_at = now,
+		last_estimate = 9, last_reported = 195, last_sample_pos = 8, last_step = 0, estimates = 2 })
+	local text = m.prepare(200, 200)
+	eq({ m.runtime.snapshot.decision.action, m.runtime.snapshot.decision.reason }, { "send", "emergency" })
+	has(text, "Infinite context suggestion")
+	m.prepare(200, 200)
+	eq({ m.runtime.snapshot.decision.action, m.runtime.snapshot.decision.reason }, { "hold", "ignored" })
+
+	m = manager(8, 195)
+	m.add_policy({ by_tier = {}, failures = 3, rescued = true, band = 2, base = 195, shown = 195, shown_at = now,
+		last_estimate = 9, last_reported = 195, last_sample_pos = 8, last_step = 0, estimates = 2 })
+	eq(m.prepare(200, 200), nil)
+	eq(m.runtime.snapshot.decision.reason, "breaker")
 ]]
 )

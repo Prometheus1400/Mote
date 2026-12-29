@@ -602,3 +602,71 @@ test("minimum original chars ignore rejected ranges", function()
 		{ preserve_recent_messages = 0, preserve_recent_tokens = 0, min_range_chars = 350, min_summary_chars = 10 }
 	)
 end)
+
+test("folds consolidate to depth 3, reject depth 4, and survive restart and fork", function()
+	local SUM = {
+		"Group one verified trace facts: token expiry confirmed and refresh queued after failed call.",
+		"Group two verified trace facts: retry backoff capped at 200ms in worker retry loop.",
+		"Group three verified trace facts: refresh request retried with new session token.",
+		"Group four verified trace facts: retry queue drained cleanly after token refresh.",
+	}
+	local T1_SUM = "Second tier alpha consolidated groups."
+	local T2_SUM = "Second tier beta consolidated groups."
+	local s = open({
+		plugins = "{ 'mote.infinite-context', opts = { preserve_recent_messages = 0, preserve_recent_tokens = 0, min_range_chars = 0, min_summary_chars = 0 } }",
+		files = { ["trace.txt"] = ("token expired, retry queued\n"):rep(400) },
+	})
+	for i = 1, 6 do
+		s:expect_call("read", { path = "trace.txt" })
+		s:turn("read trace " .. i)
+	end
+	local groups, current = {}, nil
+	for pos, line in ipairs(s:records()) do
+		if line:find('"Extension":', 1, true) == nil then
+			if line:find('"User":', 1, true) then
+				if current then groups[#groups + 1] = current end
+				current = { first = pos, last = pos }
+			elseif current then
+				current.last = pos
+			end
+		end
+	end
+	if current then groups[#groups + 1] = current end
+	assert(#groups >= 6, "six exchange groups")
+	local function fold(first, last, summary, id)
+		local receipt =
+			s:call("infinite_context_compress", { ranges = { { first = first, last = last, summary = summary } } })
+		has(receipt, "Compressed blocks: 1 of 1.")
+		has(receipt, string.format("%s [%d–%d]", id, first, last))
+	end
+	for i = 1, 4 do
+		fold(groups[i].first, groups[i].last, SUM[i], "b" .. i)
+	end
+	fold(groups[1].first, groups[2].last, T1_SUM, "b5")
+	fold(groups[3].first, groups[4].last, T2_SUM, "b6")
+	local d3 = { id = "b7", first = groups[1].first, last = groups[4].last }
+	fold(d3.first, d3.last, "Third tier distilled.", d3.id)
+	local point = s:through()
+
+	local repeat_fold = { first = d3.first, last = d3.last, summary = "Same block." }
+	has(s:call("infinite_context_compress", { ranges = { repeat_fold } }), "Nothing folded:")
+	local too_deep = { first = d3.first, last = groups[5].last, summary = "Too deep." }
+	local mixed = s:call("infinite_context_compress", {
+		ranges = {
+			too_deep,
+			{ first = groups[6].first, last = groups[6].last, summary = "Independent group facts verified." },
+		},
+	})
+	has(mixed, "Compressed blocks: 1 of 2.")
+	has(mixed, "maximum fold depth is 3")
+	local t4 = s:call("infinite_context_compress", { ranges = { too_deep } })
+	has(t4, "Compression failed:")
+	has(t4, "maximum fold depth is 3")
+
+	s:restart()
+	local recalled = s:call("infinite_context_recall", { block_id = d3.id })
+	has(recalled, T1_SUM)
+	has(recalled, T2_SUM)
+	s:fork(point)
+	has(s:call("infinite_context_recall", { block_id = d3.id }), T1_SUM)
+end)

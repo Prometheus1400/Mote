@@ -3,6 +3,8 @@ local M = {}
 local GROWTH = 50000
 local FLOOR = 22500
 local EXPIRY = 600000
+local MAX_TARGETS = 12
+local FAILURE_LIMIT = 3
 
 local function copy(value)
 	if type(value) ~= "table" then return value end
@@ -39,7 +41,6 @@ local function expire(state, now)
 		state.failures = 0
 		state.failed_at = nil
 		state.rescued = false
-		state.invalidated = false
 	end
 end
 
@@ -58,8 +59,7 @@ local function normalize(state, facts)
 	out.estimates = out.estimates or 0
 	out.ignored = out.ignored or 0
 	out.failures = out.failures or 0
-	out.aborts = out.aborts or 0
-	out.debt = out.debt or 0
+	out.band = out.band or 0
 	expire(out, facts.now_ms)
 	lower_stamps(out, facts.meter.used)
 	return out
@@ -67,16 +67,30 @@ end
 
 local function pending(candidates, tier) return tonumber((candidates.pending or {})[tier]) or 0 end
 
+-- Per-tier candidates arrive disjoint and in history order: keep the largest
+-- `MAX_TARGETS` (ties by position) and return them in history order.
 local function spans_for(candidates, tier)
-	local result = {}
+	local matches = {}
 	for _, span in ipairs(candidates.spans or {}) do
-		if span.tier == tier then result[#result + 1] = copy(span) end
+		if span.tier == tier then matches[#matches + 1] = span end
+	end
+	if #matches > MAX_TARGETS then
+		table.sort(matches, function(a, b)
+			if (a.tokens or 0) ~= (b.tokens or 0) then return (a.tokens or 0) > (b.tokens or 0) end
+			return a.first < b.first
+		end)
+		local top = {}
+		for index = 1, MAX_TARGETS do
+			top[index] = matches[index]
+		end
+		matches = top
+		table.sort(matches, function(a, b) return a.first < b.first end)
+	end
+	local result = {}
+	for index, span in ipairs(matches) do
+		result[index] = copy(span)
 	end
 	return result
-end
-
-local function maximum_pending(candidates)
-	return math.max(pending(candidates, 1), pending(candidates, 2), pending(candidates, 3))
 end
 
 local function decision(action, reason, meter)
@@ -100,6 +114,13 @@ local function choose_largest(candidates, pool)
 	return tier, mass or 0
 end
 
+local function pressure_band(used, window)
+	if used * 100 >= window * 95 then return 3 end
+	if used * 4 >= window * 3 then return 2 end
+	if used * 10 >= window * 7 then return 1 end
+	return 0
+end
+
 function M.initial()
 	return {
 		by_tier = {},
@@ -108,10 +129,8 @@ function M.initial()
 		ignored = 0,
 		failures = 0,
 		rescued = false,
-		invalidated = false,
 		revision = 0,
-		aborts = 0,
-		debt = 0,
+		band = 0,
 	}
 end
 
@@ -121,8 +140,7 @@ function M.observe(state, event)
 	out.revision = out.revision or 0
 	out.ignored = out.ignored or 0
 	out.failures = out.failures or 0
-	out.aborts = out.aborts or 0
-	out.debt = out.debt or 0
+	out.band = out.band or 0
 	if event.id ~= nil and out.last_event ~= nil and event.id <= out.last_event then return out end
 	expire(out, event.now_ms)
 	local kind = event.kind
@@ -135,35 +153,27 @@ function M.observe(state, event)
 		clear_suppression(out)
 		out.failures = out.failures + 1
 		out.failed_at = event.now_ms
-		out.invalidated = out.invalidated or event.invalidated == true
 	elseif kind == "fold" then
 		local offered = out.offered_t1 or 0
 		local saved = tonumber(event.saved) or 0
 		out.revision = out.revision + 1
 		clear_suppression(out)
 		out.base, out.shown, out.offered_t1, out.fallback = nil, nil, nil, nil
+		out.shown_at = nil
 		out.by_tier = {}
-		out.debt, out.aborts = 0, 0
+		out.band = 0
 		if event.tier == 1 and offered > 0 then
 			out.stalled = saved * 2 < offered
-		elseif event.tier == 2 or event.tier == 3 or (event.tier == 1 and offered > 0 and saved * 2 >= offered) then
+		elseif event.tier == 2 or event.tier == 3 then
 			out.stalled = false
 		end
 		if saved >= 500 then
-			out.failures, out.failed_at, out.rescued, out.invalidated = 0, nil, false, false
-		end
-	elseif kind == "abort" then
-		local ref = out.shown or out.base or tonumber(event.used) or 0
-		out.debt = out.debt + math.max(0, (tonumber(event.used) or ref) - ref)
-		out.aborts = out.aborts + 1
-		if out.shown ~= nil then
-			out.shown = event.used
-		else
-			out.base = event.used
+			out.failures, out.failed_at, out.rescued = 0, nil, false
 		end
 	elseif kind == "scale" then
 		local had_base, had_shown = out.base ~= nil, out.shown ~= nil
-		out.debt, out.estimates = 0, 0
+		out.estimates = 0
+		out.band = 0
 		out.base = had_base and event.used or nil
 		out.shown = had_shown and event.used or nil
 		for tier in pairs(out.by_tier) do
@@ -172,6 +182,13 @@ function M.observe(state, event)
 	end
 	if event.id ~= nil then out.last_event = event.id end
 	return out
+end
+
+function M.breaker_armed(state, now_ms)
+	local failures = type(state) == "table" and tonumber(state.failures) or 0
+	if (failures or 0) < FAILURE_LIMIT then return false end
+	if now_ms ~= nil and state.failed_at ~= nil and elapsed(now_ms, state.failed_at) > EXPIRY then return false end
+	return true
 end
 
 function M.render(decision_value, _candidates)
@@ -186,7 +203,7 @@ function M.render(decision_value, _candidates)
 	}
 	local targets = decision_value.targets or {}
 	local consolidation = false
-	for index = 1, math.min(#targets, 12) do
+	for index = 1, math.min(#targets, MAX_TARGETS) do
 		local span = targets[index]
 		local count = type(span.ids) == "table" and #span.ids or 0
 		local contents = ""
@@ -198,7 +215,7 @@ function M.render(decision_value, _candidates)
 		lines[#lines + 1] = string.format("- %d–%d (~%d tokens%s)", span.first, span.last, span.tokens, contents)
 		if span.tier > 1 or count > 0 then consolidation = true end
 	end
-	if #targets > 12 then lines[#lines + 1] = string.format("... %d more ranges", #targets - 12) end
+	if #targets > MAX_TARGETS then lines[#lines + 1] = string.format("... %d more ranges", #targets - MAX_TARGETS) end
 	if consolidation then
 		lines[#lines + 1] = "Distill the blocks into decisions, outcomes and open work; include intervening work."
 	end
@@ -222,21 +239,19 @@ function M.decide(state, facts)
 	local maximum = math.max(p1, p2, p3)
 	local ref = current.shown or current.base or used
 	local first = current.shown == nil and current.base == nil and used * 100 >= window * 45 and maximum >= GROWTH
-	local bank = current.aborts >= 2 and current.debt or 0
-	local drain = bank > 0 and current.shown == nil and used * 100 >= window * 45 and maximum >= 2 * GROWTH
-	local ready = first or drain or used - ref + bank >= FLOOR
+	local ready = first or used - ref >= FLOOR
 	local function pace(tier) return current.by_tier[tier] == nil or used - current.by_tier[tier] >= FLOOR end
 
 	local tier, reason, urgent
-	local utilization75 = used * 4 >= window * 3
-	if utilization75 then
+	local band = pressure_band(used, window)
+	if band >= 2 then
 		if estimate_count > 0 and estimate_count <= 2 then return hold("estimate_hold", meter) end
 		local pool = { 1, 2, 3 }
 		if current.stalled and math.max(p2, p3) >= math.max(5000, rounded(meter.judging / 100)) then pool = { 2, 3 } end
 		tier, maximum = choose_largest(candidates, pool)
 		local benefit = math.max(5000, rounded(meter.judging / 100))
 		if maximum < benefit then return hold("benefit", meter) end
-		reason = used * 100 >= window * 95 and "emergency" or "pressure"
+		reason = band == 3 and "emergency" or "pressure"
 		urgent = true
 	else
 		local tier_blocked = false
@@ -265,16 +280,11 @@ function M.decide(state, facts)
 				end
 			end
 		end
-		if tier == nil and used * 10 >= window * 7 and math.max(p2, p3) >= 25000 then
+		if tier == nil and band == 1 and math.max(p2, p3) >= 25000 then
 			tier = p3 >= p2 and 3 or 2
 			reason, urgent = "escalation", true
 		end
-		if
-			tier == nil
-			and used * 10 >= window * 7
-			and #spans_for(candidates, 1) > 0
-			and maximum >= math.max(5000, rounded(meter.judging / 100))
-		then
+		if tier == nil and band == 1 and p1 > 0 and maximum >= math.max(5000, rounded(meter.judging / 100)) then
 			local fallback = current.fallback
 			if
 				fallback == nil
@@ -294,15 +304,27 @@ function M.decide(state, facts)
 		end
 	end
 
-	if current.muted_at ~= nil then return hold("ignored", meter) end
-	local armed = current.failures >= 3
-	if armed and (current.rescued or current.invalidated) then return hold("breaker", meter) end
+	local higher_band = band > current.band
+	local armed = M.breaker_armed(current)
+	if armed and current.rescued then return hold("breaker", meter) end
+	if current.muted_at ~= nil and not higher_band and not armed then return hold("ignored", meter) end
+	local paced = current.shown ~= nil
+		and used - current.shown < FLOOR
+		and (current.shown_at == nil or elapsed(facts.now_ms, current.shown_at) < EXPIRY)
+	if
+		not armed
+		and not higher_band
+		and paced
+		and (reason == "pressure" or reason == "emergency" or reason == "escalation")
+	then
+		return hold("cadence", meter)
+	end
 	local out = decision("send", reason, meter)
 	out.tier = tier
 	out.targets = spans_for(candidates, tier)
 	out.urgent = urgent == true
 	out.rescue = armed
-	out.short_rescue = armed and current.failures > 3 or false
+	out.short_rescue = armed and current.failures > FAILURE_LIMIT or false
 	out.text = M.render(out, candidates)
 	return out
 end
@@ -317,7 +339,9 @@ function M.commit(state, facts, delivered)
 	if current.base == nil then current.base = facts.meter.used end
 	if delivered and delivered.action == "send" then
 		current.shown = facts.meter.used
+		current.shown_at = facts.now_ms
 		current.by_tier[delivered.tier] = facts.meter.used
+		current.band = math.max(current.band or 0, pressure_band(facts.meter.used, facts.meter.window))
 		if delivered.tier == 1 then
 			local offered = 0
 			for _, span in ipairs(delivered.targets or {}) do
