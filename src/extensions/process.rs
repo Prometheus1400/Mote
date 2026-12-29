@@ -38,7 +38,7 @@ pub enum Program {
     /// A command line for the platform shell.
     Shell(String),
     /// A program and its arguments, with no shell in between.
-    Direct(Vec<String>),
+    Direct { program: String, args: Vec<String> },
 }
 
 pub struct Spec {
@@ -199,9 +199,9 @@ impl Process {
 pub fn spawn(spec: Spec, retired: CancelToken, hears: Hears) -> anyhow::Result<Process> {
     let mut command = match &spec.program {
         Program::Shell(line) => shell_command(line),
-        Program::Direct(words) => {
-            let mut command = Command::new(&words[0]);
-            command.args(&words[1..]);
+        Program::Direct { program, args } => {
+            let mut command = Command::new(program);
+            command.args(args);
             command
         }
     };

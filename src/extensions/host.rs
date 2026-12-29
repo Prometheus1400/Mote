@@ -57,7 +57,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, Instant};
 
-use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Value};
+use mlua::{FromLua, Function, Lua, LuaOptions, MultiValue, StdLib, Table, Value};
 use serde_json::json;
 
 mod agent;
@@ -2823,9 +2823,10 @@ impl PluginCtx {
             Value::String(line) if !line.to_str()?.trim().is_empty() => {
                 process::Program::Shell(line.to_str()?.to_string())
             }
-            Value::Table(words) if words.raw_len() > 0 => {
-                process::Program::Direct(words.sequence_values().collect::<Result<_, _>>()?)
-            }
+            Value::Table(list) => match command_words(lua, &list) {
+                Ok((program, args)) => process::Program::Direct { program, args },
+                Err(message) => return Err(fail(message)),
+            },
             _ => return Err(fail("`command` must be a command line or a list".into())),
         };
         let base = match self.shared.session_link.lock().unwrap().as_ref() {
@@ -4303,6 +4304,35 @@ fn user_path(written: &str, base_dir: &Path) -> PathBuf {
         (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
         _ => base_dir.join(written),
     }
+}
+
+/// The program and arguments of a `command` list: the values under keys
+/// 1..=n, and nothing else in the table. Numbers count as Lua writes them.
+fn command_words(lua: &Lua, list: &Table) -> Result<(String, Vec<String>), String> {
+    let mut slots = BTreeMap::new();
+    for pair in list.pairs::<Value, Value>() {
+        let (key, value) = pair.map_err(|error| error.to_string())?;
+        match key {
+            Value::Integer(index) if index >= 1 => {
+                slots.insert(index, value);
+            }
+            _ => return Err("`command` must be a list of strings".into()),
+        }
+    }
+    let mut words = Vec::with_capacity(slots.len());
+    for index in 1..=slots.len() as i64 {
+        let Some(value) = slots.remove(&index) else {
+            return Err(format!("`command` list has a gap at position {index}"));
+        };
+        let word = String::from_lua(value, lua)
+            .map_err(|_| "`command` must be a list of strings".to_string())?;
+        words.push(word);
+    }
+    let mut words = words.into_iter();
+    let program = words
+        .next()
+        .ok_or_else(|| "`command` must be a command line or a list".to_string())?;
+    Ok((program, words.collect()))
 }
 
 fn table_string_field(table: &Table, field: &str) -> Option<String> {

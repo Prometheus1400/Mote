@@ -395,18 +395,18 @@ pub fn start(
         arrived: Notify::new(),
         broken: CancelToken::new(),
     });
-    let mut words = vec![
-        program
-            .path
-            .into_os_string()
-            .into_string()
-            .map_err(|path| anyhow::anyhow!("the program's path is not text: {path:?}"))?,
-    ];
-    words.extend(program.args);
+    let path = program
+        .path
+        .into_os_string()
+        .into_string()
+        .map_err(|path| anyhow::anyhow!("the program's path is not text: {path:?}"))?;
     let reader = Arc::clone(&shared);
     let process = process::spawn(
         Spec {
-            program: process::Program::Direct(words),
+            program: process::Program::Direct {
+                program: path,
+                args: program.args,
+            },
             // Paths among the options start from the same folder as ours.
             cwd: std::env::current_dir()?,
             env,

@@ -284,6 +284,43 @@ async fn a_process_can_be_written_to_waited_for_and_read() {
 }
 
 #[tokio::test]
+async fn a_command_list_with_a_gap_is_refused_and_the_session_goes_on() {
+    let session = Session::open(vec![]).await;
+    session
+        .run(
+            r#"
+            for name, spec in pairs({
+                first = { command = { nil, "--flag" } },
+                middle = { command = { "echo", nil, "x" } },
+                empty = { command = {} },
+            }) do
+                local ok, err = pcall(mote.process.spawn, spec)
+                out[name] = not ok and tostring(err)
+            end
+            out.lines = mote.json.array()
+            mote.process.spawn({ command = { "echo", "fine" },
+                on_lines = function(lines)
+                    for _, line in ipairs(lines) do out.lines[#out.lines + 1] = line.text end
+                end,
+                on_exit = function(exit) out.exit = exit end,
+            })
+            "#,
+        )
+        .await;
+    let out = session.until(|out| !out["exit"].is_null()).await;
+    for (name, message) in [
+        ("first", "gap at position 1"),
+        ("middle", "gap at position 2"),
+        ("empty", "`command` must be"),
+    ] {
+        let error = out[name].as_str().unwrap();
+        assert!(error.contains(message), "{name}: {error}");
+    }
+    assert_eq!(out["exit"], json!({ "code": 0, "stopped": false }));
+    assert_eq!(out["lines"], json!(["fine"]));
+}
+
+#[tokio::test]
 async fn stopping_asks_first_and_then_kills_the_whole_tree() {
     let session = Session::open(vec![]).await;
     session
