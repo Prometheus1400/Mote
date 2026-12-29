@@ -20,7 +20,7 @@ the story.
 
 ## The manual
 
-- [Why Mote exists](docs/book/why.md) says what it is for, and for whom.
+- [Why Mote exists](docs/book/why.md) says what it is for.
 - [Install and connect](docs/book/start.md) covers installation, the beta's
   limits and connecting a model.
 - [Recipes](docs/book/recipes.md) has whole `init.lua` files to copy.
