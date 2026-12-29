@@ -183,14 +183,13 @@ return function(mote)
 		margin = { left = 1 },
 		widgets = { top = 0 },
 		activity = {
-			gap = 0,
 			working = {
 				frames = { "·" },
 				parts = { "attempt", "elapsed" },
 				hint = "to interrupt",
 				tokens = { icon = "text.muted" },
 			},
-			summary = { parts = { "status" } },
+			summary = { parts = { "status", "elapsed", "cache" } },
 		},
 		line = {
 			lines = { { left = { "model", "effort", "thinking", "context" } } },

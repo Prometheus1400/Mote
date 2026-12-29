@@ -32,9 +32,10 @@ blank row above and below the input. Messages and pickers use the native look.
 With `mote.line`, the footer shows the model and effort, whether thinking is
 visible, and context when there is room.
 `mote.activity` shows a quiet working row with elapsed time and the interrupt key,
-then shows a status only if the turn failed or was interrupted. The dashboard,
-queue, to-do list and subagent list use fewer headings and rows. The dock shows
-a count until opened.
+a blank row below the transcript. When the turn ends it shows the time it took and
+the share of input read from cache, after `failed` or `stopped` if it did not
+finish. The dashboard, queue, to-do list and subagent list use fewer headings and
+rows. The dock shows a count until opened.
 
 Install `mote.tools` to fold tool calls with this look.
 
