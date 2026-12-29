@@ -278,6 +278,41 @@ async fn leaving_a_session_waits_for_the_turn_and_the_queue() {
     within(hl.shutdown()).await;
 }
 
+/// `/reload` would drop queued messages too. The operation itself refuses, so
+/// the answer comes back through the terminal loop.
+#[tokio::test]
+async fn a_refused_reload_keeps_the_queue_on_screen() {
+    let fx = Fixture::new();
+    let model = QueueModel::new();
+    let gate = Gate::new();
+    model.attempt_with(Attempt::fail(Stop::Failed).hold(&gate));
+    let hl = fx.headless(model.clone(), None);
+    within(hl.create("s1")).await.unwrap();
+    within(hl.prompt("question".to_string())).await.unwrap();
+    within(hl.followup("waiting words".to_string()))
+        .await
+        .unwrap();
+    gate.release();
+    wait_idle(&hl).await;
+
+    let (input, trace, handle) = start_terminal(&hl);
+    wait_for(|| latest_live_contains(&trace, "waiting words")).await;
+    for event in prompt_events("/reload") {
+        input.push(event);
+    }
+    wait_for(|| trace_contains(&trace, "queued message would be lost")).await;
+    // The command is back in the composer, as `/new` leaves it.
+    wait_for(|| {
+        latest_live_contains(&trace, "/reload") && latest_live_contains(&trace, "waiting words")
+    })
+    .await;
+    assert!(!trace_contains(&trace, "invalid:"));
+    assert!(!trace_contains(&trace, "reloaded"));
+    assert_eq!(hl.queue().len(), 1);
+    within(finish_terminal(input, handle)).await.unwrap();
+    within(hl.shutdown()).await;
+}
+
 /// `mote --resume` opens the list over a fresh session.
 #[tokio::test]
 async fn a_list_asked_for_at_launch_opens_once() {

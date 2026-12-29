@@ -221,6 +221,18 @@ pub const COMMAND_EXIT: &str = "exit";
 pub const COMMAND_RETRY: &str = "retry";
 pub const COMMAND_MCP: &str = "mcp";
 
+/// Why a command that would drop the messages in the queue does not run, or
+/// `None` when nothing is queued.
+pub fn queued_would_be_lost(queued: usize) -> Option<String> {
+    let messages = if queued == 1 { "message" } else { "messages" };
+    (queued > 0).then(|| {
+        format!(
+            "{queued} queued {messages} would be lost · /resume-followups runs, \
+             /remove-followup drops"
+        )
+    })
+}
+
 /// Exclusive-role name for one command, e.g. `command.fork`. Explicit
 /// choices are configured with `mote.extensions.use("command.fork", "<owner>")`.
 pub fn command_role(name: &str) -> String {

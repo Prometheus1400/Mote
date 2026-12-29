@@ -4045,7 +4045,7 @@ impl TerminalCore {
                 if let Some(text) = self.submitted_text.take() {
                     self.restore_before_draft(&text);
                 }
-                self.post_notice(fault_label(&fault), NoticeLevel::Error);
+                self.post_invoke_fault(name, fault);
             }
         }
         let mut effects = vec![self.live()];

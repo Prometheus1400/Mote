@@ -2,7 +2,8 @@
 //! session list.
 
 use super::{Effect, Notice, NoticeLevel, TerminalCore, command_rest};
-use crate::contracts::{ResultOf, SessionId};
+use crate::commands::{COMMAND_RELOAD, queued_would_be_lost};
+use crate::contracts::{Fault, ResultOf, SessionId};
 use crate::session_list::{SessionMatch, SessionRow, age, find_session};
 use crate::terminal::frontend::input::InputEvent;
 use crate::terminal::frontend::list_picker::{ListPicker, ListRow};
@@ -78,14 +79,20 @@ impl TerminalCore {
         if self.active_turn.is_some() {
             return Some("finish or interrupt the current turn first".to_string());
         }
-        let queued = self.pending_input.len();
-        let messages = if queued == 1 { "message" } else { "messages" };
-        (queued > 0).then(|| {
-            format!(
-                "{queued} queued {messages} would be lost · /resume-followups runs, \
-                 /remove-followup drops"
-            )
-        })
+        queued_would_be_lost(self.pending_input.len())
+    }
+
+    /// Say why an invoked command failed. `/reload` refuses for queued
+    /// messages inside the operation itself, and that reads as it does for
+    /// `/new`.
+    pub(super) fn post_invoke_fault(&mut self, name: &str, fault: Fault) {
+        match fault {
+            // With messages queued a reload gets no further than that check.
+            Fault::Invalid(reason) if name == COMMAND_RELOAD && !self.pending_input.is_empty() => {
+                self.post_notice(reason, NoticeLevel::Warning);
+            }
+            fault => self.post_notice(fault_label(&fault), NoticeLevel::Error),
+        }
     }
 
     /// The rows for `/resume`. With a `query` this looks for one session and

@@ -161,11 +161,11 @@ when several sessions share the name. `/session` describes the current route,
 directory, budget and token totals. `/history` prints more transcript rows
 than a normal rebuild.
 
-A session resumes in its original directory. `/resume`, `/new` and `/rewind`
-refuse while a turn is running or messages are queued. Switching sessions stops
-plugin processes, reloads Lua, and checks that the destination exists before
-closing the current session. If opening fails, Mote restores the previous
-session and shows the error. Sessions whose directory is gone remain listed but
+A session resumes in its original directory. `/resume`, `/new`, `/rewind` and
+`/reload` refuse while a turn is running or messages are queued. Switching
+sessions stops plugin processes, reloads Lua, and checks that the destination
+exists before closing the current session. If opening fails, Mote restores the
+previous session and shows the error. Sessions whose directory is gone remain listed but
 cannot be opened. When you quit, Mote prints the command to come back after
 restoring the terminal, unless no session was started.
 
