@@ -38,14 +38,13 @@ local function inside(name, code)
 end
 
 inside(
-	"a range may not hold the active request, overlap another or split a group of calls",
+	"a range may not hold the active request, overlap another or exceed history",
 	[[
 	has(rejected({ first = 1, last = 6, topic = "t", summary = "A summary." }), "active user request")
 	has(rejected({
 		{ first = 2, last = 3, topic = "a", summary = "summary a" },
 		{ first = 3, last = 4, topic = "b", summary = "summary b" },
 	}), "overlap")
-	has(rejected({ first = 2, last = 3, topic = "t", summary = "A trace." }), "boundary")
 	has(rejected({ first = 99, last = 100, topic = "t", summary = "stale" }), "invalid compression range")
 	eq(blocks.load().blocks, {}, "a rejected batch saves nothing")
 ]]
@@ -255,5 +254,166 @@ inside(
 		has(hidden, "Decision: unavailable")
 		has(hidden, "Current numeric references (first=1 limit=20 total=7):")
 	end
+]]
+)
+
+test("result endpoints resolve whole groups and bad batches save nothing", function()
+	local s = history()
+	s:inside(SETUP .. [[
+		local r = assert(blocks.compress({ ranges = { { first = 3, last = 3, topic = "g", summary = "Group facts." } } }))
+		eq({ r.blocks[1].first, r.blocks[1].last }, { 2, 4 })
+	]])
+	s:turn("new active prompt")
+	s:inside(SETUP .. [[
+		has(rejected({ first = 3, last = 5, topic = "t", summary = "Partial." }), "partially overlaps")
+		local active_user
+		for _, r in ipairs(mote.history.read(1, mote.history.bound())) do if r.entry.kind == "user" and not r.entry.from then active_user = r.pos end end
+		local before = mote.json.encode(blocks.load())
+		has(rejected({ { first = 6, last = 7, topic = "ok", summary = "sum" }, { first = active_user, last = active_user, topic = "bad", summary = "x" } }), "active user request")
+		eq(mote.json.encode(blocks.load()), before)
+	]])
+end)
+
+test("workflow.feedback is a hard barrier and stays visible after restart", function()
+	local s = history()
+	s:inside(SETUP .. [[ mote.history.record_extension("workflow.feedback", { feedback = "KEEP THIS FEEDBACK" }) ]])
+	s:turn("later human prompt")
+	s:inside(SETUP .. [[
+		local fpos
+		for _, r in ipairs(mote.history.read(1, mote.history.bound())) do if r.entry.entry_kind == "workflow.feedback" then fpos = r.pos end end
+		has(rejected({ first = 2, last = fpos, topic = "t", summary = "Across feedback." }), "feedback")
+		assert(blocks.compress({ ranges = { { first = 3, last = 3, topic = "g", summary = "Group facts only." } } }))
+	]])
+	s:restart()
+	s:inside(SETUP .. [[
+		local v, found = assert(blocks.view()), false
+		eq(#v.blocks, 1)
+		for _, r in ipairs(v.records) do if r.entry.entry_kind == "workflow.feedback" then found = r.pos == 8 end end
+		assert(found, "feedback stays at its history position")
+		has(mote.json.encode(require("../projection.lua").build(mote, blocks, v, "")), "Workflow feedback: KEEP THIS FEEDBACK")
+	]])
+end)
+
+test("real consolidation includes raw exchanges between blocks and survives restart", function()
+	local s = history()
+	s:inside(
+		SETUP
+			.. [[ assert(blocks.compress({ ranges = { { first = 2, last = 4, topic = "one", summary = "First trace facts." } } })) ]]
+	)
+	s:turn("between " .. ("alpha beta gamma "):rep(200))
+	s:expect_call("read", { path = "code.rs" })
+	s:turn("middle")
+	s:inside(SETUP .. [[
+		local cf
+		for _, r in ipairs(mote.history.read(5, mote.history.bound())) do
+			if r.entry.kind == "assistant" and r.entry.reply.calls[1] and r.entry.reply.calls[1].name == "read" then cf = r.pos end
+		end
+		assert(cf and blocks.compress({ ranges = { { first = cf, last = cf + 1, topic = "two", summary = "Second facts." } } }))
+	]])
+	s:turn("final turn after folds")
+	s:inside(SETUP .. [[
+		local b = blocks.load().blocks
+		eq(#b, 2)
+		local span
+		for _, sp in ipairs(blocks.candidates(blocks.view()).spans) do
+			if sp.tier == 2 and sp.first == b[1].first and sp.last == b[2].last then span = sp end
+		end
+		assert(span and #span.ids == 2)
+		local v = assert(blocks.view())
+		local st, cand = assert(blocks.status()), blocks.candidates(v)
+		eq(st.foldable_tokens, cand.pending[1])
+		local t1 = {}
+		for _, sp in ipairs(cand.spans) do if sp.tier == 1 then t1[#t1 + 1] = sp end end
+		eq(#st.eligible, #t1)
+		for i, row in ipairs(st.eligible) do eq({ row.first, row.last, row.tokens }, { t1[i].first, t1[i].last, t1[i].tokens }) end
+		local range = { first = span.first, last = span.last, topic = "outer", summary = "Outer summary combining both blocks and exchanges." }
+		local applied = assert(blocks.compress({ ranges = { range } }))
+		eq({ applied.folds[1].tier, #applied.blocks[1].children }, { 2, 2 })
+		eq(applied.folds[1].source, span.tokens)
+	]])
+	s:restart()
+	s:inside(SETUP .. [[ eq(#blocks.load().blocks, 1) ]])
+end)
+
+inside(
+	"24k bounds, tails, feedback and holes shape T1 and T2 candidates",
+	[[
+	local all = {}
+	local function add(entry)
+		all[#all + 1] = { pos = #all + 1, entry = entry }
+		return #all
+	end
+	local function group(chars)
+		local ca = "c" .. #all
+		add({ kind = "assistant", reply = { text = "", calls = { { id = ca, name = "read", args = "{}" } } } })
+		add({ kind = "tool", outcome = { id = ca, status = "succeeded", content = ("x"):rep(chars) } })
+	end
+	local function group_with_meta(chars)
+		group(chars)
+		add({ kind = "extension", owner = "mote.infinite-context", entry_kind = "policy", payload = {} })
+	end
+	local function view()
+		local bounds, edges = mote.history.boundaries(all), { [0] = true }
+		for i in ipairs(all) do edges[i] = bounds[i] end
+		return { records = all, blocks = {}, edges = edges }
+	end
+	local popt = { preserve_recent_messages = 0, preserve_recent_tokens = 0, min_range_chars = 1000, min_summary_chars = 0 }
+	local packer = new_blocks(mote, popt)
+	for _ = 1, 9 do group_with_meta(16000) end
+	group(20)
+	local tiny_l = #all
+	add({ kind = "user", text = "active human" })
+	local v = view()
+	local t1 = {}
+	for _, sp in ipairs(packer.candidates(v).spans) do if sp.tier == 1 then t1[#t1 + 1] = sp end end
+	assert(#t1 >= 2, "multiple bounded spans")
+	for i, sp in ipairs(t1) do
+		assert(sp.tokens <= 24200 and v.edges[sp.first - 1] == true and v.edges[sp.last] == true)
+		if i > 1 then assert(sp.first > t1[i - 1].last) end
+	end
+	eq(t1[#t1].last, tiny_l, "tiny trailing remainder joins prior span")
+	all = {}; group(100); group(120000)
+	add({ kind = "user", text = "active user" })
+	local big_span
+	for _, sp in ipairs(packer.candidates(view()).spans) do
+		if sp.tier == 1 and sp.tokens > 24000 then big_span = sp end
+	end
+	eq({ big_span.first, big_span.last }, { 3, 4 }, "lone oversized group is one whole span")
+	all = {}
+	group_with_meta(8000)
+	local fb = add({ kind = "extension", owner = "m", entry_kind = "workflow.feedback", payload = { feedback = "f" } })
+	group_with_meta(8000)
+	local n1 = 0
+	for _, sp in ipairs(packer.candidates(view()).spans) do
+		if sp.tier == 1 then n1 = n1 + 1; assert(sp.last < fb or sp.first > fb) end
+	end
+	eq(n1, 2, "feedback splits T1 runs")
+	-- Feedback inside a parallel group leaves no foldable fragment across it.
+	all = {}
+	add({ kind = "assistant", reply = { text = "", calls = { { id = "a", name = "r", args = "{}" }, { id = "b", name = "r", args = "{}" } } } })
+	add({ kind = "tool", outcome = { id = "a", status = "succeeded", content = ("out"):rep(1000) } })
+	add({ kind = "extension", owner = "m", entry_kind = "workflow.feedback", payload = { feedback = "mid" } })
+	add({ kind = "tool", outcome = { id = "b", status = "succeeded", content = ("out"):rep(1000) } })
+	for _, sp in ipairs(packer.candidates(view()).spans) do eq(sp.tier == 1, false) end
+	local function blk(id, first, last)
+		return { id = id, first = first, last = last, topic = id, summary = ("sum " .. id):rep(400), children = {} }
+	end
+	local function cv_with(hole)
+		local recs, ev = {}, {}
+		for pos = 0, 30 do ev[pos] = true end
+		for pos = 1, 30 do
+			local inb = (pos >= 20 and pos <= 21) or (pos >= 24 and pos <= 25) or (pos >= 28 and pos <= 29)
+			if pos == 26 then recs[#recs + 1] = { pos = pos, entry = { kind = "extension", owner = "m", entry_kind = "workflow.feedback", payload = {} } }
+			elseif not inb and pos ~= hole then recs[#recs + 1] = { pos = pos, entry = { kind = "user", text = "u" } } end
+		end
+		return { records = recs, blocks = { blk("b1", 20, 21), blk("b2", 24, 25), blk("b3", 28, 29) }, edges = ev }
+	end
+	popt.min_range_chars = 0
+	local big = new_blocks(mote, popt)
+	local t2 = {}
+	for _, sp in ipairs(big.candidates(cv_with(nil)).spans) do if sp.tier == 2 then t2[#t2 + 1] = sp end end
+	eq(#t2, 1)
+	eq({ t2[1].first, t2[1].last }, { 20, 25 })
+	for _, sp in ipairs(big.candidates(cv_with(23)).spans) do eq(sp.tier == 2, false) end
 ]]
 )

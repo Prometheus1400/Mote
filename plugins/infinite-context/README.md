@@ -44,10 +44,11 @@ Search scans; there is no index. It stops at 2,000 records or 1,000,000 bytes an
 
 ## How it works
 
-It follows the behaviour of `billion-context@0.1.219`, without a proxy or a second agent loop. Code and Lua tests are in this folder.
+The plugin takes its approach from `billion-context@0.1.219`. It runs inside Mote, without a proxy or a second agent loop.
 
 - **Tags.** Each message with text gets a tag like `<mem tokens="2.1K" type="tool:bash">175</mem>` in the model's input, so the model can name ranges. A [reply filter](../../docs/decisions/0091-reply-filters-and-prefixes.md) removes any tag the model copies into its answer.
-- **Folds.** A fold is a checkpoint entry in history. It must cover complete call groups and leave recent and active work alone. A summary replaces the range in place, as a user message marked as history. Folds can be folded again, up to three tiers.
+- **Ranges.** `/infinite-context` and the model's reminders use the same ranges. Small exchanges can add up to a fold even when plugins save bookkeeping records between them. A reply and all its tool results stay together. Naming a result includes the whole exchange, unless that would touch protected work or another range.
+- **Folds.** A checkpoint records the fold. A summary replaces the range in the model's input, as a user message marked as history. The model can combine summaries of the same depth, including any completed exchanges between them. The child summaries and original messages remain available for recall.
 - **Reminders.** [`policy.lua`](policy.lua) decides when to suggest a fold, from growth and from how full the window is. It backs off when suggestions are ignored or folds fail. A reminder is added to the end of one request and is never saved. It counts when a request is prepared, not when the provider receives it.
 - **Pressure.** At 95% of the window, when a request does not fit, or when the [provider says it is too long](../../docs/decisions/0092-overflow-retry.md), the manager shortens the largest old messages. It keeps 2,000 bytes at each end, calls no model, and makes the same cuts in later requests.
 - **Context number.** The [shown figure](../../docs/design/frontend.md#context-use) is what the last request carried, so folds and cuts already in it are reflected. One made since shows at the next reply.

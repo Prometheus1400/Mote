@@ -176,12 +176,11 @@ function M.status(snapshot, status, args)
 			if #topic > 120 then topic = safe_prefix(topic, 117) .. "..." end
 			return string.format("block %s [%s–%s] %s", clean(row.id), clean(row.first), clean(row.last), topic)
 		elseif view == "ranges" then
-			return string.format(
-				"%s–%s tokens≈%s",
-				clean(row.first),
-				clean(row.last),
-				clean(row.tokens or row.estimated_savings)
-			)
+			local label = string.format("%s–%s tokens≈%s", clean(row.first), clean(row.last), clean(row.tokens))
+			if row.estimated_savings ~= nil then
+				label = label .. " estimated_savings≈" .. clean(row.estimated_savings)
+			end
+			return label
 		end
 		return M.record(nil, row, 1000)
 	end)
