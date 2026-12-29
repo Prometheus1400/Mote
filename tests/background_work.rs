@@ -70,6 +70,26 @@ impl Session {
         (session, account.unwrap(), checks)
     }
 
+    /// Wait until the session has accepted the messages sent so far. Each is in
+    /// its inbox once `run` returns, and an attach is answered from the same
+    /// inbox, after them.
+    async fn messages_accepted(&self) {
+        self.headless.attach().await.unwrap();
+    }
+
+    /// Wait until no turn runs and the task that drove it has let go, so it
+    /// starts no other. `list` is refused as long as it holds the session.
+    async fn idle(&self) {
+        for _ in 0..800 {
+            let held = || async { matches!(self.headless.list().await, Err(Fault::Busy)) };
+            if !self.headless.is_busy() && !held().await {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the session stayed busy");
+    }
+
     async fn sign_out(&self) {
         self.headless.provider_logout(vec![]).await.unwrap();
         assert!(self.headless.model_missing().is_some());
@@ -481,7 +501,7 @@ async fn a_message_wakes_an_idle_agent_and_names_its_sender() {
     session
         .run(r#"mote.agent.send("quiet news", { wake = false })"#)
         .await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    session.messages_accepted().await;
     assert_eq!(session.model.attempts(), 0);
     session
         .run(
@@ -545,7 +565,7 @@ async fn a_message_joins_the_running_turn_but_not_one_the_user_stopped() {
     let turn = tokio::spawn(async move { headless.turn("go".into()).await });
     eventually("the first request", || session.model.attempts() == 1).await;
     session.run(r#"mote.agent.send("server is ready")"#).await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    session.messages_accepted().await;
     first.release();
     turn.await.unwrap().unwrap();
     assert_eq!(session.model.attempts(), 2, "the answer was not the end");
@@ -555,11 +575,10 @@ async fn a_message_joins_the_running_turn_but_not_one_the_user_stopped() {
     port.prompt("work".into()).await.unwrap();
     eventually("the third request", || session.model.attempts() == 3).await;
     session.run(r#"mote.agent.send("too late")"#).await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    session.messages_accepted().await;
     let turn = port.attach().await.unwrap().snapshot.turn.unwrap();
     port.interrupt(turn).await.unwrap();
-    eventually("the end of the turn", || !session.headless.is_busy()).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    session.idle().await;
     assert_eq!(session.model.attempts(), 3, "a stopped agent started again");
     let snapshot = port.attach().await.unwrap().snapshot;
     assert!(
@@ -571,6 +590,31 @@ async fn a_message_joins_the_running_turn_but_not_one_the_user_stopped() {
     let input = session.input();
     assert_eq!(input[input.len() - 2], "carry on");
     assert!(input[input.len() - 1].ends_with("too late"));
+    let held = input.iter().filter(|text| text.ends_with("too late"));
+    assert_eq!(held.count(), 1, "{input:?}");
+}
+
+/// With several threads, a task per message would let them pass each other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn messages_reach_the_agent_in_the_order_they_were_sent() {
+    let running = Gate::new();
+    let session = Session::open(vec![ok().hold(&running), ok()]).await;
+    let headless = Arc::clone(&session.headless);
+    let turn = tokio::spawn(async move { headless.turn("go".into()).await });
+    eventually("the first request", || session.model.attempts() == 1).await;
+    session
+        .run(r#"for i = 1, 200 do mote.agent.send("news " .. i, { wake = i % 2 == 1 }) end"#)
+        .await;
+    session.messages_accepted().await;
+    running.release();
+    turn.await.unwrap().unwrap();
+    let input = session.input();
+    let read: Vec<&str> = input[1..]
+        .iter()
+        .filter_map(|message| message.lines().last())
+        .collect();
+    let sent: Vec<String> = (1..=200).map(|i| format!("news {i}")).collect();
+    assert_eq!(read, sent);
 }
 
 #[tokio::test]
