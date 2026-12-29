@@ -47,7 +47,7 @@ use crate::contracts::{
     ControlReply, DirectModel, DirectRequest, Entry, ExtensionEntry, Fault, ForkRequest,
     InvokeOutcome, Limits, Model, ModelAddress, ModelResolver, Observe, OutcomeData, Pending,
     PendingInput, PendingTurn, Pos, Preview, QueueChange, Request, ResultOf, Services,
-    SessionBackend, SessionDescriptor, Status, Tools,
+    SessionBackend, SessionDescriptor, Status, StepEnd, Tools,
 };
 use crate::effort::{EffortChoice, EffortLevel};
 use crate::extensions::host::{
@@ -2116,13 +2116,13 @@ impl HeadlessCore {
         loaded: &Arc<Loaded>,
         session: &Arc<Session>,
         tools: &CheckedTools,
+        route: ActiveRoute,
         turn: Arc<dyn ActiveTurn>,
         through: Pos,
     ) -> ResultOf<()> {
         let loaded = Arc::clone(loaded);
         let session = Arc::clone(session);
         let tools = tools.clone();
-        let route = self.current_route()?;
         let direct_model = self.state.lock().unwrap().direct_model.clone();
         tools.set_history(Some(session.live_view()));
         let turn_appender_arc = turn_appender(Arc::clone(&turn));
@@ -2336,7 +2336,8 @@ impl HeadlessCore {
     /// returns `Fault::Cancelled`). The session identity is
     /// re-checked per turn: if a switch replaced the session,
     /// the pending turn belongs to the old one and driving stops
-    /// successfully. A failed or interrupted turn leaves queued
+    /// successfully. A turn that cannot be set up is ended here as
+    /// failed. A failed or interrupted turn leaves queued
     /// follow-ups held in the session, so nothing follows it unless the
     /// queue was resumed meanwhile, and a save fault starts nothing.
     /// Shared by `turn()` (which surfaces the error) and the spawned
@@ -2360,24 +2361,32 @@ impl HeadlessCore {
                 if !current {
                     return Ok(());
                 }
-                let loaded = state
-                    .loaded
-                    .clone()
-                    .ok_or_else(|| Fault::Invalid("no VM is open".to_string()))?;
-                let tools = state
-                    .tools
-                    .clone()
-                    .ok_or_else(|| Fault::Invalid("no tools are installed".to_string()))?;
-                (loaded, tools)
+                (state.loaded.clone(), state.tools.clone())
             };
             if !first && self.state.lock().unwrap().shutting_down {
                 return Ok(());
             }
             first = false;
-            let handle = Arc::clone(&pending.handle);
-            let ended = self
-                .run_driven_turn(&loaded, &session, &tools, handle, pending.through)
-                .await;
+            let setup = || {
+                let loaded = loaded.ok_or_else(|| Fault::Invalid("no VM is open".to_string()))?;
+                let tools =
+                    tools.ok_or_else(|| Fault::Invalid("no tools are installed".to_string()))?;
+                Ok::<_, Fault>((loaded, tools, self.current_route()?))
+            };
+            let ended = match setup() {
+                Ok((loaded, tools, route)) => {
+                    let handle = Arc::clone(&pending.handle);
+                    self.run_driven_turn(&loaded, &session, &tools, route, handle, pending.through)
+                        .await
+                }
+                // The agent loop never had this turn, so nothing else ends it
+                // and the session would stay busy.
+                Err(fault) => {
+                    let failed = StepEnd::Failed(fault.clone());
+                    let _ = pending.handle.end_step(failed).await;
+                    Err(fault)
+                }
+            };
             if self.state.lock().unwrap().shutting_down {
                 return ended;
             }
@@ -2479,6 +2488,8 @@ impl HeadlessCore {
                 if session.message(message, wake).await.is_ok()
                     && wake
                     && !session.is_busy()
+                    // Without a model the message waits for the next turn.
+                    && core.require_model().await.is_ok()
                     && !core.state.lock().unwrap().shutting_down
                     && let Ok(Some(pending)) = session.take_next_turn().await
                 {
