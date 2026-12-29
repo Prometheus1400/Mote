@@ -20,7 +20,7 @@ flowchart LR
 | Failed | It ran and reported an error. The model sees the error and can react |
 | Rejected | It never started: a check or filter stopped it, the tool is unknown, or the arguments were invalid |
 | Cancelled | It did not run, or it confirmed that it stopped |
-| Unresolved | It may have changed something and never answered |
+| Unresolved | It may have changed something, and whether it did is not known |
 
 ## Native tools
 
@@ -35,6 +35,8 @@ flowchart LR
 | `codemode` | Runs a script that can call other tools |
 
 A command runs in a session of its own with no controlling terminal, so it cannot draw over Mote or wait for a password. [Shell mode](frontend.md#shell-mode) uses the same runner for commands you type.
+
+Cancelling a `shell` call before the command starts records it as cancelled. A command stopped while it runs is unresolved, and the result keeps the output so far. One that had already exited keeps its exit status, with a note that output still being read may be missing.
 
 File tools refuse anything that is not a regular file. `edit` and `write` [replace the file through a temporary file](../decisions/0094-native-tool-limits.md) where they can, so a failure leaves the original. Stopping a command also stops its descendants. A process that fully detaches cannot be found and keeps running.
 

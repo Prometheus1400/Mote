@@ -26,7 +26,7 @@ Agreed with Kaleb on 2026-12-28. Mote and its plugins get one version, one tag a
 
 ## Known defects
 
-- **A shell command cancelled while running is recorded as cancelled** (found by reading, not reproduced). [Decision 0032](decisions/0032-cancellation-grace-period.md) says work that may have had effects should be recorded as unknown.
+- **A Code Mode script cancelled while running is recorded as cancelled** (found by reading, not reproduced), even when a command or an edit it called may have had effects. [Decision 0032](decisions/0032-cancellation-grace-period.md) says to record that as unknown. The calls it made have their own status, but the model is only given the script's.
 
 ## Gaps
 

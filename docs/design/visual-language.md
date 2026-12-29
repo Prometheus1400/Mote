@@ -97,7 +97,7 @@ Header: `glyph label argument rest  meta`.
   its verb, in lower case, then stands in for the label, its subject for the
   argument, and its detail for the rest, after a `·`.
 - **meta**: line range, `+a -r`, `exit N`, elapsed time from 1 s, `denied`,
-  `cancelled`. Never cut before `rest`.
+  `cancelled`, `unresolved`. Never cut before `rest`.
 
 Header text stays on one row when collapsed. Truncating a path keeps its file
 name.
@@ -132,9 +132,9 @@ header. Calls in one reply keep their order; a call that is still waiting behind
 an earlier one shows `·` too. When the outcome arrives the row turns `•` or `×`
 in place, so a call never shows twice and never vanishes. The running row never
 grows taller than the finished result, so the composer does not jump. Esc marks
-an interrupted call cancelled. Ctrl+O, a resize or a preset switch redraws the
-same rows. A preset that draws its own tool groups replaces these rows; they
-are not drawn twice.
+an interrupted call cancelled, or unresolved if it may have taken effect.
+Ctrl+O, a resize or a preset switch redraws the same rows. A preset that draws
+its own tool groups replaces these rows; they are not drawn twice.
 
 Argument values under names that look like credentials (`token`, `password`,
 `secret`, `api_key`, `authorization`) are shown as `•••`. Shell commands are

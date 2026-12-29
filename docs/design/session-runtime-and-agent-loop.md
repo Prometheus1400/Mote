@@ -79,7 +79,7 @@ Before a turn finishes, extensions can run [completion checks](../decisions/0053
 Rust [owns cancellation](../decisions/0018-rust-owned-cancellation.md); an extension cannot refuse it. The loop starts nothing new, signals running work and waits up to [250 ms](../decisions/0032-cancellation-grace-period.md).
 
 - Finished calls keep their results. Calls that never started are recorded as cancelled.
-- A call that may have changed something but gave no answer is recorded as **unresolved**. The model is told that the outcome is unknown.
+- A call that may have changed something, with no known result, is recorded as **unresolved**: it gave no answer, or it was stopped while running, as a [shell command](tool-system.md#native-tools) is. The model is told that the outcome is unknown.
 - Steering that was not delivered [goes back into the composer](../decisions/0097-undelivered-input.md). Queued follow-ups wait for `/resume-followups`.
 
 A result that arrives after this is used only for cleanup.
