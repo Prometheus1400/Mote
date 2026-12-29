@@ -25,8 +25,8 @@ return {
 beside `init.lua`: a relative path is resolved against it. A plain
 `owner/repo` is GitHub, `url` is another Git URL and `dir` is a local checkout
 or folder. Local files, folders and functions need no manifest, lockfile or
-Git. Run `/reload` after a change; reload happens only between turns and
-rebuilds Lua state. Anything that must survive belongs in settings or session
+Git. Run `/reload` after a change; reload happens only between turns, with no
+messages queued, and rebuilds Lua state. Anything that must survive belongs in settings or session
 history. An error names the file and line, skips that extension and loads the
 rest. A missing required part (context manager, prompt builder or store) stops
 the session from opening.

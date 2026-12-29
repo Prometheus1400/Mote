@@ -38,7 +38,7 @@ use serde_json::json;
 use crate::agent_loop::{CompletionCheck, LoopHooks};
 use crate::commands::{
     BuiltinHandlers, CommandConflict, CommandDefinition, CommandRegistry, FrontendInvokeOutcome,
-    LifecycleFn,
+    LifecycleFn, queued_would_be_lost,
 };
 use crate::context::{fn_appender, turn_appender};
 use crate::context_usage::WindowSource;
@@ -1829,8 +1829,15 @@ impl HeadlessCore {
     /// Reload: retire the VM (idle callbacks cancelled), shut the
     /// session down cleanly, and re-enter the same session on a
     /// fresh VM with tail recovery.
+    ///
+    /// The queue lives only in the session, so the new one would start without
+    /// the messages that wait. A reload is refused until they ran or were
+    /// removed.
     pub async fn reload(&self) -> ResultOf<()> {
         let _op = self.try_op()?;
+        if let Some(reason) = queued_would_be_lost(self.port_queue().len()) {
+            return Err(Fault::Invalid(reason));
+        }
         let open = self
             .open_to_return_to()
             .await

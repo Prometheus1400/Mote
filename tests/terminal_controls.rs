@@ -699,6 +699,58 @@ async fn port_interrupt_pauses_followups_and_resume_drives_the_next() {
     model.check_exhausted();
 }
 
+/// A reload opens the session again with an empty queue, so it is refused
+/// while a message waits there.
+#[tokio::test]
+async fn a_reload_is_refused_while_a_follow_up_waits() {
+    use mote::terminal::SessionPort as _;
+    let fx = Fixture::new();
+    let model = QueueModel::new();
+    model.never_answer();
+    let hl = fx.headless(model.clone(), None);
+    within(hl.create("s1")).await.unwrap();
+
+    let turn = match within(hl.prompt("question".to_string())).await.unwrap() {
+        ControlReply::Started(turn) => turn,
+        other => panic!("expected Started, got {other:?}"),
+    };
+    within(hl.followup("queued".to_string())).await.unwrap();
+    within(async {
+        while model.requests().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    within(hl.interrupt(turn)).await.unwrap();
+    wait_idle(&hl).await;
+    let waiting = hl.queue();
+    assert!(waiting[0].held, "{waiting:?}");
+
+    let fault = within(hl.invoke_command("reload", vec![]))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        fault,
+        Fault::Invalid(
+            "1 queued message would be lost · /resume-followups runs, /remove-followup drops"
+                .to_string()
+        )
+    );
+    assert_eq!(hl.queue(), waiting, "still queued and still paused");
+
+    within(hl.change_queue(QueueChange::Take {
+        ids: vec![waiting[0].id],
+    }))
+    .await
+    .unwrap();
+    assert_eq!(
+        within(hl.invoke_command("reload", vec![])).await.unwrap(),
+        InvokeOutcome::Handled
+    );
+    model.check_exhausted();
+    within(hl.shutdown()).await;
+}
+
 /// A failed turn holds queued follow-ups as an interrupt does: nothing starts
 /// by itself, a new follow-up joins the held queue, and resuming runs it in
 /// order.

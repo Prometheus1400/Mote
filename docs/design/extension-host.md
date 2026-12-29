@@ -222,7 +222,7 @@ Host calls that reach the session, a model or another process raise a failure wi
 
 A callback can also wait for another one. `mote.promise()` has `wait(timeout_ms)` and `resolve(value)`, so a tool can wait for a key press. When the user stops the turn, a waiting tool ends there: its `<close>` variables close, and nothing after the wait runs.
 
-`/reload` works [only between turns](../decisions/0015-idle-only-reload.md). It cancels idle plugin work and rebuilds everything in a new VM. Switching sessions does the same. Lua state is lost, so keep anything important in history or settings. A late result from the old VM cannot reach the new one.
+`/reload` works [only between turns](../decisions/0015-idle-only-reload.md), and not while messages are queued, because they live only in the session it replaces. It cancels idle plugin work and rebuilds everything in a new VM. Switching sessions does the same. Lua state is lost, so keep anything important in history or settings. A late result from the old VM cannot reach the new one.
 
 If `setup` throws, Mote names the plugin, drops everything it registered and loads the rest.
 
