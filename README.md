@@ -34,7 +34,8 @@ the story.
   protocol.
 
 The [first-party plugin guide](plugins/README.md) has every plugin's README and
-options. [Write an extension](docs/writing-extensions.md) teaches the Lua API.
+options. [Write an extension](docs/writing-extensions.md) teaches the Lua API, and
+[Lua API](docs/book/lua-api.md) says what it is for and has the reference.
 The [documentation index](docs/README.md) maps design docs and contributing
 material.
 

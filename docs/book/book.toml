@@ -8,6 +8,7 @@ src = "src"
 [output.html]
 default-theme = "rust"
 git-repository-url = "https://github.com/Prometheus1400/Mote"
+additional-css = ["book.css"]
 
 [output.html.search]
 enable = true

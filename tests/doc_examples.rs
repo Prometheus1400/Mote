@@ -1,5 +1,5 @@
-//! The Lua and JSON examples of the manual and the READMEs load as they are
-//! written there.
+//! The Lua and JSON examples of the manual, the READMEs and the comments in
+//! `types/mote.lua` load as they are written there.
 //!
 //! What a Lua block is follows from how it starts:
 //!
@@ -13,7 +13,8 @@
 //!
 //! Loading shows that an example parses, names things that exist and passes
 //! the checks a plugin makes on its options. It does not run the functions in
-//! it, and an option a plugin does not check can be wrong unnoticed.
+//! it, and an option a plugin does not check can be wrong unnoticed. The names
+//! and types inside functions are checked by `.github/book/check_examples.py`.
 //!
 //! The guide to writing extensions has its own test, `writing_extensions.rs`.
 
@@ -85,6 +86,7 @@ fn blocks(document: &str, language: &str) -> Vec<Block> {
 }
 
 /// What one session loads besides the code of its README.
+#[derive(Default)]
 struct Load {
     line: usize,
     /// Run before the plugin list.
@@ -207,6 +209,30 @@ async fn the_lua_examples_of_the_readmes_load() {
             .find(|(folder, _)| path.parent() == Some(Path::new(folder)))
             .map(|(_, name)| name.as_str());
         load(&path, sort(&document, plugin)).await;
+    }
+}
+
+/// Each is a whole `init.lua`, or a file, of its own.
+#[tokio::test]
+async fn the_examples_of_the_api_reference_load() {
+    let path = Path::new("types/mote.lua");
+    let source = std::fs::read_to_string(root().join(path)).unwrap();
+    // Every line stays where it is, so that a failure names the right one.
+    let comments: Vec<_> = source
+        .lines()
+        .map(|line| line.strip_prefix("---").unwrap_or_default())
+        .collect();
+    let examples = blocks(&comments.join("\n"), "lua");
+    assert!(!examples.is_empty(), "no examples were found");
+    for example in examples {
+        let mut found = sort(&format!("```lua\n{}\n```", example.text), None);
+        if found.loads.is_empty() {
+            found.loads.push(Load::default());
+        }
+        for load in &mut found.loads {
+            load.line = example.line;
+        }
+        load(path, found).await;
     }
 }
 

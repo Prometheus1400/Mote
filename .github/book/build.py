@@ -3,14 +3,16 @@
 
 The pages are the files GitHub already shows: docs/book/*.md, the plugin
 guide, the README of each plugin in mote-plugins.json, the guide to writing
-extensions and the changelog, and the Lua API reference made from
-types/mote.lua. Only those are written to the folder mdBook
-reads, each under the name its page gets, so the address of a page does not
-change when another page is added.
+extensions and the changelog, and the Lua API reference, which lua_api.py makes
+from types/mote.lua. Only those are written to the folder mdBook reads, each
+under the name its page gets, so the address of a page does not change when
+another page is added.
 
 A link from a page to another page stays a link between pages. A link to any
 other file of the repository goes to that file on GitHub, at REF. After the
-build, every link between pages must name a page and a heading that exist.
+build, every link between pages must name a page and a heading that exist. A
+function or type of the API that stands in backticks becomes a link to its
+place in the reference.
 
 Needs mdBook 0.5, or the path of one in MDBOOK.
 """
@@ -29,6 +31,8 @@ sys.dont_write_bytecode = True
 import lua_api  # noqa: E402
 
 GITHUB = "https://github.com/Prometheus1400/Mote"
+
+OVERVIEW = "docs/book/lua-api.md"
 
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 
@@ -52,6 +56,8 @@ def pages(root):
         ("Plugins", "plugins/README.md", "plugins.md", 0),
         *plugins,
         ("Write an extension", "docs/writing-extensions.md", "writing-extensions.md", 0),
+        # The pages of the reference follow this one.
+        ("Lua API", OVERVIEW, "lua-api.md", 0),
         ("Release notes", "CHANGELOG.md", "changelog.md", 0),
     ]
 
@@ -65,7 +71,10 @@ def rewrite(text, source, names, ref):
             return match[0]
         path, mark, fragment = target.partition("#")
         path = posixpath.normpath(posixpath.join(posixpath.dirname(source), path))
-        page = names.get(path, f"{GITHUB}/blob/{ref}/{path}")
+        page = names.get(path)
+        # The overview of the API means the file, and not itself.
+        if not page or path != source and page == names[source]:
+            page = f"{GITHUB}/blob/{ref}/{path}"
         return f"]({page}{mark}{fragment})"
 
     lines, fenced = [], False
@@ -116,22 +125,26 @@ def main():
 
     book = pages(root)
     names = {source: page for _, source, page, _ in book}
-    names["types/mote.lua"] = "lua-api.md"
-    reference = lua_api.pages((root / "types/mote.lua").read_text())
+    names["types/mote.lua"] = names[OVERVIEW]
+    overview = (root / OVERVIEW).read_text()
+    reference, api = lua_api.pages((root / "types/mote.lua").read_text(), overview)
     with tempfile.TemporaryDirectory() as work:
         source_dir = pathlib.Path(work) / "src"
         source_dir.mkdir()
         summary = ["# Summary", ""]
         for title, source, page, depth in book:
-            text = (root / source).read_text()
-            (source_dir / page).write_text(rewrite(text, source, names, options.ref))
+            text = rewrite((root / source).read_text(), source, names, options.ref)
+            # Elsewhere, `mote.tools` can be the plugin of that name.
+            text = lua_api.link_names(text, api, tables=source == OVERVIEW)
+            (source_dir / page).write_text(text)
             summary.append(f"{'  ' * depth}- [{title}]({page})")
-            if source == "docs/writing-extensions.md":
-                for title, page, text, depth in reference:
+            if source == OVERVIEW:
+                for title, page, text in reference:
                     (source_dir / page).write_text(text)
-                    summary.append(f"{'  ' * depth}- [{title}]({page})")
+                    summary.append(f"  - [{title}]({page})")
         (source_dir / "SUMMARY.md").write_text("\n".join(summary) + "\n")
-        (pathlib.Path(work) / "book.toml").write_bytes((root / "docs/book/book.toml").read_bytes())
+        for name in ("book.toml", "book.css"):
+            (pathlib.Path(work) / name).write_bytes((root / "docs/book" / name).read_bytes())
 
         environment = dict(
             os.environ,
