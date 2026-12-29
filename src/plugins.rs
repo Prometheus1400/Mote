@@ -28,6 +28,10 @@ const AT_ONCE: usize = 8;
 /// Starts the name of a clone that is not finished.
 const CLONING: &str = ".mote-clone-";
 
+/// Keeps `git status` listing untracked files, and with them ignored ones,
+/// when the user's config has `status.showUntrackedFiles=no`.
+const SHOW_UNTRACKED: &str = "--untracked-files=normal";
+
 /// Ignored files that a report names before it only counts them.
 const NAMED_IGNORED: usize = 5;
 
@@ -524,7 +528,7 @@ fn checkout(root: &Path, commit: &str) -> anyhow::Result<()> {
 }
 
 fn refuse_local_changes(root: &Path) -> anyhow::Result<()> {
-    if git(root, &["status", "--porcelain"])?.is_empty() {
+    if git(root, &["status", "--porcelain", SHOW_UNTRACKED])?.is_empty() {
         Ok(())
     } else {
         Err(anyhow::anyhow!(
@@ -581,13 +585,7 @@ fn refuse_unpublished_commits(root: &Path, locked: Option<&str>) -> anyhow::Resu
 fn ignored_files(root: &Path) -> anyhow::Result<Vec<String>> {
     let status = git(
         root,
-        &[
-            "status",
-            "--porcelain",
-            "--ignored",
-            // The user's config can turn these off, and ignored files with it.
-            "--untracked-files=normal",
-        ],
+        &["status", "--porcelain", "--ignored", SHOW_UNTRACKED],
     )?;
     Ok(status
         .lines()
@@ -1359,6 +1357,19 @@ mod tests {
         commit_in(&root, "mine");
         checkout(&root, &published).unwrap();
         assert_kept_for_its_commits(&fixture);
+    }
+
+    #[test]
+    fn clean_keeps_untracked_files_that_git_is_set_to_hide() {
+        let (fixture, root) = installed();
+        own_git(&root, &["config", "status.showUntrackedFiles", "no"]);
+        std::fs::write(root.join("mine.lua"), "-- mine\n").unwrap();
+        let kept = manager(&fixture, &[]).clean().unwrap().remove(0).change;
+        assert!(
+            matches!(&kept, Change::Failed(why) if why.contains("local changes")),
+            "{kept:?}"
+        );
+        assert!(root.join("mine.lua").exists());
     }
 
     #[test]
