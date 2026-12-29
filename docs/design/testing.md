@@ -13,7 +13,7 @@ Code: `tests/`, `plugins/*/tests/` · Model rule: [0080](../decisions/0080-offli
 | What a plugin does | `plugins/NAME/tests/*.lua` | `MOTE_LUA_TESTS=todo/ cargo test --locked --test plugins plugin_tests` |
 | How plugins work beside each other and in looks | `plugins/NAME/tests/*.lua`, of the one that needs it | as above |
 | The program from the outside: keys, the real screen, what is left after exit | `tests/program_terminal.rs`, or a Lua test with `launch` | `cargo test --locked --test agent program_terminal::` |
-| Speed | `tests/*.rs`, suite `bench`, ignored | [Performance](../performance.md) |
+| Speed | `tests/*.rs`, suite `bench`, ignored | [Benchmarks](#benchmarks) |
 
 `agent` and `ui` never load anything from `plugins/`. A plugin can change how it looks without breaking them. When a change to Mote breaks a plugin, `plugins` fails.
 
@@ -31,9 +31,9 @@ Lua and JSON examples are tested as they are written, so write them to load.
 
 | Where | Test |
 | --- | --- |
-| The [manual](#the-manual), and the root, `plugins/`, `bundled/` and plugin READMEs | [`doc_examples.rs`](../../tests/doc_examples.rs), suite `plugins` |
+| The [manual](#the-manual) chapters other than Write an extension, and the root, `plugins/`, `bundled/` and plugin READMEs | [`doc_examples.rs`](../../tests/doc_examples.rs), suite `plugins` |
 | The comments of [`types/mote.lua`](../../types/mote.lua), each example by itself | [`doc_examples.rs`](../../tests/doc_examples.rs), suite `plugins` |
-| [Write an extension](../writing-extensions.md) | [`writing_extensions.rs`](../../tests/writing_extensions.rs), suite `ui` |
+| [Write an extension](../book/writing-extensions.md) | [`writing_extensions.rs`](../../tests/writing_extensions.rs), suite `ui` |
 
 In these, how a Lua block starts decides how it is loaded: `-- path.lua` is that file, `{` an entry of the plugin list, `name =` options of that plugin, and anything else code of `init.lua`. The test file has the details. A JSON block is an `mcp.json`, a `connections.json`, or requests of the JSON protocol.
 
@@ -149,7 +149,23 @@ MOTE_TEST_STORE=jsonl cargo test --locked --test plugins
 
 A [hook](../../.githooks/pre-commit) refuses a commit with files that are not formatted. Turn it on once per clone with `git config core.hooksPath .githooks`. It needs [StyLua](https://github.com/JohnnyMorganz/StyLua) for the Lua files.
 
-Benchmarks have a [workflow of their own](../performance.md#on-github).
+## Benchmarks
+
+Benchmarks live in `tests/suites/bench.rs` and build only with the `bench` feature. Each is ignored unless asked for, so `cargo test` never runs one:
+
+```sh
+cargo test --release --locked --features bench --test bench -- --list
+cargo test --release --locked --features bench --test bench <file>:: -- --nocapture
+```
+
+Each [experiment](../../experiments/README.md#performance) report gives the command and machine behind its numbers. To add a measurement, print its samples with [`measure.rs`](../../tests/support/measure.rs), give it a line in `experiments/run_benchmarks.py`, and write up what it does and does not show in `experiments/`. `suite_layout` fails for an ignored test that isn't there. On GitHub, benchmarks run in [`benchmarks.yml`](../../.github/workflows/benchmarks.yml), described in [Performance](../../experiments/README.md#performance).
+
+Keeping Mote fast:
+
+- Do nothing on a routine frame that grows with the transcript.
+- Show the first prompt before network requests, sign-in or model lists.
+- Run slow file and database work off the UI and session tasks.
+- Measure before adding an index or a cache, and record the command you used.
 
 ## Waiting
 
@@ -157,7 +173,7 @@ Wait for the event itself: a request, a frame, a file, the end of the turn. Hold
 
 ## The manual
 
-[`docs/book/`](../book/start.md) holds the user manual. The site also shows a Lua API reference, the [plugin guide](../../plugins/README.md), each plugin's README, [Write an extension](../writing-extensions.md) and the [changelog](../../CHANGELOG.md), from the files GitHub shows, so nothing has a second copy. To build it, with mdBook 0.5 and Python 3, into a folder that does not exist yet:
+[`docs/book/`](../book/start.md) holds the user manual, and also [Write an extension](../book/writing-extensions.md), which is on the site in the manual's order rather than under manual chapters. The site also shows a Lua API reference, the [plugin guide](../../plugins/README.md), each plugin's README, and the [changelog](../../CHANGELOG.md), from the files GitHub shows, so nothing has a second copy. To build it, with mdBook 0.5 and Python 3, into a folder that does not exist yet:
 
 ```sh
 .github/book/build.py /tmp/mote-book

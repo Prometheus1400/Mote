@@ -34,7 +34,7 @@ the story.
   protocol.
 
 The [first-party plugin guide](plugins/README.md) has every plugin's README and
-options. [Write an extension](docs/writing-extensions.md) teaches the Lua API, and
+options. [Write an extension](docs/book/writing-extensions.md) teaches the Lua API, and
 [Lua API](docs/book/lua-api.md) says what it is for and has the reference.
 The [documentation index](docs/README.md) maps design docs and contributing
 material.
@@ -53,7 +53,7 @@ Mote is in beta. Know this first:
   [Tell us](#report-a-problem).
 - **macOS and Linux only.** The tests run on both. Windows is untested.
 
-[Open work](docs/open-work.md) lists known defects and gaps.
+[Open issues](https://github.com/Prometheus1400/Mote/issues) list known defects and gaps.
 
 ## Install
 
@@ -145,7 +145,7 @@ and can do everything you can: read files, run commands and use your sign-ins.
 Install only plugins whose source you trust, and check what changed when you
 update.
 
-**[Write an extension](docs/writing-extensions.md)** to add a command, a tool,
+**[Write an extension](docs/book/writing-extensions.md)** to add a command, a tool,
 a key or something on screen. It starts with three lines of Lua and ends with a
 plugin that others can install.
 

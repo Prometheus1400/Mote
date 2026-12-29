@@ -2,7 +2,7 @@
 
 **Current · 2026-12-26** · [Plugin manager](../docs/decisions/0098-git-plugin-manager.md) · [Looks and settings](../docs/decisions/0090-runtime-looks-and-plugin-settings.md) · [Terminal appearance](../docs/design/terminal-appearance.md) · [Extension host](../docs/design/extension-host.md)
 
-These are Mote's own plugins. They use the public API, so your `init.lua` can do everything they do. To write a plugin, start with [Write an extension](../docs/writing-extensions.md). Mote does not contain them: you install the ones you want from this repository. The pieces a session needs (context, prompt, session store), the colour themes and the Shift+Tab effort key are in [`bundled/`](../bundled) and ship with Mote.
+These are Mote's own plugins. They use the public API, so your `init.lua` can do everything they do. To write a plugin, start with [Write an extension](../docs/book/writing-extensions.md). Mote does not contain them: you install the ones you want from this repository. The pieces a session needs (context, prompt, session store), the colour themes and the Shift+Tab effort key are in [`bundled/`](../bundled) and ship with Mote.
 
 The [install example](#install) is a complete `init.lua`. In a plugin's README, put an entry starting with `{ "Prometheus1400/Mote", ... }` inside the list your `init.lua` returns. If you already have an entry for this repository, add the plugin to its `plugins` list instead.
 

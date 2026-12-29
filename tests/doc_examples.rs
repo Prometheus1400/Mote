@@ -52,7 +52,10 @@ fn documents() -> Vec<PathBuf> {
     found.extend(folders.map(|(folder, _)| Path::new(&folder).join("README.md")));
     let manual = std::fs::read_dir(root().join("docs/book")).unwrap();
     let chapters = manual.map(|entry| entry.unwrap().file_name());
-    let chapters = chapters.filter(|name| Path::new(name).extension() == Some("md".as_ref()));
+    // The extension guide in docs/book has its own test, writing_extensions.rs.
+    let chapters = chapters
+        .filter(|name| name != "writing-extensions.md")
+        .filter(|name| Path::new(name).extension() == Some("md".as_ref()));
     found.extend(chapters.map(|name| Path::new("docs/book").join(name)));
     found
 }

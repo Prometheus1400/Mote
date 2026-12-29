@@ -1,8 +1,8 @@
 # Write an extension
 
-An extension is Lua that Mote runs. It can add a command, a tool for the model, a key or something on screen, react to what the session does, or replace a part of Mote. This guide goes from three lines in a file to a plugin that others install. Mote's own plugins use the same API, so [`plugins/`](../plugins) is full of longer examples.
+An extension is Lua that Mote runs. It can add a command, a tool for the model, a key or something on screen, react to what the session does, or replace a part of Mote. This guide goes from three lines in a file to a plugin that others install. Mote's own plugins use the same API, so [`plugins/`](../../plugins) is full of longer examples.
 
-You need [Mote](../README.md#install) and some Lua. Mote runs Lua 5.4 and has no sandbox: an extension can do whatever you can.
+You need [Mote](../../README.md#install) and some Lua. Mote runs Lua 5.4 and has no sandbox: an extension can do whatever you can.
 
 **Mote is in beta, and the API can change in any release, without a period in which both ways work.** [Publish](#publish) says what that means for a plugin that others use.
 
@@ -52,16 +52,16 @@ return {
 }
 ```
 
-`init.lua` returns a list of what to load. A relative path starts at the folder of `init.lua`. Begin it with `./`, because `owner/repo` means GitHub. `~/` works too. It can also name a folder with an `init.lua`. [More kinds of entries](design/extension-host.md#which-plugins-load).
+`init.lua` returns a list of what to load. A relative path starts at the folder of `init.lua`. Begin it with `./`, because `owner/repo` means GitHub. `~/` works too. It can also name a folder with an `init.lua`. [More kinds of entries](../design/extension-host.md#which-plugins-load).
 
 Two rules save trouble later:
 
 - **`setup` only registers.** The session may not be open yet, so do the work in callbacks. Commands, tools, checks and themes can be registered only in `setup`.
-- **Lua state is gone after `/reload`** and when you change session. Keep what matters in [the session's history or your settings](design/extension-host.md#working-together).
+- **Lua state is gone after `/reload`** and when you change session. Keep what matters in [the session's history or your settings](../design/extension-host.md#working-together).
 
 ## Let your editor help
 
-[Lua API](book/lua-api.md) has every function and type, with examples. The same is in [`types/mote.lua`](../types/mote.lua) for your editor. With the [Lua language server](https://luals.github.io), your editor completes and checks against it. Put this in `.luarc.json` beside your code, with the path to your clone of Mote:
+[Lua API](lua-api.md) has every function and type, with examples. The same is in [`types/mote.lua`](../../types/mote.lua) for your editor. With the [Lua language server](https://luals.github.io), your editor completes and checks against it. Put this in `.luarc.json` beside your code, with the path to your clone of Mote:
 
 ```json
 {
@@ -112,11 +112,11 @@ return {
 }
 ```
 
-An error fails the call, and the model reads its text. `display` decides [how the call looks](../plugins/README.md#write-a-tool-that-displays-well). To replace a tool of Mote's, register one with the same name.
+An error fails the call, and the model reads its text. `display` decides [how the call looks](../../plugins/README.md#write-a-tool-that-displays-well). To replace a tool of Mote's, register one with the same name.
 
 ### Watch the session, or stop a tool call
 
-`mote.on` hears [what the session does](design/extension-host.md#session-events). A check runs before a tool and can refuse the call. Return nothing to allow it, or the reason to refuse it, which the model reads:
+`mote.on` hears [what the session does](../design/extension-host.md#session-events). A check runs before a tool and can refuse the call. Return nothing to allow it, or the reason to refuse it, which the model reads:
 
 ```lua
 -- careful.lua
@@ -145,7 +145,7 @@ A check like this one catches mistakes. It is no protection from a model that me
 
 ### Something on screen, and a key
 
-A view returns the rows to draw, or nothing to take no room. Mote draws it again when you ask with `request_refresh`. Colours are tokens of the theme, such as `accent`, so they fit whichever theme is on. `MoteSemanticToken` in the [types](../types/mote.lua) lists them. A piece of a row with a `url` is a [link](design/terminal-appearance.md#links) the user can open.
+A view returns the rows to draw, or nothing to take no room. Mote draws it again when you ask with `request_refresh`. Colours are tokens of the theme, such as `accent`, so they fit whichever theme is on. `MoteSemanticToken` in the [types](../../types/mote.lua) lists them. A piece of a row with a `url` is a [link](../design/terminal-appearance.md#links) the user can open.
 
 This one counts tool calls above the composer, and Alt+T hides it:
 
@@ -191,12 +191,12 @@ return {
 
 | To | Read |
 | --- | --- |
-| Run a program beside the conversation, or give the agent a message | [Processes](design/extension-host.md#processes-and-messages-to-the-agent) |
-| Start another agent | [Sessions of a plugin](design/extension-host.md#sessions-of-a-plugin) |
-| Add to the system prompt | [The system prompt](design/context-and-session-store.md#the-system-prompt) |
-| Change the look, or let looks restyle your plugin | [Looks](../plugins/presets/README.md), and [restyling a plugin](../plugins/README.md#restyle-a-plugin-from-a-look) |
-| Replace the editor, the context manager or the session store | [Conflicts](design/extension-host.md#conflicts), then the types. [`examples/sqlite-store`](../examples/sqlite-store/README.md) is a whole store |
-| Split a plugin into files | [Modules](design/extension-host.md#modules) |
+| Run a program beside the conversation, or give the agent a message | [Processes](../design/extension-host.md#processes-and-messages-to-the-agent) |
+| Start another agent | [Sessions of a plugin](../design/extension-host.md#sessions-of-a-plugin) |
+| Add to the system prompt | [The system prompt](../design/context-and-session-store.md#the-system-prompt) |
+| Change the look, or let looks restyle your plugin | [Looks](../../plugins/presets/README.md), and [restyling a plugin](../../plugins/README.md#restyle-a-plugin-from-a-look) |
+| Replace the editor, the context manager or the session store | [Conflicts](../design/extension-host.md#conflicts), then the types. [`examples/sqlite-store`](../../examples/sqlite-store/README.md) is a whole store |
+| Split a plugin into files | [Modules](../design/extension-host.md#modules) |
 
 ## Work with other plugins
 
@@ -247,7 +247,7 @@ tally/
 
 | Field | Meaning |
 | --- | --- |
-| `api` | The version of the Lua API the plugins are written for. It is `API_VERSION` in [`src/plugins.rs`](../src/plugins.rs) |
+| `api` | The version of the Lua API the plugins are written for. It is `API_VERSION` in [`src/plugins.rs`](../../src/plugins.rs) |
 | `plugins` | Each plugin by its full name. Start it with a name of your own, not `mote.` or `bundled.` |
 | `path` | The folder with its `init.lua`, from the top of the repository. A repository can hold several |
 | `description` | What it does, for people |
@@ -273,7 +273,7 @@ return {
 }
 ```
 
-**Tag your releases**, such as `git tag v1.0.0 && git push --tags`. `tag = "v1.*"` follows the newest one that matches and skips pre-releases such as `v1.1.0-rc1`. Without a pin, people get your newest release that fits their Mote, or your newest commit while you have no release. [All pins](design/extension-host.md#which-plugins-load). `mote plugins update` moves to a newer version, and `plugins.lock.json` beside `init.lua` records the commits.
+**Tag your releases**, such as `git tag v1.0.0 && git push --tags`. `tag = "v1.*"` follows the newest one that matches and skips pre-releases such as `v1.1.0-rc1`. Without a pin, people get your newest release that fits their Mote, or your newest commit while you have no release. [All pins](../design/extension-host.md#which-plugins-load). `mote plugins update` moves to a newer version, and `plugins.lock.json` beside `init.lua` records the commits.
 
 **When the API changes**, change what broke and tag a release. During the beta `api` stays 1, also when the API breaks, so the number does not tell whether a plugin fits. One that does not fit reports an error when it loads or runs. Tell people which version of Mote you tested with. After the beta the number goes up with the API, and Mote then skips plugins with another number and says which side to update. Without a manifest, a repository with an `init.lua` at its top is one plugin named after its folder, and Mote cannot tell whether it fits.
 
@@ -301,4 +301,4 @@ end)
 MOTE_LUA_TESTS=tally/ cargo test --locked --test plugins plugin_tests
 ```
 
-[Testing](design/testing.md#lua-tests) lists what `open` takes, and [`plugins/*/tests/`](../plugins) has more examples.
+[Testing](../design/testing.md#lua-tests) lists what `open` takes, and [`plugins/*/tests/`](../../plugins) has more examples.

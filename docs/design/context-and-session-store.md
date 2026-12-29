@@ -66,7 +66,7 @@ It keeps recent messages word for word and [summarises older ones](../decisions/
 
 A summary is saved as an [extension entry](../decisions/0043-bundled-context-summaries.md) that says which records it covers. The originals stay readable. A failed or cancelled summary is never saved. Only one context operation runs at a time.
 
-[Infinite context](infinite-context.md) is the alternative, installed as a plugin.
+[Infinite context](../../plugins/infinite-context/README.md) is the alternative, installed as a plugin.
 
 ## The store
 

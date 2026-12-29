@@ -84,7 +84,7 @@ match, the first applicable stage wins; see
 Messages from a plugin or an agent's answer are conversation entries, not
 your prompt. The terminal labels them with `◇`; Ctrl+O expands their body.
 Plugins can draw rows, pickers and whole views above or below the composer.
-The [extension guide](../../docs/writing-extensions.md) shows the hooks.
+The [extension guide](writing-extensions.md) shows the hooks.
 
 ### Paste and long drafts
 

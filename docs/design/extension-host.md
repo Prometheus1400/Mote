@@ -1,6 +1,6 @@
 # Extension host
 
-Code: [`src/extensions.rs`](../../src/extensions.rs), [`src/extensions/`](../../src/extensions) · API: [`types/mote.lua`](../../types/mote.lua) · Guide: [Write an extension](../writing-extensions.md) · Plugins: [`plugins/README.md`](../../plugins/README.md)
+Code: [`src/extensions.rs`](../../src/extensions.rs), [`src/extensions/`](../../src/extensions) · API: [`types/mote.lua`](../../types/mote.lua) · Guide: [Write an extension](../book/writing-extensions.md) · Plugins: [`plugins/README.md`](../../plugins/README.md)
 
 The host runs one Lua 5.4 VM for the open session. It loads plugins, records who registered what, settles conflicts and retires everything together on reload.
 

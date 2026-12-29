@@ -1,6 +1,6 @@
 # Working on Mote
 
-Mote is a terminal coding agent: a Rust core with Lua 5.4 extensions. Read the [architecture](docs/design/architecture.md) before changing how components interact, and the matching [design doc](docs/README.md) before changing one of them. [Open work](docs/open-work.md) lists what is left to do.
+Mote is a terminal coding agent: a Rust core with Lua 5.4 extensions. Read the [architecture](docs/design/architecture.md) before changing how components interact, and the matching [design doc](docs/README.md) before changing one of them. [Open issues](https://github.com/Prometheus1400/Mote/issues) list what is left to do.
 
 **Before you change files in one of these folders, read its own rules:** [`plugins/`](plugins/AGENTS.md), [`bundled/`](bundled/AGENTS.md), [`tests/`](tests/AGENTS.md), [`src/frontend/`](src/frontend/AGENTS.md). An agent that starts at the root, such as Mote itself, is not given them.
 
@@ -20,7 +20,7 @@ Mote is a terminal coding agent: a Rust core with Lua 5.4 extensions. Read the [
 | `docs/book/` | The user manual. With the plugin READMEs it makes the site |
 | `bundled/` | Lua that Mote needs or ships as a component: context, store, themes and the effort key |
 | `plugins/` | First-party plugins with their Lua tests, built only on the public API and installed from git. List each in `mote-plugins.json` |
-| `types/mote.lua` | The public Lua API. Its comments are [the reference on the site](docs/design/testing.md#the-lua-api-reference). Update it with every API change, and [the guide](docs/writing-extensions.md) when an example changes |
+| `types/mote.lua` | The public Lua API. Its comments are [the reference on the site](docs/design/testing.md#the-lua-api-reference). Update it with every API change, and [the guide](docs/book/writing-extensions.md) when an example changes |
 | `examples/` | A session store in Lua, tested by the `agent` suite |
 | `tests/` | Integration tests, grouped by `tests/suites/` |
 | `experiments/` | Prototypes and benchmarks, with their results |
@@ -53,7 +53,7 @@ cargo run --locked --                       # opens Mote; connect a model with /
 - **A change to one plugin stays in `plugins/NAME/`**, its tests included, which are Lua. Other folders follow only when something it offers them changes: rows, exports, events, or an option that a look sets. If it breaks a test elsewhere that asserts how this plugin draws or behaves, that test is coupled to it: move it, don't update its expected text. ([tests/](tests/AGENTS.md))
 - **Keep native scrollback.** Finished output leaves the live area, and routine redraws never revisit it.
 - **Imported code keeps its attribution.** Record the commit, paths and changes under `third_party/`, with the licence. Codex is the first place to look for terminal code, and Pi for extension design.
-- Raise it with Kaleb when a change conflicts with one of these rules or an accepted decision.
+- Raise it with Kaleb when a change conflicts with one of these rules or a settled design choice.
 
 ## Worktrees
 
@@ -97,17 +97,16 @@ Use the [Mote release skill](.agents/skills/mote-release/SKILL.md) when preparin
 
 ## Documentation
 
-Docs describe Mote as it is now. Git keeps the history.
+Docs describe Mote as it is now. Git keeps the history. [`docs/decisions/`](docs/decisions/README.md) is an archive from the initial build: keep its files and links working, add no new records, and mark nothing superseded in them.
 
 | What you have | Where it goes |
 | --- | --- |
 | A change to how something works | Edit its design doc in the same change |
 | A change that users see | Edit the manual in `docs/book/` or the plugin's README in the same change. Their examples are [tested](docs/design/testing.md#examples-in-the-documentation) |
-| A settled choice with alternatives worth remembering | A new [decision record](docs/decisions/README.md). Only Kaleb accepts one |
-| Something left to do | [Open work](docs/open-work.md), or a plan in `docs/plans/` if it needs one |
-| A question that needs investigating | `docs/research/`, with sources, versions and dates |
+| A settled choice with alternatives worth remembering | Explain it in its design doc in `docs/design/`, with why the alternatives lost. For a contentious change, put the reasoning in the pull request description, which the squash commit keeps |
+| Something left to do | An issue on [GitHub](https://github.com/Prometheus1400/Mote/issues); 1.0.0 work goes in the [1.0.0 milestone](https://github.com/Prometheus1400/Mote/milestone/1) |
+| A question that needs investigating | The issue or pull request it informs, with sources, versions and dates; lasting facts go in the design doc |
 | A prototype or benchmark | `experiments/`, with the command, environment and results |
 
-- When a plan ships or a question is answered, move the lasting facts into the design doc and delete the file.
 - Say what was measured or tested and what was not. Never present a planned check as a result.
 - Check local Markdown links and run `git diff --check` after editing docs.
