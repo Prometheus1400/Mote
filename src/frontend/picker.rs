@@ -727,6 +727,7 @@ pub(super) fn highlight_spans(
                     token: Token::new(token),
                     attributes,
                     background: span.background.clone(),
+                    url: span.url.clone(),
                 });
             } else {
                 out.push(Span {
@@ -734,6 +735,7 @@ pub(super) fn highlight_spans(
                     token: span.token.clone(),
                     attributes: span.attributes,
                     background: span.background.clone(),
+                    url: span.url.clone(),
                 });
             }
         }

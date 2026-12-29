@@ -141,6 +141,18 @@ markdown.heading   markdown.link      markdown.code   markdown.inlineCode
 syntax.keyword     syntax.string      syntax.comment   syntax.function   syntax.type
 ```
 
+### Links
+
+A span with a `url` is a hyperlink, written as OSC 8:
+
+```lua
+{ text = "PR #59", url = "https://example.com/pull/59", token = "markdown.link" }
+```
+
+The field is the only way to make one. Mote [removes escape sequences](../../src/frontend/styled.rs) from all text it draws, because that text can come from a model or a tool, so it writes the escape itself from a URL it has [checked](../../src/frontend/link.rs): `http`, `https` or `mailto`, printable ASCII without spaces, at most 2048 bytes. The check keeps a URL from ending the sequence early and keeps a click from reaching `file:` or an application's own scheme. The link stays with its text through the `mote.ui` helpers, wrapping and redraws, and a label that wraps is one link on all its rows.
+
+Mote does not ask whether the terminal supports hyperlinks. One that does not ignores the sequence and shows the text alone. Links in a model's Markdown are still drawn as `label (url)`, so the reader sees where a label the model chose leads.
+
 `markdown.inlineCode` colors backtick spans inside prose; `markdown.code` supplies the code-block base color beneath syntax highlighting. Themes without `markdown.inlineCode` fall back to `markdown.code`. `message.thinking` defaults to the muted color.
 
 `mote.ui.register_transcript({ gap = 1, gutter = 1 })` sets transcript spacing. Rust owns the blank rows between blocks: `gap` rows (0-3) separate a user message, a thinking block, a run of assistant prose, a tool group, a notice (adjacent notices are one block) and an extension row. Live commits, replay and resume share one placement rule in `src/frontend/spacing.rs`. Blank rows a hook returns at the start or end of a block are trimmed; tinted rows stay. `gutter` (0-8) indents Rust-drawn prose and notice rows. Prose is not indented again when the `messages` hook already supplies an assistant prefix. Activity, queue and status rows are not yet covered by the gutter.

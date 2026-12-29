@@ -59,6 +59,7 @@ use super::composer::{
     ComposerPresentation, ShortcutResolution, ViewFocus, applicable_actions,
     resolve_global_shortcut, resolve_local_shortcut,
 };
+use super::link::Link;
 use super::native;
 use super::render::{render_call, wrap_line};
 use super::spacing::DEFAULT_GAP;
@@ -1288,6 +1289,7 @@ fn parse_span(value: &JsonValue, what: impl std::fmt::Display) -> anyhow::Result
                 "dim",
                 "italic",
                 "underline",
+                "url",
                 // In a row of a diff.
                 "changed",
             ];
@@ -1300,6 +1302,15 @@ fn parse_span(value: &JsonValue, what: impl std::fmt::Display) -> anyhow::Result
             let mut span = Span::new(text, token).with_attributes(parse_attributes(value));
             if let Some(background) = object_str(object, "background") {
                 span.background = Some(Token::new(background));
+            }
+            match object.get("url") {
+                None | Some(JsonValue::Null) => {}
+                Some(JsonValue::String(url)) => {
+                    let link = Link::try_from(url.clone())
+                        .with_context(|| format!("{what} has a bad url"))?;
+                    span.url = Some(link);
+                }
+                Some(_) => anyhow::bail!("{what} needs url to be a string"),
             }
             Ok(span)
         }

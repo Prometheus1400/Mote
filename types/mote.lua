@@ -558,6 +558,7 @@
 ---@field dim? boolean
 ---@field italic? boolean
 ---@field underline? boolean
+---@field url? string where the text leads when the user opens it in the terminal. It starts with `http://`, `https://` or `mailto:`, is printable ASCII without spaces (percent-encode the rest) and is at most 2048 bytes; anything else is an error. A terminal without hyperlinks shows only `text`, so put the address in `text` when the user has to see or copy it
 
 ---@class MoteViewActionTarget
 ---@field name string of the action

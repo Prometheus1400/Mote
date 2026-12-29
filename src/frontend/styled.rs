@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use super::link::Link;
+
 /// Initial semantic tokens (theme selection is Phase 8B's job).
 pub mod tokens {
     pub const TEXT_PRIMARY: &str = "text.primary";
@@ -289,6 +291,8 @@ pub struct Span {
     pub attributes: Attributes,
     /// Optional background semantic token (e.g. `diff.addedBackground`).
     pub background: Option<Token>,
+    /// Where the text leads when the terminal opens it.
+    pub url: Option<Link>,
 }
 
 impl Default for Span {
@@ -304,6 +308,7 @@ impl Span {
             token,
             attributes: Attributes::NONE,
             background: None,
+            url: None,
         }
     }
 
@@ -318,6 +323,11 @@ impl Span {
 
     pub fn with_background(mut self, token: impl Into<Token>) -> Span {
         self.background = Some(token.into());
+        self
+    }
+
+    pub fn with_url(mut self, url: Link) -> Span {
+        self.url = Some(url);
         self
     }
 }
@@ -558,6 +568,7 @@ fn fit_glyphs(line: &StyledLine, width: usize) -> Vec<StyledGlyph> {
             token: Token::default(),
             attributes: Attributes::NONE,
             background: line.background.clone(),
+            url: None,
         },
     };
     let mut slots: Vec<Option<StyledGlyph>> = (0..width).map(|_| Some(blank())).collect();
@@ -657,6 +668,7 @@ pub fn rule_line(rule: &Rule, width: usize) -> StyledLine {
 pub struct TypedCell {
     pub symbol: String,
     pub style: ResolvedStyle,
+    pub link: Option<Link>,
 }
 
 pub struct TypedLine {
@@ -918,6 +930,7 @@ struct GlyphStyle {
     token: Token,
     attributes: Attributes,
     background: Option<Token>,
+    url: Option<Link>,
 }
 
 #[derive(Clone, Debug)]
@@ -942,6 +955,7 @@ fn flattened_glyphs(line: &StyledLine) -> Vec<StyledGlyph> {
                 token: span.token.clone(),
                 attributes: span.attributes,
                 background: span.background.clone(),
+                url: span.url.clone(),
             });
         }
     }
@@ -956,6 +970,7 @@ fn flattened_glyphs(line: &StyledLine) -> Vec<StyledGlyph> {
                 token: Token::default(),
                 attributes: Attributes::NONE,
                 background: None,
+                url: None,
             });
         char_index += char_count;
         glyphs.push(StyledGlyph {
@@ -974,7 +989,8 @@ fn glyphs_to_spans(glyphs: &[StyledGlyph]) -> Vec<Span> {
             Some(last)
                 if last.token == glyph.style.token
                     && last.attributes == glyph.style.attributes
-                    && last.background == glyph.style.background =>
+                    && last.background == glyph.style.background
+                    && last.url == glyph.style.url =>
             {
                 last.text.push_str(&glyph.text);
             }
@@ -983,6 +999,7 @@ fn glyphs_to_spans(glyphs: &[StyledGlyph]) -> Vec<Span> {
                 token: glyph.style.token.clone(),
                 attributes: glyph.style.attributes,
                 background: glyph.style.background.clone(),
+                url: glyph.style.url.clone(),
             }),
         }
     }
@@ -1379,6 +1396,7 @@ pub fn layout_styled_line(line: &StyledLine, width: usize, palette: &dyn Palette
         .map(|_| TypedCell {
             symbol: " ".to_string(),
             style: fill_style,
+            link: None,
         })
         .collect();
     let left = line.padding.left.min(width);
@@ -1428,11 +1446,13 @@ pub fn layout_styled_line(line: &StyledLine, width: usize, palette: &dyn Palette
         if let Some(cell) = cells.get_mut(column) {
             cell.symbol = glyph.text;
             cell.style = style;
+            cell.link = glyph.style.url.clone();
         }
         for extra in 1..w {
             if let Some(cell) = cells.get_mut(column + extra) {
                 cell.symbol.clear();
                 cell.style = style;
+                cell.link = glyph.style.url.clone();
             }
         }
         column += w;
@@ -1506,6 +1526,7 @@ pub fn truncate_spans(spans: &[Span], max_width: usize, ellipsis: bool) -> Vec<S
                 token: Token::new(tokens::TEXT_MUTED),
                 attributes: Attributes::NONE,
                 background: None,
+                url: None,
             });
         kept.push(StyledGlyph {
             text: "…".to_string(),

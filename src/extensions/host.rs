@@ -1520,6 +1520,9 @@ fn ui_spans_to_lua(
         if let Some(background) = &span.background {
             item.raw_set("background", background.as_str())?;
         }
+        if let Some(url) = &span.url {
+            item.raw_set("url", url.as_str())?;
+        }
         array.raw_set(index + 1, item)?;
     }
     mark_array(lua, &array)?;

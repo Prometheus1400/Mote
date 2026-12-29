@@ -182,6 +182,7 @@ fn diff_spans(content: &str, style: &MarkdownStyle) -> Vec<Span> {
         token: Token::new(text_token),
         attributes: style.code_block.attributes,
         background: Some(Token::new(background_token)),
+        url: None,
     }]
 }
 
@@ -195,6 +196,7 @@ fn span_from_style(text: &str, style: &TextStyle) -> Span {
         token: style.token.clone(),
         attributes: style.attributes,
         background: style.background.clone(),
+        url: None,
     }
 }
 

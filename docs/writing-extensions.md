@@ -145,7 +145,7 @@ A check like this one catches mistakes. It is no protection from a model that me
 
 ### Something on screen, and a key
 
-A view returns the rows to draw, or nothing to take no room. Mote draws it again when you ask with `request_refresh`. Colours are tokens of the theme, such as `accent`, so they fit whichever theme is on. `MoteSemanticToken` in the [types](../types/mote.lua) lists them.
+A view returns the rows to draw, or nothing to take no room. Mote draws it again when you ask with `request_refresh`. Colours are tokens of the theme, such as `accent`, so they fit whichever theme is on. `MoteSemanticToken` in the [types](../types/mote.lua) lists them. A piece of a row with a `url` is a [link](design/terminal-appearance.md#links) the user can open.
 
 This one counts tool calls above the composer, and Alt+T hides it:
 

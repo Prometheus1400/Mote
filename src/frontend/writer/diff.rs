@@ -5,7 +5,9 @@
 // and Ratatui's MIT notice are preserved in `third_party/codex/`.
 //
 // Mote adaptations:
-// - No OSC 8 hyperlinks, images, pets or optional color-disabling flag.
+// - No images, pets or optional color-disabling flag.
+// - OSC 8 hyperlinks come from Mote's own spans. The caller looks them up by
+//   position, since a cell holds none.
 // - Cursor movement is relative vertically and column-only horizontally,
 //   preserving Mote's cursor-relative top-anchored inline geometry instead
 //   of Codex's absolute screen addressing.
@@ -34,6 +36,8 @@ use ratatui::buffer::CellWidth;
 use ratatui::layout::Position;
 use ratatui::style::Color;
 use ratatui::style::Modifier;
+
+use crate::terminal::frontend::link::{Link, OpenLink};
 
 #[derive(Debug)]
 pub(super) enum DrawCommand {
@@ -220,9 +224,10 @@ fn move_to_row<W: Write>(writer: &mut W, current_row: &mut u16, target_row: u16)
 /// Draw diff commands relative to `start_row`, then park the cursor at
 /// `end_row`/`end_column`. Rows are absolute screen rows but emitted only as
 /// relative vertical deltas so native terminal shifts stay authoritative.
-pub(super) fn draw_relative<W: Write>(
+pub(super) fn draw_relative<'a, W: Write>(
     writer: &mut W,
     commands: impl Iterator<Item = DrawCommand>,
+    link_at: impl Fn(u16, u16) -> Option<&'a Link>,
     start_row: u16,
     end_row: u16,
     end_column: u16,
@@ -232,6 +237,7 @@ pub(super) fn draw_relative<W: Write>(
     let mut modifier = Modifier::empty();
     let mut last_pos: Option<Position> = None;
     let mut current_row = start_row;
+    let mut open = OpenLink::default();
     for command in commands {
         let (x, y) = match &command {
             DrawCommand::Put { x, y, .. } => (x, y),
@@ -242,7 +248,8 @@ pub(super) fn draw_relative<W: Write>(
             move_to_row(writer, &mut current_row, *y)?;
             queue!(writer, MoveToColumn(*x))?;
         }
-        last_pos = Some(Position { x: *x, y: *y });
+        let position = Position { x: *x, y: *y };
+        last_pos = Some(position);
         match command {
             DrawCommand::Put { cell, .. } => {
                 if cell.modifier != modifier {
@@ -264,12 +271,14 @@ pub(super) fn draw_relative<W: Write>(
                     fg = cell.fg;
                     bg = cell.bg;
                 }
+                open.set(writer, link_at(position.x, position.y))?;
                 queue!(writer, Print(cell.symbol()))?;
                 if cell.cell_width() > 1 {
                     last_pos = None;
                 }
             }
             DrawCommand::ClearToEnd { .. } => {
+                open.set(writer, None)?;
                 queue!(writer, SetAttribute(CAttribute::Reset))?;
                 modifier = Modifier::empty();
                 fg = Color::Reset;
@@ -279,6 +288,7 @@ pub(super) fn draw_relative<W: Write>(
         }
     }
 
+    open.set(writer, None)?;
     move_to_row(writer, &mut current_row, end_row)?;
     queue!(writer, MoveToColumn(end_column))?;
     queue!(
