@@ -1,6 +1,7 @@
--- mote-minimal: Mote's own look, with each tool call folded to one summary
--- row. Expanding the transcript (ctrl+o) brings back native detail. Copy this
--- file to make a look of your own; see ../../README.md.
+-- mote-minimal: Mote's own look, with tool calls folded to one-line summaries
+-- and runs of reads, edits or commands grouped under explored/edited/ran.
+-- Expanding the transcript (ctrl+o) brings back native detail. Copy this file
+-- to make a look of your own; see ../../README.md.
 
 local MARKS = {
 	running = { glyph = "·", token = "tool.running" },
@@ -107,16 +108,96 @@ return function(mote)
 		return fit_row(head, detail_spans, cols)
 	end
 
+	-- Runs of consecutive calls fold together: reads under `explored`, edits and
+	-- writes under `edited`, shell commands under `ran`. A run of one draws plain.
+	local function category(call)
+		if call.kind == "read" then return "explored" end
+		if call.kind == "edit" or call.kind == "write" then return "edited" end
+		if call.kind == "shell" then return "ran" end
+		return nil
+	end
+
+	local function group_mark(run)
+		local states = {}
+		for _, call in ipairs(run) do
+			states[call.status] = true
+		end
+		if states.error then return MARKS.error end
+		if states.running then return MARKS.running end
+		if states.interrupted then return MARKS.interrupted end
+		if states.unresolved then return MARKS.unresolved end
+		return MARKS.success
+	end
+
+	local function fold_group(name, run, cols)
+		local mark = group_mark(run)
+		local noun = name == "ran" and "commands" or "files"
+		local head = concat(
+			span(" "),
+			span(mark.glyph, mark.token),
+			span(" "),
+			span(name, "text.muted"),
+			span((" %d %s"):format(#run, noun), "text.muted")
+		)
+		local detail, token = "", "text.primary"
+		if name == "explored" then
+			local paths = {}
+			for _, call in ipairs(run) do
+				paths[#paths + 1] = clean(call.argument)
+			end
+			detail = table.concat(paths, ", ")
+		elseif name == "edited" then
+			local added, removed = 0, 0
+			for _, call in ipairs(run) do
+				added = added + (tonumber(call.added) or 0)
+				removed = removed + (tonumber(call.removed) or 0)
+			end
+			detail, token = ("+%d -%d"):format(added, removed), "text.muted"
+		else
+			local failed = nil
+			for _, call in ipairs(run) do
+				if call.status == "error" and not failed then failed = call end
+			end
+			if failed then
+				local err = fold_detail(failed)
+				local arg = clean(failed.argument)
+				detail = arg ~= "" and (arg .. ": " .. err) or err
+				token = "tool.error"
+			else
+				detail = clean(run[1].argument)
+			end
+		end
+		local detail_spans = span(detail, token)
+		if detail_spans[1] then detail_spans[1].text = "  " .. detail_spans[1].text end
+		return fit_row(head, detail_spans, cols)
+	end
+
 	return {
 		tools = {
 			render = function(ctx, default)
 				-- `layout` is native, so `default` is nil and the group draws natively.
 				if ctx.expanded then return default end
 				local cols = math.max(1, math.floor(tonumber(ctx.width) or 80))
-				local rows = {}
-				for _, call in ipairs(ctx.calls or {}) do
-					rows[#rows + 1] = { spans = fold_call(call, cols) }
+				local rows, run, run_kind = {}, {}, nil
+				local function flush()
+					if #run == 1 then
+						rows[#rows + 1] = { spans = fold_call(run[1], cols) }
+					elseif #run > 1 then
+						rows[#rows + 1] = { spans = fold_group(run_kind, run, cols) }
+					end
+					run, run_kind = {}, nil
 				end
+				for _, call in ipairs(ctx.calls or {}) do
+					local kind = category(call)
+					if kind ~= run_kind then flush() end
+					if kind then
+						run[#run + 1] = call
+						run_kind = kind
+					else
+						rows[#rows + 1] = { spans = fold_call(call, cols) }
+					end
+				end
+				flush()
 				return rows
 			end,
 		},

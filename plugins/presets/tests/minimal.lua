@@ -1,4 +1,4 @@
--- The mote-minimal look: one summary line per call in the native style, native
+-- The mote-minimal look: one summary line per call or run of calls, native
 -- detail when expanded, and native composer, messages and pickers throughout.
 
 local function start(plugins)
@@ -36,14 +36,6 @@ test("each call folds to a short summary line that only shows error or edit fact
 			output_tail = { "running 12 tests", "test result: ok. 12 passed" },
 		},
 		{
-			kind = "shell",
-			label = "shell",
-			argument = "cargo clippy",
-			status = "error",
-			exit = "exit 101",
-			output_tail = { "warning: unused", "error: 1 error found" },
-		},
-		{
 			kind = "edit",
 			label = "edit",
 			argument = "src/agent.rs",
@@ -54,6 +46,14 @@ test("each call folds to a short summary line that only shows error or edit fact
 				{ sign = "-", spans = { { text = "let retries = 1;" } } },
 				{ sign = "+", spans = { { text = "let " }, { text = "retries = 3" }, { text = ";" } } },
 			},
+		},
+		{
+			kind = "shell",
+			label = "shell",
+			argument = "cargo clippy",
+			status = "error",
+			exit = "exit 101",
+			output_tail = { "warning: unused", "error: 1 error found" },
 		},
 		{
 			kind = "write",
@@ -103,8 +103,8 @@ test("each call folds to a short summary line that only shows error or edit fact
 	})
 	eq(rows, {
 		" • $ cargo test",
-		" × $ cargo clippy  error: 1 error found",
 		" • edit src/agent.rs  +3 -1",
+		" × $ cargo clippy  error: 1 error found",
 		" • write notes/plan.md",
 		" • read src/session.rs",
 		" · $ cargo build",
@@ -115,9 +115,74 @@ test("each call folds to a short summary line that only shows error or edit fact
 	eq(token_of(spans[1], "•"), "tool.success")
 	eq(token_of(spans[1], "$"), "text.muted")
 	eq(token_of(spans[1], "cargo test"), "text.primary")
-	eq(token_of(spans[2], "×"), "tool.error")
-	eq(token_of(spans[2], "error: 1 error"), "tool.error")
+	eq(token_of(spans[3], "×"), "tool.error")
+	eq(token_of(spans[3], "error: 1 error"), "tool.error")
 	eq(token_of(spans[6], "·"), "tool.running")
+end)
+
+test("consecutive reads, edits and shell calls fold into group summary lines", function()
+	local s = start()
+	local rows, spans = draw(s, {
+		{ kind = "shell", label = "shell", argument = "cargo test", status = "success" },
+		{ kind = "shell", label = "shell", argument = "cargo clippy", status = "success" },
+		{ kind = "read", label = "read", argument = "src/a.lua", status = "success" },
+		{ kind = "read", label = "read", argument = "src/b.lua", status = "success" },
+		{ kind = "read", label = "read", argument = "src/c.lua", status = "success" },
+		{ kind = "edit", label = "edit", argument = "src/a.lua", status = "success", added = 4, removed = 2 },
+		{ kind = "write", label = "write", argument = "tests/a.lua", status = "success", added = 10, removed = 0 },
+		{ kind = "shell", label = "shell", argument = "cargo test", status = "success" },
+		{ kind = "shell", label = "shell", argument = "cargo clippy", status = "success" },
+		{ kind = "shell", label = "shell", argument = "git fetch", status = "success" },
+		{
+			kind = "shell",
+			label = "shell",
+			argument = "git switch main",
+			status = "error",
+			exit = "exit 128",
+			output_tail = { "fatal: invalid reference: main" },
+		},
+		{ kind = "mcp", label = "search_issues", argument = "repo:mote", status = "success" },
+		{ kind = "read", label = "read", argument = "README.md", status = "success" },
+		{ kind = "shell", label = "shell", argument = "cargo build", status = "running" },
+		{ kind = "shell", label = "shell", argument = "cargo test", status = "success" },
+	})
+	eq(rows, {
+		" • ran 2 commands  cargo test",
+		" • explored 3 files  src/a.lua, src/b.lua, src/c.lua",
+		" • edited 2 files  +14 -2",
+		" × ran 4 commands  git switch main: fatal: invalid reference: main",
+		" • search_issues repo:mote",
+		" • read README.md",
+		" · ran 2 commands  cargo build",
+	})
+	eq(token_of(spans[1], "ran"), "text.muted")
+	eq(token_of(spans[2], "explored"), "text.muted")
+	eq(token_of(spans[2], "src/a.lua"), "text.primary")
+	eq(token_of(spans[3], "+14 -2"), "text.muted")
+	eq(token_of(spans[4], "×"), "tool.error")
+	eq(token_of(spans[4], "fatal:"), "tool.error")
+	eq(token_of(spans[7], "·"), "tool.running")
+
+	for _, width in ipairs({ 1, 2, 8, 20, 40, 80, 120 }) do
+		local fitted = draw(s, {
+			{ kind = "read", label = "read", argument = "a/long/path/to/one/file.rs", status = "success" },
+			{ kind = "read", label = "read", argument = "a/long/path/to/another/file.rs", status = "success" },
+			{ kind = "shell", label = "shell", argument = "cargo test --workspace", status = "success" },
+			{
+				kind = "shell",
+				label = "shell",
+				argument = "cargo clippy --all-targets",
+				status = "error",
+				exit = "exit 101",
+				output_tail = { "error: 1 error found" },
+			},
+		}, { width = width })
+		eq(#fitted, 2)
+		for _, row in ipairs(fitted) do
+			local _, cols = row:gsub("[^\128-\191]", "")
+			assert(cols <= width, ("group row %q is %d cols, wider than %d"):format(row, cols, width))
+		end
+	end
 end)
 
 test("expanded calls return nothing of their own so native detail draws", function()
@@ -150,6 +215,7 @@ test("a failed edit shows its error and a cancelled edit never reads as applied"
 			output_tail = { "error: patch did not apply" },
 			diff = { { sign = "+", spans = { { text = "let broken = 1;" } } } },
 		},
+		{ kind = "read", label = "read", argument = "src/other.rs", status = "success" },
 		{
 			kind = "edit",
 			label = "edit",
@@ -161,10 +227,10 @@ test("a failed edit shows its error and a cancelled edit never reads as applied"
 		},
 	})
 	lacks(rows[1], "let broken")
-	lacks(rows[2], "let applied")
+	lacks(rows[3], "let applied")
 	eq(rows[1], " × edit src/agent.rs  error: patch did not apply")
-	eq(rows[2], " × edit src/agent.rs  not applied")
-	lacks(rows[2], "+1 -0")
+	eq(rows[3], " × edit src/agent.rs  not applied")
+	lacks(rows[3], "+1 -0")
 end)
 
 test("summary lines fit narrow and wide widths without losing facts", function()
@@ -215,25 +281,28 @@ end)
 
 local function committed(t) return table.concat(t:transcript().rows, "\n") end
 
-test("ctrl+o unfolds a folded command to native detail and back in a real session", function()
+test("ctrl+o unfolds a folded group line to native detail and back in a real session", function()
 	local s = start()
-	-- Octal escapes keep the printed markers out of the command line itself.
-	local command = [[printf '\141\154\160\150\141-1\n\157\155\145\147\141-2\n\167\151\156\156\145\162-3\n']]
-	s:expect_call("shell", { command = command })
+	local function octal(ascii)
+		return (ascii:gsub(".", function(ch) return "\\" .. string.format("%03o", string.byte(ch)) end))
+	end
+	local command1 = "printf '" .. octal("alpha-1\nomega-2\n") .. "'"
+	local command2 = "printf '" .. octal("winner-3\n") .. "'"
+	s:expect_calls({ { "shell", { command = command1 } }, { "shell", { command = command2 } } })
 	s:expect_reply("Checked the output.")
 	local t = s:terminal()
 	t:shows("Write a message…")
 	t:send("run the check")
-	-- Folded in the committed transcript: only the command, none of its output.
+	-- Folded in the committed transcript: one group line, none of the commands or outputs.
 	s:eventually(function()
 		local text = committed(t)
-		assert(text:find("$ printf", 1, true) and text:find("Checked the output.", 1, true), text)
+		assert(text:find("ran 2 commands", 1, true) and text:find("Checked the output.", 1, true), text)
 	end)
 	local folded = committed(t)
 	lacks(folded, "alpha-1")
 	lacks(folded, "omega-2")
 	lacks(folded, "winner-3")
-	-- ctrl+o brings back native detail with the whole output.
+	-- ctrl+o brings back native detail with both commands and their outputs.
 	t:press("ctrl+o")
 	s:eventually(function()
 		local text = committed(t)
@@ -243,7 +312,9 @@ test("ctrl+o unfolds a folded command to native detail and back in a real sessio
 	s:eventually(function()
 		local text = committed(t)
 		assert(
-			text:find("$ printf", 1, true) and not text:find("alpha-1", 1, true) and not text:find("winner-3", 1, true),
+			text:find("ran 2 commands", 1, true)
+				and not text:find("alpha-1", 1, true)
+				and not text:find("winner-3", 1, true),
 			text
 		)
 	end)
