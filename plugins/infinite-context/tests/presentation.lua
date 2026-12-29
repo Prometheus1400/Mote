@@ -73,3 +73,11 @@ test("a long topic is cut, and protected ranges say why", function()
 	has(text, "...")
 	eq(#text < 1500, true)
 end)
+
+test("range labels keep source tokens distinct from estimated savings", function()
+	local text = presentation.status(nil, {
+		eligible = { { first = 2, last = 9, tokens = 420, estimated_savings = 375 } },
+	}, { scope = "uncompressed", view = "ranges" })
+	has(text, "2–9 tokens≈420 estimated_savings≈375")
+	lacks(text, "2–9 tokens≈375")
+end)

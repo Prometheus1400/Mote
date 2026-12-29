@@ -196,3 +196,51 @@ test("a suggestion is the last message of its request, and is not saved", functi
 	eq(guidance(requests[3]), guidance(requests[1]))
 	lacks(table.concat(s:records()), "Infinite context suggestion")
 end)
+
+test("small tool groups across policy writes accumulate into a fold nudge", function()
+	local plugin =
+		"{ 'mote.infinite-context', opts = { preserve_recent_messages = 2, preserve_recent_tokens = 800, min_range_chars = 4000, min_summary_chars = 40 } }"
+	local files, limits = {}, { window = 16000, reserve = 100, framing = 10 }
+	for i = 1, 14 do
+		files[string.format("s%02d.txt", i)] = ("rotation port 4177 evidence detail. "):rep(62)
+	end
+	local s = open({ plugins = plugin, inside = "inside.infinite-context", limits = limits, files = files })
+	for i = 1, 14 do
+		local path = string.format("s%02d.txt", i)
+		s:expect({ text = "", calls = { { "read", { path = path } } }, usage = { input_tokens = 11000 + i * 160 } })
+	end
+	s:expect_reply("all small reads done")
+	s:run("read the small files")
+	local requests, nudge = s:requests(), nil
+	for i, text in ipairs(requests) do
+		if not nudge and text:find("Infinite context suggestion", 1, true) then nudge = i end
+	end
+	assert(nudge, "small completed groups across policy records produced a fold reminder")
+	lacks(table.concat(s:records(), "\n"), "Infinite context suggestion")
+	local nf, nl = requests[nudge]:match("T1 positions (%d+)–(%d+)")
+	assert(nf and nl)
+	s:inside(
+		[[
+		local first, last = ...
+		local found
+		for _, r in ipairs(mote.history.read(first, last)) do
+			if r.pos > first and r.pos < last and r.entry.kind == "extension" and r.entry.entry_kind == "policy" then found = true end
+		end
+		assert(found, "suggested T1 range bridges persisted policy entries")
+	]],
+		tonumber(nf),
+		tonumber(nl)
+	)
+	local ranges = {
+		{
+			first = tonumber(nf),
+			last = tonumber(nl),
+			topic = "small tool evidence",
+			summary = "Facts from small read outputs: markers and rotation port details preserved.",
+		},
+	}
+	has(s:call("infinite_context_compress", { ranges = ranges }), "Compressed blocks:")
+	s:expect_reply("after fold")
+	s:run("continue after fold")
+	has(s:requests()[#s:requests()], "small tool evidence")
+end)
