@@ -32,6 +32,12 @@ impl Store {
     }
 }
 
+const LIMITS: Limits = Limits {
+    window: 100_000,
+    reserve: 1_000,
+    framing: 100,
+};
+
 /// Plugins hear of events in order, but later than the session goes on. This
 /// one hears last and writes down which of the test's own events reached it.
 const LISTENER: &str = r#"{ name = "test.listener", setup = function()
@@ -51,6 +57,7 @@ pub struct Session {
     pub headless: Arc<PersistentHeadless>,
     calls: AtomicUsize,
     events: AtomicUsize,
+    limits: Limits,
 }
 
 impl Session {
@@ -82,6 +89,20 @@ impl Session {
         after: &str,
         finish: impl FnOnce(&Path, PersistentHeadless) -> PersistentHeadless,
     ) -> Session {
+        let parts = [entries, plugins, after];
+        Self::open_limited(LIMITS, store, before, parts, finish).await
+    }
+
+    /// The same, with a model of these limits. `parts` are `entries`,
+    /// `plugins` and `after`.
+    pub async fn open_limited(
+        limits: Limits,
+        store: Store,
+        before: &str,
+        parts: [&str; 3],
+        finish: impl FnOnce(&Path, PersistentHeadless) -> PersistentHeadless,
+    ) -> Session {
+        let [entries, plugins, after] = parts;
         let root = tempfile::tempdir().unwrap();
         let path = |name: &str| -> PathBuf { root.path().join(name) };
         for dir in ["work", "store", "home"] {
@@ -93,7 +114,7 @@ impl Session {
         );
         std::fs::write(path("user.lua"), source).unwrap();
         let model = QueueModel::new();
-        let headless = Self::process(root.path(), store, &model);
+        let headless = Self::process(root.path(), store, &model, limits.clone());
         let headless = Arc::new(finish(root.path(), headless));
         headless.create("s1").await.unwrap();
         let problems = headless.ui_host().unwrap().live_diagnostics();
@@ -105,11 +126,17 @@ impl Session {
             headless,
             calls: Default::default(),
             events: Default::default(),
+            limits,
         }
     }
 
     /// Mote as one process runs it, over the files in `root`.
-    fn process(root: &Path, store: Store, model: &Arc<QueueModel>) -> PersistentHeadless {
+    fn process(
+        root: &Path,
+        store: Store,
+        model: &Arc<QueueModel>,
+        limits: Limits,
+    ) -> PersistentHeadless {
         let user = root.join("user.lua");
         PersistentHeadless::new(PersistentConfig {
             init: Some(match store {
@@ -122,11 +149,7 @@ impl Session {
             route: Some(PreparedRoute {
                 model: Arc::clone(model) as Arc<dyn Model>,
                 resolver: Arc::new(Resolver),
-                limits: Limits {
-                    window: 100_000,
-                    reserve: 1_000,
-                    framing: 100,
-                },
+                limits,
             }),
             model_alias: None,
             observe: Arc::new(|_, _| {}),
@@ -138,7 +161,12 @@ impl Session {
     /// What `finish` added is gone.
     pub async fn restart(&mut self, id: &str) {
         self.headless.shutdown().await;
-        let headless = Self::process(self._root.path(), self.store, &self.model);
+        let headless = Self::process(
+            self._root.path(),
+            self.store,
+            &self.model,
+            self.limits.clone(),
+        );
         headless.resume(id).await.unwrap();
         self.headless = Arc::new(headless);
     }

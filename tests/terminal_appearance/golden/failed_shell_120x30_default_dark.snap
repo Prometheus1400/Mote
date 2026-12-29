@@ -2,8 +2,8 @@ row 00:
   [fg=default bg=#181825 attrs=-] "                                                                                                                        "
 row 01:
   [fg=default bg=#181825 attrs=-] " "
-  [fg=#cdd6f4 bg=#181825 attrs=-] "run the tests"
-  [fg=default bg=#181825 attrs=-] "                                                                                                          "
+  [fg=#cdd6f4 bg=#181825 attrs=-] " run the tests"
+  [fg=default bg=#181825 attrs=-] "                                                                                                         "
 row 02:
   [fg=default bg=#181825 attrs=-] "                                                                                                                        "
 row 03: (blank)
@@ -11,10 +11,11 @@ row 04:
   [fg=#cdd6f4 bg=default attrs=-] " Running the shell command."
 row 05: (blank)
 row 06:
-  [fg=default bg=default attrs=-] " "
-  [fg=#f38ba8 bg=default attrs=-] "✗ "
-  [fg=#9399b2 bg=default attrs=-] "shell cargo test"
+  [fg=#cdd6f4 bg=default attrs=-] " "
+  [fg=#f38ba8 bg=default attrs=-] "×"
+  [fg=#cdd6f4 bg=default attrs=-] " "
+  [fg=#cdd6f4 bg=default attrs=bold] "$"
+  [fg=#bac2de bg=default attrs=-] " cargo test"
 row 07:
-  [fg=default bg=default attrs=-] " "
-  [fg=#9399b2 bg=default attrs=-] "  "
+  [fg=#cdd6f4 bg=default attrs=-] "   "
   [fg=#f38ba8 bg=default attrs=-] "exit status 1: stderr line"

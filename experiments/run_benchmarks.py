@@ -107,8 +107,8 @@ NIGHTLY = PR + [
     test("ui", "terminal_controls::recall::time_reading_saved_prompts",
          [f"saved prompts of {size}: {store}" for store in ("sqlite", "jsonl")
           for size in ("1 sessions of 10000", "20 sessions of 500", "100 sessions of 20", "500 sessions of 20")], 900),
-    test("plugins", "looks::look_switch_cost", ["look switch after 120 turns"], 600),
-    test("plugins", "tools_in_looks::cost_of_a_redraw", ["redraw of 10 calls: "], 600),
+    test("ui", "looks::look_switch_cost", ["look switch after 120 turns"], 600),
+    test("bench", "tool_row_bench::cost_of_a_redraw", ["redraw of 10 calls: "], 600),
 ]
 # Needs about 10 GiB of disk under TMPDIR, and time.
 STRESS = [infinite_context(1000, 5400), storage(1000, 7200), terminal(1000, ["sqlite"], 5400)]

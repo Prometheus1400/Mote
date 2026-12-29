@@ -2,8 +2,8 @@ row 00:
   [fg=default bg=#181825 attrs=-] "                                                                                                                        "
 row 01:
   [fg=default bg=#181825 attrs=-] " "
-  [fg=#cdd6f4 bg=#181825 attrs=-] "show markdown"
-  [fg=default bg=#181825 attrs=-] "                                                                                                          "
+  [fg=#cdd6f4 bg=#181825 attrs=-] " show markdown"
+  [fg=default bg=#181825 attrs=-] "                                                                                                         "
 row 02:
   [fg=default bg=#181825 attrs=-] "                                                                                                                        "
 row 03: (blank)

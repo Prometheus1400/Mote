@@ -18,7 +18,7 @@ What each plugin offers, so that it can be restyled and combined (Kaleb, 2026-12
 | Placement | Each view can be turned off or moved, and the plugin works with no view |
 | State | Exports read it (`list`, `get`) and act on it (`stop`, `send`) |
 | Changes | One event for each kind of change, named `<plugin>.<what>`, such as `processes.changed` |
-| Tools | Each has a [`describe`](README.md#write-a-tool-that-displays-well), and a case in [`tests/tools_in_looks.rs`](../tests/tools_in_looks.rs), which draws it in every look |
+| Tools | Each has a [`describe`](README.md#write-a-tool-that-displays-well), and a case in the plugin's `tests/words.lua`, which checks what it says. [`presets`](presets/tests/described.lua) checks how each look draws any described tool |
 | Types | Options, exports and events are in `types.lua` and in the README |
 
 ## Test

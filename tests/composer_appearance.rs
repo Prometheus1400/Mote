@@ -747,3 +747,138 @@ fn suggestions_line_up_and_can_go_under_the_composer() {
     assert_eq!(tokens(0), ["accent", "warning"]);
     assert_eq!(tokens(1), ["text.primary", "text.muted"]);
 }
+
+/// A composer with a painted row over and under its text, at sizes too small
+/// for all of it, and with a menu open inside the band.
+#[test]
+fn a_banded_composer_keeps_its_band_menu_and_cursor_at_small_sizes() {
+    let style = json!({
+        "prompt": "",
+        "border": false,
+        "gap_above": 1,
+        "background": "message.userBackground",
+        "padding": {"top": 1, "right": 1, "bottom": 1, "left": 1},
+        "tokens": {"menu_selected_label": "accent"},
+    });
+    let ComposerStyle::Structured(presentation) = parse_composer_style(&style).unwrap() else {
+        panic!("the style is structured");
+    };
+    let band = Some(Token::new("message.userBackground"));
+
+    let mut composer = Composer::new();
+    let frame = composer.styled_frame(24, 8, &presentation);
+    assert_eq!(frame.padding_top.len(), 1);
+    assert_eq!(frame.padding_bottom.len(), 1);
+    assert!(frame.border_top.is_none() && frame.border_bottom.is_none());
+    assert_eq!(frame.lines().len(), 3, "a painted row around one draft row");
+    assert_eq!(
+        caret::with_caret(&frame.content_rows),
+        ["‸Write a message…"]
+    );
+    for span in &frame.content_rows[0].spans {
+        assert_eq!(span.token, Token::new("composer.placeholder"), "{span:?}");
+    }
+    for line in frame.lines() {
+        assert_eq!(line.background, band);
+        assert_eq!(line.padding, Padding::new(0, 1, 0, 1));
+    }
+    let cursor = frame.cursor.unwrap();
+    assert_eq!((cursor.row, cursor.column), (0, 1));
+
+    for (width, height) in [(8, 2), (4, 1), (1, 1)] {
+        let frame = composer.styled_frame(width, height, &presentation);
+        assert!(frame.lines().len() <= height, "{width}x{height}: {frame:?}");
+        assert!(!frame.content_rows.is_empty());
+        assert_eq!(caret::shape(&frame.content_rows), Some("default"));
+        for line in frame.lines() {
+            assert_eq!(line.background, band);
+            assert!(line.padding.left + line.padding.right < width);
+        }
+        assert_widths(&frame.lines(), width);
+        let cursor = frame.cursor.unwrap();
+        assert!(cursor.row < frame.content_rows.len());
+        assert!(cursor.column < width);
+    }
+
+    composer.replace_range(0, 0, "draft");
+    composer.set_suggestions(
+        (0..4)
+            .map(|index| Suggestion::new(format!("item-{index}"), "commands"))
+            .collect(),
+        true,
+    );
+    composer.menu_next();
+    let frame = composer.styled_frame(32, 8, &presentation);
+    assert_widths(&frame.lines(), 32);
+    assert!(!frame.menu_rows.is_empty());
+    for line in frame.content_rows.iter().chain(&frame.menu_rows) {
+        assert_eq!(line.background, band);
+        assert_eq!(line.padding, Padding::new(0, 1, 0, 1));
+    }
+    let spans = frame.menu_rows.iter().flat_map(|line| &line.spans);
+    assert!(
+        spans
+            .into_iter()
+            .any(|span| span.token == Token::new("accent")),
+        "the marker of the selected row keeps its token inside the band"
+    );
+}
+
+/// In four rows, the picker keeps its query and its highlight, and the footer
+/// its place. The hint and the live rows yield.
+#[tokio::test]
+async fn a_crowded_narrow_picker_keeps_query_and_highlight_over_live_and_hint() {
+    let mut specs = BundledSources::embedded_only().specs_for(&["bundled.theme.default-dark"]);
+    specs.push((
+        "me.footer".into(),
+        "return { setup = function() mote.ui.register_status(function(ctx) return ctx.cwd end) end }"
+            .into(),
+    ));
+    let loaded = Arc::new(host::load_with_home(None, specs, None).await.unwrap());
+    let mut core = TerminalCore::new(36, 4);
+    core.on_attached(Snapshot {
+        ended_undelivered: None,
+        session: Some("crowded".to_string()),
+        turn: Some(1),
+        phase: Phase::Running,
+        step: 1,
+        attempt: 1,
+        through: 0,
+        confirmed_through: 0,
+        pending_input: vec![mote::contracts::PendingInput {
+            id: 1,
+            kind: mote::contracts::PendingKind::FollowUp,
+            text: "queued".to_string(),
+            held: false,
+        }],
+        partial_reply: String::new(),
+        partial_thinking: String::new(),
+        provisional_tool: None,
+        calls: Vec::new(),
+        effort: Default::default(),
+    });
+    let entries = vec![
+        model("openai", "Alpha", "gpt-4", true),
+        model("openai", "Alpha", "gpt-4o", true),
+    ];
+    core.set_picker_style(Some(PickerStyle::Structured(PickerPresentation::default())));
+    core.on_provider_overview(Ok(overview(entries)), Some("gpt".to_string()));
+    core.on_input(InputEvent::Down);
+    let mut bridge = UiBridge::new();
+    bridge.sync_host(Some(loaded), &mut core);
+    bridge.set_theme("default-dark");
+    bridge.set_appearance(SessionAppearance {
+        cwd: Some("/work/mote".to_string()),
+        ..SessionAppearance::default()
+    });
+    assert!(bridge.refresh(&mut core).await);
+    let frame = bridge.compose_live_frame(&core);
+    let text: Vec<String> = frame.iter().map(StyledLine::plain_text).collect();
+    let text = text.join("\n");
+    assert!(frame.len() <= 4, "{text}");
+    assert!(text.contains("models>"), "{text}");
+    assert!(text.contains("gpt-4o"), "{text}");
+    assert!(text.contains("/work/mote"), "{text}");
+    assert!(!text.contains("Esc close"), "the hint yields: {text}");
+    assert!(!text.contains("working"), "live rows yield: {text}");
+}

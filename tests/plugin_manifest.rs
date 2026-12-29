@@ -5,7 +5,8 @@ use mote::plugins::{MANIFEST, Repo};
 use tempfile::TempDir;
 
 /// Every folder in `plugins/` is in the manifest, and every plugin there sets
-/// up from this checkout without a diagnostic.
+/// up from this checkout without a diagnostic, with tools that have a
+/// description.
 #[tokio::test]
 async fn every_first_party_plugin_loads_from_the_manifest() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -46,5 +47,12 @@ async fn every_first_party_plugin_loads_from_the_manifest() {
             loaded.diagnostics
         );
         assert!(loaded.owners().contains(name), "{name} was set up");
+        for tool in loaded.tool_definitions() {
+            assert!(
+                !tool.description.is_empty(),
+                "{name}: {} tells the model what it does",
+                tool.name
+            );
+        }
     }
 }

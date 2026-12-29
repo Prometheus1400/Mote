@@ -26,6 +26,7 @@ fn includes(file: &Path) -> Vec<PathBuf> {
             let places = [
                 folder.join(format!("{name}.rs")),
                 inner.join(format!("{name}.rs")),
+                folder.join(name).join("mod.rs"),
             ];
             let plain = places.into_iter().find(|place| place.is_file());
             found.extend(path.take().or(plain));
@@ -106,10 +107,12 @@ fn every_test_file_belongs_to_exactly_one_suite() {
     );
 }
 
-/// The core suites must pass without `plugins/`, so no file of theirs may name
-/// a first-party plugin. A test that needs one belongs in the `plugins` suite.
+/// The core suites must pass without `plugins/`, and a plugin's own tests are
+/// in `plugins/NAME/tests/`, so that changing it touches nothing else. So no
+/// file of a test suite names a first-party plugin, apart from `bench`, whose
+/// measurements check nothing.
 #[test]
-fn core_suites_do_not_use_first_party_plugins() {
+fn no_rust_test_uses_a_first_party_plugin() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest = mote::plugins::Repo::local("mote", root.to_path_buf())
         .manifest()
@@ -117,6 +120,7 @@ fn core_suites_do_not_use_first_party_plugins() {
     let mut todo = vec![
         root.join("tests/suites/agent.rs"),
         root.join("tests/suites/ui.rs"),
+        root.join("tests/suites/plugins.rs"),
     ];
     let mut seen = BTreeSet::new();
     let mut problems = Vec::new();
@@ -143,67 +147,10 @@ fn core_suites_do_not_use_first_party_plugins() {
             }
         }
     }
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
-}
-
-/// Rust in the `plugins` suite that names no plugin: it runs what the plugins
-/// bring, whatever that is.
-const HARNESS: &[&str] = &["doc_examples", "plugin_manifest", "plugin_tests"];
-
-/// Rust tests of first-party plugins that are still to move to Lua or into the
-/// core, each with its number of tests. A plugin's own tests are in
-/// `plugins/NAME/tests/`, so that changing it touches nothing else. **Nothing is
-/// added here and no number goes up.** Lower them as tests move.
-const STILL_IN_RUST: &[(&str, usize)] = &[
-    ("editor_plugins", 1),
-    ("infinite_context", 10),
-    ("infinite_context_wire", 1),
-    ("look_blocks", 4),
-    ("look_composer", 4),
-    ("look_escapes", 1),
-    ("look_groups", 2),
-    ("look_matrix", 4),
-    ("look_options", 4),
-    ("looks", 9),
-    ("plugin_saves", 3),
-    ("plugins_together", 5),
-    ("quiet_tools", 11),
-    ("quiet_transcript", 5),
-    ("tools_in_looks", 10),
-    ("transcript_spacing", 16),
-];
-
-#[test]
-fn no_new_rust_tests_of_first_party_plugins() {
-    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let found: BTreeMap<String, usize> = includes(&tests.join("suites/plugins.rs"))
-        .iter()
-        .filter(|file| {
-            file.parent()
-                .is_some_and(|folder| folder.ends_with("suites/.."))
-        })
-        .map(|file| {
-            let source = fs::read_to_string(file).unwrap();
-            let count = source
-                .lines()
-                .filter(|line| {
-                    let line = line.trim_start();
-                    line.starts_with("#[test") || line.starts_with("#[tokio::test")
-                })
-                .count();
-            let name = file.file_stem().unwrap().to_str().unwrap();
-            (name.to_owned(), count)
-        })
-        .filter(|(name, _)| !HARNESS.contains(&name.as_str()))
-        .collect();
-    let listed: BTreeMap<String, usize> = STILL_IN_RUST
-        .iter()
-        .map(|(name, count)| (name.to_string(), *count))
-        .collect();
-    assert_eq!(
-        found, listed,
-        "test a plugin in Lua, in plugins/NAME/tests/ (tests/AGENTS.md). \
-         STILL_IN_RUST only gets shorter"
+    assert!(
+        problems.is_empty(),
+        "test a plugin in Lua, in plugins/NAME/tests/ (tests/AGENTS.md):\n{}",
+        problems.join("\n")
     );
 }
 

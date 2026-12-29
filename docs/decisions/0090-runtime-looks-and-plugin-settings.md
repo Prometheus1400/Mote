@@ -47,7 +47,7 @@ Measured 2026-12-26. From the key press that calls `set_look` to the replaced tr
 Environment: Apple M3, macOS 27.2.1, rustc 1.97.0-nightly (d7f14d3d8 2026-05-15), release build, one-minute load average 2.4 to 3.8. It excludes a real terminal's drawing time and an expanded transcript, which redraws up to 4,000 rows. Command:
 
 ```sh
-cargo test --release --locked --test plugins looks::look_switch_cost -- --ignored --nocapture
+cargo test --release --locked --test ui looks::look_switch_cost -- --ignored --nocapture
 ```
 
 ## Consequences

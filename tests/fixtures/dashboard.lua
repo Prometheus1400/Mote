@@ -10,10 +10,13 @@ return {
 			padding = { top = 1, right = 1, bottom = 1, left = 1 },
 		})
 		mote.ui.register_startup(function(ctx)
+			-- A fact that is not known is not a string.
+			local function known(value) return type(value) == "string" and value or nil end
+			local model = known(ctx.model)
 			local rows = {
 				"Mote " .. ctx.version,
-				"cwd " .. ctx.cwd,
-				"model " .. ctx.model .. " · connection " .. ctx.provider,
+				"cwd " .. (known(ctx.cwd) or "-"),
+				model and "model " .. model .. " · connection " .. ctx.provider or "model  none connected",
 			}
 			if ctx.width >= 36 then
 				rows[#rows + 1] = "/model choose model   /help commands"

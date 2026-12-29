@@ -85,7 +85,8 @@ jobs:
             .github/repeat_tests.sh 20 ui running_tool_rows:: reflow_scheduler:: terminal_reflow::
             .github/repeat_tests.sh 20 agent program_terminal:: background_work::
             for store in sqlite jsonl; do
-              MOTE_TEST_STORE=$store .github/repeat_tests.sh 10 plugins plugin_tests:: transcript_spacing::
+              MOTE_TEST_STORE=$store .github/repeat_tests.sh 10 plugins plugin_tests::
+              MOTE_TEST_STORE=$store .github/repeat_tests.sh 10 ui block_spacing::
             done
           ' --tmpfs /tmp:exec
 

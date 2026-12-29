@@ -442,7 +442,7 @@ test("codex and claude-code mark messages and shape the composer their way", fun
 		local rows, spans = s:draw("messages", { role = "user" })
 		eq(rows[#rows], case[2], case[1])
 		for _, line in ipairs(spans) do
-			assert(line.shaded, case[1] .. ": the message of the user is shaded")
+			assert(line.background, case[1] .. ": the message of the user is shaded")
 		end
 		rows = s:draw("messages", { role = "assistant" })
 		eq(rows[#rows], case[3], case[1])

@@ -42,6 +42,12 @@ mod writer;
 
 #[path = "../action_conditions.rs"]
 mod action_conditions;
+#[path = "../agent_messages.rs"]
+mod agent_messages;
+#[path = "../appearance_matrix.rs"]
+mod appearance_matrix;
+#[path = "../block_spacing.rs"]
+mod block_spacing;
 #[path = "../composer_appearance.rs"]
 mod composer_appearance;
 #[path = "../composer_editing.rs"]
@@ -58,10 +64,14 @@ mod file_mentions;
 mod group_trace;
 #[path = "../keyboard_appearance.rs"]
 mod keyboard_appearance;
+#[path = "../looks.rs"]
+mod looks;
 #[path = "../markdown_stream.rs"]
 mod markdown_stream;
 #[path = "../markdown_terminal.rs"]
 mod markdown_terminal;
+#[path = "../message_prefixes.rs"]
+mod message_prefixes;
 #[path = "../plugin_picker.rs"]
 mod plugin_picker;
 #[path = "../reflow_scheduler.rs"]
@@ -100,6 +110,8 @@ mod tool_presentation;
 mod transcript_expansion;
 #[path = "../transcript_expansion_terminal.rs"]
 mod transcript_expansion_terminal;
+#[path = "../transcript_replay.rs"]
+mod transcript_replay;
 #[path = "../ui_hooks.rs"]
 mod ui_hooks;
 #[path = "../view_layout.rs"]
