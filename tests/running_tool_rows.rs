@@ -19,8 +19,8 @@ use mote::terminal::frontend::composer::KeyStroke;
 use mote::terminal::frontend::styled::StyledLine;
 use mote::terminal::frontend::theme::ColorCapability;
 use mote::terminal::{
-    CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, TypedTraceEntry,
-    WriteKind, run_terminal_with_theme,
+    CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SessionPort, SharedQueueInput,
+    TypedTraceEntry, WriteKind, run_terminal_with_theme,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -121,6 +121,7 @@ fn count(screen: &str, needle: &str) -> usize {
 }
 
 struct Terminal {
+    clock: Arc<ManualClock>,
     typed: Arc<Mutex<Vec<TypedTraceEntry>>>,
     input: SharedQueueInput,
     handle: tokio::task::JoinHandle<ResultOf<()>>,
@@ -128,7 +129,8 @@ struct Terminal {
 
 impl Terminal {
     fn start(hl: &Arc<PersistentHeadless>) -> Terminal {
-        let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
+        let manual = Arc::new(ManualClock::new());
+        let clock: Arc<dyn Clock> = manual.clone();
         let sink = CaptureSink::new(clock.clone());
         let typed = sink.typed_trace_handle();
         let input = SharedQueueInput::new();
@@ -146,6 +148,7 @@ impl Terminal {
             ColorCapability::TrueColor,
         ));
         Terminal {
+            clock: manual,
             typed,
             input,
             handle,
@@ -343,6 +346,152 @@ async fn a_look_that_draws_its_own_groups_shows_one_row() {
     assert_eq!(count(&after, "OUTPUT_PRESET"), 1, "{after}");
     terminal.stop().await;
     hl.shutdown().await;
+}
+
+/// The transcript after a turn whose second step got a message from `send`,
+/// which is printed as `message`. `plugin` adds what sends it and `second` is
+/// the rest of that step. With `attach_late` the terminal watched is one that
+/// opens while the second call runs, so it has that call from history.
+/// Returns what was printed live and what a redraw of the same history prints.
+async fn turn_with_a_message(
+    attach_late: bool,
+    plugin: Option<&str>,
+    second: Vec<Call>,
+    send: impl AsyncFnOnce(&PersistentHeadless),
+    message: &str,
+) -> (String, String) {
+    let fixture = Fixture::new();
+    let entry = plugin.map(|lua| {
+        let path = fixture.path("message.lua");
+        std::fs::write(&path, lua).unwrap();
+        format!("{{ name = '{}' }}", path.display())
+    });
+    let hl = fixture.open(entry.as_deref()).await;
+    fixture
+        .model
+        .reply("", vec![shell("s1", "echo OUT\"\"PUT_ONE")]);
+    let mut calls = vec![shell("s2", &waits_for("TWO", "go"))];
+    calls.extend(second);
+    fixture.model.reply("", calls);
+    fixture
+        .model
+        .reply("", vec![shell("s3", &waits_for("THREE", "end"))]);
+    fixture.model.reply("AFTERTOOL", vec![]);
+    let mut terminal = Terminal::start(&hl);
+    let running = turn(&hl, "run them");
+    terminal
+        .wait("the second call", |s| s.contains("PUT_TWO"))
+        .await;
+    let mut first = None;
+    if attach_late {
+        first = Some(std::mem::replace(&mut terminal, Terminal::start(&hl)));
+        terminal
+            .wait("the second call again", |s| s.contains("PUT_TWO"))
+            .await;
+    }
+    send(&hl).await;
+    std::fs::write(fixture.path("work/go"), "").unwrap();
+    terminal
+        .wait("the call after the message", |s| {
+            s.contains(message) && s.contains("PUT_THREE")
+        })
+        .await;
+    std::fs::write(fixture.path("work/end"), "").unwrap();
+    within(running).await.unwrap().unwrap();
+    terminal.shows("AFTERTOOL").await;
+
+    let transcript = |entries: &[TypedTraceEntry]| {
+        let rows: Vec<String> = committed(entries)
+            .iter()
+            .map(StyledLine::plain_text)
+            .collect();
+        let rows = rows.join("\n");
+        rows[rows.find("run them").expect("the prompt")..]
+            .trim_end()
+            .to_string()
+    };
+    let live = transcript(&terminal.typed.lock().unwrap());
+    terminal.input.push(InputEvent::Resize {
+        width: 69,
+        height: 30,
+    });
+    terminal
+        .wait("the redraw", |_| {
+            // A resize redraws after a quiet moment.
+            terminal.clock.advance(Duration::from_secs(1));
+            let entries = terminal.typed.lock().unwrap();
+            entries
+                .iter()
+                .any(|entry| entry.kind == WriteKind::Replaced)
+        })
+        .await;
+    let redrawn = transcript(&terminal.typed.lock().unwrap());
+    terminal.stop().await;
+    if let Some(first) = first {
+        first.stop().await;
+    }
+    hl.shutdown().await;
+    (live, redrawn)
+}
+
+/// The calls made before the message stay above it, with their commands.
+fn assert_message_splits_the_calls(live: &str, message: &str) {
+    let at = |needle: &str| {
+        live.find(needle)
+            .unwrap_or_else(|| panic!("no {needle}:\n{live}"))
+    };
+    let order = [
+        at(r#"$ echo OUT""PUT_ONE"#),
+        at(r#"$ echo OUT""PUT_TWO"#),
+        at(message),
+        at(r#"$ echo OUT""PUT_THREE"#),
+    ];
+    assert!(order.is_sorted(), "{live}");
+}
+
+async fn steer(hl: &PersistentHeadless) {
+    within(SessionPort::steer(hl, 1, "STEERNOW".to_string()))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_steer_message_follows_the_calls_made_before_it() {
+    let (live, redrawn) = turn_with_a_message(false, None, Vec::new(), steer, "STEERNOW").await;
+    assert_message_splits_the_calls(&live, "STEERNOW");
+    assert_eq!(live, redrawn);
+}
+
+#[tokio::test]
+async fn a_steer_message_follows_a_call_that_the_terminal_has_from_history() {
+    let (live, redrawn) = turn_with_a_message(true, None, Vec::new(), steer, "STEERNOW").await;
+    assert_message_splits_the_calls(&live, "STEERNOW");
+    // Attaching mid-call makes two groups of the calls before the message,
+    // so only the blank rows between them differ from a redraw.
+    let rows = |screen: &str| -> Vec<String> {
+        let rows = screen.lines().filter(|row| !row.is_empty());
+        rows.map(str::to_string).collect()
+    };
+    assert_eq!(rows(&live), rows(&redrawn));
+}
+
+#[tokio::test]
+async fn a_plugin_message_follows_the_calls_made_before_it() {
+    let plugin = "return { setup = function()
+        mote.tools.register('tell', function()
+            mote.agent.send('for the model', { display = { title = 'PLUGINNOTE' } })
+            return 'sent'
+        end)
+    end }";
+    let tell = Call {
+        id: "t1".to_string(),
+        name: "tell".to_string(),
+        args: "{}".to_string(),
+    };
+    let (live, redrawn) =
+        turn_with_a_message(false, Some(plugin), vec![tell], async |_| {}, "PLUGINNOTE").await;
+    assert_message_splits_the_calls(&live, "PLUGINNOTE");
+    assert_eq!(live, redrawn);
 }
 
 #[tokio::test]

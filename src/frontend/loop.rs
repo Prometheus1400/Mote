@@ -252,7 +252,7 @@ fn schedule_stale_retry(
 }
 
 /// Show an accepted record to the tool tracker before the core prints it.
-/// Returns the rows of a tool group that its text closes, which come first,
+/// Returns the rows of a tool group that the record closes, which come first,
 /// and whether the tracker draws the calls of the record.
 async fn track_record(
     bridge: &mut UiBridge,
@@ -271,6 +271,9 @@ async fn track_record(
             )
             .await
         }
+        // A message goes below the calls made before it, as in a redraw. The
+        // session accepts one only between steps, so none of them still runs.
+        Entry::User(_) | Entry::Message(_) => bridge.on_turn_end_styled_loaded(loaded).await,
         _ => Vec::new(),
     };
     (closing, bridge.feed_tool_record(record))
