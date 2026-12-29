@@ -2,7 +2,7 @@
 //! session list.
 
 use super::{Effect, Notice, NoticeLevel, TerminalCore, command_rest};
-use crate::commands::{COMMAND_RELOAD, queued_would_be_lost};
+use crate::commands::queued_would_be_lost;
 use crate::contracts::{Fault, ResultOf, SessionId};
 use crate::session_list::{SessionMatch, SessionRow, age, find_session};
 use crate::terminal::frontend::input::InputEvent;
@@ -82,13 +82,13 @@ impl TerminalCore {
         queued_would_be_lost(self.pending_input.len())
     }
 
-    /// Say why an invoked command failed. `/reload` refuses for queued
-    /// messages inside the operation itself, and that reads as it does for
-    /// `/new`.
-    pub(super) fn post_invoke_fault(&mut self, name: &str, fault: Fault) {
+    /// Say why an invoked command failed. `/fork` and `/reload` refuse for
+    /// queued messages inside the operation itself, and that reads as it does
+    /// for `/new`.
+    pub(super) fn post_invoke_fault(&mut self, fault: Fault) {
+        let queued = queued_would_be_lost(self.pending_input.len());
         match fault {
-            // With messages queued a reload gets no further than that check.
-            Fault::Invalid(reason) if name == COMMAND_RELOAD && !self.pending_input.is_empty() => {
+            Fault::Invalid(reason) if queued.as_ref() == Some(&reason) => {
                 self.post_notice(reason, NoticeLevel::Warning);
             }
             fault => self.post_notice(fault_label(&fault), NoticeLevel::Error),
