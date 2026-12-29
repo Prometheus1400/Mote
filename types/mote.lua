@@ -697,6 +697,8 @@
 ---`view_visible` holds while the `view` of the action has rows on screen.
 ---@alias MoteActionCondition "turn_active"|"idle"|"draft_empty"|"draft_present"|"queue_present"|"queue_empty"|"main"|"shown"|"view_visible"
 
+---What a key action or a picker's `on_choose` returns. Another field, or a wrong
+---value, shows a warning, and nothing of it takes effect.
 ---@class MoteActionResult
 ---@field draft? string  put this in the composer instead of its text, as one step that can be undone
 ---@field submit? "send"|"follow_up"  then send what is in the composer, as Enter or Alt+Enter would: commands run
@@ -1217,14 +1219,17 @@ mote.json = {}
 ---Encode a Lua value as JSON text. Arrays and marked arrays
 ---(`mote.json.array`), strings, numbers, booleans and `mote.null` convert;
 ---tables with string keys become objects. Raises if the value cannot be
----converted (a function, or nesting past 64 levels).
+---converted: a function, nesting past 64 levels, or an array from
+---`mote.json.decode` or `mote.json.array` that now has a named key or a gap.
+---Remove an item with `table.remove`, or set it to `mote.null`.
 ---@param value MoteJsonValue|nil
 ---@return string
 function mote.json.encode(value) end
 
 ---Decode JSON text into Lua values. Objects become tables, arrays are
 ---marked as arrays, and JSON null becomes `mote.null` (`lua.null`). Raises on
----malformed JSON.
+---malformed JSON, and on an integer above 9223372036854775807, which a Lua
+---integer cannot hold.
 ---@param text string
 ---@return MoteJsonValue
 function mote.json.decode(text) end

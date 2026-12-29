@@ -71,7 +71,9 @@ Mote never scans folders for plugins. Each embedded plugin has [a load policy](.
 | Required: a session cannot open without one | Context manager, prompt builder, session store |
 | Default: on unless disabled | Themes, Shift+Tab for effort, `@` file mentions |
 
-**Each thing has one name.** A field that Mote does not know is an error that lists the ones it does, so a typo or a guess can't be ignored without a word. A plugin entry with one is reported and still loads. In `setup` it fails the plugin. In what a callback returns it fails that answer: a view says so in its place, a key goes to Mote, and a call whose check answered with one does not run. When you add a field to the API, don't accept a second name for it.
+**Each thing has one name.** A field that Mote does not know is an error that lists the ones it does, so a typo or a guess can't be ignored without a word. A plugin entry with one, in `plugins` too, is reported and still loads. So is an entry whose `enabled` is not `true` or `false`, and it stays on. In `setup` it fails the plugin. In what a callback returns it fails that answer: a view says so in its place, a key that the editor was offered goes to Mote, an action or a picker's choice changes nothing, and a call whose check answered with one does not run. When you add a field to the API, don't accept a second name for it.
+
+**A value is not changed on its way between Lua and JSON.** What the other side cannot hold is an error that names it: decoding an integer above the largest Lua integer, or encoding an array from `mote.json.decode` or `mote.json.array` that has a named key or a gap.
 
 `opts` reaches `setup` as the Lua value you wrote, so it can hold functions. When several entries name the same plugin, their options merge: tables key by key, lists replaced whole. `opts = function(opts) ... end` gets the options so far, to change them or return new ones. So an imported look can set a plugin up, and your own entry after it can adjust it.
 

@@ -57,7 +57,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::task::{Context as TaskContext, Poll};
 use std::time::{Duration, Instant};
 
-use mlua::{FromLua, Function, Lua, LuaOptions, MultiValue, StdLib, Table, Value};
+use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Value};
 use serde_json::json;
 
 mod agent;
@@ -72,6 +72,10 @@ pub mod prompt;
 mod store;
 mod tools;
 mod ui;
+mod validate;
+use validate::{command_words, only_fields, table_string_field};
+mod values;
+use values::{json_as_array, json_to_lua, lua_to_json, mark_array, null_sentinel};
 
 use crate::commands::{
     BuiltinHandlers, CommandRegistry, CommandTarget, PluginCommand, PluginCommandRunner,
@@ -2988,15 +2992,6 @@ fn runtime_err(message: impl std::fmt::Display) -> mlua::Error {
     mlua::Error::RuntimeError(format!("{message:#}"))
 }
 
-/// Refuse a field of `table` that is not one of `known`.
-fn only_fields(table: &Table, what: &str, known: &[&str]) -> mlua::Result<()> {
-    for pair in table.pairs::<Value, Value>() {
-        let field = pair?.0.to_string()?;
-        crate::fields::only([field.as_str()], what, known).map_err(runtime_err)?;
-    }
-    Ok(())
-}
-
 /// Lua-facing view of an effort status. `effective` is the level the next
 /// request resolves to; `pending` is an unconfirmed save; `support` is
 /// `levels`, `fixed`, `unsupported` or `unknown`.
@@ -3033,179 +3028,6 @@ fn services_or_err(shared: &Shared, lua: &Lua) -> mlua::Result<Arc<HostServices>
         .ok_or_else(|| runtime_err("no active host services for this callback"))
 }
 
-// ---------------------------------------------------------------------------
-// JSON <-> Lua conversion. Arrays produced from JSON (or marked with
-// `mote.json.array()`) keep their array identity through empty tables, so
-// `[]` and `{}` stay distinguishable in both directions.
-// ---------------------------------------------------------------------------
-
-fn mark_array(lua: &Lua, table: &Table) -> mlua::Result<()> {
-    let meta = lua.create_table()?;
-    meta.raw_set("__mote_array", true)?;
-    table.set_metatable(Some(meta))
-}
-
-fn is_marked_array(table: &Table) -> bool {
-    table
-        .metatable()
-        .and_then(|meta| meta.raw_get::<bool>("__mote_array").ok())
-        .unwrap_or(false)
-}
-
-/// Per-`Lua` JSON-null sentinel, cached in Lua app-data so every
-/// conversion in one VM shares identity (`x == mote.null`). It is a
-/// table carrying a `__mote_null` metatable marker (and a `__call`
-/// that returns itself, so `lua.null()` also works). Unlike Nil it
-/// survives nesting in arrays/objects without dropping fields or
-/// punching holes, and round-trips back to JSON null.
-struct NullSentinel(Value);
-
-fn null_sentinel(lua: &Lua) -> mlua::Result<Value> {
-    if let Some(cached) = lua.app_data_ref::<NullSentinel>() {
-        return Ok(cached.0.clone());
-    }
-    let table = lua.create_table()?;
-    let meta = lua.create_table()?;
-    meta.raw_set("__mote_null", true)?;
-    meta.raw_set(
-        "__call",
-        lua.create_function(|_lua, args: MultiValue| {
-            Ok(args.into_iter().next().unwrap_or(Value::Nil))
-        })?,
-    )?;
-    table.set_metatable(Some(meta))?;
-    let value = Value::Table(table);
-    let _ = lua.set_app_data(NullSentinel(value.clone()));
-    Ok(value)
-}
-
-fn is_null_sentinel(table: &Table) -> bool {
-    table
-        .metatable()
-        .and_then(|meta| meta.raw_get::<bool>("__mote_null").ok())
-        .unwrap_or(false)
-}
-
-fn lua_to_json(value: &Value) -> anyhow::Result<JsonValue> {
-    lua_to_json_depth(value, 0)
-}
-
-fn lua_to_json_depth(value: &Value, depth: usize) -> anyhow::Result<JsonValue> {
-    if depth > 64 {
-        anyhow::bail!("value nested too deeply");
-    }
-    match value {
-        Value::Nil => Ok(JsonValue::Null),
-        Value::Boolean(flag) => Ok(json!(*flag)),
-        Value::Integer(number) => Ok(json!(*number)),
-        Value::Number(number) => Ok(serde_json::Number::from_f64(*number)
-            .map(JsonValue::Number)
-            .unwrap_or(JsonValue::Null)),
-        Value::String(text) => text
-            .to_str()
-            .map(|text| JsonValue::String(text.to_string()))
-            .map_err(lua_error),
-        Value::Table(table) => {
-            if is_null_sentinel(table) {
-                Ok(JsonValue::Null)
-            } else {
-                table_to_json(table, depth)
-            }
-        }
-        other => Err(anyhow::anyhow!(
-            "cannot convert {} to JSON",
-            other.type_name()
-        )),
-    }
-}
-
-fn table_to_json(table: &Table, depth: usize) -> anyhow::Result<JsonValue> {
-    let mut pairs: Vec<(Value, Value)> = Vec::new();
-    for pair in table.pairs::<Value, Value>() {
-        pairs.push(pair.map_err(lua_error)?);
-    }
-    let marked = is_marked_array(table);
-    let array_like = marked
-        || (!pairs.is_empty()
-            && pairs.iter().all(|(key, _)| {
-                matches!(key, Value::Integer(n) if *n >= 1 && (*n as usize) <= pairs.len())
-            })
-            && {
-                let mut seen = std::collections::BTreeSet::new();
-                pairs.iter().all(|(key, _)| {
-                    let Value::Integer(n) = key else { unreachable!() };
-                    seen.insert(*n)
-                })
-            });
-    if array_like {
-        let mut indexed: Vec<(i64, Value)> = pairs
-            .into_iter()
-            .filter_map(|(key, value)| match key {
-                Value::Integer(n) => Some((n, value)),
-                _ => None,
-            })
-            .collect();
-        indexed.sort_by_key(|(n, _)| *n);
-        let mut out = Vec::new();
-        for (_, value) in indexed {
-            out.push(lua_to_json_depth(&value, depth + 1)?);
-        }
-        return Ok(JsonValue::Array(out));
-    }
-    let mut object = serde_json::Map::new();
-    for (key, value) in pairs {
-        let key = match &key {
-            Value::String(text) => text.to_str().map_err(lua_error)?.to_string(),
-            Value::Integer(n) => n.to_string(),
-            Value::Number(n) => {
-                if n.fract() == 0.0 && *n <= i64::MAX as f64 && *n >= i64::MIN as f64 {
-                    format!("{}", *n as i64)
-                } else {
-                    n.to_string()
-                }
-            }
-            Value::Boolean(flag) => flag.to_string(),
-            other => {
-                anyhow::bail!("cannot use {} as a JSON object key", other.type_name());
-            }
-        };
-        object.insert(key, lua_to_json_depth(&value, depth + 1)?);
-    }
-    Ok(JsonValue::Object(object))
-}
-
-fn json_to_lua(lua: &Lua, value: &JsonValue) -> mlua::Result<Value> {
-    Ok(match value {
-        JsonValue::Null => null_sentinel(lua)?,
-        JsonValue::Bool(flag) => Value::Boolean(*flag),
-        JsonValue::Number(number) => {
-            if let Some(int) = number.as_i64() {
-                Value::Integer(int)
-            } else if let Some(uint) = number.as_u64() {
-                Value::Integer(uint as i64)
-            } else {
-                Value::Number(number.as_f64().unwrap_or(0.0))
-            }
-        }
-        JsonValue::String(text) => Value::String(lua.create_string(text)?),
-        JsonValue::Array(items) => {
-            let table = lua.create_table()?;
-            for (index, item) in items.iter().enumerate() {
-                table.raw_set(index + 1, json_to_lua(lua, item)?)?;
-            }
-            mark_array(lua, &table)?;
-            Value::Table(table)
-        }
-        JsonValue::Object(fields) => {
-            let table = lua.create_table()?;
-            for (key, item) in fields {
-                table.raw_set(key.clone(), json_to_lua(lua, item)?)?;
-            }
-            Value::Table(table)
-        }
-    })
-}
-
 /// Tool roles with a native Rust baseline implementation. Every other
 /// tool name is Lua-only: competing registrations activate none of
 /// them rather than being reported as retaining a native tool.
@@ -3215,15 +3037,6 @@ fn native_tool_role(role: &str) -> bool {
     role.strip_prefix("tool.")
         .map(|name| NATIVE_TOOL_NAMES.contains(&name))
         .unwrap_or(false)
-}
-
-/// An empty Lua table where an array is expected decodes as an empty
-/// array, not as a missing list.
-fn json_as_array(value: JsonValue) -> JsonValue {
-    match value {
-        JsonValue::Object(fields) if fields.is_empty() => JsonValue::Array(Vec::new()),
-        other => other,
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4306,43 +4119,6 @@ fn user_path(written: &str, base_dir: &Path) -> PathBuf {
     }
 }
 
-/// The program and arguments of a `command` list: the values under keys
-/// 1..=n, and nothing else in the table. Numbers count as Lua writes them.
-fn command_words(lua: &Lua, list: &Table) -> Result<(String, Vec<String>), String> {
-    let mut slots = BTreeMap::new();
-    for pair in list.pairs::<Value, Value>() {
-        let (key, value) = pair.map_err(|error| error.to_string())?;
-        match key {
-            Value::Integer(index) if index >= 1 => {
-                slots.insert(index, value);
-            }
-            _ => return Err("`command` must be a list of strings".into()),
-        }
-    }
-    let mut words = Vec::with_capacity(slots.len());
-    for index in 1..=slots.len() as i64 {
-        let Some(value) = slots.remove(&index) else {
-            return Err(format!("`command` list has a gap at position {index}"));
-        };
-        let word = String::from_lua(value, lua)
-            .map_err(|_| "`command` must be a list of strings".to_string())?;
-        words.push(word);
-    }
-    let mut words = words.into_iter();
-    let program = words
-        .next()
-        .ok_or_else(|| "`command` must be a command line or a list".to_string())?;
-    Ok((program, words.collect()))
-}
-
-fn table_string_field(table: &Table, field: &str) -> Option<String> {
-    table.get::<Option<String>>(field).ok().flatten()
-}
-
-fn table_bool_field(table: &Table, field: &str) -> Option<bool> {
-    table.get::<Option<bool>>(field).ok().flatten()
-}
-
 fn table_opts(table: &Table) -> Option<Value> {
     match table.raw_get::<Value>("opts") {
         Ok(Value::Nil) | Err(_) => None,
@@ -4508,6 +4284,35 @@ const ENTRY_FIELDS: [&str; 9] = [
     "name", "opts", "enabled", "plugins", "dir", "url", "branch", "tag", "commit",
 ];
 
+/// And an entry in `plugins`.
+const PLUGIN_FIELDS: [&str; 3] = ["name", "opts", "enabled"];
+
+/// Whether an entry is on, after saying what is wrong with it. It loads either
+/// way. Without `known`, its other fields are a module's own.
+fn entry_enabled(table: &Table, what: &str, known: Option<&[&str]>, shared: &Shared) -> bool {
+    if let Some(known) = known {
+        let given = table.pairs::<Value, Value>().flatten();
+        let fields: Vec<String> = given
+            .filter_map(|(field, _)| Some(field.as_string()?.to_string_lossy()))
+            .collect();
+        let fields = fields.iter().map(String::as_str);
+        if let Err(error) = crate::fields::only(fields, what, known) {
+            shared.diagnostic(Some(INIT_OWNER), error.to_string());
+        }
+    }
+    match table.get::<Value>("enabled") {
+        Ok(Value::Boolean(enabled)) => enabled,
+        Ok(Value::Nil) => true,
+        _ => {
+            shared.diagnostic(
+                Some(INIT_OWNER),
+                format!("{what}: `enabled` must be true or false, so it is on"),
+            );
+            true
+        }
+    }
+}
+
 fn process_spec_entry(
     lua: &Lua,
     entry: Value,
@@ -4554,17 +4359,8 @@ fn process_spec_entry(
             }
             let setup_fn = table.get::<Option<Function>>("setup").ok().flatten();
             // With `setup` it is a module, which may hold more than Mote reads.
-            if setup_fn.is_none() {
-                let given = table.pairs::<Value, Value>().flatten();
-                let fields: Vec<String> = given
-                    .filter_map(|(field, _)| Some(field.as_string()?.to_string_lossy()))
-                    .collect();
-                let fields = fields.iter().map(String::as_str);
-                if let Err(error) = crate::fields::only(fields, "a plugin entry", &ENTRY_FIELDS) {
-                    shared.diagnostic(Some(INIT_OWNER), error.to_string());
-                }
-            }
-            let enabled = table_bool_field(&table, "enabled").unwrap_or(true);
+            let known = setup_fn.is_none().then_some(&ENTRY_FIELDS[..]);
+            let enabled = entry_enabled(&table, "a plugin entry", known, shared);
             let opts = table_opts(&table);
             if let Some(repo) = repo_of_entry(&table, base_dir, shared) {
                 let list = table.get::<Option<Table>>("plugins").ok().flatten();
@@ -4712,12 +4508,15 @@ fn process_repo(
                     Ok(Value::Table(entry)) => {
                         let name = table_string_field(&entry, "name")
                             .or_else(|| entry.raw_get::<Option<String>>(1).ok().flatten());
+                        let what = match &name {
+                            Some(name) => {
+                                format!("{}: the entry for '{name}' in `plugins`", repo.name)
+                            }
+                            None => format!("{}: an entry in `plugins`", repo.name),
+                        };
+                        let enabled = entry_enabled(&entry, &what, Some(&PLUGIN_FIELDS), shared);
                         match name {
-                            Some(name) => wanted.push((
-                                name,
-                                table_bool_field(&entry, "enabled").unwrap_or(true),
-                                table_opts(&entry),
-                            )),
+                            Some(name) => wanted.push((name, enabled, table_opts(&entry))),
                             None => report(format!("{}: a plugin entry has no name", repo.name)),
                         }
                     }
@@ -6652,6 +6451,59 @@ return {
             call_ok(&loaded, "x.top", "all.get", CallbackKind::Export, vec![]).await,
             json!("renamed part shared")
         );
+    }
+
+    #[tokio::test]
+    async fn a_wrong_field_of_a_listed_plugin_is_reported_and_it_still_loads() {
+        let files = [
+            BASE,
+            TOP,
+            ("top/part.lua", "return 'part'"),
+            ("base/shared.lua", "return 'shared'"),
+        ];
+        let init = r#"return { { dir = "repo", plugins = {
+            { "x.base", options = { name = "renamed" } },
+            { "x.top", enabld = false },
+        } } }"#;
+        let loaded = load_repo(PAIR, &files, init).await;
+        let found = messages(&loaded);
+        for wanted in [
+            r#"the entry for 'x.base' in `plugins` has an unknown field "options""#,
+            r#"the entry for 'x.top' in `plugins` has an unknown field "enabld""#,
+            "it can have name, opts, enabled",
+        ] {
+            assert!(found.contains(wanted), "{wanted}: {found}");
+        }
+        assert_eq!(
+            call_ok(&loaded, "x.top", "all.get", CallbackKind::Export, vec![]).await,
+            json!("base part shared")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_enabled_that_is_not_true_or_false_is_reported_wherever_it_is() {
+        let init = r#"return {
+            { dir = "repo", plugins = { { "x.base", enabled = "no" } } },
+            { "./one.lua", enabled = 0 },
+            { name = "inline", enabled = "false",
+              setup = function() mote.commands.register("two", function() end) end },
+        }"#;
+        let one = (
+            "../one.lua",
+            r#"return { setup = function() mote.commands.register("one", function() end) end }"#,
+        );
+        let loaded = load_repo(PAIR, &[BASE, one], init).await;
+        let found = messages(&loaded);
+        let wanted = "`enabled` must be true or false, so it is on";
+        assert_eq!(found.matches(wanted).count(), 3, "{found}");
+        assert!(loaded.owners().contains(&"x.base".to_string()));
+        let mut names: Vec<_> = loaded
+            .command_registrations()
+            .into_iter()
+            .map(|command| command.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, ["one", "two"]);
     }
 
     #[tokio::test]
