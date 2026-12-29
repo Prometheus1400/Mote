@@ -230,8 +230,8 @@ const BELOW: &str = "plugin('me.dock', function()
     local pressed = 'none'
     mote.ui.register_view({ id = 'dock', area = 'below-composer', focusable = true, render = function(ctx)
         local rows = {}
-        for i = 1, 3 do rows[i] = { key = 'k' .. i, label = 'job ' .. i .. ' ' .. pressed } end
-        return { type = 'column', action = 'press', rows = rows }
+        for i = 1, 3 do rows[i] = { id = 'k' .. i, text = 'job ' .. i .. ' ' .. pressed } end
+        return { action = 'press', lines = rows }
     end })
     mote.ui.register_action('press', function(arg) pressed = arg.target_id mote.ui.request_refresh('dock') end, { view = 'dock' })
     mote.ui.register_status(function() return { text = 'the footer' } end)
@@ -401,7 +401,7 @@ const IN_PLACE: &str = r#"plugin("me.form", function()
     mote.ui.register_view({ id = "one", area = "composer", data = { "composer" }, render = function(ctx)
         if open ~= "one" then return nil end
         local state = "height " .. ctx.height .. (ctx.data.composer.draft_empty and " empty" or " typed") .. picked
-        local lines = { state, { text = "pick a", key = "a", action = "pick" }, "the end" }
+        local lines = { state, { text = "pick a", id = "a", action = "pick" }, "the end" }
         return { lines = lines, input = { after = 2, prompt = "name:", placeholder = "nobody" } }
     end })
     mote.ui.register_view({ id = "two", area = "composer", render = function()

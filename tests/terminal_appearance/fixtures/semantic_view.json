@@ -5,8 +5,7 @@
   "view_id": "semantic",
   "focusable": false,
   "tree": {
-    "type": "column",
-    "rows": [
+    "lines": [
       {
         "spans": [
           { "text": "Mote", "token": "accent", "attributes": { "bold": true } },

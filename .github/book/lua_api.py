@@ -11,8 +11,6 @@ What the pages say is written in the comments of types/mote.lua:
   is also what lists say about it.
 - A comment that stands alone and starts with `---# mote.ui: editor` starts a
   page of its own for the functions of that table below it.
-- A field whose description is "Same as `other`." is listed under the table of
-  fields and not in it.
 - An alias without a comment is only a short way to write something. The pages
   show what it stands for in its place.
 
@@ -28,7 +26,6 @@ import re
 FUNCTION = re.compile(r"function (mote[\w.]*)\((.*)\) end")
 METHOD = re.compile(r"function (\w+):(\w+)\((.*)\) end")
 TABLE = re.compile(r"(mote(?:\.[a-z]+)*) = \{\}")
-SAME = re.compile(r"Same as `(\w+)`\.?")
 SETUP = "Only during setup; raises later."
 IGNORED = ("meta", "operator", "type")
 
@@ -397,24 +394,15 @@ class Writer:
 
     def fields(self, rows, heading):
         """A table of parameters or fields."""
-        same, shown = collections.defaultdict(list), []
-        for name, kind, optional, about in rows:
-            if match := SAME.fullmatch(about):
-                same[match[1]].append(f"`{name}`")
-            else:
-                shown.append((name, kind, optional, about))
-        if not shown:
+        if not rows:
             return []
-        described = any(about for *_, about in shown)
+        described = any(about for *_, about in rows)
         lines = [f"| {heading} | Type |{' |' if described else ''}", f"| --- | --- |{' --- |' if described else ''}"]
-        for name, kind, optional, about in shown:
+        for name, kind, optional, about in rows:
             name = name.strip('[]"')
             mark = "?" if optional or "nil" in union(kind) else ""
             row = f"| `{name}{mark}` | {self.kind(kind, optional=True)} |"
             lines.append(row + (f" {self.sentence(about)} |" if described else ""))
-        if same:
-            also = "; ".join(f"{', '.join(names)} for `{name}`" for name, names in same.items())
-            lines += ["", f"Other names that work: {also}."]
         return ['<div class="api-fields">', "", *lines, "", "</div>", ""]
 
     @staticmethod

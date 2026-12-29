@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
-use super::{PendingCommand, PluginCtx, domain, failure::fault_in, runtime_err};
+use super::{PendingCommand, PluginCtx, domain, failure::fault_in, only_fields, runtime_err};
 use crate::commands::{CommandTarget, is_valid_command_name, normalize_command_name};
 
 /// A parsed `mote.commands.register` call, before owner attribution.
@@ -22,6 +22,18 @@ struct CommandCall {
 /// `mote.commands.register`: description, target, minimum arguments and
 /// completions (a static string table, or a completer function).
 fn apply_command_options(table: &Table, call: &mut CommandCall) -> mlua::Result<()> {
+    only_fields(
+        table,
+        &format!("mote.commands.register: command \"{}\"", call.name),
+        &[
+            "name",
+            "handler",
+            "description",
+            "target",
+            "required_args",
+            "completions",
+        ],
+    )?;
     if let Some(description) = table.get::<Option<String>>("description")? {
         call.description = description;
     }
@@ -29,9 +41,7 @@ fn apply_command_options(table: &Table, call: &mut CommandCall) -> mlua::Result<
         call.target =
             CommandTarget::from_name(&target).map_err(fault_in("mote.commands.register"))?;
     }
-    let required_args = table.get::<Option<usize>>("required_args")?;
-    let min_args = table.get::<Option<usize>>("min_args")?;
-    if let Some(required_args) = required_args.or(min_args) {
+    if let Some(required_args) = table.get::<Option<usize>>("required_args")? {
         call.required_args = required_args;
     }
     match table.get::<Option<Value>>("completions")? {
@@ -50,14 +60,6 @@ fn apply_command_options(table: &Table, call: &mut CommandCall) -> mlua::Result<
             )));
         }
         None => {}
-    }
-    if call.complete.is_none() {
-        for field in ["complete", "completion"] {
-            if let Some(func) = table.get::<Option<Function>>(field)? {
-                call.complete = Some(Value::Function(func));
-                break;
-            }
-        }
     }
     Ok(())
 }
@@ -89,17 +91,12 @@ fn command_call_from_values(values: &[Value]) -> mlua::Result<CommandCall> {
             let name = table
                 .get::<Option<String>>("name")?
                 .ok_or_else(|| runtime_err("command table needs a name"))?;
-            let mut handler = None;
-            for field in ["handler", "execute", "run", "call"] {
-                if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
-                    handler = Some(Value::Function(func));
-                    break;
-                }
-            }
-            let handler = handler
-                .ok_or_else(|| runtime_err("command table needs a handler/execute/run function"))?;
-            let mut call = base(name, handler);
+            let mut call = base(name, Value::Nil);
             apply_command_options(table, &mut call)?;
+            call.handler = table
+                .get::<Option<Function>>("handler")?
+                .map(Value::Function)
+                .ok_or_else(|| runtime_err("command table needs a handler function"))?;
             call
         }
         _ => {

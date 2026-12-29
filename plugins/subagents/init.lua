@@ -888,7 +888,7 @@ return {
 			description = always_wait and ABOUT_NESTED or ABOUT,
 			display = { label = "agent", describe = require("./describe.lua") },
 			schema = schema(#opts.models > 0 and models.list() or {}),
-			execute = function(call)
+			handler = function(call)
 				local args = call.args or {}
 				local action = actions[args.action]
 				if not action then error("no such action", 0) end

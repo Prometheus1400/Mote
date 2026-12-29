@@ -637,18 +637,30 @@ impl CheckedTools {
                     status: Status::Rejected,
                     content: reason.clone(),
                 }),
-                // An object verdict may carry the rejection reason in
-                // a content/message/reason/error field; preserve it
-                // verbatim as the outcome content.
+                // A field that does not exist could have been the refusal, so
+                // the call does not run.
+                JsonValue::Object(object) if unknown_verdict_field(object).is_some() => {
+                    Err(Outcome {
+                        children: Vec::new(),
+                        images: Vec::new(),
+                        id: call.id.clone(),
+                        status: Status::Failed,
+                        content: format!(
+                            "tool check {}.{} returned an invalid verdict: {}",
+                            check.owner,
+                            check.export,
+                            unknown_verdict_field(object).unwrap_or_default()
+                        ),
+                    })
+                }
                 JsonValue::Object(object)
                     if object.get("rejected").and_then(Value::as_bool) == Some(true)
                         || object.get("allowed").and_then(Value::as_bool) == Some(false)
-                        || object.get("ok").and_then(Value::as_bool) == Some(false)
                         || object.get("status").and_then(Value::as_str) == Some("rejected") =>
                 {
-                    let reason = ["content", "message", "reason", "error"]
-                        .iter()
-                        .find_map(|field| object.get(*field).and_then(Value::as_str))
+                    let reason = object
+                        .get("content")
+                        .and_then(Value::as_str)
                         .map(str::to_string)
                         .unwrap_or_else(|| {
                             format!("rejected by tool check {}.{}", check.owner, check.export)
@@ -663,7 +675,6 @@ impl CheckedTools {
                 }
                 JsonValue::Object(object)
                     if object.get("allowed").and_then(Value::as_bool) == Some(true)
-                        || object.get("ok").and_then(Value::as_bool) == Some(true)
                         || object.get("status").and_then(Value::as_str) == Some("succeeded") =>
                 {
                     Ok(true)
@@ -698,6 +709,14 @@ impl CheckedTools {
             }),
         }
     }
+}
+
+/// What is wrong with the fields of a check's verdict.
+fn unknown_verdict_field(verdict: &serde_json::Map<String, Value>) -> Option<String> {
+    let known = ["rejected", "allowed", "status", "content"];
+    crate::fields::only(verdict.keys().map(String::as_str), "the verdict", &known)
+        .err()
+        .map(|error| error.to_string())
 }
 
 fn parse_args(args: &str) -> JsonValue {

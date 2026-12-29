@@ -13,7 +13,6 @@ SOURCE = '''---@meta
 
 ---@class MoteRow
 ---@field text string what it says
----@field label? string Same as `text`.
 
 ---@class MoteCtx
 ---@field width number
@@ -116,11 +115,6 @@ class Writing(unittest.TestCase):
         self.assertIn("mote.ui.register(draw)\nmote.ui.register(draw, only?)", pages["mote.ui: look"])
         self.assertIn("lua-api.md#when-a-function-can-be-called", pages["mote.ui: look"])
         self.assertIn("**Returns** <code>boolean</code>\n", pages["mote.ui"])
-
-    def test_another_name_for_a_field_is_no_row(self):
-        types = build()[0]["Types"]
-        self.assertIn("Other names that work: `label` for `text`.", types)
-        self.assertNotIn("| `label", types)
 
     def test_only_the_reference_links_a_table(self):
         names = build()[2]

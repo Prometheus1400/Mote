@@ -6,11 +6,17 @@ use mlua::{Function, Lua, MultiValue, Table, Value};
 
 use super::{
     Clock, DELAY_MAX_MS, PendingView, PluginCtx, ROLE_COMPOSER_EDITOR, UI_SURFACES, domain,
-    json_to_lua, lua_to_json, runtime_err, tool_detail_ui_key, tool_display_from_value,
-    ui_diff_style_options, ui_parse_spans, ui_span_rows_to_lua, ui_spans_to_lua, ui_width,
+    json_to_lua, lua_to_json, only_fields, runtime_err, tool_detail_ui_key,
+    tool_display_from_value, ui_diff_style_options, ui_parse_spans, ui_span_rows_to_lua,
+    ui_spans_to_lua, ui_width,
 };
 use crate::contracts::{ActionCondition, ActionScope, ViewData, ViewWhen};
 use crate::terminal::frontend::composer::EditorPresentation;
+
+const VIEW_FIELDS: [&str; 6] = ["id", "area", "focusable", "when", "data", "render"];
+const ACTION_FIELDS: [&str; 7] = [
+    "name", "handler", "view", "scope", "shortcut", "priority", "when",
+];
 
 pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Result<()> {
     let table = domain(lua, mote, "ui")?;
@@ -21,12 +27,9 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
             lua.create_function(move |_lua, args: MultiValue| {
                 let values: Vec<Value> = args.into_iter().collect();
                 let id_of = |table: &Table| {
-                    for field in ["id", "view_id", "name"] {
-                        if let Ok(Some(id)) = table.get::<Option<String>>(field) {
-                            return Ok(id);
-                        }
-                    }
-                    Err(runtime_err("mote.ui.register_view table needs an id"))
+                    table
+                        .get::<Option<String>>("id")?
+                        .ok_or_else(|| runtime_err("mote.ui.register_view table needs an id"))
                 };
                 let (view_id, opts, func) = match values.as_slice() {
                     [Value::Table(table), Value::Function(func)] => {
@@ -39,13 +42,11 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                         (id.to_str()?.to_string(), Some(opts), func.clone())
                     }
                     [Value::Table(table)] => {
-                        let mut fields = ["render", "draw", "view", "handler"].iter();
-                        let func = fields
-                            .find_map(|field| table.get::<Option<Function>>(*field).ok().flatten())
-                            .ok_or_else(|| {
-                                runtime_err("mote.ui.register_view table needs a render function")
-                            })?;
-                        (id_of(table)?, Some(table), func)
+                        let id = id_of(table)?;
+                        let func = table.get::<Option<Function>>("render")?.ok_or_else(|| {
+                            runtime_err("mote.ui.register_view table needs a render function")
+                        })?;
+                        (id, Some(table), func)
                     }
                     _ => {
                         return Err(runtime_err("mote.ui.register_view expects (id, fn), (id, opts, fn) or ({id=..., render=fn, ...})"));
@@ -54,6 +55,7 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                 let (mut area, mut focusable, mut data) = (None, None, Vec::new());
                 let mut when = ViewWhen::default();
                 if let Some(opts) = opts {
+                    only_fields(opts, &format!("mote.ui.register_view: view \"{view_id}\""), &VIEW_FIELDS)?;
                     area = opts.get::<Option<String>>("area")?;
                     focusable = opts.get::<Option<bool>>("focusable")?;
                     if let Some(name) = opts.get::<Option<String>>("when")? {
@@ -157,10 +159,9 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
             "register_action",
             lua.create_function(move |_lua, args: MultiValue| {
                 let values: Vec<Value> = args.into_iter().collect();
-                let parse_opts = |table: &Table| -> mlua::Result<(Option<String>, ActionScope, Option<String>, i64, Vec<ActionCondition>)> {
-                    let view_id = table
-                        .get::<Option<String>>("view")?
-                        .or_else(|| table.get::<Option<String>>("view_id").ok().flatten());
+                let parse_opts = |name: &str, table: &Table| -> mlua::Result<(Option<String>, ActionScope, Option<String>, i64, Vec<ActionCondition>)> {
+                    only_fields(table, &format!("mote.ui.register_action: action \"{name}\""), &ACTION_FIELDS)?;
+                    let view_id = table.get::<Option<String>>("view")?;
                     let scope = match table.get::<Option<String>>("scope")? {
                         Some(text) if text == "global" => ActionScope::Global,
                         Some(text) if text == "local" => ActionScope::Local,
@@ -171,9 +172,7 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                         }
                         None => ActionScope::Local,
                     };
-                    let shortcut = table
-                        .get::<Option<String>>("shortcut")?
-                        .or_else(|| table.get::<Option<String>>("key").ok().flatten());
+                    let shortcut = table.get::<Option<String>>("shortcut")?;
                     let priority = table.get::<Option<i64>>("priority")?.unwrap_or(0);
                     let when = table
                         .get::<Option<Vec<String>>>("when")?
@@ -205,25 +204,18 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                         func.clone(),
                     ),
                     [Value::String(name), Value::Function(func), Value::Table(opts)] => {
-                        let (view_id, scope, shortcut, priority, when) = parse_opts(opts)?;
-                        (name.to_str()?.to_string(), view_id, scope, shortcut, priority, when, func.clone())
+                        let name = name.to_str()?.to_string();
+                        let (view_id, scope, shortcut, priority, when) = parse_opts(&name, opts)?;
+                        (name, view_id, scope, shortcut, priority, when, func.clone())
                     }
                     [Value::Table(table)] => {
                         let name = table
                             .get::<Option<String>>("name")?
-                            .or_else(|| table.get::<Option<String>>("action").ok().flatten())
                             .ok_or_else(|| runtime_err("mote.ui.register_action table needs a name"))?;
-                        let mut found = None;
-                        for field in ["handler", "execute", "run", "action", "fn"] {
-                            if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
-                                found = Some(func);
-                                break;
-                            }
-                        }
-                        let func = found.ok_or_else(|| {
+                        let (view_id, scope, shortcut, priority, when) = parse_opts(&name, table)?;
+                        let func = table.get::<Option<Function>>("handler")?.ok_or_else(|| {
                             runtime_err("mote.ui.register_action table needs a handler function")
                         })?;
-                        let (view_id, scope, shortcut, priority, when) = parse_opts(table)?;
                         (name, view_id, scope, shortcut, priority, when, func)
                     }
                     _ => {
@@ -247,13 +239,11 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                 let func = match &value {
                     Value::Function(func) => func.clone(),
                     Value::Table(table) => {
-                        let mut found = None;
-                        for field in ["input", "handle", "handle_input", "on_input"] {
-                            if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
-                                found = Some(func);
-                                break;
-                            }
-                        }
+                        only_fields(
+                            table,
+                            "mote.ui.register_editor: the editor",
+                            &["handler", "presentation"],
+                        )?;
                         if let Some(given) = table.get::<Option<Value>>("presentation")? {
                             let given = lua_to_json(&given).map_err(runtime_err)?;
                             EditorPresentation::from_json(&given).map_err(|error| {
@@ -261,13 +251,13 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                             })?;
                             presentation = Some(given);
                         }
-                        found.ok_or_else(|| {
-                            runtime_err("mote.ui.register_editor table needs an input function")
+                        table.get::<Option<Function>>("handler")?.ok_or_else(|| {
+                            runtime_err("mote.ui.register_editor table needs a handler function")
                         })?
                     }
                     _ => {
                         return Err(runtime_err(
-                            "mote.ui.register_editor expects a function or {input=fn}",
+                            "mote.ui.register_editor expects a function or {handler=fn}",
                         ));
                     }
                 };

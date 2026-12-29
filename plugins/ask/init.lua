@@ -292,7 +292,7 @@ return {
 			description = opts.about,
 			display = { label = "ask", describe = require("./describe.lua") },
 			schema = SCHEMA,
-			execute = function(call) return text_of(ask(call.args)) end,
+			handler = function(call) return text_of(ask(call.args)) end,
 		})
 		mote.tools.register_filter(function(info) return info.name ~= "ask" or terminal:wait(TERMINAL_MS) ~= nil end)
 
@@ -320,7 +320,7 @@ return {
 			local function add(spans, option)
 				local line = { spans = mote.ui.truncate_spans(spans, room, true) }
 				if option then
-					line.key, line.action = tostring(option), "pick"
+					line.id, line.action = tostring(option), "pick"
 				end
 				lines[#lines + 1] = line
 			end

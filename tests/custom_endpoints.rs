@@ -383,7 +383,7 @@ mote.tools.register({
     name = "ask",
     description = "Ask a model a side question.",
     schema = { type = "object", properties = { model = { type = "string" } } },
-    execute = function(call)
+    handler = function(call)
         local ok, reply = pcall(mote.model.request, {
             model = call.args.model,
             input = { { kind = "conversation", entry = { kind = "user", text = "side question" } } },

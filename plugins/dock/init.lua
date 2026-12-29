@@ -265,7 +265,7 @@ return {
 			for i = first, last do
 				local rail = i == #rows and opts.rail.last or opts.rail.row
 				local node = fitted(line(rows[i], i == index, rail, icons[i], cells), width)
-				node.key, node.action = rows[i].key, "inspect"
+				node.id, node.action = rows[i].key, "inspect"
 				lines[#lines + 1] = node
 			end
 			local parts = {}

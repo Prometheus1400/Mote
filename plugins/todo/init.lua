@@ -131,7 +131,7 @@ return {
 			description = opts.about,
 			display = { label = "todo", describe = require("./describe.lua") },
 			schema = SCHEMA,
-			execute = function(call)
+			handler = function(call)
 				local args = call.args or {}
 				if next(args) == nil then return List.text(current()) end
 				used = true

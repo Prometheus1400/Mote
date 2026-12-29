@@ -2987,6 +2987,15 @@ fn runtime_err(message: impl std::fmt::Display) -> mlua::Error {
     mlua::Error::RuntimeError(format!("{message:#}"))
 }
 
+/// Refuse a field of `table` that is not one of `known`.
+fn only_fields(table: &Table, what: &str, known: &[&str]) -> mlua::Result<()> {
+    for pair in table.pairs::<Value, Value>() {
+        let field = pair?.0.to_string()?;
+        crate::fields::only([field.as_str()], what, known).map_err(runtime_err)?;
+    }
+    Ok(())
+}
+
 /// Lua-facing view of an effort status. `effective` is the level the next
 /// request resolves to; `pending` is an unconfirmed save; `support` is
 /// `levels`, `fixed`, `unsupported` or `unknown`.
@@ -4305,12 +4314,10 @@ fn table_bool_field(table: &Table, field: &str) -> Option<bool> {
 }
 
 fn table_opts(table: &Table) -> Option<Value> {
-    ["opts", "options"]
-        .into_iter()
-        .find_map(|field| match table.raw_get::<Value>(field) {
-            Ok(Value::Nil) | Err(_) => None,
-            Ok(value) => Some(value),
-        })
+    match table.raw_get::<Value>("opts") {
+        Ok(Value::Nil) | Err(_) => None,
+        Ok(value) => Some(value),
+    }
 }
 
 /// Combine an entry's `opts` with those of earlier entries for the same
@@ -4442,8 +4449,7 @@ fn process_spec_value(
     };
     // A single spec table (with setup/import/name) is a one-entry list.
     let single = table_string_field(table, "import").is_some()
-        || matches!(table.raw_get::<Value>("setup"), Ok(Value::Function(_)))
-        || matches!(table.raw_get::<Value>("register"), Ok(Value::Function(_)));
+        || matches!(table.raw_get::<Value>("setup"), Ok(Value::Function(_)));
     let entries: Vec<Value> = if single {
         vec![Value::Table(table.clone())]
     } else {
@@ -4466,6 +4472,11 @@ fn process_spec_value(
         );
     }
 }
+
+/// What an entry of the plugin list can have, besides a module of its own.
+const ENTRY_FIELDS: [&str; 9] = [
+    "name", "opts", "enabled", "plugins", "dir", "url", "branch", "tag", "commit",
+];
 
 fn process_spec_entry(
     lua: &Lua,
@@ -4511,11 +4522,18 @@ fn process_spec_entry(
                 );
                 return;
             }
-            let setup_fn = table
-                .get::<Option<Function>>("setup")
-                .ok()
-                .flatten()
-                .or_else(|| table.get::<Option<Function>>("register").ok().flatten());
+            let setup_fn = table.get::<Option<Function>>("setup").ok().flatten();
+            // With `setup` it is a module, which may hold more than Mote reads.
+            if setup_fn.is_none() {
+                let given = table.pairs::<Value, Value>().flatten();
+                let fields: Vec<String> = given
+                    .filter_map(|(field, _)| Some(field.as_string()?.to_string_lossy()))
+                    .collect();
+                let fields = fields.iter().map(String::as_str);
+                if let Err(error) = crate::fields::only(fields, "a plugin entry", &ENTRY_FIELDS) {
+                    shared.diagnostic(Some(INIT_OWNER), error.to_string());
+                }
+            }
             let enabled = table_bool_field(&table, "enabled").unwrap_or(true);
             let opts = table_opts(&table);
             if let Some(repo) = repo_of_entry(&table, base_dir, shared) {
@@ -4544,10 +4562,8 @@ fn process_spec_entry(
                 }
                 return;
             }
-            let name = ["name", "path", "source"]
-                .iter()
-                .find_map(|field| table_string_field(&table, field))
-                .or_else(|| match table.raw_get::<Value>(1) {
+            let name =
+                table_string_field(&table, "name").or_else(|| match table.raw_get::<Value>(1) {
                     Ok(Value::String(text)) => Some(
                         text.to_str()
                             .map(|text| text.to_string())
@@ -5431,11 +5447,14 @@ async fn load_inner(
                         .await?;
                 let setup_fn = match &returned {
                     Value::Function(func) => Some(func.clone()),
-                    Value::Table(table) => table
-                        .get::<Option<Function>>("setup")
-                        .ok()
-                        .flatten()
-                        .or_else(|| table.get::<Option<Function>>("register").ok().flatten()),
+                    Value::Table(table) => {
+                        let setup = table.get::<Option<Function>>("setup").ok().flatten();
+                        anyhow::ensure!(
+                            setup.is_some() || table.is_empty(),
+                            "the plugin returned a table without a `setup` function"
+                        );
+                        setup
+                    }
                     _ => None,
                 };
                 (setup_fn, returned)
@@ -6113,7 +6132,7 @@ mote.extensions.export("probe", {
         scan(late, function(name) return live[name] end)
         local failures = {}
         for _, entry in ipairs(late) do
-            local ok, err = pcall(entry[1][entry[2]], { name = "late", execute = function() end, display = { label = "Late" } })
+            local ok, err = pcall(entry[1][entry[2]], { name = "late", handler = function() end, display = { label = "Late" } })
             if ok or not tostring(err):find(entry[2] .. " only works during setup", 1, true) then
                 failures[#failures + 1] = entry[2] .. ": " .. tostring(err)
             end
@@ -7627,10 +7646,10 @@ return {}
                 "avail",
                 r#"return { setup = function()
                     mote.tools.register("plain-positional", function() return "x" end)
-                    mote.tools.register({ name = "helper", availability = "code_mode_only", execute = function() return "x" end })
-                    mote.tools.register({ name = "direct", availability = "outside_code_mode_only", execute = function() return "x" end })
-                    mote.tools.register({ name = "plain", availability = "everywhere", execute = function() return "x" end })
-                    mote.tools.register({ name = "defaulted", execute = function() return "x" end })
+                    mote.tools.register({ name = "helper", availability = "code_mode_only", handler = function() return "x" end })
+                    mote.tools.register({ name = "direct", availability = "outside_code_mode_only", handler = function() return "x" end })
+                    mote.tools.register({ name = "plain", availability = "everywhere", handler = function() return "x" end })
+                    mote.tools.register({ name = "defaulted", handler = function() return "x" end })
                 end }"#,
             )]),
         )
@@ -7857,8 +7876,8 @@ return {}
                 "bad-avail",
                 r#"return { setup = function()
                     mote.tools.register_filter(function(info) return true end)
-                    mote.tools.register({ name = "helper", execute = function() return "x" end })
-                    mote.tools.register({ name = "broken", availability = "sideways", execute = function() return "x" end })
+                    mote.tools.register({ name = "helper", handler = function() return "x" end })
+                    mote.tools.register({ name = "broken", availability = "sideways", handler = function() return "x" end })
                 end }"#,
             )]),
         )
@@ -7895,7 +7914,7 @@ return {
                     alpha = { description = "a", type = "number" },
                 },
             },
-            execute = function(_call) return "ok" end,
+            handler = function(_call) return "ok" end,
         })
     end,
 }
@@ -7928,7 +7947,7 @@ return {
         ] {
             let source = format!(
                 r#"return {{ setup = function()
-    mote.tools.register({{ name = "probe", {field}, execute = function() end }})
+    mote.tools.register({{ name = "probe", {field}, handler = function() end }})
 end }}"#
             );
             let loaded = load(None, bundled(&[("faulty", &source)])).await.unwrap();
@@ -7936,6 +7955,81 @@ end }}"#
             let problems = format!("{:?}", loaded.diagnostics);
             assert!(problems.replace("\\", "").contains(wanted), "{problems}");
         }
+    }
+
+    /// A second name for something would be ignored without a word.
+    #[tokio::test]
+    async fn a_registration_with_an_unknown_field_fails_the_setup() {
+        for (call, wanted) in [
+            (
+                r#"mote.tools.register({ name = "a", execute = f })"#,
+                r#"tool "a" has an unknown field "execute"; it can have name, description, schema, handler"#,
+            ),
+            (
+                r#"mote.commands.register({ name = "a", handler = f, min_args = 1 })"#,
+                r#"command "a" has an unknown field "min_args""#,
+            ),
+            (
+                r#"mote.commands.register("a", f, { complete = f })"#,
+                r#"command "a" has an unknown field "complete""#,
+            ),
+            (
+                r#"mote.commands.register("a", f, { target = "ui" })"#,
+                "unknown command target 'ui'",
+            ),
+            (
+                r#"mote.ui.register_action({ name = "a", run = f })"#,
+                r#"action "a" has an unknown field "run"; it can have name, handler"#,
+            ),
+            (
+                r#"mote.ui.register_action("a", f, { key = "f5" })"#,
+                r#"action "a" has an unknown field "key""#,
+            ),
+            (
+                "mote.ui.register_editor({ input = f })",
+                r#"the editor has an unknown field "input"; it can have handler"#,
+            ),
+            (
+                r#"mote.ui.register_view({ id = "a", draw = f })"#,
+                "needs a render function",
+            ),
+            (
+                r#"mote.ui.register_view("a", { place = "main" }, f)"#,
+                r#"view "a" has an unknown field "place""#,
+            ),
+        ] {
+            let source = format!("return {{ setup = function() local f = print; {call} end }}");
+            let loaded = load(None, bundled(&[("faulty", &source)])).await.unwrap();
+            let problems = format!("{:?}", loaded.diagnostics).replace('\\', "");
+            assert!(problems.contains(wanted), "{call}: {problems}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_plugin_entry_or_module_with_another_name_for_something_says_so() {
+        let module = "return { register = function() end }";
+        let loaded = load(None, bundled(&[("faulty", module)])).await.unwrap();
+        let problems = format!("{:?}", loaded.diagnostics);
+        assert!(
+            problems.contains("without a `setup` function"),
+            "{problems}"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        write_file(
+            dir.path(),
+            "plugin.lua",
+            "return { setup = function() end }",
+        );
+        let init = write_file(
+            dir.path(),
+            "init.lua",
+            r#"return { { "./plugin.lua", options = { a = 1 } } }"#,
+        );
+        let loaded = load(Some(&init), Vec::new()).await.unwrap();
+        let problems = format!("{:?}", loaded.diagnostics).replace('\\', "");
+        let wanted = r#"a plugin entry has an unknown field "options"; it can have name, opts"#;
+        assert!(problems.contains(wanted), "{problems}");
     }
 
     #[tokio::test]
@@ -7967,7 +8061,7 @@ end }}"#
 return {
     setup = function()
         mote.tools.register("read", function(_call) return "bytes" end, { type = "object" })
-        mote.tools.register({ name = "edit", description = "Change a file.", schema = "{\"type\":\"object\"}", execute = function(_call) return "edited" end })
+        mote.tools.register({ name = "edit", description = "Change a file.", schema = "{\"type\":\"object\"}", handler = function(_call) return "edited" end })
         mote.tools.register_check("read", function(call)
             if call.args.path == "secret.txt" then
                 return "blocked: secret.txt"
@@ -10108,7 +10202,7 @@ return {
                     end })
                     mote.commands.register({ name = "stash", target = "frontend",
                         handler = function(_call) end,
-                        complete = function(request)
+                        completions = function(request)
                             assert(request.prefix == "po")
                             return { "pop", "push", "other" }
                         end })
@@ -10294,7 +10388,7 @@ return {
                             mote.history.record_extension("stash-ran", { draft = call.draft })
                             return call.draft .. " + popped"
                         end,
-                        complete = function(_request) return { "pop", "push" } end })
+                        completions = function(_request) return { "pop", "push" } end })
                     mote.commands.register({ name = "stash.complete", target = "frontend",
                         handler = function(_call)
                             mote.history.record_extension("stash-complete-ran", {})

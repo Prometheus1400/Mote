@@ -234,7 +234,7 @@ For a compact transcript, the `mote.ui.register_tool_group` callback receives th
 A tool can say what one call does. Every look then draws that in its own style, so a look never has to know the tool, and a tool never has to know the look:
 
 ```lua
-mote.tools.register({ name = "deploy", execute = run, display = {
+mote.tools.register({ name = "deploy", handler = run, display = {
     label = "deploy",
     describe = function(call)   -- { name, args, status, output }
         return {

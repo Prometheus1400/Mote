@@ -128,7 +128,7 @@ test("a fold that is made is reported although noting its savings fails", functi
 	local mote = {
 		tools = {
 			register = function(tool)
-				if tool.name == "infinite_context_compress" then compress = tool.execute end
+				if tool.name == "infinite_context_compress" then compress = tool.handler end
 			end,
 		},
 		commands = { register = function() end },

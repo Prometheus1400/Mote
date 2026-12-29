@@ -5,7 +5,7 @@
   "view_id": "padded",
   "focusable": false,
   "tree": {
-    "rows": [
+    "lines": [
       {
         "spans": [
           { "text": "right", "token": "text.secondary", "attributes": { "dim": true } }

@@ -677,7 +677,7 @@ fn structured_ui_lines_parse_strictly_into_typed_components() {
     let lines = parse_ui_lines(&json!({
         "lines": [
             "plain\nline two",
-            { "type": "spacer" },
+            { "type": "blank" },
             {
                 "spans": [
                     { "text": "bold", "token": "accent", "attributes": { "bold": true, "underline": true }, "background": "composer.border" },
@@ -687,7 +687,7 @@ fn structured_ui_lines_parse_strictly_into_typed_components() {
                 "padding": { "left": 2, "right": 3 },
                 "background": "surface",
             },
-            { "label": "label", "status": "running", "token": "tool.running" },
+            { "text": "label", "status": "running", "token": "tool.running" },
         ]
     }))
     .unwrap();
@@ -740,7 +740,7 @@ fn structured_ui_lines_parse_strictly_into_typed_components() {
         parse_ui_lines(&json!({ "unexpected": 1 }))
             .unwrap_err()
             .to_string()
-            .contains("needs spans, text, label, title, heading, lines or blank")
+            .contains("unknown field \"unexpected\"")
     );
 }
 

@@ -187,7 +187,7 @@ test("another plugin can ask and a user can draw it", function()
 			local result = mote.extensions.get('mote.ask', 'ask')({ questions = { {
 				question = 'Run ' .. ctx.tool.args.command .. '?', options = { 'Yes', 'No' } } } })
 			local answer = result.answers[1]
-			if not answer or answer.chosen[1] ~= 'Yes' then return { rejected = true, reason = 'the user said no' } end
+			if not answer or answer.chosen[1] ~= 'Yes' then return { rejected = true, content = 'the user said no' } end
 		end)]],
 		plugins = [[{ 'mote.ask', opts = { guard_ms = 0, widget = { mark = '¿ ', hint = false,
 			render = function(shown, ctx, default)

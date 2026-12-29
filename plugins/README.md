@@ -134,7 +134,7 @@ mote.tools.register({
         required = { "id" },
     },
     display = { label = "Ticket", argument = "id" },
-    execute = function(call)
+    handler = function(call)
         return "ticket " .. tostring(call.args.id)
     end,
 })

@@ -238,7 +238,7 @@ inside(
 	"the status hides a decision of another session or a later history",
 	[[
 	local tools = {}
-	local own = { tools = { register = function(spec) tools[spec.name] = spec.execute end }, commands = { register = function() end } }
+	local own = { tools = { register = function(spec) tools[spec.name] = spec.handler end }, commands = { register = function() end } }
 	local runtime = { session_id = "s1" }
 	require("../tools.lua").setup(setmetatable(own, { __index = mote }), {}, blocks, runtime)
 	local function status(through, session)

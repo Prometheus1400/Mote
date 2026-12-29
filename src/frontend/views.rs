@@ -1204,20 +1204,45 @@ struct Interpreted {
     selected: Option<String>,
 }
 
-fn object_str<'a>(
-    object: &'a serde_json::Map<String, JsonValue>,
-    keys: &[&str],
-) -> Option<&'a str> {
-    keys.iter()
-        .find_map(|key| object.get(*key).and_then(JsonValue::as_str))
+/// What a row, or a group of rows, can have.
+const NODE_FIELDS: [&str; 19] = [
+    "spans",
+    "text",
+    "lines",
+    "token",
+    "background",
+    "alignment",
+    "padding",
+    "attributes",
+    "bold",
+    "dim",
+    "italic",
+    "underline",
+    "status",
+    "value",
+    "type",
+    "id",
+    "action",
+    "selected",
+    "input",
+];
+
+fn known_fields(
+    object: &serde_json::Map<String, JsonValue>,
+    what: impl std::fmt::Display,
+    known: &[&str],
+) -> anyhow::Result<()> {
+    crate::fields::only(object.keys().map(String::as_str), what, known)
+}
+
+fn object_str<'a>(object: &'a serde_json::Map<String, JsonValue>, key: &str) -> Option<&'a str> {
+    object.get(key).and_then(JsonValue::as_str)
 }
 
 fn action_name(value: &JsonValue) -> Option<String> {
     match value {
         JsonValue::String(text) => Some(text.clone()),
-        JsonValue::Object(object) => {
-            object_str(object, &["name", "action", "id"]).map(str::to_string)
-        }
+        JsonValue::Object(object) => object_str(object, "name").map(str::to_string),
         _ => None,
     }
 }
@@ -1249,21 +1274,36 @@ fn parse_attributes(value: &JsonValue) -> Attributes {
     }
 }
 
-fn parse_span(value: &JsonValue) -> Option<Span> {
+/// `what` names the span in an error.
+fn parse_span(value: &JsonValue, what: impl std::fmt::Display) -> anyhow::Result<Span> {
     match value {
-        JsonValue::String(text) => Some(Span::plain(text.clone())),
+        JsonValue::String(text) => Ok(Span::plain(text.clone())),
         JsonValue::Object(object) => {
-            let text = object_str(object, &["text", "content", "label"])?.to_string();
-            let token = object_str(object, &["token", "role"])
+            let known = [
+                "text",
+                "token",
+                "background",
+                "attributes",
+                "bold",
+                "dim",
+                "italic",
+                "underline",
+                // In a row of a diff.
+                "changed",
+            ];
+            known_fields(object, &what, &known)?;
+            let text = object_str(object, "text")
+                .with_context(|| format!("{what} needs text or a string"))?;
+            let token = object_str(object, "token")
                 .map(Token::new)
                 .unwrap_or_default();
             let mut span = Span::new(text, token).with_attributes(parse_attributes(value));
-            if let Some(background) = object_str(object, &["background", "background_token"]) {
+            if let Some(background) = object_str(object, "background") {
                 span.background = Some(Token::new(background));
             }
-            Some(span)
+            Ok(span)
         }
-        _ => None,
+        _ => anyhow::bail!("{what} needs text or a string"),
     }
 }
 
@@ -1288,27 +1328,46 @@ fn parse_padding(object: &serde_json::Map<String, JsonValue>) -> Padding {
     }
 }
 
-fn styled_line_from_object(object: &serde_json::Map<String, JsonValue>) -> Option<StyledLine> {
-    let spans_value = object.get("spans")?.as_array()?;
-    let spans: Vec<Span> = spans_value.iter().filter_map(parse_span).collect();
+/// The list in `field`. An empty Lua table can arrive as an object.
+fn list_field<'a>(
+    object: &'a serde_json::Map<String, JsonValue>,
+    field: &str,
+) -> anyhow::Result<Option<&'a [JsonValue]>> {
+    match object.get(field) {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(JsonValue::Array(items)) => Ok(Some(items)),
+        Some(JsonValue::Object(items)) if items.is_empty() => Ok(Some(&[])),
+        Some(_) => anyhow::bail!("styled line '{field}' must be an array"),
+    }
+}
+
+/// The row that `spans` makes, or nothing without them.
+fn styled_line_from_object(
+    object: &serde_json::Map<String, JsonValue>,
+) -> anyhow::Result<Option<StyledLine>> {
+    let Some(spans) = list_field(object, "spans")? else {
+        return Ok(None);
+    };
+    let spans = (spans.iter().enumerate())
+        .map(|(index, span)| parse_span(span, format_args!("styled line span {index}")))
+        .collect::<anyhow::Result<Vec<Span>>>()?;
     let mut line = StyledLine::new(spans)
-        .with_alignment(parse_alignment(object_str(object, &["alignment", "align"])))
+        .with_alignment(parse_alignment(object_str(object, "alignment")))
         .with_padding(parse_padding(object));
-    if let Some(background) = object_str(object, &["background", "background_token"]) {
+    if let Some(background) = object_str(object, "background") {
         line.background = Some(Token::new(background));
     }
-    Some(line)
+    Ok(Some(line))
 }
 
 fn styled_label(object: &serde_json::Map<String, JsonValue>, text: &str) -> Option<StyledLine> {
-    let token = object_str(object, &["token", "role"]);
+    let token = object_str(object, "token");
     let attributes = parse_attributes(&JsonValue::Object(object.clone()));
-    let background = object_str(object, &["background", "background_token"]);
+    let background = object_str(object, "background");
     let has_style = token.is_some()
         || background.is_some()
         || attributes != Attributes::NONE
         || object.contains_key("alignment")
-        || object.contains_key("align")
         || object.contains_key("padding");
     if !has_style {
         return None;
@@ -1319,7 +1378,7 @@ fn styled_label(object: &serde_json::Map<String, JsonValue>, text: &str) -> Opti
         span.background = Some(Token::new(background));
     }
     let mut line = StyledLine::new(vec![span])
-        .with_alignment(parse_alignment(object_str(object, &["alignment", "align"])))
+        .with_alignment(parse_alignment(object_str(object, "alignment")))
         .with_padding(parse_padding(object));
     if let Some(background) = background {
         line.background = Some(Token::new(background));
@@ -1365,14 +1424,14 @@ fn failure_row(key: &ViewKey, fault: &Fault, width: usize) -> StyledLine {
     StyledLine::new(vec![Span::new(text, Token::new(tokens::ERROR))])
 }
 
-fn interpret(tree: &JsonValue) -> Interpreted {
+fn interpret(tree: &JsonValue) -> anyhow::Result<Interpreted> {
     let mut out = Interpreted::default();
-    walk(tree, None, None, &mut out);
-    out
+    walk(tree, None, None, &mut out)?;
+    Ok(out)
 }
 
 /// Parse a UI hook's structured return value into typed [`StyledLine`]s.
-/// Unlike view trees, hook output is validated: malformed data is reported so
+/// Malformed data is reported so
 /// the bridge can emit a diagnostic and show a readable fallback instead of
 /// silently dropping part of the interface.
 pub fn parse_ui_lines(value: &JsonValue) -> anyhow::Result<Vec<StyledLine>> {
@@ -1390,10 +1449,7 @@ pub(crate) fn parse_spans_input(value: &JsonValue) -> anyhow::Result<Vec<Span>> 
         JsonValue::Array(items) => items
             .iter()
             .enumerate()
-            .map(|(index, item)| {
-                parse_span(item)
-                    .with_context(|| format!("styled span {index} needs text or a string"))
-            })
+            .map(|(index, item)| parse_span(item, format_args!("styled span {index}")))
             .collect(),
         JsonValue::Object(object) => {
             if let Some(spans) = object.get("spans") {
@@ -1401,9 +1457,7 @@ pub(crate) fn parse_spans_input(value: &JsonValue) -> anyhow::Result<Vec<Span>> 
             } else if object.is_empty() {
                 Ok(Vec::new())
             } else {
-                parse_span(value)
-                    .map(|span| vec![span])
-                    .context("styled span needs text or a string")
+                parse_span(value, "styled span").map(|span| vec![span])
             }
         }
         _ => Err(anyhow::anyhow!(
@@ -1441,9 +1495,8 @@ pub(crate) fn parse_diff_row_formats(
         match object.get("spans") {
             Some(JsonValue::Array(items)) => {
                 for (span_index, item) in items.iter().enumerate() {
-                    let span = parse_span(item).with_context(|| {
-                        format!("diff row {row_index} span {span_index} needs text or a string")
-                    })?;
+                    let span =
+                        parse_span(item, format_args!("diff row {row_index} span {span_index}"))?;
                     changed.push(
                         item.get("changed")
                             .and_then(JsonValue::as_bool)
@@ -1457,7 +1510,7 @@ pub(crate) fn parse_diff_row_formats(
                 changed.resize(spans.len(), false);
             }
             _ => {
-                if let Some(text) = object_str(object, &["text", "code"]) {
+                if let Some(text) = object_str(object, "text") {
                     spans.push(Span::plain(text.to_string()));
                     changed.push(false);
                 }
@@ -1494,42 +1547,25 @@ fn collect_style_lines(value: &JsonValue, out: &mut Vec<StyledLine>) -> anyhow::
             Ok(())
         }
         JsonValue::Object(object) => {
-            if let Some(spans) = object.get("spans") {
-                let spans = spans
-                    .as_array()
-                    .context("styled line 'spans' must be an array")?;
-                let mut parsed = Vec::with_capacity(spans.len());
-                for (index, span) in spans.iter().enumerate() {
-                    parsed.push(parse_span(span).with_context(|| {
-                        format!("styled line span {index} needs text or a string")
-                    })?);
-                }
-                let mut line = StyledLine::new(parsed)
-                    .with_alignment(parse_alignment(object_str(object, &["alignment", "align"])))
-                    .with_padding(parse_padding(object));
-                if let Some(background) = object_str(object, &["background", "background_token"]) {
-                    line.background = Some(Token::new(background));
-                }
+            known_fields(object, "a row", &NODE_FIELDS)?;
+            if let Some(line) = styled_line_from_object(object)? {
                 out.push(line);
                 return Ok(());
             }
-            if let Some(lines) = object.get("lines") {
-                let lines = lines
-                    .as_array()
-                    .context("styled component 'lines' must be an array")?;
+            if let Some(lines) = list_field(object, "lines")? {
                 for line in lines {
                     collect_style_lines(line, out)?;
                 }
                 return Ok(());
             }
-            let kind = object_str(object, &["type", "kind"]).unwrap_or_default();
-            if kind == "blank" || kind == "spacer" {
+            let kind = object_str(object, "type").unwrap_or_default();
+            if kind == "blank" {
                 out.push(StyledLine::plain(String::new()));
                 return Ok(());
             }
-            if let Some(label) = object_str(object, &["text", "label", "title", "heading"]) {
+            if let Some(label) = object_str(object, "text") {
                 let mut text = label.to_string();
-                if let Some(status) = object_str(object, &["status"])
+                if let Some(status) = object_str(object, "status")
                     && !text.contains(status)
                 {
                     text.push_str("  ");
@@ -1550,7 +1586,7 @@ fn collect_style_lines(value: &JsonValue, out: &mut Vec<StyledLine>) -> anyhow::
                 return Ok(());
             }
             Err(anyhow::anyhow!(
-                "styled line object needs spans, text, label, title, heading, lines or blank"
+                "styled line object needs spans, text, lines or the type blank"
             ))
         }
     }
@@ -1561,7 +1597,7 @@ fn walk(
     inherited_action: Option<String>,
     parent_id: Option<&str>,
     out: &mut Interpreted,
-) {
+) -> anyhow::Result<()> {
     match value {
         JsonValue::Null | JsonValue::Bool(_) => {}
         JsonValue::Number(number) => out.lines.push(LogicalLine {
@@ -1580,25 +1616,22 @@ fn walk(
         }
         JsonValue::Array(items) => {
             for item in items {
-                walk(item, inherited_action.clone(), parent_id, out);
+                walk(item, inherited_action.clone(), parent_id, out)?;
             }
         }
         JsonValue::Object(object) => {
+            known_fields(object, "a row", &NODE_FIELDS)?;
             if out.selected.is_none() {
-                out.selected = object_str(
-                    object,
-                    &["selected", "selected_key", "selected_id", "selected_target"],
-                )
-                .map(str::to_string);
+                out.selected = object_str(object, "selected").map(str::to_string);
             }
-            let own_id = object_str(object, &["target_id", "key", "id"]).map(str::to_string);
+            let own_id = object_str(object, "id").map(str::to_string);
             let own_action = object.get("action").and_then(action_name);
             let action_ctx = own_action.clone().or_else(|| inherited_action.clone());
             let child_parent = own_id.as_deref().or(parent_id);
-            let kind = object_str(object, &["type", "kind"]).unwrap_or_default();
+            let kind = object_str(object, "type").unwrap_or_default();
             let start = out.lines.len();
 
-            if let Some(styled) = styled_line_from_object(object) {
+            if let Some(styled) = styled_line_from_object(object)? {
                 out.lines.push(LogicalLine {
                     text: styled.plain_text(),
                     styled: Some(styled),
@@ -1613,19 +1646,19 @@ fn walk(
                         parent_id: parent_id.map(str::to_string),
                     });
                 }
-                return;
+                return Ok(());
             }
 
-            if kind == "blank" || kind == "spacer" {
+            if kind == "blank" {
                 out.lines.push(LogicalLine {
                     text: String::new(),
                     styled: None,
                     targets: Vec::new(),
                 });
             }
-            if let Some(label) = object_str(object, &["text", "label", "title", "heading"]) {
+            if let Some(label) = object_str(object, "text") {
                 let mut line = label.to_string();
-                if let Some(status) = object_str(object, &["status"])
+                if let Some(status) = object_str(object, "status")
                     && !line.contains(status)
                 {
                     line.push_str("  ");
@@ -1649,17 +1682,9 @@ fn walk(
                     });
                 }
             }
-            for container in ["lines", "children", "items", "rows", "content"] {
-                match object.get(container) {
-                    Some(JsonValue::Array(items)) => {
-                        for item in items {
-                            walk(item, action_ctx.clone(), child_parent, out);
-                        }
-                    }
-                    Some(other) if container == "content" => {
-                        walk(other, action_ctx.clone(), child_parent, out);
-                    }
-                    _ => {}
+            if let Some(lines) = list_field(object, "lines")? {
+                for item in lines {
+                    walk(item, action_ctx.clone(), child_parent, out)?;
                 }
             }
             if out.lines.len() == start
@@ -1691,6 +1716,7 @@ fn walk(
             }
         }
     }
+    Ok(())
 }
 
 /// Wrap + clip interpreted lines into displayed rows and targets.
@@ -2144,97 +2170,102 @@ impl ViewManager {
             let own = (key.owner == NATIVE_OWNER)
                 .then(|| input.native.iter().find(|(id, _)| *id == key.view_id))
                 .flatten();
-            let (mut rows, mut styled_rows, targets, selected, revision) =
-                if let Some((_, own)) = own {
-                    let own = own.iter().take(max_height.unwrap_or(usize::MAX));
-                    let own: Vec<StyledLine> = own.cloned().collect();
-                    let plain = own.iter().map(StyledLine::plain_text).collect();
-                    (plain, own, Vec::new(), None, None)
-                } else if reuse {
-                    let entry = self.cache.get(&key).unwrap();
-                    frame.reused.push(key.clone());
-                    (
-                        entry.rows.clone(),
-                        entry.styled_rows.clone(),
-                        entry.targets.clone(),
-                        entry.selected.clone(),
-                        Some(entry.snapshot.revision),
-                    )
-                } else {
-                    let mut arg = json!({
-                        "width": input.width.max(1),
-                        "height": max_height.unwrap_or(0),
-                        "theme": input.theme,
-                        "now_ms": input.now_ms,
-                        "focused": focused,
-                        "owner": key.owner,
-                        "view": key.view_id,
-                        "data": data,
+            let (mut rows, mut styled_rows, targets, selected, revision) = if let Some((_, own)) =
+                own
+            {
+                let own = own.iter().take(max_height.unwrap_or(usize::MAX));
+                let own: Vec<StyledLine> = own.cloned().collect();
+                let plain = own.iter().map(StyledLine::plain_text).collect();
+                (plain, own, Vec::new(), None, None)
+            } else if reuse {
+                let entry = self.cache.get(&key).unwrap();
+                frame.reused.push(key.clone());
+                (
+                    entry.rows.clone(),
+                    entry.styled_rows.clone(),
+                    entry.targets.clone(),
+                    entry.selected.clone(),
+                    Some(entry.snapshot.revision),
+                )
+            } else {
+                let mut arg = json!({
+                    "width": input.width.max(1),
+                    "height": max_height.unwrap_or(0),
+                    "theme": input.theme,
+                    "now_ms": input.now_ms,
+                    "focused": focused,
+                    "owner": key.owner,
+                    "view": key.view_id,
+                    "data": data,
+                });
+                if let Some(shown) = &input.shown {
+                    arg["shown"] = shown.clone();
+                }
+                let drawn = loaded
+                    .refresh_view(&key.owner, &key.view_id, vec![arg], None)
+                    .await
+                    .and_then(|snapshot| {
+                        let interpreted = interpret(&snapshot.tree)
+                            .map_err(|error| Fault::extension(&key.owner, format!("{error:#}")))?;
+                        Ok((snapshot, interpreted))
                     });
-                    if let Some(shown) = &input.shown {
-                        arg["shown"] = shown.clone();
+                match drawn {
+                    Ok((snapshot, interpreted)) => {
+                        frame.rendered.push(key.clone());
+                        let (rows, styled_rows, targets, selected) =
+                            lay_out(&key, interpreted, input.width.max(1), max_height);
+                        self.cache.insert(
+                            key.clone(),
+                            CacheEntry {
+                                key: cache_key,
+                                snapshot: snapshot.clone(),
+                                rows: rows.clone(),
+                                styled_rows: styled_rows.clone(),
+                                targets: targets.clone(),
+                                selected: selected.clone(),
+                            },
+                        );
+                        (
+                            rows,
+                            styled_rows,
+                            targets,
+                            selected,
+                            Some(snapshot.revision),
+                        )
                     }
-                    match loaded
-                        .refresh_view(&key.owner, &key.view_id, vec![arg], None)
-                        .await
-                    {
-                        Ok(snapshot) => {
-                            frame.rendered.push(key.clone());
-                            let interpreted = interpret(&snapshot.tree);
-                            let (rows, styled_rows, targets, selected) =
-                                lay_out(&key, interpreted, input.width.max(1), max_height);
-                            self.cache.insert(
-                                key.clone(),
-                                CacheEntry {
-                                    key: cache_key,
-                                    snapshot: snapshot.clone(),
-                                    rows: rows.clone(),
-                                    styled_rows: styled_rows.clone(),
-                                    targets: targets.clone(),
-                                    selected: selected.clone(),
-                                },
-                            );
-                            (
-                                rows,
-                                styled_rows,
-                                targets,
-                                selected,
-                                Some(snapshot.revision),
-                            )
+                    Err(fault) => {
+                        if !matches!(fault, Fault::Cancelled) {
+                            frame
+                                .warnings
+                                .push(format!("view {key} failed to render: {fault:?}"));
                         }
-                        Err(fault) => {
-                            if !matches!(fault, Fault::Cancelled) {
-                                frame
-                                    .warnings
-                                    .push(format!("view {key} failed to render: {fault:?}"));
+                        match self.cache.get(&key) {
+                            // It was stopped, by a reload for example.
+                            Some(entry) if matches!(fault, Fault::Cancelled) => {
+                                frame.reused.push(key.clone());
+                                (
+                                    entry.rows.clone(),
+                                    entry.styled_rows.clone(),
+                                    entry.targets.clone(),
+                                    entry.selected.clone(),
+                                    Some(entry.snapshot.revision),
+                                )
                             }
-                            match self.cache.get(&key) {
-                                // It was stopped, by a reload for example.
-                                Some(entry) if matches!(fault, Fault::Cancelled) => {
-                                    frame.reused.push(key.clone());
-                                    (
-                                        entry.rows.clone(),
-                                        entry.styled_rows.clone(),
-                                        entry.targets.clone(),
-                                        entry.selected.clone(),
-                                        Some(entry.snapshot.revision),
-                                    )
-                                }
-                                _ => {
-                                    self.cache.remove(&key);
-                                    // A row in its place says so until it draws
-                                    // again. The composer stays usable.
-                                    let failed = match Place::of(&registration.area) {
-                                        Place::InPlace => Vec::new(),
-                                        _ => vec![failure_row(&key, &fault, input.width)],
-                                    };
-                                    let plain = failed.iter().map(StyledLine::plain_text).collect();
-                                    (plain, failed, Vec::new(), None, None)
-                                }
+                            _ => {
+                                self.cache.remove(&key);
+                                // A row in its place says so until it draws
+                                // again. The composer stays usable.
+                                let failed = match Place::of(&registration.area) {
+                                    Place::InPlace => Vec::new(),
+                                    _ => vec![failure_row(&key, &fault, input.width)],
+                                };
+                                let plain = failed.iter().map(StyledLine::plain_text).collect();
+                                (plain, failed, Vec::new(), None, None)
                             }
                         }
                     }
-                };
+                }
+            };
             let place = Place::of(&registration.area);
             let first = frame
                 .views
@@ -2839,10 +2870,10 @@ mod tests {
             render = function(arg)
                 local rows = {}
                 for _, job in ipairs(jobs(arg)) do
-                    rows[#rows + 1] = { key = job.key, label = job.label, status = job.status }
+                    rows[#rows + 1] = { id = job.key, text = job.label, status = job.status }
                 end
-                return { type = "column", heading = "Work Dock",
-                    selected = (arg.data or {}).selected, action = "inspect", rows = rows }
+                return { text = "Work Dock",
+                    selected = (arg.data or {}).selected, action = "inspect", lines = rows }
             end })
         mote.ui.register_action("inspect", function(arg)
             inspect_calls = inspect_calls + 1
@@ -2865,21 +2896,22 @@ mod tests {
     #[test]
     fn a_row_runs_only_what_its_action_field_names() {
         let row = |field: &str| {
-            let mut out = Interpreted::default();
-            walk(
-                &json!({ field: "inspect", "rows": [{ "key": "a", "label": "A" }] }),
-                None,
-                None,
-                &mut out,
-            );
-            let targets = out.lines.iter().flat_map(|line| line.targets.iter());
-            targets
-                .map(|target| target.action.clone())
-                .collect::<Vec<_>>()
+            let tree = json!({ field: "inspect", "lines": [{ "id": "a", "text": "A" }] });
+            let lines = interpret(&tree)?.lines;
+            let targets = lines.iter().flat_map(|line| line.targets.iter());
+            anyhow::Ok(
+                targets
+                    .map(|target| target.action.clone())
+                    .collect::<Vec<_>>(),
+            )
         };
-        assert_eq!(row("action"), [Some("inspect".to_string())]);
-        for field in ["activate", "on_activate", "onActivate"] {
-            assert_eq!(row(field), [None], "{field}");
+        assert_eq!(row("action").unwrap(), [Some("inspect".to_string())]);
+        for field in ["activate", "on_activate", "rows", "key"] {
+            let error = row(field).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("unknown field \"{field}\"")),
+                "{error}"
+            );
         }
     }
 

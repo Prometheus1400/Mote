@@ -314,7 +314,7 @@ async fn a_reset_returns_to_the_registered_shape_and_a_failure_to_the_default() 
         r#"return { setup = function()
             mote.ui.register_editor({
                 presentation = { cursor = "bar" },
-                input = function(ctx)
+                handler = function(ctx)
                     if ctx.key == "f4" then return { presentation = { cursor = "block" } } end
                     if ctx.key == "f6" then error("broken editor") end
                     return { handled = false }
@@ -350,7 +350,7 @@ async fn a_reset_returns_to_the_registered_shape_and_a_failure_to_the_default() 
 #[tokio::test]
 async fn an_invalid_registered_presentation_fails_the_setup() {
     let source = r#"return { setup = function()
-        mote.ui.register_editor({ input = function() end, presentation = { cursor = "beam" } })
+        mote.ui.register_editor({ handler = function() end, presentation = { cursor = "beam" } })
     end }"#;
     let loaded = load(source).await;
     assert!(loaded.selected_editor().is_none());

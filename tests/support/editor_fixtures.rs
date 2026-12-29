@@ -84,7 +84,7 @@ local function input(t)
             group_open = false
             local target = cursor
             if target > 0 then target = target - 1 end
-            return handled({ { op = "set_cursor", index = target } },
+            return handled({ { op = "set_cursor", at = target } },
                 { menu = "dismiss", undo_group = dir })
         end
         if key == "ctrl+f" then
@@ -109,10 +109,10 @@ local function input(t)
                 { undo_group = dir })
         end
         if key == "left" then
-            return handled({ { op = "set_cursor", index = math.max(0, cursor - 1) } })
+            return handled({ { op = "set_cursor", at = math.max(0, cursor - 1) } })
         end
         if key == "right" then
-            return handled({ { op = "set_cursor", index = math.min(len, cursor + 1) } })
+            return handled({ { op = "set_cursor", at = math.min(len, cursor + 1) } })
         end
         return { handled = false }
     end
@@ -149,35 +149,35 @@ local function input(t)
     if text == "a" then
         mode = "insert"
         group_open = true
-        return handled({ { op = "set_cursor", index = math.min(len, cursor + 1) } },
+        return handled({ { op = "set_cursor", at = math.min(len, cursor + 1) } },
             { undo_group = "begin" })
     end
     if text == "A" then
         mode = "insert"
         group_open = true
-        return handled({ { op = "set_cursor", index = len } },
+        return handled({ { op = "set_cursor", at = len } },
             { undo_group = "begin" })
     end
     if text == "h" then
-        return handled({ { op = "set_cursor", index = math.max(0, cursor - 1) } })
+        return handled({ { op = "set_cursor", at = math.max(0, cursor - 1) } })
     end
     if text == "l" then
-        return handled({ { op = "set_cursor", index = math.min(len, cursor + 1) } })
+        return handled({ { op = "set_cursor", at = math.min(len, cursor + 1) } })
     end
     if text == "0" then
-        return handled({ { op = "set_cursor", index = 0 } })
+        return handled({ { op = "set_cursor", at = 0 } })
     end
     if text == "$" then
-        return handled({ { op = "set_cursor", index = len } })
+        return handled({ { op = "set_cursor", at = len } })
     end
     if text == "w" then
-        return handled({ { op = "set_cursor", index = w_target(a, cursor) } })
+        return handled({ { op = "set_cursor", at = w_target(a, cursor) } })
     end
     if text == "b" then
-        return handled({ { op = "set_cursor", index = b_target(a, cursor) } })
+        return handled({ { op = "set_cursor", at = b_target(a, cursor) } })
     end
     if text == "e" then
-        return handled({ { op = "set_cursor", index = e_target(a, cursor) } })
+        return handled({ { op = "set_cursor", at = e_target(a, cursor) } })
     end
     if text == "x" then
         if cursor < len then

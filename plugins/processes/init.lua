@@ -410,7 +410,7 @@ return {
 			description = ABOUT,
 			display = { label = "process", describe = require("./describe.lua") },
 			schema = SCHEMA,
-			execute = function(call)
+			handler = function(call)
 				local args = call.args or {}
 				local run = actions[args.action]
 				if not run then error("no such action", 0) end
@@ -428,7 +428,7 @@ return {
 					or "Run it in the foreground, without &, nohup, setsid or disown, or `wait` for it in the same command."
 				return {
 					rejected = true,
-					reason = "This leaves a command running in the background, where nobody sees its output or its end. "
+					content = "This leaves a command running in the background, where nobody sees its output or its end. "
 						.. instead,
 				}
 			end)
