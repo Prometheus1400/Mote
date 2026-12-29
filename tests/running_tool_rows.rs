@@ -51,6 +51,13 @@ impl Fixture {
     /// A headless session. `plugin` is an init entry list such as
     /// `{ name = '/path/to/plugin.lua' }`.
     async fn open(&self, plugin: Option<&str>) -> Arc<PersistentHeadless> {
+        let hl = self.headless(plugin);
+        within(hl.create("s1")).await.unwrap();
+        hl
+    }
+
+    /// The same, with no session open yet.
+    fn headless(&self, plugin: Option<&str>) -> Arc<PersistentHeadless> {
         let store_root = self.path("store");
         let init = plugin.map(|entry| {
             let path = self.path("user.lua");
@@ -59,7 +66,7 @@ impl Fixture {
         });
         let observe = Arc::new(|_turn: mote::contracts::TurnId, _event: mote::contracts::Event| {})
             as mote::contracts::Observe;
-        let hl = Arc::new(PersistentHeadless::new(PersistentConfig {
+        Arc::new(PersistentHeadless::new(PersistentConfig {
             init: Some(jsonl::init(&store_root, init)),
             home: Some(self.path("home")),
             store_root,
@@ -76,9 +83,7 @@ impl Fixture {
             }),
             model_alias: None,
             observe,
-        }));
-        within(hl.create("s1")).await.unwrap();
-        hl
+        }))
     }
 }
 
@@ -492,6 +497,141 @@ async fn a_plugin_message_follows_the_calls_made_before_it() {
         turn_with_a_message(false, Some(plugin), vec![tell], async |_| {}, "PLUGINNOTE").await;
     assert_message_splits_the_calls(&live, "PLUGINNOTE");
     assert_eq!(live, redrawn);
+}
+
+/// A tool that posts a notice, called between shell commands.
+fn telling(persist: bool) -> (String, Call) {
+    let plugin = format!(
+        "return {{ setup = function()
+            mote.tools.register('tell', function()
+                mote.ui.notify('PLUGINNOTE', {{ persist = {persist} }})
+                return 'sent'
+            end)
+        end }}"
+    );
+    let tell = Call {
+        id: "t1".to_string(),
+        name: "tell".to_string(),
+        args: "{}".to_string(),
+    };
+    (plugin, tell)
+}
+
+/// A notice does not end a group of calls, so it is printed above the group
+/// that was open when it was posted, and a redraw puts it there too.
+async fn assert_notice_stays_above_the_calls(persist: bool) {
+    let (plugin, tell) = telling(persist);
+    let (live, redrawn) =
+        turn_with_a_message(false, Some(&plugin), vec![tell], async |_| {}, "PLUGINNOTE").await;
+    assert!(!live.contains("not saved"), "{live}");
+    assert_eq!(count(&live, "PLUGINNOTE"), 1, "{live}");
+    let notice = live.find("PLUGINNOTE").expect("the notice");
+    let first = live.find("PUT_ONE").expect("the first call");
+    assert!(notice < first, "{live}");
+    assert_eq!(live, redrawn);
+}
+
+#[tokio::test]
+async fn a_notice_posted_between_calls_stays_above_them_on_redraw() {
+    assert_notice_stays_above_the_calls(false).await;
+}
+
+#[tokio::test]
+async fn a_saved_notice_posted_between_calls_stays_above_them_on_redraw() {
+    assert_notice_stays_above_the_calls(true).await;
+}
+
+#[tokio::test]
+async fn a_resumed_session_draws_a_mid_turn_notice_above_its_calls() {
+    let fixture = Fixture::new();
+    let (lua, tell) = telling(true);
+    let path = fixture.path("message.lua");
+    std::fs::write(&path, lua).unwrap();
+    let entry = format!("{{ name = '{}' }}", path.display());
+    let hl = fixture.open(Some(&entry)).await;
+    fixture
+        .model
+        .reply("", vec![shell("s1", "echo OUT\"\"PUT_ONE")]);
+    fixture.model.reply("", vec![tell]);
+    fixture.model.reply("AFTERTOOL", vec![]);
+    let terminal = Terminal::start(&hl);
+    within(turn(&hl, "run them")).await.unwrap().unwrap();
+    terminal.shows("AFTERTOOL").await;
+    terminal.stop().await;
+    // Its records are on disk once it is closed.
+    hl.shutdown().await;
+
+    let resumed = fixture.headless(Some(&entry));
+    within(resumed.resume("s1")).await.unwrap();
+    let terminal = Terminal::start(&resumed);
+    let shown = terminal.shows("AFTERTOOL").await;
+    assert_eq!(count(&shown, "PLUGINNOTE"), 1, "{shown}");
+    let notice = shown.find("PLUGINNOTE").expect("the notice");
+    let first = shown.find("PUT_ONE").expect("the first call");
+    assert!(notice < first, "{shown}");
+    terminal.stop().await;
+    resumed.shutdown().await;
+}
+
+/// A turn that ends without text prints its calls when it ends, so a notice
+/// posted after it stays below them.
+#[tokio::test]
+async fn a_notice_posted_after_the_calls_were_printed_stays_below_them() {
+    let fixture = Fixture::new();
+    let path = fixture.path("note.lua");
+    let lua = "return { setup = function()
+        mote.ui.register_action('note', function()
+            mote.ui.notify('PLUGINNOTE', { persist = true })
+        end)
+    end }";
+    std::fs::write(&path, lua).unwrap();
+    let entry = format!("{{ name = '{}' }}", path.display());
+    let hl = fixture.open(Some(&entry)).await;
+    fixture
+        .model
+        .reply("", vec![shell("s1", "echo OUT\"\"PUT_ONE")]);
+    fixture.model.reply("", vec![]);
+    let terminal = Terminal::start(&hl);
+    within(turn(&hl, "run it")).await.unwrap().unwrap();
+    terminal
+        .wait("the printed call", |_| {
+            let rows = committed(&terminal.typed.lock().unwrap());
+            rows.iter().any(|row| row.plain_text().contains("PUT_ONE"))
+        })
+        .await;
+    let host = hl.ui_host().expect("a loaded host");
+    let action = host
+        .action_registrations()
+        .into_iter()
+        .find(|action| action.action_name == "note")
+        .expect("the note action");
+    within(host.invoke_action(&action.owner, "note", Vec::new(), None))
+        .await
+        .unwrap();
+    terminal.input.push(InputEvent::Char('x'));
+    let live = terminal.shows("PLUGINNOTE").await;
+    assert!(live.find("PUT_ONE") < live.find("PLUGINNOTE"), "{live}");
+    terminal.input.push(InputEvent::Resize {
+        width: 69,
+        height: 30,
+    });
+    terminal
+        .wait("the redraw", |_| {
+            terminal.clock.advance(Duration::from_secs(1));
+            let entries = terminal.typed.lock().unwrap();
+            entries
+                .iter()
+                .any(|entry| entry.kind == WriteKind::Replaced)
+        })
+        .await;
+    let redrawn = terminal.screen();
+    assert_eq!(count(&redrawn, "PLUGINNOTE"), 1, "{redrawn}");
+    assert!(
+        redrawn.find("PUT_ONE") < redrawn.find("PLUGINNOTE"),
+        "{redrawn}"
+    );
+    terminal.stop().await;
+    hl.shutdown().await;
 }
 
 #[tokio::test]

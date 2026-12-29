@@ -23,6 +23,7 @@ use crate::contracts::{
     EFFORT_KIND, EFFORT_OWNER, EFFORT_REQUESTED_KEY, EffortChange, EffortSelectionBoundary,
     EffortState,
 };
+use crate::contracts::{NOTICE_KIND, NOTICE_OWNER};
 use crate::effort::{EffortChoice, ResolvedEffort};
 use crate::store::BackendWriter;
 
@@ -130,6 +131,12 @@ enum Command {
     },
     Shutdown {
         reply: oneshot::Sender<()>,
+    },
+    /// Append a host-owned saved notice. Unlike `ExternalAppend` it is
+    /// accepted during a turn.
+    RecordNotice {
+        payload: JsonValue,
+        reply: oneshot::Sender<ResultOf<Pos>>,
     },
     /// Append a host-owned effort selection record. Runs in the inbox, so
     /// it never waits for the turn-wide operation guard.
@@ -812,6 +819,22 @@ impl Session {
         }))
     }
 
+    /// Save a `persist = true` notice, during a turn or between turns. The
+    /// record is display state that no request carries, so unlike
+    /// [`Session::append_extension`] it is not refused while a turn runs.
+    /// Only a save fault refuses it. The payload is described at
+    /// [`crate::contracts::NOTICE_OWNER`].
+    pub async fn record_notice(&self, payload: JsonValue) -> ResultOf<Pos> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::RecordNotice {
+                payload,
+                reply: reply_tx,
+            })
+            .map_err(|_| self.closed_fault())?;
+        reply_rx.await.map_err(|_| self.closed_fault())?
+    }
+
     /// Current selected (confirmed), pending and active-request effort.
     pub async fn effort_state(&self) -> ResultOf<EffortState> {
         let (reply_tx, reply_rx) = oneshot::channel();
@@ -1412,6 +1435,15 @@ impl InboxState {
 
     fn is_active(&self, turn: TurnId) -> bool {
         self.active == Some(turn)
+    }
+
+    /// The turn that observers and live subscribers are told for a record
+    /// that does not come from the loop. Live, it is 0 between turns, so it
+    /// never lights up a finished turn's spinner.
+    fn outside_turns(&self) -> (TurnId, TurnId) {
+        let turn = self.active_turn_id();
+        let running = self.active.is_some() || self.held.is_some();
+        (turn, if running { turn } else { 0 })
     }
 
     fn sync_active_flag(&self) {
@@ -2843,6 +2875,16 @@ async fn inbox_task(
                         };
                         let _ = reply.send(result);
                     }
+                    Command::RecordNotice { payload, reply } => {
+                        let (turn, live_turn) = state.outside_turns();
+                        let entry = Entry::Extension(ExtensionEntry {
+                            owner: NOTICE_OWNER.to_string(),
+                            kind: NOTICE_KIND.to_string(),
+                            payload,
+                        });
+                        // A save fault is returned from here.
+                        let _ = reply.send(state.accept(turn, live_turn, entry, &writer_tx));
+                    }
                     Command::SetEffort {
                         choice,
                         diagnostic,
@@ -2853,12 +2895,7 @@ async fn inbox_task(
                         } else if state.effort_latest_choice() == choice {
                             Ok(EffortChange::Unchanged)
                         } else {
-                            let active_turn = state.active_turn_id();
-                            let live_turn = if state.active.is_some() || state.held.is_some() {
-                                active_turn
-                            } else {
-                                0
-                            };
+                            let (turn, live_turn) = state.outside_turns();
                             let entry = Entry::Extension(ExtensionEntry {
                                 owner: EFFORT_OWNER.to_string(),
                                 kind: EFFORT_KIND.to_string(),
@@ -2868,7 +2905,7 @@ async fn inbox_task(
                                     "diagnostic": diagnostic,
                                 }),
                             });
-                            match state.accept(active_turn, live_turn, entry, &writer_tx) {
+                            match state.accept(turn, live_turn, entry, &writer_tx) {
                                 Ok(pos) => {
                                     state.effort_pending.push_back((pos, choice));
                                     state.publish_effort();
@@ -5869,6 +5906,168 @@ mod tests {
             Some(vec!["unsaved correction".to_string()])
         );
         assert_eq!(session.take_next_turn().await.err(), Some(fault.clone()));
+        assert_eq!(session.shutdown().await, Err(fault));
+    }
+
+    fn saved_notice() -> serde_json::Value {
+        serde_json::json!({"text": "heads up", "level": "info", "owner": "fixture"})
+    }
+
+    fn notice_entry() -> Entry {
+        Entry::Extension(ExtensionEntry {
+            owner: NOTICE_OWNER.to_string(),
+            kind: NOTICE_KIND.to_string(),
+            payload: saved_notice(),
+        })
+    }
+
+    /// Take the next append, check it and confirm it.
+    async fn confirm(
+        store_rx: &mut mpsc::UnboundedReceiver<AppendRequest>,
+        pos: Pos,
+        entry: Entry,
+    ) {
+        let request = next_append(store_rx).await;
+        assert_eq!(request.record, Record { pos, entry });
+        request.reply.send(Ok(pos)).expect("send ack");
+    }
+
+    #[tokio::test]
+    async fn a_notice_is_recorded_between_a_call_and_its_outcome() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) = submit_confirmed(&session, &mut store_rx, &mut event_rx, "go").await;
+        let mut attachment = session.attach().await.unwrap();
+        record_confirmed(
+            &turn,
+            &mut store_rx,
+            &mut event_rx,
+            turn_id,
+            assistant_call("r1", "read"),
+            2,
+        )
+        .await;
+
+        assert_eq!(session.record_notice(saved_notice()).await, Ok(3));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(3))
+        );
+        // The live stream gives it to the running turn.
+        loop {
+            if let LiveEvent::Accepted { turn, record } = next_live(&mut attachment.receiver).await
+                && record.pos == 3
+            {
+                assert_eq!((turn, record.entry), (turn_id, notice_entry()));
+                break;
+            }
+        }
+        // Only notices are let in: every other append from outside waits.
+        assert_eq!(session.append_entry(notice_entry()).await, Err(Fault::Busy));
+
+        confirm(&mut store_rx, 3, notice_entry()).await;
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(3))
+        );
+        record_confirmed(
+            &turn,
+            &mut store_rx,
+            &mut event_rx,
+            turn_id,
+            tool_outcome("r1"),
+            4,
+        )
+        .await;
+        assert_eq!(session.shutdown().await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_notice_recorded_while_the_end_is_held_does_not_move_it() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) = submit_confirmed(&session, &mut store_rx, &mut event_rx, "go").await;
+        assert_eq!(turn.record(answer("done")).await, Ok(2));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(2))
+        );
+        let request = next_append(&mut store_rx).await;
+        let mut end = Box::pin(turn.end_step(StepEnd::Answer));
+        tokio::select! {
+            biased;
+            _ = &mut end => panic!("end step completed before save confirmation"),
+            _ = turn.check_active() => {}
+        }
+
+        assert_eq!(session.record_notice(saved_notice()).await, Ok(3));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(3))
+        );
+        // The turn ends once its own last record is saved.
+        request.reply.send(Ok(2)).unwrap();
+        assert_eq!(end.await, Ok(Next::Closed));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(2))
+        );
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Completed(2))
+        );
+        confirm(&mut store_rx, 3, notice_entry()).await;
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(3))
+        );
+        assert_eq!(session.shutdown().await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_notice_is_recorded_while_a_turn_is_cancelling() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) = submit_confirmed(&session, &mut store_rx, &mut event_rx, "go").await;
+        assert_eq!(
+            session.cancel(turn_id).await,
+            Ok(ControlReply::Stopping(turn_id))
+        );
+        assert_eq!(session.record_notice(saved_notice()).await, Ok(2));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(2))
+        );
+        confirm(&mut store_rx, 2, notice_entry()).await;
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(2))
+        );
+        assert_eq!(turn.end_step(StepEnd::Interrupted).await, Ok(Next::Closed));
+        assert_eq!(session.shutdown().await, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_notice_is_refused_with_the_save_fault() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) = submit_confirmed(&session, &mut store_rx, &mut event_rx, "go").await;
+        assert_eq!(turn.record(answer("done")).await, Ok(2));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(2))
+        );
+        let fault = Fault::Save("disk full".into());
+        let request = next_append(&mut store_rx).await;
+        request.reply.send(Err(fault.clone())).unwrap();
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Failed(fault.clone()))
+        );
+        assert_eq!(
+            session.record_notice(saved_notice()).await,
+            Err(fault.clone())
+        );
         assert_eq!(session.shutdown().await, Err(fault));
     }
 

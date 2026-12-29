@@ -493,6 +493,8 @@ pub(super) struct ReplayNotice {
     pub tone: ReplayNoticeTone,
     pub owner: Option<String>,
     pub persist: bool,
+    /// Posted while calls were grouped, so printed above that group.
+    pub above_group: bool,
     /// A persisted notice whose save has succeeded. It is drawn once more,
     /// then left out of the in-memory list: replay reads it from the session.
     pub saved: bool,
@@ -651,6 +653,8 @@ pub struct TerminalCore {
     /// mirror this event (host present, paging complete).
     /// Captured into buffered records at arrival time.
     tracker_active: bool,
+    /// See [`TerminalCore::set_group_open`].
+    group_open: bool,
     /// Start index of `above_composer` within the last computed
     /// live frame (for pointer routing); interior because
     /// `live_frame` takes `&self`.
@@ -808,6 +812,7 @@ impl TerminalCore {
             footer_height: 0,
             external_tools: false,
             tracker_active: false,
+            group_open: false,
             last_above_start: std::cell::Cell::new(None),
             submitted_text: None,
             collecting: None,
@@ -1005,6 +1010,7 @@ impl TerminalCore {
             tone,
             owner,
             persist,
+            above_group: self.group_open,
             saved: false,
         });
         self.bump_transcript_revision();
@@ -1320,6 +1326,7 @@ impl TerminalCore {
             "text": record.text,
             "level": level,
             "owner": record.owner,
+            "above_group": record.above_group,
         }))
     }
 
@@ -1747,6 +1754,12 @@ impl TerminalCore {
         self.tracker_active = active;
     }
 
+    /// Say whether the bridge holds a group of calls that is not printed yet.
+    /// A notice posted now prints above it, and a redraw puts it there too.
+    pub fn set_group_open(&mut self, open: bool) {
+        self.group_open = open;
+    }
+
     /// Start index of the above-composer rows in the last live
     /// frame this core produced.
     pub fn above_composer_start(&self) -> Option<usize> {
@@ -1883,6 +1896,7 @@ impl TerminalCore {
         self.startup_empty =
             snapshot.through == 0 && snapshot.turn.is_none() && snapshot.partial_reply.is_empty();
         if switched {
+            self.group_open = false;
             self.composer.prompts_mut().forget_saved();
             self.partial.clear();
             self.partial_thinking.clear();

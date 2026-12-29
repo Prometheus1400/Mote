@@ -1051,6 +1051,11 @@ impl UiBridge {
             .collect()
     }
 
+    /// See [`ToolGroupTracker::is_open`](super::views::ToolGroupTracker::is_open).
+    pub fn group_open(&self) -> bool {
+        self.views.tool_tracker().is_open()
+    }
+
     pub fn has_host(&self) -> bool {
         self.host.is_some()
     }

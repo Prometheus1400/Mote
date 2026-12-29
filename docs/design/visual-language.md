@@ -140,7 +140,8 @@ its own tool groups replaces these rows; they are not drawn twice.
 replies too ([0020](../decisions/0020-live-tool-groups.md)). The next visible
 text of the model, a message from you or a plugin, and the end of the turn print
 the group above themselves, and a later call starts a new one. A redraw from
-history puts the calls in the same order.
+history puts the calls in the same order. A notice does not end a group: one
+posted while calls are grouped prints above them, and a redraw draws it there.
 
 Argument values under names that look like credentials (`token`, `password`,
 `secret`, `api_key`, `authorization`) are shown as `•••`. Shell commands are

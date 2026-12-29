@@ -2256,6 +2256,159 @@ async fn persisted_notice_survives_resume_and_fork_and_stays_out_of_the_model() 
     }
 }
 
+/// Posts a saved notice while it selects the second request of a turn, so
+/// between a call's outcome and the reply.
+const NOTIFYING_MANAGER: &str = r#"return { setup = function()
+    local selects = 0
+    mote.context.register({
+        select = function(ctx)
+            selects = selects + 1
+            if selects == 2 then mote.ui.notify("mid-turn note", { persist = true }) end
+            return { { kind = "history", first = 1, last = ctx.through } }
+        end,
+        compact = function() return nil end,
+    })
+end }"#;
+
+fn notes_in(rows: &[String]) -> usize {
+    rows.iter()
+        .filter(|row| row.contains("mid-turn note"))
+        .count()
+}
+
+async fn saved_notices(headless: &PersistentHeadless) -> usize {
+    use mote::terminal::SessionPort;
+    let session = SessionPort::session_id(headless);
+    let through = headless.confirmed_through();
+    let page = within(SessionPort::page(headless, session, through, 1, 100))
+        .await
+        .unwrap();
+    assert!(page.next.is_none(), "one page holds the session");
+    page.records
+        .iter()
+        .filter(|record| {
+            matches!(&record.entry, Entry::Extension(entry)
+                if entry.owner == mote::contracts::NOTICE_OWNER)
+        })
+        .count()
+}
+
+/// A notice posted during a turn is saved at once, with a follow-up queued
+/// behind the turn too: drawn once live, after a resize, on resume and in a
+/// fork, and never sent to the model. Runs on both bundled store backends.
+#[tokio::test]
+async fn a_notice_posted_during_a_turn_is_saved() {
+    use mote::terminal::{InputEvent, ManualClock, SessionPort, WriteKind};
+    for backend in ["jsonl", "sqlite"] {
+        let fx = Fixture::new();
+        fx.write("plugins/manager.lua", NOTIFYING_MANAGER);
+        let init = if backend == "jsonl" {
+            fx.write("plugins/init.lua", r#"return { "./manager.lua" }"#)
+        } else {
+            fx.write(
+                "plugins/init.lua",
+                "-- store.lua: explicit backend\nreturn { {name='bundled.store',opts={backend='sqlite'}}, './manager.lua' }",
+            )
+        };
+        let model = QueueModel::new();
+        model.reply(
+            "",
+            vec![call(
+                "s1",
+                "shell",
+                json!({"command": "while [ ! -f go ]; do sleep 0.02; done"}),
+            )],
+        );
+        model.reply("answer-1", vec![]);
+        model.reply("answer-2", vec![]);
+
+        let (first, _r) = fx.headless(
+            model.clone(),
+            Some(init.clone()),
+            big_limits(),
+            events_log(),
+        );
+        within(first.create("s1")).await.unwrap();
+        let clock = Arc::new(ManualClock::new());
+        let (trace, input, handle) = start_loop(&first, Arc::clone(&clock)).await;
+        wait_trace(&trace, "the composer", |trace| !trace.is_empty()).await;
+        let running = tokio::spawn({
+            let first = Arc::clone(&first);
+            async move { first.turn("go on".to_string()).await }
+        });
+        wait_trace(&trace, "the running call", |trace| {
+            live_text(trace).contains("while")
+        })
+        .await;
+        within(SessionPort::followup(&*first, "and then".to_string()))
+            .await
+            .unwrap();
+        std::fs::write(fx.work.join("go"), "").unwrap();
+        within(running).await.unwrap().unwrap();
+        wait_trace(&trace, "the follow-up's answer", |trace| {
+            trace.iter().any(|entry| {
+                entry.kind == WriteKind::Committed
+                    && entry.lines.iter().any(|line| line.contains("answer-2"))
+            })
+        })
+        .await;
+
+        input.push(InputEvent::Resize {
+            width: 79,
+            height: 24,
+        });
+        wait_trace(&trace, "the redraw", |trace| {
+            // A resize redraws after a quiet moment.
+            clock.advance(Duration::from_secs(1));
+            trace.iter().any(|entry| entry.kind == WriteKind::Replaced)
+        })
+        .await;
+        let redrawn = trace
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|entry| entry.kind == WriteKind::Replaced)
+            .map(|entry| entry.lines.clone())
+            .expect("redrawn");
+        let live = stop_loop(&trace, &input, handle).await;
+        assert_eq!(notes_in(&live), 1, "{backend}: live {live:?}");
+        assert_eq!(notes_in(&redrawn), 1, "{backend}: redrawn {redrawn:?}");
+        for rows in [&live, &redrawn] {
+            assert!(
+                !rows.iter().any(|row| row.contains("not saved")),
+                "{backend}: {rows:?}"
+            );
+        }
+        assert_eq!(saved_notices(&first).await, 1, "{backend}");
+        within(first.shutdown()).await;
+
+        let (resumed, _r) = fx.headless(
+            model.clone(),
+            Some(init.clone()),
+            big_limits(),
+            events_log(),
+        );
+        within(resumed.resume("s1")).await.unwrap();
+        let replayed = loop_until_committed(&resumed, vec![], "answer-2").await;
+        assert_eq!(notes_in(&replayed), 1, "{backend}: resume {replayed:?}");
+        let through = resumed.confirmed_through();
+        within(resumed.fork(through, None)).await.unwrap();
+        let forked = loop_until_committed(&resumed, vec![], "answer-2").await;
+        assert_eq!(notes_in(&forked), 1, "{backend}: fork {forked:?}");
+        assert_eq!(saved_notices(&resumed).await, 1, "{backend}: fork");
+        within(resumed.shutdown()).await;
+
+        model.check_exhausted();
+        for request in model.requests() {
+            assert!(
+                !request_joined(&request).contains("mid-turn note"),
+                "{backend}: the model never sees a saved notice"
+            );
+        }
+    }
+}
+
 /// Keeps notices out of the transcript and shows the latest one in the footer
 /// for four seconds.
 const FOOTER_NOTIFIER: &str = r#"
