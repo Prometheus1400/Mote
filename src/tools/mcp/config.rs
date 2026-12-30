@@ -12,7 +12,7 @@ use anyhow::Context as _;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{McpServerConfig, McpTransport, OAuthSettings, Secret, Secrets};
+use super::{Exposure, McpServerConfig, McpTransport, OAuthSettings, Secret, Secrets};
 
 /// The user's file, in the Mote configuration directory.
 pub const USER_FILE: &str = "mcp.json";
@@ -128,6 +128,8 @@ struct Entry {
     headers: BTreeMap<String, String>,
     #[serde(default)]
     oauth: OAuthEntry,
+    exposure: Option<String>,
+    description: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -187,6 +189,13 @@ pub fn resolve(
     if entry.command.is_some() && entry.url.is_some() {
         anyhow::bail!("an entry has either \"command\" or \"url\", not both");
     }
+    let exposure = match entry.exposure.as_deref() {
+        None | Some("codemode") => Exposure::CodeMode,
+        Some("direct") => Exposure::Direct,
+        Some(other) => {
+            anyhow::bail!("unknown exposure {other:?}; use \"codemode\" or \"direct\"")
+        }
+    };
     let transport = if http {
         let url = entry.url.context("an HTTP server needs \"url\"")?;
         let oauth = entry.oauth;
@@ -230,6 +239,10 @@ pub fn resolve(
     Ok(McpServerConfig {
         name: declared.name.clone(),
         transport,
+        exposure,
+        description: entry
+            .description
+            .filter(|description| !description.trim().is_empty()),
     })
 }
 
@@ -307,6 +320,25 @@ mod tests {
         };
         assert_eq!(args, ["t0ken"]);
         assert_eq!(cwd, Some(PathBuf::from("/work/tools")));
+    }
+
+    #[test]
+    fn exposure_and_description_are_read() {
+        let resolve = |entry| resolve(&declared(entry), Path::new("/work"), &env);
+        let plain = resolve(json!({"command": "a"})).unwrap();
+        assert_eq!(
+            (plain.exposure, plain.description),
+            (Exposure::CodeMode, None)
+        );
+        let set =
+            resolve(json!({"command": "a", "exposure": "direct", "description": "Docs."})).unwrap();
+        assert_eq!(set.exposure, Exposure::Direct);
+        assert_eq!(set.description.as_deref(), Some("Docs."));
+        let error = resolve(json!({"command": "a", "exposure": "hidden"})).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("unknown exposure"),
+            "{error:#}"
+        );
     }
 
     #[test]

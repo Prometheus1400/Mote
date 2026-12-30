@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
@@ -9,15 +10,18 @@ use tracing::field::Empty;
 
 use crate::contracts::{
     Appender, Availability, Call, CallReport, CancelToken, Definition, DirectModel, Fault,
-    Generation, HistoryView, JsonValue, Outcome, OutcomeData, Pending, Status, TokenEstimator,
-    ToolContext, ToolScope, Tools, child_call_id,
+    Generation, HistoryView, JsonValue, Namespace, Outcome, OutcomeData, Pending, Status,
+    TokenEstimator, ToolContext, ToolScope, Tools, child_call_id,
 };
 use crate::extensions::host::{ToolCheckRef, ToolDef, ToolFilterRef};
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest};
 use crate::tools::codemode::CodeModeEngine;
-use crate::tools::mcp::{DiscoveredTool, InvokeError, McpClient, McpServerConfig, McpToolRef};
+use crate::tools::mcp::{
+    DiscoveredTool, Exposure, InvokeError, McpClient, McpServerConfig, McpToolRef,
+};
 
 pub mod codemode;
+pub mod discovery;
 pub mod files;
 pub mod mcp;
 pub mod shell;
@@ -101,6 +105,8 @@ pub struct McpServerEntry {
     pub config: McpServerConfig,
     pub client: Arc<dyn McpClient>,
     pub tools: Vec<DiscoveredTool>,
+    /// What the server says about using it.
+    pub instructions: Option<String>,
 }
 
 /// Which source a resolved tool came from — reported to dynamic
@@ -778,6 +784,19 @@ impl Tools for CheckedTools {
         Box::pin(self.shared.mcp_servers.settled())
     }
 
+    fn namespaces(&self) -> Vec<Namespace> {
+        self.shared
+            .mcp_servers
+            .snapshot()
+            .into_iter()
+            .map(|server| Namespace {
+                name: server.config.name.clone(),
+                description: server.config.description.clone(),
+                instructions: server.instructions.clone(),
+            })
+            .collect()
+    }
+
     fn definitions(&self) -> Vec<Definition> {
         // Synchronous advertisement: resolved index with configured
         // restrictions applied, hidden/excluded names omitted.
@@ -833,29 +852,48 @@ impl Tools for CheckedTools {
                         return Vec::new();
                     }
                     let resolved = this.resolved_tools();
-                    // A `codemode` that a plugin replaced describes itself.
+                    // A `codemode` that a plugin replaced describes itself,
+                    // and looks up no tools, so every tool stays declared.
                     let engine_owns_codemode = resolved.iter().any(|entry| {
                         entry.name == codemode::CODEMODE_TOOL_NAME
                             && entry.kind == ToolSourceKind::CodeMode
                     });
+                    let through_scripts: HashSet<String> = resolved
+                        .iter()
+                        .filter(|entry| {
+                            entry.mcp.as_ref().is_some_and(|(server, _)| {
+                                server.config.exposure == Exposure::CodeMode
+                            })
+                        })
+                        .map(|entry| entry.name.clone())
+                        .collect();
                     let mut listed = this.listed(resolved, &ctx).await;
-                    let outside = !ctx.scope.inside_code_mode();
-                    if outside
-                        && engine_owns_codemode
-                        && let Some(at) = listed
-                            .iter()
-                            .position(|def| def.name == codemode::CODEMODE_TOOL_NAME)
-                    {
+                    let codemode_listed = listed
+                        .iter()
+                        .any(|def| def.name == codemode::CODEMODE_TOOL_NAME);
+                    if !ctx.scope.inside_code_mode() && engine_owns_codemode && codemode_listed {
                         let inside = ToolContext {
                             scope: ToolScope::InsideCodeMode,
                             ..ctx.clone()
                         };
                         let mut script_only = this.listed(this.resolved_tools(), &inside).await;
-                        script_only.retain(|tool| listed.iter().all(|def| def.name != tool.name));
-                        if let Some(section) = codemode::script_only_section(&script_only) {
-                            let description = &mut listed[at].description;
-                            description.push_str("\n\n");
-                            description.push_str(&section);
+                        // A tool that scripts cannot call stays declared.
+                        let in_scripts: HashSet<&str> =
+                            script_only.iter().map(|tool| tool.name.as_str()).collect();
+                        listed.retain(|def| {
+                            !through_scripts.contains(&def.name)
+                                || !in_scripts.contains(def.name.as_str())
+                        });
+                        let declared: HashSet<&str> =
+                            listed.iter().map(|def| def.name.as_str()).collect();
+                        script_only.retain(|tool| !declared.contains(tool.name.as_str()));
+                        if let Some(section) = discovery::section(&script_only, &this.namespaces())
+                            && let Some(codemode) = listed
+                                .iter_mut()
+                                .find(|def| def.name == codemode::CODEMODE_TOOL_NAME)
+                        {
+                            codemode.description.push_str("\n\n");
+                            codemode.description.push_str(&section);
                         }
                     }
                     listed
@@ -2234,6 +2272,9 @@ mod tests {
             config: McpServerConfig {
                 name: "srv".to_string(),
                 transport: crate::tools::mcp::McpTransport::LocalDuplex,
+                // Declared, so that listing tests see the server's tool.
+                exposure: Exposure::Direct,
+                description: None,
             },
             client: client as Arc<dyn McpClient>,
             tools: vec![DiscoveredTool {
@@ -2246,6 +2287,7 @@ mod tests {
                     "additionalProperties": false
                 }),
             }],
+            instructions: None,
         }
     }
 
@@ -2325,18 +2367,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn codemode_description_names_only_the_script_only_tools() {
+    async fn mcp_tools_are_declared_only_when_asked_or_when_scripts_cannot_reach_them() {
         use crate::contracts::{Availability, ToolScope};
+        let calls = Arc::new(Mutex::new(Vec::new()));
         let client = Arc::new(FakeMcpClient {
-            calls: Arc::new(Mutex::new(Vec::new())),
+            calls: calls.clone(),
         });
-        let description = |overrides: &[(&str, Availability)]| {
-            let mut options = options_with_mcp(client.clone());
+        let registry = |exposure, hidden: &[&str], overrides: &[(&str, Availability)]| {
+            let mut entry = mcp_entry(client.clone());
+            entry.config.exposure = exposure;
+            let mut options = ToolOptions::default();
+            options.mcp_servers = vec![entry].into();
+            options.hidden = hidden.iter().map(|name| name.to_string()).collect();
             options.availability = overrides
                 .iter()
                 .map(|(name, availability)| (name.to_string(), *availability))
                 .collect();
-            let tools = CheckedTools::new_with_options(
+            CheckedTools::new_with_options(
                 Arc::new(ScopedInner {
                     dispatched: Arc::new(Mutex::new(Vec::new())),
                 }) as Arc<dyn Tools>,
@@ -2346,28 +2393,45 @@ mod tests {
                 vec![],
                 vec![],
                 options,
-            );
-            async move {
-                tools
-                    .definitions_scoped(&ctx_for("t", ToolScope::OutsideCodeMode))
-                    .await
-                    .into_iter()
-                    .find(|def| def.name == "codemode")
-                    .unwrap()
-                    .description
-            }
+            )
         };
+        async fn declared(tools: &CheckedTools) -> (Vec<String>, String) {
+            let listed = tools
+                .definitions_scoped(&ctx_for("t", ToolScope::OutsideCodeMode))
+                .await;
+            let description = listed
+                .iter()
+                .find(|def| def.name == "codemode")
+                .map(|def| def.description.clone())
+                .unwrap_or_default();
+            (
+                listed.into_iter().map(|def| def.name).collect(),
+                description,
+            )
+        }
 
-        let plain = codemode::definition().description;
-        // `js_only` of the fixture is script-only from the start.
-        let before = description(&[]).await;
-        let section = before.strip_prefix(&plain).unwrap();
-        assert!(section.contains("\n- js_only"), "{section}");
-        assert!(!section.contains("srv__edit"), "{section}");
-        assert!(!section.contains("\n- read"), "{section}");
+        let tools = registry(Exposure::CodeMode, &[], &[]);
+        let (names, description) = declared(&tools).await;
+        assert_eq!(names, ["read", "codemode"]);
+        assert!(description.contains("\n- srv (1 tool)"), "{description}");
+        assert!(description.contains("\nTools:\n- js_only"), "{description}");
+        assert!(!description.contains("srv__edit"), "{description}");
+        // Not declared, yet callable by plugins and by name.
+        let outcome = tools
+            .run(call("m1", "srv__edit", json!({"path": "x"})))
+            .await;
+        assert_eq!(outcome.status, Status::Succeeded, "{}", outcome.content);
 
-        let restricted = description(&[("srv__edit", Availability::CodeModeOnly)]).await;
-        assert!(restricted.contains("\n- srv__edit"), "{restricted}");
+        let (names, description) = declared(&registry(Exposure::Direct, &[], &[])).await;
+        assert_eq!(names, ["read", "codemode", "srv__edit"]);
+        assert!(!description.contains("- srv"), "{description}");
+
+        let (names, _) = declared(&registry(Exposure::CodeMode, &["codemode"], &[])).await;
+        assert_eq!(names, ["read", "srv__edit"]);
+
+        let outside = [("srv__edit", Availability::OutsideCodeModeOnly)];
+        let (names, _) = declared(&registry(Exposure::CodeMode, &[], &outside)).await;
+        assert_eq!(names, ["read", "codemode", "srv__edit"]);
     }
 
     #[tokio::test]

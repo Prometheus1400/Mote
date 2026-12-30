@@ -66,6 +66,8 @@ pub struct FakeMcpServerConfig {
     /// `notifications/cancelled` arrives (a late answer).
     pub answer_after_cancel: bool,
     pub call_outcome: FakeCallOutcome,
+    /// Sent in the `initialize` reply.
+    pub instructions: Option<String>,
 }
 
 impl Default for FakeMcpServerConfig {
@@ -98,6 +100,7 @@ impl Default for FakeMcpServerConfig {
             gate_calls: false,
             answer_after_cancel: false,
             call_outcome: FakeCallOutcome::EchoArgs,
+            instructions: None,
         }
     }
 }
@@ -250,11 +253,14 @@ impl FakeMcpServer {
                         .and_then(Value::as_str)
                         .unwrap_or("2025-11-25")
                         .to_string();
-                    let result = serde_json::json!({
+                    let mut result = serde_json::json!({
                         "protocolVersion": version,
                         "capabilities": {"tools": {}},
                         "serverInfo": {"name": "fake-mcp", "version": "0.1.0"}
                     });
+                    if let Some(instructions) = &self.config.instructions {
+                        result["instructions"] = serde_json::json!(instructions);
+                    }
                     fake_write(
                         &writer,
                         &serde_json::json!({

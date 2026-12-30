@@ -154,6 +154,8 @@ fn parse_mcp_spec(value: &str, existing: &[McpServerConfig]) -> anyhow::Result<M
             env: Default::default(),
             cwd: None,
         },
+        exposure: Default::default(),
+        description: None,
     })
 }
 

@@ -1656,8 +1656,24 @@ pub fn child_call_id(parent: &str, seq: u64) -> String {
     format!("{parent}:{seq}")
 }
 
+/// A group of tools from one source, such as an MCP server, named
+/// `NAME__…`. What the model can be told of it without its tools.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Namespace {
+    pub name: String,
+    /// The user's words for what it is for.
+    pub description: Option<String>,
+    /// The server's own.
+    pub instructions: Option<String>,
+}
+
 pub trait Tools: Send + Sync {
     fn definitions(&self) -> Vec<Definition>;
+
+    /// The namespaces the tools are grouped in.
+    fn namespaces(&self) -> Vec<Namespace> {
+        Vec::new()
+    }
     fn run(&self, call: Call) -> Pending<'_, Outcome>;
 
     /// Wait for sources of tools that are still starting. The agent loop

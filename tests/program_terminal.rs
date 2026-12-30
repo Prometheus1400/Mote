@@ -277,7 +277,7 @@ fn a_prompt_sent_while_an_mcp_server_connects_waits_for_its_tools() {
     mote.shows("The answer.");
     let requests = provider.requests();
     assert!(
-        requests[0]["tools"].to_string().contains("docs__get_issue"),
+        requests[0]["tools"].to_string().contains("- docs (1 tool)"),
         "{}",
         requests[0]["tools"]
     );

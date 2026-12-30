@@ -15,8 +15,8 @@
 //!   `succeeded`, `rejected`, `failed`, `cancelled`, `unresolved`.
 //!   Tool outcomes resolve the promise; they never reject it.
 //! - A tool that only scripts can call is not declared to the model,
-//!   so the description names it ([`script_only_section`]) and
-//!   `describe(name)` returns its `{name, description, schema}`.
+//!   so the description says which there are and the script looks
+//!   them up with `search` and `describe` ([`discovery`]).
 //! - Calling a tool spawns the child at call time (admission is
 //!   the spawn), even without `await`. When the script returns or
 //!   throws, admission closes,
@@ -30,7 +30,7 @@
 //!   the shared cancellation token. Child reports flow through the
 //!   router's report sink independently of the JS promise.
 //! - No host capabilities are ambient: a fresh runtime exposes only
-//!   `tools`, `describe` and `output` over the standard JS
+//!   `tools`, `search`, `describe` and `output` over the standard JS
 //!   intrinsics (no `fetch`, `process`, filesystem, or module loading).
 //! - Cancellation is the shared parent token: it interrupts even a
 //!   synchronous JS busy loop via the runtime interrupt handler and
@@ -53,22 +53,27 @@
 
 use anyhow::Context as _;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rquickjs::function::Opt;
 use rquickjs::{
-    CatchResultExt, CaughtError, Ctx, Function, Object, Promise, Type, Value as JsValue,
+    CatchResultExt, CaughtError, Ctx, Exception, Function, Object, Promise, Type, Value as JsValue,
 };
 use serde_json::{Value, json};
 use tracing::Instrument;
 
 use crate::contracts::{
-    Availability, Call, CancelToken, Definition, Fault, Outcome, OutcomeData, Pending, ResultOf,
-    Status, ToolContext, ToolScope, Tools,
+    Availability, Call, CancelToken, Definition, Fault, Namespace, Outcome, OutcomeData, Pending,
+    ResultOf, Status, ToolContext, ToolScope, Tools,
 };
+use crate::tools::discovery;
 
 pub const CODEMODE_TOOL_NAME: &str = "codemode";
+
+/// Results of `search` unless it says `limit`.
+const SEARCH_LIMIT: usize = 8;
 
 /// Heap cap for each script runtime.
 const MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
@@ -80,50 +85,6 @@ where status is succeeded, rejected, failed, cancelled or unresolved. A failed c
 after every call it started has ended. `output(value)` adds a line to the result, and the returned value comes last, as \
 JSON unless it is a string. Every call to this tool starts afresh, with no fetch, process or file system, and without \
 `codemode` itself.";
-
-/// Characters of one summary in [`script_only_section`], at most.
-const SUMMARY_CHARS: usize = 250;
-/// Characters of all the summaries together. They shrink to fit, so a
-/// large MCP server does not fill the request. Names are always listed.
-const SUMMARIES_CHARS: usize = 4096;
-
-/// What the `codemode` description adds for the tools that only scripts
-/// can call. The request does not declare them, so this is where the
-/// model learns that they exist. `None` when there are none.
-pub fn script_only_section(tools: &[Definition]) -> Option<String> {
-    if tools.is_empty() {
-        return None;
-    }
-    let limit = SUMMARY_CHARS.min(SUMMARIES_CHARS / tools.len());
-    let mut section = "Only scripts can call the tools below. Before the first call to one, \
-get its arguments with `describe(name)`, which returns `{name, description, schema}`."
-        .to_string();
-    for tool in tools {
-        section.push_str("\n- ");
-        section.push_str(&tool.name);
-        let summary = summary(&tool.description, limit);
-        if !summary.is_empty() {
-            section.push_str(": ");
-            section.push_str(&summary);
-        }
-    }
-    Some(section)
-}
-
-/// The first line of a description, cut to `limit` characters.
-fn summary(description: &str, limit: usize) -> String {
-    let line = description.trim().lines().next().unwrap_or_default().trim();
-    if line.chars().count() <= limit {
-        return line.to_string();
-    }
-    match limit {
-        0 | 1 => String::new(),
-        _ => {
-            let head: String = line.chars().take(limit - 1).collect();
-            format!("{}…", head.trim_end())
-        }
-    }
-}
 
 pub fn schema() -> Value {
     json!({
@@ -198,7 +159,8 @@ impl CodeModeEngine for QuickJsEngine {
             };
             let defs = tools.definitions_scoped(&inside).await;
             parent.cancel.check()?;
-            run_script(tools, parent, inside, defs, code).await
+            let namespaces = tools.namespaces();
+            run_script(tools, parent, inside, (defs, namespaces), code).await
         })
     }
 }
@@ -299,7 +261,7 @@ async fn run_script(
     tools: Arc<dyn Tools>,
     parent: ToolContext,
     inside: ToolContext,
-    defs: Vec<Definition>,
+    (defs, namespaces): (Vec<Definition>, Vec<Namespace>),
     code: String,
 ) -> ResultOf<String> {
     let token = parent.cancel.clone();
@@ -328,8 +290,18 @@ async fn run_script(
             }
         };
         local.block_on(
-            run_on_blocking_thread(tools, inside, defs, code, blocking_token, blocking_stop)
-                .instrument(caller_span),
+            run_on_blocking_thread(
+                tools,
+                inside,
+                Catalog {
+                    tools: defs,
+                    namespaces,
+                },
+                code,
+                blocking_token,
+                blocking_stop,
+            )
+            .instrument(caller_span),
         )
     });
 
@@ -444,7 +416,7 @@ impl<'js> ToolBinding<'js> {
 async fn run_on_blocking_thread(
     tools: Arc<dyn Tools>,
     inside: ToolContext,
-    defs: Vec<Definition>,
+    catalog: Catalog,
     code: String,
     token: CancelToken,
     stop_token: CancelToken,
@@ -508,16 +480,9 @@ async fn run_on_blocking_thread(
                     return ScriptOutcome::Failed(format!("tools object unavailable: {err}"));
                 }
             };
-            let mut described = HashMap::new();
-            for def in defs {
-                let schema = serde_json::from_str::<Value>(&def.schema)
-                    .unwrap_or(Value::String(def.schema));
-                described.insert(
-                    def.name.clone(),
-                    json!({"name": def.name, "description": def.description, "schema": schema})
-                        .to_string(),
-                );
-                let name = def.name;
+            let catalog = Rc::new(catalog);
+            for def in &catalog.tools {
+                let name = def.name.clone();
                 let binding_name = name.clone();
                 // The context arrives as an injected callback
                 // parameter per call (see `ToolBinding::admit`) —
@@ -549,11 +514,19 @@ async fn run_on_blocking_thread(
             if let Err(err) = globals.set("tools", tools_obj) {
                 return ScriptOutcome::Failed(format!("tools global unavailable: {err}"));
             }
-            let describe = move |ctx, name| describe_tool(&described, ctx, name);
+            let described = Rc::clone(&catalog);
+            let describe = move |ctx, name| describe_call(&described, ctx, name);
             if let Err(err) = Function::new(ctx.clone(), describe)
                 .and_then(|describe| globals.set("describe", describe))
             {
                 return ScriptOutcome::Failed(format!("describe global unavailable: {err}"));
+            }
+            let searched = Rc::clone(&catalog);
+            let search = move |ctx, query, options| search_call(&searched, ctx, query, options);
+            if let Err(err) = Function::new(ctx.clone(), search)
+                .and_then(|search| globals.set("search", search))
+            {
+                return ScriptOutcome::Failed(format!("search global unavailable: {err}"));
             }
             let outputs_call = Arc::clone(&outputs_root);
             let record_output = move |ctx, args| {
@@ -699,7 +672,9 @@ async fn run_on_blocking_thread(
     context
         .with(|ctx| {
             let globals = ctx.globals();
-            let _ = globals.set("tools", JsValue::new_undefined(ctx.clone()));
+            for name in ["tools", "describe", "search"] {
+                let _ = globals.set(name, JsValue::new_undefined(ctx.clone()));
+            }
             let _ = globals.set("output", JsValue::new_undefined(ctx.clone()));
             ctx.run_gc();
         })
@@ -767,16 +742,64 @@ fn record_output_value<'js>(
     }
 }
 
-/// `describe(name)`: one tool as the script may call it, or `undefined`.
-fn describe_tool<'js>(
-    described: &HashMap<String, String>,
+/// What one script can call.
+struct Catalog {
+    tools: Vec<Definition>,
+    namespaces: Vec<Namespace>,
+}
+
+/// `describe(name)`: a tool or a namespace, or `undefined`.
+fn describe_call<'js>(
+    catalog: &Catalog,
     ctx: Ctx<'js>,
     name: String,
 ) -> Result<JsValue<'js>, rquickjs::Error> {
-    match described.get(&name) {
-        Some(json) => ctx.json_parse(json.as_str()),
+    match discovery::describe(&catalog.tools, &catalog.namespaces, &name) {
+        Some(described) => ctx.json_parse(described.to_string()),
         None => Ok(JsValue::new_undefined(ctx)),
     }
+}
+
+/// `search(query, {namespace?, limit?})`.
+fn search_call<'js>(
+    catalog: &Catalog,
+    ctx: Ctx<'js>,
+    query: String,
+    options: Opt<JsValue<'js>>,
+) -> Result<JsValue<'js>, rquickjs::Error> {
+    let throw =
+        |ctx: &Ctx<'js>, error: anyhow::Error| Exception::throw_message(ctx, &format!("{error:#}"));
+    let options = match &options.0 {
+        Some(value) => stringify_value(&ctx, value).map_err(|error| throw(&ctx, error))?,
+        None => "null".to_string(),
+    };
+    let found = search_options(&options).and_then(|(namespace, limit)| {
+        discovery::search(
+            &catalog.tools,
+            &catalog.namespaces,
+            &query,
+            namespace.as_deref(),
+            limit,
+        )
+    });
+    match found {
+        Ok(found) => ctx.json_parse(found.to_string()),
+        Err(error) => Err(throw(&ctx, error)),
+    }
+}
+
+/// The second argument of `search`, as JSON.
+fn search_options(options: &str) -> anyhow::Result<(Option<String>, usize)> {
+    #[derive(Default, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Options {
+        namespace: Option<String>,
+        limit: Option<usize>,
+    }
+    let options: Option<Options> = serde_json::from_str(options)
+        .context("search() takes `{namespace?, limit?}` after the query")?;
+    let options = options.unwrap_or_default();
+    Ok((options.namespace, options.limit.unwrap_or(SEARCH_LIMIT)))
 }
 
 fn js_string(value: &JsValue<'_>) -> Option<String> {
@@ -948,38 +971,22 @@ mod tests {
         }
     }
 
-    #[test]
-    fn script_only_section_names_every_tool_and_cuts_summaries() {
-        assert_eq!(script_only_section(&[]), None);
-
-        let one = script_only_section(&[
-            Definition::new("docs__search", "{}").described("  Search the docs.\nSecond line.")
-        ])
-        .unwrap();
-        assert!(one.ends_with("\n- docs__search: Search the docs."), "{one}");
-
-        let many: Vec<Definition> = (0..100)
-            .map(|at| Definition::new(format!("s__t{at}"), "{}").described("é".repeat(500)))
-            .collect();
-        let section = script_only_section(&many).unwrap();
-        let lines: Vec<&str> = section.lines().skip(1).collect();
-        assert_eq!(lines.len(), 100);
-        let summary = lines[99].strip_prefix("- s__t99: ").unwrap();
-        assert_eq!(summary.chars().count(), SUMMARIES_CHARS / 100);
-        assert!(summary.ends_with('…'), "{summary}");
-    }
-
     #[tokio::test]
-    async fn describe_returns_a_tool_of_the_script_or_undefined() {
+    async fn scripts_look_up_the_tools_they_can_call() {
         let (tools, dispatched) = fake_tools(immediate_handler());
         let outcome = run_codemode(
             tools,
             CancelToken::new(),
-            "return [describe('read').name, describe('read').schema, typeof describe('codemode')];",
+            "let refused; try { search('read', {namespace: 'none'}) } catch (e) { refused = e.message }
+             return [describe('read').name, typeof describe('codemode'),
+                     search('write', {limit: 1})[0].name, refused];",
         )
         .await;
         assert_eq!(outcome.status, Status::Succeeded, "{}", outcome.content);
-        assert_eq!(outcome.content, r#"["read",{},"undefined"]"#);
+        assert_eq!(
+            outcome.content,
+            r#"["read","undefined","write","there is no namespace \"none\""]"#
+        );
         assert!(dispatched.lock().unwrap().is_empty());
     }
 

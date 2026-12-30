@@ -327,11 +327,16 @@ impl McpHub {
             async move {
                 let _finished = finished;
                 let found = client.discover(&config).await;
-                if found.is_err() {
-                    client.kill_spawned();
-                    client.close().await;
-                }
-                hub.connected(&name, config, client, found).await;
+                let instructions = match &found {
+                    Ok(_) => client.instructions(&config).await,
+                    Err(_) => {
+                        client.kill_spawned();
+                        client.close().await;
+                        None
+                    }
+                };
+                hub.connected(&name, config, client, found, instructions)
+                    .await;
             }
         });
         server.attempt = Some(Attempt {
@@ -349,6 +354,7 @@ impl McpHub {
         config: McpServerConfig,
         client: Arc<NativeMcpClient>,
         found: Result<Vec<DiscoveredTool>, Fault>,
+        instructions: Option<String>,
     ) {
         let mut inner = self.inner.lock().await;
         let Some(server) = inner.servers.get_mut(name).filter(|server| {
@@ -367,6 +373,7 @@ impl McpHub {
                     config,
                     client,
                     tools,
+                    instructions,
                 }));
             }
             Err(fault) => {
@@ -936,6 +943,8 @@ mod tests {
                 env: Default::default(),
                 cwd: None,
             },
+            exposure: Default::default(),
+            description: None,
         });
         let hub = Arc::new(McpHub::new(
             files(dir.path()),
