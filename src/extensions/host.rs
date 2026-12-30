@@ -87,8 +87,8 @@ use crate::contracts::{
     AutocompleteRankerRef, Availability, CancelToken, CharEstimator, Definition, DirectRequest,
     EditorRef, Entry, ExtensionEntry, Fault, Generation, JsonValue, MessageData, MessageDisplay,
     NATIVE_OWNER, PasteHandlerRef, Pending, PendingInput, RecordData, RefreshRequest, ReplyData,
-    ResultOf, TokenEstimator, ViewActionRegistration, ViewData, ViewRegistration, ViewSnapshot,
-    ViewWhen,
+    ResultOf, TokenEstimator, ToolImagesRef, ViewActionRegistration, ViewData, ViewRegistration,
+    ViewSnapshot, ViewWhen,
 };
 use crate::effort::{EffortChoice, EffortSupport};
 use crate::extensions::host::prompt::PromptContributor;
@@ -97,6 +97,7 @@ use crate::extensions::settings;
 use crate::extensions::{RoleChoice, assets, resolve_role};
 use crate::plugins::{self, Pin, PluginPaths, Repo, Source};
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest, VmOwner, spawn_owner};
+use crate::terminal::frontend::graphics::Cell as ImageCell;
 use crate::terminal::frontend::shown::Shown;
 use failure::{fault_err, fault_in};
 
@@ -738,6 +739,21 @@ impl Loaded {
         self.shared.paste_handlers.lock().unwrap().clone()
     }
 
+    pub fn tool_images(&self) -> Vec<ToolImagesRef> {
+        self.shared.tool_images.lock().unwrap().clone()
+    }
+
+    /// The terminal shows images with cells of this size, or shows none.
+    pub fn set_image_cell(&self, cell: Option<ImageCell>) {
+        *self.shared.image_cell.lock().unwrap() = cell;
+    }
+
+    /// Where the images that the model saw are kept, with an open session.
+    pub(crate) fn image_store_root(&self) -> Option<PathBuf> {
+        let link = self.shared.session_link.lock().unwrap();
+        link.as_ref().and_then(|link| link.store_root.clone())
+    }
+
     pub fn autocomplete_contributors(&self) -> Vec<AutocompleteContributorRef> {
         self.shared
             .autocomplete_contributors
@@ -1143,6 +1159,7 @@ struct PendingRegs {
     editors: Vec<(Value, Option<JsonValue>)>,
     /// Priority and callback.
     paste_handlers: Vec<(i64, Value)>,
+    tool_images: Vec<Value>,
     /// Source, callback and trigger.
     autocomplete_contributors: Vec<(String, Value, Option<String>)>,
     autocomplete_filters: Vec<Value>,
@@ -1225,7 +1242,7 @@ enum When {
 /// `mote` functions that register something other than UI, as `(subtable,
 /// name)`. `mote.ui.set_look` refuses all of them. The presentation functions
 /// that are not here work at any time and inside a look.
-const REGISTRATIONS: [(&str, &str, When); 21] = [
+const REGISTRATIONS: [(&str, &str, When); 22] = [
     ("", "on", When::Any),
     ("extensions", "export", When::Any),
     ("ui", "register_action", When::Any),
@@ -1243,6 +1260,7 @@ const REGISTRATIONS: [(&str, &str, When); 21] = [
     ("prompt", "register_contributor", When::Setup),
     ("ui", "register_editor", When::Setup),
     ("ui", "register_paste", When::Setup),
+    ("ui", "register_tool_images", When::Setup),
     ("autocomplete", "register_ranker", When::Setup),
     ("ui", "register_theme", When::Setup),
     ("ui", "set_theme", When::Setup),
@@ -1847,6 +1865,9 @@ struct Shared {
     actions: Mutex<Vec<ViewActionRegistration>>,
     editors: Mutex<Vec<EditorRef>>,
     paste_handlers: Mutex<Vec<PasteHandlerRef>>,
+    tool_images: Mutex<Vec<ToolImagesRef>>,
+    /// The size of a cell, when the terminal shows images.
+    image_cell: Mutex<Option<ImageCell>>,
     autocomplete_contributors: Mutex<Vec<AutocompleteContributorRef>>,
     autocomplete_filters: Mutex<Vec<AutocompleteFilterRef>>,
     autocomplete_rankers: Mutex<Vec<AutocompleteRankerRef>>,
@@ -1924,6 +1945,8 @@ impl Shared {
             actions: Mutex::new(Vec::new()),
             editors: Mutex::new(Vec::new()),
             paste_handlers: Mutex::new(Vec::new()),
+            tool_images: Mutex::new(Vec::new()),
+            image_cell: Mutex::new(None),
             autocomplete_contributors: Mutex::new(Vec::new()),
             autocomplete_filters: Mutex::new(Vec::new()),
             autocomplete_rankers: Mutex::new(Vec::new()),
@@ -2177,6 +2200,14 @@ impl Shared {
             // Higher first, and in load order among equals.
             let at = handlers.partition_point(|old| old.priority >= priority);
             handlers.insert(at, handler);
+        }
+        for value in pending.tool_images {
+            let export = format!("tool.images:{}", self.next_id());
+            self.insert_callback(owner, &export, value);
+            self.tool_images.lock().unwrap().push(ToolImagesRef {
+                owner: owner.to_string(),
+                export,
+            });
         }
         for value in pending.autocomplete_filters {
             let export = format!("autocomplete.filter:{}", self.next_id());

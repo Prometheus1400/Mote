@@ -864,6 +864,8 @@ pub struct UiBridge {
     /// The transcript's expanded mode, kept across view resets.
     expanded: bool,
     host: Option<Arc<Loaded>>,
+    /// The size of a cell, when the terminal shows images.
+    image_cell: Option<super::graphics::Cell>,
     /// Theme identifier passed to view render callbacks and included in their
     /// cache key. Updated by the session's appearance selection.
     theme: String,
@@ -921,6 +923,7 @@ impl UiBridge {
             views: ViewManager::new(),
             expanded: false,
             host: None,
+            image_cell: None,
             theme: String::new(),
             ui_status: None,
             style_rows: Vec::new(),
@@ -1070,6 +1073,11 @@ impl UiBridge {
         &self.views
     }
 
+    /// What plugins are told about the terminal's images.
+    pub fn set_image_cell(&mut self, cell: Option<super::graphics::Cell>) {
+        self.image_cell = cell;
+    }
+
     /// Adopt the port's current host snapshot. An identity change
     /// (including to/from `None`) invalidates the view cache,
     /// retires any open menu and forgets the last frame; the
@@ -1088,6 +1096,9 @@ impl UiBridge {
         self.frame = ViewFrame::default();
         self.drawn = None;
         self.host = host;
+        if let Some(host) = &self.host {
+            host.set_image_cell(self.image_cell);
+        }
         self.ui_status = None;
         self.style_rows.clear();
         self.ui_status_key = None;

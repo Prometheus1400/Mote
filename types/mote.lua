@@ -3162,6 +3162,49 @@ function mote.ui.register_layout(callback) end
 ---
 ---[`mote.vim`](plugin-vim.md) is a whole editor.
 
+---A picture that a tool call gave the model.
+---@class MoteToolImage
+---@field path string the file Mote kept of it, which stays when the original changes
+---@field media_type string such as `image/png`
+---@field width integer in pixels
+---@field height integer
+
+---A call whose result has images.
+---@class MoteToolImagesContext
+---@field name string the tool
+---@field call_id string
+---@field status MoteToolStatus
+---@field args MoteJsonValue what it was called with
+---@field width integer columns there are
+---@field images MoteToolImage[]
+
+---Add rows under a tool call whose result has images, such as `read` of a
+---screenshot. They go below the call however the look draws it, collapsed or
+---expanded. Every callback adds its rows. Only during setup; raises later.
+---
+---```lua
+---mote.ui.register_tool_images(function(call)
+---    return mote.ui.image_rows(call.images[1].path, { rows = 8 })
+---end)
+---```
+---@param callback fun(ctx: MoteToolImagesContext): MoteUiReturn
+---@return nil
+function mote.ui.register_tool_images(callback) end
+
+---Rows that show an image file, for a view or any other part a plugin draws.
+---The picture keeps its shape and is never larger than it is. The rows are text
+---of one span each, so they can be given a `padding` and can scroll like any
+---other row; don't change their `text` or `token`, or cut them shorter.
+---
+---Nil when the file is not an image that can be read, and when the terminal
+---can't show images: it needs the Kitty graphics protocol with Unicode
+---placeholders, as Kitty, Ghostty and Rex have. `MOTE_IMAGES=off` turns images
+---off and `MOTE_IMAGES=kitty` on.
+---@param path string a relative one starts at the session's folder
+---@param options? { columns?: integer, rows?: integer } the most cells it takes, 60 by 12 by default and at most 30 rows
+---@return MoteUiLine[]|nil
+function mote.ui.image_rows(path, options) end
+
 ---Decide what a paste into the composer becomes. Handlers are asked until one
 ---answers: those with a higher `priority` first, and in the order their plugins
 ---load among equals. Without an answer, the paste goes in as it is. A handler

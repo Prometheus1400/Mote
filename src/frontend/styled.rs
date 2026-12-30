@@ -1411,6 +1411,9 @@ pub fn layout_styled_line(line: &StyledLine, width: usize, palette: &dyn Palette
         .into_iter()
         .map(|glyph| {
             let mut style = palette.resolve(&glyph.style.token);
+            if let Some((r, g, b)) = super::graphics::color_of(glyph.style.token.as_str()) {
+                style.foreground = Color::Rgb(r, g, b);
+            }
             style.attributes = style.attributes.merge(glyph.style.attributes);
             if let Some(token) = glyph.style.background.as_ref().or(line.background.as_ref()) {
                 style.background = palette.resolve(token).background;

@@ -178,7 +178,7 @@ impl ImageStore {
 
     /// `None` for anything that is not a digest, so a description can never
     /// name a file outside the directory.
-    fn path(&self, sha256: &str) -> Option<PathBuf> {
+    pub fn path(&self, sha256: &str) -> Option<PathBuf> {
         let digest = sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit());
         digest.then(|| self.directory.join(sha256))
     }

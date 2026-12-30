@@ -29,12 +29,21 @@ impl Terminal {
     }
 
     /// The same, of this width and height.
-    pub fn open_sized(
+    pub fn open_sized(session: &Session, clock: Arc<dyn Clock>, size: (u16, u16)) -> Terminal {
+        Self::open_showing(session, clock, size, false)
+    }
+
+    /// The same, showing images when `images` holds.
+    pub fn open_showing(
         session: &Session,
         clock: Arc<dyn Clock>,
         (width, height): (u16, u16),
+        images: bool,
     ) -> Terminal {
-        let sink = CaptureSink::new(clock.clone());
+        let mut sink = CaptureSink::new(clock.clone());
+        if images {
+            sink = sink.with_images();
+        }
         let (input, trace) = (SharedQueueInput::new(), sink.typed_trace_handle());
         let config = LoopConfig {
             width,

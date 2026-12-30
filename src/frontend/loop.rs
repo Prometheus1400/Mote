@@ -740,6 +740,7 @@ where
     // (`ui_host() == None` keeps the legacy terminal exactly).
     let mut bridge = UiBridge::new();
     bridge.set_clock(clock.clone());
+    bridge.set_image_cell(sink.image_cell());
     let (saved_theme, preference_diagnostic) = match &settings_root {
         Some(root) => load_preference(root),
         None => (None, None),
@@ -753,6 +754,9 @@ where
         // (a retired VM must be able to drop). Track it weakly so a new
         // generation reusing an allocator address is still a different host.
         let initial_host = port.ui_host();
+        if let Some(host) = &initial_host {
+            host.set_image_cell(sink.image_cell());
+        }
         let theme_host = initial_host.as_ref().map(Arc::downgrade);
         let (theme, has_themes, diagnostics) =
             resolve_theme(initial_host.as_deref(), confirmed_theme.clone(), capability);

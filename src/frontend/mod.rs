@@ -11,6 +11,7 @@ pub mod composer;
 pub mod composer_elements;
 pub mod core;
 pub mod external_editor;
+pub mod graphics;
 pub mod input;
 pub mod link;
 pub mod list_picker;

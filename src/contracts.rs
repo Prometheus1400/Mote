@@ -2720,6 +2720,14 @@ pub struct PasteHandlerRef {
     pub priority: i64,
 }
 
+/// One `mote.ui.register_tool_images` callback: rows under a call whose result
+/// has images.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolImagesRef {
+    pub owner: String,
+    pub export: String,
+}
+
 /// One independent autocomplete filter/annotation step applied to
 /// candidate suggestions before the selected ranker (decision 0031).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
