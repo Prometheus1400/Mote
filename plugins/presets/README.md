@@ -31,12 +31,13 @@ To remove the presets altogether, delete the entry, or set `enabled = false`.
 blank row above and below the input. Messages and pickers use the native look.
 With `mote.line`, the footer shows the model and effort, whether thinking is
 visible, context when there is room, and then what other plugins add to it.
-`mote.activity` shows a quiet working row with elapsed time and the interrupt key,
-a blank row below the transcript. When the turn ends it shows the time it took and
-the share of input read from cache, after `failed` or `stopped` if it did not
-finish. The dashboard, queue, to-do list and subagent list use fewer headings and
-rows. The dock shows a count until opened. Notices and the questions of
-`mote.ask` use the same marks, without a shaded frame.
+`mote.activity` shows a quiet working row with elapsed time and the interrupt key.
+When the turn ends it shows the time it took and the share of input read from
+cache, after `failed` or `stopped` if it did not finish. The dashboard, queue,
+to-do list and subagent list use fewer headings and rows: widgets sit one blank
+row below the transcript, and queued messages drop their heading and line up
+with the tool and working rows. The dock shows a count until opened. Notices
+and the questions of `mote.ask` use the same marks, without a shaded frame.
 
 Install `mote.tools` to fold tool calls with this look.
 

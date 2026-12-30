@@ -12,9 +12,11 @@ Moving through `/theme` previews a palette on live surfaces only. Confirming one
 the plain terminal background with a muted prompt and one blank row above and
 below the input.
 The look passes compact defaults to the dashboard, footer, activity, queue,
-dock, to-do and subagent plugins. The widget stack starts without an extra
-blank row when `mote.widgets` is enabled. The footer shows model, effort and
-thinking visibility, with context from 48 columns. The activity row keeps the
+dock, to-do and subagent plugins. With `mote.widgets`, the widget stack sits
+one blank row below the transcript. The queue drops its heading, and its
+messages and hint line up with the tool and working rows. The footer shows
+model, effort and thinking visibility, with context from 48 columns. The
+activity row keeps the
 interrupt hint and elapsed time, and the summary keeps a failure or
 interruption status, elapsed time and the cached share of input. Both keep the
 default blank row above them: without it the working row, which has the mark and

@@ -156,7 +156,13 @@ return {
 				}, item)
 			end
 			local help = opts.hints and hint(opts, items, index, ctx)
-			if help then add({ { text = opts.indent }, { text = help, token = tokens.hint } }) end
+			if help then
+				-- Without a header the hint sits level with the words of the
+				-- messages, not under the heading that is not drawn.
+				local hint_indent = opts.indent
+				if not opts.header then hint_indent = hint_indent .. (" "):rep(mote.ui.display_width(opts.marker)) end
+				add({ { text = hint_indent }, { text = help, token = tokens.hint } })
+			end
 			local out = { lines = lines, selected = ctx.focused and tostring(selected) or nil }
 			if opts.render then out = opts.render(items, ctx, out) end
 			return out
