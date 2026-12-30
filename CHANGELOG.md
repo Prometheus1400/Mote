@@ -1,5 +1,24 @@
 # Release notes
 
+## v0.5.0 (2026-12-30)
+
+### What breaks
+
+- Collapse pastes with the mote.paste and mote.image plugins ([#137](https://github.com/Prometheus1400/Mote/pull/137))
+
+  Mote no longer collapses large pastes by itself. To keep it:
+
+  - Add `"mote.paste"` to the plugins of `Prometheus1400/Mote` in your `init.lua`.
+  - Run `mote plugins install`.
+
+### New
+
+- Show the images the model reads under the tool call ([#138](https://github.com/Prometheus1400/Mote/pull/138))
+- Keep image chips in sent messages ([#141](https://github.com/Prometheus1400/Mote/pull/141))
+- Bring the particle mark to the start screen, spinner and default themes ([#144](https://github.com/Prometheus1400/Mote/pull/144))
+- Keep the dashboard after the first message ([#146](https://github.com/Prometheus1400/Mote/pull/146))
+- Report agent status to terminals with OSC 7501 ([#149](https://github.com/Prometheus1400/Mote/pull/149))
+
 ## v0.4.1 (2026-12-30)
 
 ### New
