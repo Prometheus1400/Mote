@@ -575,6 +575,48 @@ async fn script_failure_still_attaches_settled_children() {
     within(hl.shutdown()).await;
 }
 
+/// `tool_result_accepted` tells plugins the outcome as the history has it,
+/// with what the script had done before it failed.
+#[tokio::test]
+async fn a_plugin_hears_what_a_failed_script_did() {
+    let fx = Fixture::new();
+    fx.write(
+        "plugins/heard.lua",
+        r#"return { setup = function()
+    local heard = "nothing"
+    mote.on("tool_result_accepted", function(result) heard = mote.json.encode(result) end)
+    mote.prompt.register_contributor(function() return "HEARD " .. heard end)
+end }"#,
+    );
+    let init = fx.write("plugins/init.lua", r#"return { "./heard.lua" }"#);
+    let model = QueueModel::new();
+    let code = "await tools.write({path:'a.txt', content:'x'}); throw new Error('boom');";
+    model.reply("", vec![call("c1", "codemode", json!({ "code": code }))]);
+    model.reply("recovered", vec![]);
+
+    let hl = fx.headless(model.clone(), Some(init), ToolOptions::default());
+    within(hl.create("s1")).await.unwrap();
+    turn_ok(&hl, "write and throw").await;
+    within(hl.shutdown()).await;
+
+    assert!(fx.path("work/a.txt").exists());
+    let request = request_joined(&model.requests()[1]);
+    let (_, heard) = request.split_once("HEARD ").expect("the plugin's text");
+    let heard: Value = serde_json::from_str(heard.lines().next().unwrap()).unwrap();
+    let records = session_records(&fx.store_root, "s1.jsonl");
+    let record = records
+        .iter()
+        .find(|record| record["pos"] == heard["pos"])
+        .expect("a record at the position the plugin heard");
+    assert_eq!(heard["outcome"], record["entry"]["outcome"]);
+    assert_eq!(heard["status"], json!("failed"));
+    let content = heard["outcome"]["content"].as_str().unwrap();
+    assert!(
+        content.contains("boom") && content.contains("Nested calls that ran: write succeeded."),
+        "{content}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 4. Indirect recursion: a Lua tool's nested codemode call is
 //    rejected (descendants inherit the restriction) and inspectable.

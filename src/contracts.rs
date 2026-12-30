@@ -1877,7 +1877,9 @@ pub trait ActiveTurn: Send + Sync {
     /// Publish the resolved effort currently being prepared for this turn.
     fn set_active_effort(&self, _resolved: Option<ResolvedEffort>) {}
 
-    fn record(&self, entry: Entry) -> Pending<'_, ResultOf<Pos>>;
+    /// Accept `entry` and return its record as the history has it: the session
+    /// adds to the outcome of a call what its nested calls did.
+    fn record(&self, entry: Entry) -> Pending<'_, ResultOf<Record>>;
     fn end_step(&self, reason: StepEnd) -> Pending<'_, ResultOf<Next>>;
     fn progress(&self, preview: Preview);
     /// The current attempt is being abandoned for another in the same step.
@@ -1924,7 +1926,7 @@ pub trait ActiveTurn: Send + Sync {
             kind,
             payload,
         });
-        self.record(entry)
+        Box::pin(async move { Ok(self.record(entry).await?.pos) })
     }
 }
 

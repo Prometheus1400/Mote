@@ -9,8 +9,8 @@ use tracing::field::Empty;
 
 use crate::contracts::{
     ActiveTurn, Call, CancelToken, EffortBoundary, Entry, Fault, Feedback, Model, ModelError, Next,
-    Outcome, Pending, Phase, Pos, Prepare, Preview, READ_TIMEOUT_CODE, Reply, Request, ResultOf,
-    RetryWait, Status, StepEnd, Stop, Tools, Usage,
+    Outcome, Pending, Phase, Pos, Prepare, Preview, READ_TIMEOUT_CODE, Record, Reply, Request,
+    ResultOf, RetryWait, Status, StepEnd, Stop, Tools, Usage,
 };
 use crate::retry::{RetryPolicy, jitter_sample};
 
@@ -25,9 +25,8 @@ pub const CANCEL_GRACE: Duration = Duration::from_millis(250);
 /// Awaited after each tool outcome has been recorded in the session.
 /// Listeners observe accepted outcomes only; an error fails the turn
 /// before any further dispatch. The call carries the tool name for
-/// listener payloads.
-pub type OutcomeHook =
-    Arc<dyn Fn(Call, Outcome, Pos) -> Pending<'static, ResultOf<()>> + Send + Sync>;
+/// listener payloads. The record is the outcome as the history has it.
+pub type OutcomeHook = Arc<dyn Fn(Call, Record) -> Pending<'static, ResultOf<()>> + Send + Sync>;
 
 /// Awaited after each assistant reply has been accepted in the
 /// session, before any of its calls dispatch or a completion check
@@ -732,7 +731,7 @@ async fn run_inner(
         step_trace.calls = Some(calls.len());
         let proposal = reply.text.clone();
         let assistant_pos = match turn.record(Entry::Assistant(reply)).await {
-            Ok(pos) => pos,
+            Ok(record) => record.pos,
             Err(fault) => {
                 step_trace.finish(fault_outcome(&fault, cancel));
                 return fail_or_interrupt(turn, cancel, Vec::new(), fault).await;
@@ -870,8 +869,8 @@ async fn run_inner(
                     }
                 }
             };
-            let recorded = match turn.record(Entry::Tool(outcome.clone())).await {
-                Ok(pos) => pos,
+            let recorded = match turn.record(Entry::Tool(outcome)).await {
+                Ok(record) => record,
                 Err(fault) => {
                     trace_skipped_calls(
                         &step_span,
@@ -886,7 +885,7 @@ async fn run_inner(
             if let Some(hook) = &hooks.after_outcome {
                 match race_cancel(
                     step_span
-                        .in_scope(|| hook(call.clone(), outcome, recorded))
+                        .in_scope(|| hook(call.clone(), recorded))
                         .instrument(step_span.clone()),
                     cancel,
                 )
@@ -1425,7 +1424,7 @@ mod tests {
             Arc::new(EmptyView)
         }
 
-        fn record(&self, entry: Entry) -> Pending<'_, ResultOf<Pos>> {
+        fn record(&self, entry: Entry) -> Pending<'_, ResultOf<Record>> {
             let failure = self.record_plan.lock().unwrap().pop_front();
             let result = if let Some(fault) = failure {
                 Err(fault)
@@ -1433,8 +1432,8 @@ mod tests {
                 let mut next = self.next_pos.lock().unwrap();
                 let pos = *next;
                 *next += 1;
-                self.entries.lock().unwrap().push((pos, entry));
-                Ok(pos)
+                self.entries.lock().unwrap().push((pos, entry.clone()));
+                Ok(Record { pos, entry })
             };
             Box::pin(async move { result })
         }
@@ -2192,7 +2191,7 @@ mod tests {
         let mut hooks = LoopHooks::new(prepare.clone());
         hooks.after_outcome = Some({
             let cancel = turn.cancel.clone();
-            Arc::new(move |_call, _outcome, _pos| {
+            Arc::new(move |_call, _record| {
                 let cancel = cancel.clone();
                 Box::pin(async move {
                     cancel.cancel();
@@ -2245,7 +2244,7 @@ mod tests {
         let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
         let entered = Arc::new(Mutex::new(Some(entered_tx)));
         let mut hooks = LoopHooks::new(prepare.clone());
-        hooks.after_outcome = Some(Arc::new(move |_call, _outcome, _pos| {
+        hooks.after_outcome = Some(Arc::new(move |_call, _record| {
             let entered = Arc::clone(&entered);
             Box::pin(async move {
                 if let Some(entered) = entered.lock().unwrap().take() {

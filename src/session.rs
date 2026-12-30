@@ -67,7 +67,7 @@ enum Command {
     Record {
         turn: TurnId,
         entry: Entry,
-        reply: oneshot::Sender<ResultOf<Pos>>,
+        reply: oneshot::Sender<ResultOf<Record>>,
     },
     EndStep {
         turn: TurnId,
@@ -961,7 +961,7 @@ impl ActiveTurn for TurnHandle {
         )
     }
 
-    fn record(&self, entry: Entry) -> Pending<'_, ResultOf<Pos>> {
+    fn record(&self, entry: Entry) -> Pending<'_, ResultOf<Record>> {
         let tx = self.tx.clone();
         let turn = self.turn;
         Box::pin(async move {
@@ -2469,7 +2469,13 @@ async fn inbox_task(
                         } else if state.held.is_some() {
                             Err(Fault::Busy)
                         } else {
-                            state.accept(turn, turn, entry, &writer_tx)
+                            let as_accepted = entry.clone();
+                            state
+                                .accept(turn, turn, entry, &writer_tx)
+                                .map(|pos| Record {
+                                    pos,
+                                    entry: as_accepted,
+                                })
                         };
                         if result.is_ok() {
                             if is_assistant {
@@ -3211,6 +3217,11 @@ mod tests {
         (start(store, observe), event_rx)
     }
 
+    /// Record `entry` and return its position.
+    async fn recorded(turn: &Arc<dyn ActiveTurn>, entry: Entry) -> ResultOf<Pos> {
+        Ok(turn.record(entry).await?.pos)
+    }
+
     async fn next_append(rx: &mut mpsc::UnboundedReceiver<AppendRequest>) -> AppendRequest {
         tokio::time::timeout(WAIT, rx.recv())
             .await
@@ -3261,7 +3272,7 @@ mod tests {
         entry: Entry,
         pos: Pos,
     ) {
-        assert_eq!(turn.record(entry.clone()).await, Ok(pos));
+        assert_eq!(recorded(turn, entry.clone()).await, Ok(pos));
         assert_eq!(next_event(event_rx).await, (turn_id, Event::Accepted(pos)));
         let request = next_append(store_rx).await;
         assert_eq!(request.record, Record { pos, entry });
@@ -3322,7 +3333,7 @@ mod tests {
         .await;
 
         let entry5 = tool_outcome("e1");
-        assert_eq!(turn.record(entry5.clone()).await, Ok(5));
+        assert_eq!(recorded(&turn, entry5.clone()).await, Ok(5));
         assert_eq!(next_event(&mut event_rx).await, (1, Event::Accepted(5)));
         let held_request = next_append(&mut store_rx).await;
         assert_eq!(
@@ -3358,7 +3369,7 @@ mod tests {
             text: "Changed recieve to receive.".into(),
             calls: Vec::new(),
         });
-        assert_eq!(turn.record(entry6.clone()).await, Ok(6));
+        assert_eq!(recorded(&turn, entry6.clone()).await, Ok(6));
         assert_eq!(next_event(&mut event_rx).await, (1, Event::Accepted(6)));
 
         let mut end_fut = turn.end_step(StepEnd::Answer);
@@ -3531,7 +3542,7 @@ mod tests {
         assert_eq!(next_event(&mut event_rx).await, (1, Event::Confirmed(1)));
 
         let entry2 = assistant_call("r1", "read");
-        assert_eq!(turn.record(entry2.clone()).await, Ok(2));
+        assert_eq!(recorded(&turn, entry2.clone()).await, Ok(2));
         assert_eq!(next_event(&mut event_rx).await, (1, Event::Accepted(2)));
         let held_request = next_append(&mut store_rx).await;
         assert_eq!(
@@ -3587,7 +3598,7 @@ mod tests {
         assert_eq!(next_event(&mut event_rx).await, (1, Event::Confirmed(1)));
 
         let entry2 = assistant_call("r1", "read");
-        assert_eq!(turn.record(entry2.clone()).await, Ok(2));
+        assert_eq!(recorded(&turn, entry2.clone()).await, Ok(2));
         assert_eq!(next_event(&mut event_rx).await, (1, Event::Accepted(2)));
         let held_request = next_append(&mut store_rx).await;
         assert_eq!(
@@ -3685,10 +3696,10 @@ mod tests {
             let (session, mut event_rx) = test_session(store);
             let (turn_id, turn) =
                 submit_confirmed(&session, &mut store_rx, &mut event_rx, "first").await;
-            assert_eq!(turn.record(assistant_call("r1", "read")).await, Ok(2));
+            assert_eq!(recorded(&turn, assistant_call("r1", "read")).await, Ok(2));
             let held_request = next_append(&mut store_rx).await;
             assert_eq!(held_request.record.pos, 2);
-            assert_eq!(turn.record(answer("done")).await, Ok(3));
+            assert_eq!(recorded(&turn, answer("done")).await, Ok(3));
             for pos in [2, 3] {
                 assert_eq!(
                     next_event(&mut event_rx).await,
@@ -4124,7 +4135,7 @@ mod tests {
             kind: "summary".into(),
             payload: serde_json::json!({ "covered_through": 2 }),
         });
-        assert_eq!(turn.record(summary).await, Ok(4));
+        assert_eq!(recorded(&turn, summary).await, Ok(4));
         assert_eq!(next_event(&mut event_rx).await, (1, Event::Accepted(4)));
         let req4 = next_append(&mut store_rx).await;
         req4.reply.send(Ok(4)).unwrap();
@@ -4495,7 +4506,7 @@ mod tests {
                 },
             }
         );
-        assert_eq!(turn.record(tool_outcome("c1")).await, Ok(2));
+        assert_eq!(recorded(&turn, tool_outcome("c1")).await, Ok(2));
         assert_eq!(
             next_event(&mut event_rx).await,
             (turn_id, Event::Accepted(2))
@@ -4565,7 +4576,10 @@ mod tests {
         assert!(!snapshot.calls.iter().any(|call| call.id == "c1:1"));
 
         // Fresh top-level call reusing the earlier step's id.
-        assert_eq!(turn.record(assistant_call("c1", "codemode")).await, Ok(3));
+        assert_eq!(
+            recorded(&turn, assistant_call("c1", "codemode")).await,
+            Ok(3)
+        );
         assert_eq!(
             next_event(&mut event_rx).await,
             (turn_id, Event::Accepted(3))
@@ -4622,7 +4636,7 @@ mod tests {
         let _ = next_live(&mut attached.receiver).await;
 
         // ...and the reused parent saves with the fresh child attached.
-        assert_eq!(turn.record(tool_outcome("c1")).await, Ok(4));
+        assert_eq!(recorded(&turn, tool_outcome("c1")).await, Ok(4));
         assert_eq!(
             next_event(&mut event_rx).await,
             (turn_id, Event::Accepted(4))
@@ -4824,7 +4838,7 @@ mod tests {
                 kind: "flood".into(),
                 payload: serde_json::json!({ "index": index }),
             });
-            assert_eq!(turn.record(entry).await, Ok(2 + index as u64));
+            assert_eq!(recorded(&turn, entry).await, Ok(2 + index as u64));
         }
         assert_eq!(next_live(&mut attached.receiver).await, LiveEvent::Overflow);
         assert_eq!(
@@ -4931,7 +4945,7 @@ mod tests {
             kind: "note".into(),
             payload: serde_json::json!({ "pos": 4 }),
         });
-        assert_eq!(turn.record(pending.clone()).await, Ok(4));
+        assert_eq!(recorded(&turn, pending.clone()).await, Ok(4));
         assert_eq!(
             next_event(&mut event_rx).await,
             (turn_id, Event::Accepted(4))
@@ -5323,7 +5337,7 @@ mod tests {
             session.follow_up("later".into()).await,
             Ok(ControlReply::QueuedForLater)
         );
-        assert_eq!(turn.record(answer("done")).await, Ok(2));
+        assert_eq!(recorded(&turn, answer("done")).await, Ok(2));
         assert_eq!(
             next_event(&mut event_rx).await,
             (turn_id, Event::Accepted(2))
@@ -5447,7 +5461,7 @@ mod tests {
             status: Status::Cancelled,
             content: "cancelled before dispatch: the tool did not run".into(),
         });
-        assert_eq!(turn.record(skipped.clone()).await, Ok(4));
+        assert_eq!(recorded(&turn, skipped.clone()).await, Ok(4));
         assert_eq!(
             next_event(&mut event_rx).await,
             (turn_id, Event::Accepted(4))
@@ -5535,7 +5549,7 @@ mod tests {
         let (session, mut event_rx) = test_session(store);
         let (turn_id, turn) =
             submit_confirmed(&session, &mut store_rx, &mut event_rx, "keep").await;
-        assert_eq!(turn.record(answer("done")).await, Ok(2));
+        assert_eq!(recorded(&turn, answer("done")).await, Ok(2));
         assert_eq!(
             next_event(&mut event_rx).await,
             (turn_id, Event::Accepted(2))
@@ -5581,7 +5595,7 @@ mod tests {
             session.follow_up("later".into()).await,
             Ok(ControlReply::QueuedForLater)
         );
-        assert_eq!(turn.record(answer("done")).await, Ok(2));
+        assert_eq!(recorded(&turn, answer("done")).await, Ok(2));
         assert_eq!(
             next_event(&mut event_rx).await,
             (turn_id, Event::Accepted(2))
@@ -5879,7 +5893,7 @@ mod tests {
         let (turn_id, turn) =
             submit_confirmed(&session, &mut store_rx, &mut event_rx, "first").await;
         let mut attachment = session.attach().await.unwrap();
-        assert_eq!(turn.record(answer("done")).await, Ok(2));
+        assert_eq!(recorded(&turn, answer("done")).await, Ok(2));
         assert_eq!(
             next_event(&mut event_rx).await,
             (turn_id, Event::Accepted(2))
@@ -5995,7 +6009,7 @@ mod tests {
         let (store, mut store_rx) = controlled_store();
         let (session, mut event_rx) = test_session(store);
         let (turn_id, turn) = submit_confirmed(&session, &mut store_rx, &mut event_rx, "go").await;
-        assert_eq!(turn.record(answer("done")).await, Ok(2));
+        assert_eq!(recorded(&turn, answer("done")).await, Ok(2));
         assert_eq!(
             next_event(&mut event_rx).await,
             (turn_id, Event::Accepted(2))
@@ -6060,7 +6074,7 @@ mod tests {
         let (store, mut store_rx) = controlled_store();
         let (session, mut event_rx) = test_session(store);
         let (turn_id, turn) = submit_confirmed(&session, &mut store_rx, &mut event_rx, "go").await;
-        assert_eq!(turn.record(answer("done")).await, Ok(2));
+        assert_eq!(recorded(&turn, answer("done")).await, Ok(2));
         assert_eq!(
             next_event(&mut event_rx).await,
             (turn_id, Event::Accepted(2))
@@ -6230,7 +6244,7 @@ mod tests {
             session.follow_up("next persisted".into()).await,
             Ok(ControlReply::QueuedForLater)
         );
-        assert_eq!(turn.record(answer("done")).await, Ok(2));
+        assert_eq!(recorded(&turn, answer("done")).await, Ok(2));
         assert_eq!(
             next_event(&mut event_rx).await,
             (turn_id, Event::Accepted(2))
@@ -6419,7 +6433,7 @@ mod tests {
         let (turn_id, turn) =
             submit_confirmed(&session, &mut store_rx, &mut event_rx, "first").await;
         let mut attached = session.attach().await.unwrap();
-        assert_eq!(turn.record(answer("unsaveable")).await, Ok(2));
+        assert_eq!(recorded(&turn, answer("unsaveable")).await, Ok(2));
         assert_eq!(
             next_event(&mut event_rx).await,
             (turn_id, Event::Accepted(2))
@@ -6470,7 +6484,7 @@ mod tests {
         let (turn_id, turn) =
             submit_confirmed(&session, &mut store_rx, &mut event_rx, "first").await;
         let mut attached = session.attach().await.unwrap();
-        assert_eq!(turn.record(answer("unsaveable")).await, Ok(2));
+        assert_eq!(recorded(&turn, answer("unsaveable")).await, Ok(2));
         assert_eq!(
             next_event(&mut event_rx).await,
             (turn_id, Event::Accepted(2))

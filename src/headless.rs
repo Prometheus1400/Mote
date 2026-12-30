@@ -46,7 +46,7 @@ use crate::contracts::{
     ActiveTurn, AgentMessage, Appender, ByteStore, CancelToken, CharEstimator, CommandHandler,
     ControlReply, DirectModel, DirectRequest, Entry, ExtensionEntry, Fault, ForkRequest,
     InvokeOutcome, Limits, Model, ModelAddress, ModelResolver, Observe, OutcomeData, Pending,
-    PendingInput, PendingTurn, Pos, Preview, QueueChange, Request, ResultOf, Services,
+    PendingInput, PendingTurn, Pos, Preview, QueueChange, Record, Request, ResultOf, Services,
     SessionBackend, SessionDescriptor, Status, StepEnd, Tools, UserText,
 };
 use crate::effort::{EffortChoice, EffortLevel};
@@ -2231,7 +2231,7 @@ impl HeadlessCore {
         let listener_direct = direct_model.clone();
         let listener_turn = Arc::clone(&turn);
         let listener_report = Arc::clone(&report);
-        let after_outcome: crate::agent_loop::OutcomeHook = Arc::new(move |call, outcome, pos| {
+        let after_outcome: crate::agent_loop::OutcomeHook = Arc::new(move |call, record| {
             let listener_loaded = Arc::clone(&listener_loaded);
             let listener_tools = listener_tools.clone();
             let listener_direct = listener_direct.clone();
@@ -2247,6 +2247,13 @@ impl HeadlessCore {
                     .filter(|listener| listener.event == "tool_result_accepted")
                     .cloned()
                     .collect();
+                let Record {
+                    pos,
+                    entry: Entry::Tool(outcome),
+                } = record
+                else {
+                    return Ok(());
+                };
                 if listeners.is_empty() {
                     return Ok(());
                 }
