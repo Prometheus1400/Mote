@@ -327,6 +327,31 @@ test("ctrl+o unfolds a folded group line to native detail and back in a real ses
 	t:close()
 end)
 
+test("a queued message sits below a blank row, level with the working row", function()
+	local s = start("'mote.queue', 'mote.activity', { 'mote.ui.presets', opts = { preset = 'mote-minimal' } }")
+	local t = s:terminal()
+	local gate = s:expect({ text = "ANSWER", hold = true })
+	s:expect_reply("NEXT")
+	s:start("go")
+	s:until_asked(1)
+	s:followup("later")
+	t:shows({ "queue later", "enter to steer" })
+	local rows = t:live().rows
+	local at
+	for index, row in ipairs(rows) do
+		if row:find("queue later", 1, true) then at = index end
+	end
+	assert(at, table.concat(rows, "\n"))
+	eq(rows[at - 1], "")
+	local hint = rows[at + 1]
+	has(hint, "enter to steer")
+	eq(rows[at]:find("queue", 1, true), 4)
+	eq(rows[at]:find("queue", 1, true), hint:find("enter", 1, true))
+	gate:release()
+	s:settled_after(2)
+	t:close()
+end)
+
 test("minimal activity sums up a turn, apart from the transcript", function()
 	local s = start("'mote.activity', { 'mote.ui.presets', opts = { preset = 'mote-minimal' } }")
 	local function activity()

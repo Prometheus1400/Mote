@@ -183,7 +183,6 @@ return function(mote)
 
 	return {
 		margin = { left = 1 },
-		widgets = { top = 0 },
 		activity = {
 			working = {
 				frames = { "·" },
@@ -219,7 +218,8 @@ return function(mote)
 				tokens = { mark = "text.muted", marker = "text.muted" },
 			},
 		},
-		queue = { header = false },
+		-- No heading: the messages and hint line up with the tool and working labels.
+		queue = { header = false, indent = "" },
 		dock = { icons = { running = "·" }, tokens = { icons = { running = "text.muted" } } },
 		todo = { widget = { heading = "", rail = { row = "", last = "" } } },
 		subagents = {

@@ -129,6 +129,22 @@ test("the user chooses how it looks", function()
 	t:shows({ "↳ 2 queued · 1 more", "    beta", "own row for 2" }, { "alpha", "to manage" })
 end)
 
+test("without a header the hint lines up with the messages", function()
+	local _, t = start("{ header = false }")
+	t:send("alpha")
+	t:shows({ "queue alpha", "enter to steer" })
+	local rows = t:live().rows
+	local message, hint
+	for _, row in ipairs(rows) do
+		if row:find("queue alpha", 1, true) then message = row end
+		if row:find("enter to steer", 1, true) then hint = row end
+	end
+	assert(message, "no message row")
+	assert(hint, "no hint row")
+	eq(message:find("queue", 1, true), 5)
+	eq(message:find("queue", 1, true), hint:find("enter", 1, true))
+end)
+
 test("any plugin hears of the queue and can send the draft", function()
 	local s, t = start(
 		"{}",
