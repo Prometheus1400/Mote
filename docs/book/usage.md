@@ -158,8 +158,8 @@ rather than waiting in the queue. `/help` lists them; the important ones are
 lists sessions from this directory; Ctrl+A widens the list to every directory
 in the store. `/resume ID` or `/resume NAME` goes straight to it, prompting only
 when several sessions share the name. `/session` describes the current route,
-directory, budget and token totals. `/history` prints more transcript rows
-than a normal rebuild.
+directory, budget and token totals. `/history n` shows the newest `n` records
+and `/history all` shows the entire session.
 
 A session resumes in its original directory. `/resume`, `/new`, `/rewind`,
 `/fork` and `/reload` refuse while a turn is running or messages are queued.

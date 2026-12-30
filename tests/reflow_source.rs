@@ -357,7 +357,7 @@ async fn replay_matches_fresh_render_across_widths() {
         assert_eq!(replay.boundary.session, snap.session);
         assert_eq!(replay.boundary.through, records.len() as Pos);
         assert!(!replay.stats.truncated);
-        assert!(replay.stats.pages_read <= 17);
+        assert!(replay.stats.pages_read <= TRANSCRIPT_ROW_BUDGET.div_ceil(MAX_PAGE_ENTRIES) + 1);
     }
 }
 
@@ -414,12 +414,13 @@ async fn replay_renders_grouped_tools_through_current_hooks() {
 
 #[tokio::test]
 async fn replay_row_cap_is_exact_at_budget_and_bounds_long_histories() {
+    let page_budget = TRANSCRIPT_ROW_BUDGET.div_ceil(MAX_PAGE_ENTRIES) + 1;
     // (records, expect truncation). Each record is one row at width 80.
     for (count, truncated) in [
         (10usize, false),
         (TRANSCRIPT_ROW_BUDGET, false),
         (TRANSCRIPT_ROW_BUDGET + 1, true),
-        (1300, true),
+        (TRANSCRIPT_ROW_BUDGET + 300, true),
         (10_000, true),
     ] {
         let records: Vec<Record> = (1..=count as Pos)
@@ -439,10 +440,16 @@ async fn replay_row_cap_is_exact_at_budget_and_bounds_long_histories() {
             pages.load(Ordering::SeqCst),
             "count={count}"
         );
-        assert!(stats.pages_read <= 17, "count={count} stats={stats:?}");
-        assert!(stats.records_read <= 17 * MAX_PAGE_ENTRIES, "count={count}");
         assert!(
-            stats.retained_records <= 17 * MAX_PAGE_ENTRIES,
+            stats.pages_read <= page_budget,
+            "count={count} stats={stats:?}"
+        );
+        assert!(
+            stats.records_read <= page_budget * MAX_PAGE_ENTRIES,
+            "count={count}"
+        );
+        assert!(
+            stats.retained_records <= page_budget * MAX_PAGE_ENTRIES,
             "count={count}"
         );
         assert!(replay.rows.len() <= TRANSCRIPT_ROW_BUDGET, "count={count}");
@@ -476,7 +483,10 @@ async fn replay_row_cap_is_exact_at_budget_and_bounds_long_histories() {
 
 #[tokio::test]
 async fn oversized_source_keeps_newest_bounded_suffix() {
-    let huge = format!("{}TAIL-MARKER-999", "新".repeat(100_000));
+    let huge = format!(
+        "{}TAIL-MARKER-999",
+        "新".repeat(TRANSCRIPT_SOURCE_BYTE_BUDGET / 3 + 1000)
+    );
     let records = vec![user(1, huge)];
     let (port, _) = ReplayPort::new(records);
     let mut core = TerminalCore::new(40, 24);
@@ -548,22 +558,27 @@ async fn page_failures_are_reported_and_never_silently_drop_records() {
 
 #[tokio::test]
 async fn page_cap_exhaustion_retains_bounded_tail_with_notice() {
-    let records: Vec<Record> = (1..=40)
+    let page_budget = TRANSCRIPT_ROW_BUDGET.div_ceil(MAX_PAGE_ENTRIES) + 1;
+    let count = page_budget + 10;
+    let records: Vec<Record> = (1..=count as Pos)
         .map(|pos| assistant(pos, format!("step {pos}"), Vec::new()))
         .collect();
     let (port, pages) = ReplayPort::with_mode(records, PageMode::StepOne);
     let mut core = TerminalCore::new(60, 24);
-    let _ = core.on_attached_replaying(snapshot(40));
+    let _ = core.on_attached_replaying(snapshot(count as Pos));
     let replay = core
         .prepare_replay(port, None)
         .await
         .expect("page exhaustion truncates instead of failing the display");
-    assert!(replay.stats.pages_read <= 17);
-    assert!(pages.load(Ordering::SeqCst) <= 17);
+    assert!(replay.stats.pages_read <= page_budget);
+    assert!(pages.load(Ordering::SeqCst) <= page_budget);
     assert!(replay.stats.truncated);
     let body = joined(&replay.rows);
     assert!(body.contains("older messages hidden"));
-    assert!(body.contains("step 40"), "newest record missing: {body}");
+    assert!(
+        body.contains(&format!("step {count}")),
+        "newest record missing: {body}"
+    );
     assert!(replay.rows.len() <= TRANSCRIPT_ROW_BUDGET);
 }
 

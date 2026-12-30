@@ -23,9 +23,9 @@ use std::time::Instant;
 
 use super::shell::LocalRun;
 use super::{
-    HistoryDepth, REPLAY_NOTICE_BYTE_BUDGET, REPLAY_NOTICE_LIMIT, ReplayNotice, ReplayNoticeTone,
-    ReplayStats, ReplayStream, ReplayView, TRANSCRIPT_STREAM_BYTE_BUDGET, TranscriptBoundary,
-    TranscriptReplay, bounded_suffix, record_block_kind,
+    REPLAY_NOTICE_BYTE_BUDGET, REPLAY_NOTICE_LIMIT, ReplayNotice, ReplayNoticeTone, ReplayStats,
+    ReplayStream, ReplayView, TRANSCRIPT_STREAM_BYTE_BUDGET, TranscriptBoundary, TranscriptReplay,
+    bounded_suffix, record_block_kind,
 };
 use crate::contracts::{Call, Entry, Fault, MAX_PAGE_ENTRIES, Pos, Record, ResultOf};
 use crate::extensions::host::Loaded;
@@ -44,16 +44,7 @@ use crate::terminal::frontend::tool_presentation::{
 use crate::user_shell::ShellRecord;
 
 /// Names the action that shows more. Stays one short line at any width.
-fn older_history_notice(record_capped: bool) -> String {
-    if record_capped {
-        format!(
-            "older messages hidden · /history <n> or /history all (capped at {} records)",
-            super::HISTORY_ALL_RECORD_CAP
-        )
-    } else {
-        "older messages hidden · /history <n> or /history all".to_string()
-    }
-}
+const OLDER_HISTORY_NOTICE: &str = "older messages hidden · /history <n> or /history all";
 
 #[derive(Clone)]
 pub(super) struct ReplaySnapshot {
@@ -117,7 +108,7 @@ async fn replay_inner<P: SessionPort + 'static>(
     let width = snapshot.width.max(1);
     let boundary = &snapshot.boundary;
     let budget = snapshot.view.budget();
-    let page_budget = budget.rows.div_ceil(MAX_PAGE_ENTRIES) + 1;
+    let page_budget = budget.rows.div_ceil(MAX_PAGE_ENTRIES).saturating_add(1);
     let notice_rows = match host.as_deref() {
         Some(loaded) => notice_overrides(loaded, snapshot).await,
         None => HashMap::new(),
@@ -184,7 +175,6 @@ async fn replay_inner<P: SessionPort + 'static>(
     let mut raw_rows: Vec<StyledLine> = Vec::new();
     let mut raw_last: Option<BlockKind> = None;
     let mut rendered_count: Option<usize> = None;
-    let mut record_capped = false;
     let mut pages_to_fetch = 1usize;
     let mut page_hint: Option<usize> = None;
     let mut tool_summary = host.as_ref().map(|_| {
@@ -229,8 +219,6 @@ async fn replay_inner<P: SessionPort + 'static>(
                         continue;
                     }
                     if retained.len() >= budget.records {
-                        // Only `/history` sets a record cap; the notice says so.
-                        record_capped = true;
                         history_truncated = true;
                         stop = true;
                         break;
@@ -338,9 +326,7 @@ async fn replay_inner<P: SessionPort + 'static>(
                 session: boundary.session.clone(),
                 after: 0,
                 order: u64::MAX,
-                text: older_history_notice(
-                    record_capped && snapshot.view.history == HistoryDepth::All,
-                ),
+                text: OLDER_HISTORY_NOTICE.to_string(),
                 tone: ReplayNoticeTone::Muted,
                 owner: None,
                 persist: false,

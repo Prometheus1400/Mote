@@ -11,7 +11,8 @@ use mote::contracts::{
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::Loaded;
 use mote::terminal::frontend::core::{
-    EXPANDED_ROW_BUDGET, EXPANDED_SOURCE_BYTE_BUDGET, HistoryDepth, TerminalCore, TranscriptReplay,
+    EXPANDED_ROW_BUDGET, EXPANDED_SOURCE_BYTE_BUDGET, HISTORY_ROW_CAP, HistoryDepth,
+    TRANSCRIPT_ROW_BUDGET, TRANSCRIPT_SOURCE_BYTE_BUDGET, TerminalCore, TranscriptReplay,
 };
 use mote::terminal::frontend::styled::StyledLine;
 
@@ -82,7 +83,11 @@ async fn collapsed_replay_keeps_its_budget_and_the_same_notice() {
     let (port, _pages) = ReplayPort::new(records);
     let replay = replay_with(port, 2, false, None).await;
     let text = joined(&replay.rows);
-    assert!(replay.rows.len() <= 1000, "rows={}", replay.rows.len());
+    assert!(
+        replay.rows.len() <= TRANSCRIPT_ROW_BUDGET,
+        "rows={}",
+        replay.rows.len()
+    );
     assert!(
         text.contains("older messages hidden · /history <n> or /history all"),
         "{text}"
@@ -104,23 +109,35 @@ async fn history_n_shows_the_newest_n_records_in_the_current_mode() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn history_all_stops_at_the_named_record_cap() {
-    let records: Vec<Record> = (1..=5600).map(|pos| user(pos, format!("m{pos}"))).collect();
+async fn history_all_shows_every_record_beyond_the_old_caps() {
+    let count = 13_000;
+    let records: Vec<Record> = (1..=count as Pos)
+        .map(|pos| user(pos, format!("m{pos}")))
+        .collect();
     let (port, _pages) = ReplayPort::new(records);
-    let replay = replay_with(port, 5600, false, Some(HistoryDepth::All)).await;
+    let replay = replay_with(port, count as Pos, false, Some(HistoryDepth::All)).await;
     let text = joined(&replay.rows);
-    assert!(text.contains("m5600"), "newest kept: {text}");
-    assert!(text.contains("5000 records"), "{text}");
+    assert_eq!(replay.stats.retained_records, count);
+    assert!(!replay.stats.truncated);
     assert!(
-        replay.stats.retained_records <= 5000,
-        "records={}",
-        replay.stats.retained_records
+        replay.rows.len() > HISTORY_ROW_CAP,
+        "rows={}",
+        replay.rows.len()
+    );
+    assert!(
+        text.lines().any(|line| line.trim() == "m1"),
+        "oldest record missing"
+    );
+    assert!(
+        !text.contains("older messages hidden"),
+        "history all should not truncate: {text}"
     );
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn toggling_twice_replays_the_collapsed_budget_again() {
-    let body: String = (1..=3000).map(|line| format!("row {line}\n\n")).collect();
+    let lines = (TRANSCRIPT_ROW_BUDGET + EXPANDED_ROW_BUDGET) / 2;
+    let body: String = (1..=lines).map(|line| format!("row {line}\n\n")).collect();
     let records = vec![assistant(1, body, Vec::new()), user(2, "tail")];
     let (port, _pages) = ReplayPort::new(records);
     let mut core = TerminalCore::new(60, 24);
@@ -133,7 +150,7 @@ async fn toggling_twice_replays_the_collapsed_budget_again() {
     let _ = core.toggle_expanded();
     let collapsed = core.prepare_replay(port, None).await.expect("collapsed");
     assert!(expanded.rows.len() > collapsed.rows.len());
-    assert!(collapsed.rows.len() <= 1000);
+    assert!(collapsed.rows.len() <= TRANSCRIPT_ROW_BUDGET);
 }
 
 /// Timing of one Ctrl+O toggle: the key-to-finished-replay path without the
@@ -450,7 +467,8 @@ async fn hidden_thinking_does_not_spend_the_history_source_budget() {
     let Entry::Assistant(reply) = &mut large.entry else {
         unreachable!()
     };
-    reply.thinking = "long thinking row\n".repeat(40_000);
+    let thinking_line = "long thinking row\n";
+    reply.thinking = thinking_line.repeat(TRANSCRIPT_SOURCE_BYTE_BUDGET / thinking_line.len() + 10);
     let (port, _) = ReplayPort::new(vec![user(1, "earlier prompt"), large]);
     let mut core = TerminalCore::new(80, 24);
     core.on_attached_replaying(snapshot(2));
@@ -463,10 +481,7 @@ async fn hidden_thinking_does_not_spend_the_history_source_budget() {
     core.toggle_thinking();
     let visible = core.prepare_replay(port, None).await.unwrap();
     assert!(visible.stats.truncated);
-    assert!(
-        visible.stats.retained_source_bytes
-            <= mote::terminal::frontend::core::TRANSCRIPT_SOURCE_BYTE_BUDGET
-    );
+    assert!(visible.stats.retained_source_bytes <= TRANSCRIPT_SOURCE_BYTE_BUDGET);
     let text = joined(&visible.rows);
     assert!(
         text.contains("long thinking row") && text.contains("newest answer"),
