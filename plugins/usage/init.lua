@@ -1,5 +1,5 @@
--- mote.usage: read-only subscription and balance limits in the footer, via
--- line items from plugins/line, and a /usage report. Ported from pi-usage.
+-- mote.usage: Codex and OpenCode Go limits in the footer, via the line items of
+-- mote.line, and a /usage report. Parts are ported from pi-usage.
 
 local restyle = require("bundled.look")
 local format = require("./format.lua")
@@ -26,15 +26,30 @@ local DEFAULTS = {
 		warning = "warning",
 		error = "error",
 	},
-	providers = {
-		chatgpt = true,
-		anthropic = true,
-		openrouter = true,
-		deepseek = true,
-		moonshot = true,
-		kimi = true,
+	providers = { "chatgpt", "opencode-go" },
+	words = {
+		codex = "Codex",
+		opencode_go = "OpenCode Go",
+		opencode_go_short = "Go",
+		five_hour = "5-hour",
+		weekly = "Weekly",
+		monthly = "Monthly",
+		primary = "Primary",
+		secondary = "Secondary",
+		code_review = "Code review",
+		unlimited_credits = "unlimited credits",
+		credits = "credits",
+		title = "⚡ Usage Limits",
+		resets_in = "resets in",
+		reset_passed = "reset passed",
+		no_data = "No usage data yet — run /usage refresh.",
+		no_providers = "No limits to show. Sign in to ChatGPT or OpenCode Go with /login.",
+		checking = "Checking usage limits. The report follows.",
+		stale = "Not refreshed",
+		refused = "sign-in refused",
+		denied = "Could not use the sign-in. Try /login.",
+		unexpected = "unexpected response",
 	},
-	words = {},
 }
 
 return {
@@ -44,58 +59,63 @@ return {
 
 		local snapshot = { checked_at = 0, providers = {} }
 		local loading = false
-		local last_checked = 0
-
-		local function deps()
-			return {
-				http = function(spec) return mote.http.request(spec) end,
-				decode = mote.json.decode,
-				now = os.time(),
-			}
-		end
+		-- `/usage` was asked for while a check ran, so the check posts the report.
+		local report_wanted = false
 
 		local function emit_change()
-			mote.emit("usage.changed", { loading = loading, checked_at = snapshot.checked_at or 0 })
+			mote.emit("usage.changed", { loading = loading, checked_at = snapshot.checked_at })
 			mote.ui.request_refresh("<status>")
+		end
+
+		local function show_report()
+			local lines = format.report_lines(snapshot, current_opts(), os.time())
+			mote.ui.notify(table.concat(lines, "\n"), { level = "info" })
 		end
 
 		local function refresh()
 			if loading then return snapshot end
 			loading = true
 			emit_change()
-			local ok, result = pcall(providers.collect, current_opts(), deps())
+			local o = current_opts()
+			local ok, result = pcall(providers.collect, o.providers, o.words, {
+				http = mote.http.request,
+				decode = mote.json.decode,
+				now = os.time(),
+			})
 			loading = false
-			last_checked = os.time()
-			if ok and type(result) == "table" then snapshot = result end
+			if ok then snapshot = providers.keep_readings(snapshot, result) end
 			emit_change()
+			if report_wanted then
+				report_wanted = false
+				show_report()
+			end
 			return snapshot
 		end
 
-		local function show_report()
-			local o = current_opts()
-			local lines = format.report_lines(snapshot, o, os.time())
-			mote.ui.notify(table.concat(lines, "\n"), { level = "info" })
-		end
-
 		if opts.command ~= false then
-			mote.commands.register(opts.command or "usage", function(call)
-				local action = ((call.arguments or {})[1] or ""):lower()
-				if action == "refresh" or (snapshot.checked_at or 0) == 0 then refresh() end
+			mote.commands.register(opts.command, function(call)
+				local action = (call.arguments[1] or ""):lower()
+				if loading then
+					report_wanted = true
+					mote.ui.notify(current_opts().words.checking, { level = "info" })
+					return
+				end
+				if action == "refresh" or snapshot.checked_at == 0 then refresh() end
 				show_report()
 			end, {
-				description = "Show usage limits and balances (or refresh them now)",
+				description = "Show usage limits (or refresh them now)",
 				completions = { "refresh" },
 			})
 		end
 
 		mote.extensions.export("get", function() return snapshot end)
-		mote.extensions.export("refresh", function() return refresh() end)
+		mote.extensions.export("refresh", refresh)
 
 		mote.extensions.export("line_items", function()
 			local o = current_opts()
 			if o.line == false then return {} end
-			local spans = type(o.render) == "function" and o.render(snapshot, o, os.time())
-				or format.footer_spans(snapshot, o, os.time())
+			local draw = o.render or format.footer_spans
+			local spans = draw(snapshot, o, os.time())
 			if not spans or #spans == 0 then return {} end
 			return { { id = ITEM_ID, spans = spans, when = "main" } }
 		end)
@@ -112,15 +132,14 @@ return {
 		local function schedule_ui_tick(seconds)
 			if seconds and seconds > 0 then
 				mote.timers.after("ui-tick", math.max(1000, math.floor(seconds * 1000)), function()
-					local o = current_opts()
 					local now = os.time()
 					local expired = false
-					for _, entry in ipairs(snapshot.providers or {}) do
-						for _, w in ipairs(entry.windows or {}) do
+					for _, entry in ipairs(snapshot.providers) do
+						for _, w in ipairs(entry.windows) do
 							if w.reset_at and w.reset_at <= now then expired = true end
 						end
 					end
-					if expired and now - last_checked >= (o.expired_debounce_seconds or 300) then
+					if expired and now - snapshot.checked_at >= current_opts().expired_debounce_seconds then
 						refresh()
 					else
 						mote.ui.request_refresh("<status>")
@@ -131,7 +150,7 @@ return {
 		end
 
 		if opts.refresh_on_start then
-			mote.timers.after("startup-refresh", math.max(0, opts.startup_delay_ms or 2000), function() refresh() end)
+			mote.timers.after("startup-refresh", math.max(0, opts.startup_delay_ms), function() refresh() end)
 		end
 		schedule_auto(opts.refresh_minutes)
 		schedule_ui_tick(opts.ui_refresh_seconds)

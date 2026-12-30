@@ -1778,8 +1778,8 @@ function mote.model.request(request) end
 function mote.model.list() end
 
 ---@class MoteHttpRequest
----@field connection string a connection name from `/login` or `connections.json` (`chatgpt`, `anthropic`, or a configured endpoint name such as `openrouter` or `deepseek`)
----@field url string a root-relative path such as `/backend-api/wham/usage` on that connection's origin, or a full `https://…` URL on that origin; `chatgpt` allows only `/backend-api/wham/usage` on `https://chatgpt.com` and `anthropic` allows only `/api/oauth/usage` on `https://api.anthropic.com` (with an OAuth token)
+---@field connection string a connection name from `/login` or `connections.json` (`chatgpt`, `opencode-go`, or a configured endpoint name such as `openrouter`)
+---@field url string a root-relative path such as `/backend-api/wham/usage` on that connection's origin, or a full `https://…` URL on that origin; `chatgpt` allows only `/backend-api/wham/usage` on `https://chatgpt.com` and `opencode-go` allows only `/inference/go/v1/usage` on `https://opencode.ai`
 
 ---@class MoteHttpResponse
 ---@field status number HTTP status (including non-2xx statuses)
@@ -1794,10 +1794,10 @@ function mote.model.list() end
 ---Only `GET` is supported; extensions cannot set headers or a request body,
 ---and response headers are not returned.
 ---
----`chatgpt` and `anthropic` (OAuth tokens only) check fixed usage endpoints.
----A configured endpoint from `connections.json` may call its own origin's
----usage or balance endpoint. `api-key` and `opencode-go` have no usage
----endpoint to query and return `"unavailable"`.
+---`chatgpt` and `opencode-go` check one fixed usage endpoint each. A configured
+---endpoint from `connections.json` may call its own origin's usage or balance
+---endpoint. `api-key` and `anthropic` have no usage endpoint to query and return
+---`"unavailable"`.
 ---
 ---```lua
 ---mote.commands.register("key-spend", function()

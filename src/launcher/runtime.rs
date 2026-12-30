@@ -1726,8 +1726,8 @@ fn connection_http_origins(
 ) -> Result<Vec<String>, ConnectionHttpError> {
     match connection {
         CHATGPT_CONNECTION_ID => Ok(vec!["https://chatgpt.com".to_string()]),
-        ANTHROPIC_CONNECTION_ID => Ok(vec!["https://api.anthropic.com".to_string()]),
-        API_KEY_CONNECTION_ID | OPENCODE_GO_CONNECTION_ID => Err(ConnectionHttpError::Unavailable(
+        OPENCODE_GO_CONNECTION_ID => Ok(vec!["https://opencode.ai".to_string()]),
+        API_KEY_CONNECTION_ID | ANTHROPIC_CONNECTION_ID => Err(ConnectionHttpError::Unavailable(
             format!("connection `{connection}` has no read-only usage endpoint"),
         )),
         _ => {
@@ -1744,9 +1744,16 @@ fn connection_http_origins(
 fn connection_http_builtin_path(connection: &str) -> Option<&'static str> {
     match connection {
         CHATGPT_CONNECTION_ID => Some("/backend-api/wham/usage"),
-        ANTHROPIC_CONNECTION_ID => Some("/api/oauth/usage"),
+        OPENCODE_GO_CONNECTION_ID => Some("/inference/go/v1/usage"),
         _ => None,
     }
+}
+
+fn user_agent() -> (String, String) {
+    (
+        "user-agent".to_string(),
+        mote::providers::opencode_go::USER_AGENT.to_string(),
+    )
 }
 
 async fn connection_http_target(
@@ -1773,34 +1780,31 @@ async fn connection_http_target(
             .map_err(connection_http_auth)?;
             let token = credential.secret();
             let account_id = chatgpt_account_id(token).ok_or_else(|| {
-                ConnectionHttpError::Unavailable(
+                ConnectionHttpError::Denied(
                     "the ChatGPT sign-in has no account ID; sign in again with /login".to_string(),
                 )
             })?;
             Ok(ConnectionHttpTarget {
-                headers: Vec::new(),
+                headers: vec![user_agent()],
                 auth: vec![
                     ("authorization".to_string(), format!("Bearer {token}")),
                     ("chatgpt-account-id".to_string(), account_id),
                 ],
             })
         }
-        ANTHROPIC_CONNECTION_ID => {
-            let secret = state.stored_key(connection).map_err(connection_http_auth)?;
-            if !secret.trim_start().starts_with("sk-ant-oat") {
-                return Err(ConnectionHttpError::Unavailable(
-                    "Claude usage limits need an OAuth subscription token (`sk-ant-oat…`)"
-                        .to_string(),
-                ));
-            }
+        OPENCODE_GO_CONNECTION_ID => {
+            // No key is not a refused one: the connection is just not in use.
+            let secret = state
+                .settings
+                .key(connection)
+                .map_err(|error| ConnectionHttpError::Denied(error.to_string()))?
+                .ok_or_else(|| {
+                    ConnectionHttpError::Unavailable(format!(
+                        "no credential is stored for {connection}; use /login or /models"
+                    ))
+                })?;
             Ok(ConnectionHttpTarget {
-                headers: vec![
-                    ("anthropic-version".to_string(), "2023-06-01".to_string()),
-                    (
-                        "anthropic-beta".to_string(),
-                        "claude-code-20250219,oauth-2025-04-20".to_string(),
-                    ),
-                ],
+                headers: vec![user_agent()],
                 auth: vec![("authorization".to_string(), format!("Bearer {secret}"))],
             })
         }
@@ -2298,7 +2302,7 @@ mod connection_http_target_tests {
     }
 
     #[tokio::test]
-    async fn chatgpt_target_uses_selected_local_account_and_anthropic_needs_oauth() {
+    async fn targets_use_the_selected_chatgpt_account_and_the_go_key() {
         let temp = tempfile::tempdir().unwrap();
         let config = temp.path().join("config");
         std::fs::create_dir_all(&config).unwrap();
@@ -2325,7 +2329,7 @@ mod connection_http_target_tests {
                 sign_out: offline.clone(),
                 refresher,
                 env: Arc::new(|name| {
-                    (name == "ANTHROPIC_API_KEY").then(|| "sk-ant-api03-not-oauth".to_string())
+                    (name == "OPENCODE_GO_API_KEY").then(|| "go-test-key".to_string())
                 }),
                 client: super::ClientDeps {
                     transport: Arc::new(ReqwestTransport::new(endpoints.clone()).unwrap()),
@@ -2357,9 +2361,12 @@ mod connection_http_target_tests {
             .unwrap();
         assert_eq!(chatgpt_account_id(&token).as_deref(), Some("chatgpt-org-b"));
 
-        match connection_http_target(state, ANTHROPIC_CONNECTION_ID, None, &cancel).await {
-            Ok(_) => panic!("non-OAuth Anthropic key must be unavailable"),
-            Err(err) => assert!(matches!(err, ConnectionHttpError::Unavailable(_)), "{err}"),
-        }
+        let target = connection_http_target(state, OPENCODE_GO_CONNECTION_ID, None, &cancel)
+            .await
+            .unwrap();
+        assert!(target.auth.contains(&(
+            "authorization".to_string(),
+            "Bearer go-test-key".to_string()
+        )));
     }
 }

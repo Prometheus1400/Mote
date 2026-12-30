@@ -418,12 +418,13 @@ async fn runtime_http_binds_credentials_to_origin_and_bounds_replies() {
         assert!(matches!(err, ConnectionHttpError::Transport(_)), "{err:?}");
     }
 
-    // Built-in connections refuse non-usage paths and origins before reading
-    // credentials; API-key and Go connections have no read-only usage endpoint.
+    // Built-in connections refuse other paths and origins before reading a
+    // credential. Without one, and on the others, nothing is sent.
     for (conn, url) in [
         ("chatgpt", "https://chatgpt.com/backend-api/other"),
         ("chatgpt", "https://evil.example/backend-api/wham/usage"),
-        ("anthropic", "https://api.anthropic.com/v1/models"),
+        ("opencode-go", "https://opencode.ai/inference/go/v1/models"),
+        ("opencode-go", "https://evil.example/inference/go/v1/usage"),
     ] {
         let err = runtime
             .request(get_req(conn, url), CancelToken::new())
@@ -435,8 +436,10 @@ async fn runtime_http_binds_credentials_to_origin_and_bounds_replies() {
         );
     }
     for (conn, url) in [
+        ("chatgpt", "/backend-api/wham/usage"),
+        ("opencode-go", "/inference/go/v1/usage"),
         ("api-key", "https://api.openai.com/v1/models"),
-        ("opencode-go", "https://opencode.ai/zen/v1/models"),
+        ("anthropic", "https://api.anthropic.com/api/oauth/usage"),
     ] {
         let err = runtime
             .request(get_req(conn, url), CancelToken::new())
@@ -444,7 +447,7 @@ async fn runtime_http_binds_credentials_to_origin_and_bounds_replies() {
             .unwrap_err();
         assert!(
             matches!(err, ConnectionHttpError::Unavailable(_)),
-            "{err:?}"
+            "{conn} {url}: {err:?}"
         );
     }
 

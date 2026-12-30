@@ -268,6 +268,8 @@ impl UserData for LuaGate {
 struct ScriptedHttp {
     replies: Mutex<std::collections::VecDeque<serde_json::Value>>,
     requests: Mutex<Vec<serde_json::Value>>,
+    /// Lets the replies marked `hold` be answered.
+    held: Arc<Semaphore>,
 }
 
 impl ScriptedHttp {
@@ -275,6 +277,7 @@ impl ScriptedHttp {
         Arc::new(Self {
             replies: Mutex::new(initial.into()),
             requests: Mutex::new(Vec::new()),
+            held: Arc::new(Semaphore::new(0)),
         })
     }
 
@@ -310,23 +313,27 @@ impl ConnectionHttp for ScriptedHttp {
             ))));
         };
         let reply = replies.remove(index).unwrap();
-        Box::pin(std::future::ready(
-            match reply.get("error").and_then(|e| e.as_str()) {
-                Some("unavailable") => {
-                    Err(ConnectionHttpError::Unavailable("unavailable".to_string()))
-                }
-                Some(message) => Err(ConnectionHttpError::Transport(message.to_string())),
-                None => {
-                    let status = reply.get("status").and_then(|s| s.as_u64()).unwrap_or(200) as u16;
-                    let body = match reply.get("body") {
-                        Some(serde_json::Value::String(text)) => text.as_bytes().to_vec(),
-                        Some(value) => serde_json::to_vec(value).unwrap_or_default(),
-                        None => b"{}".to_vec(),
-                    };
-                    Ok(ConnectionHttpResponse { status, body })
-                }
-            },
-        ))
+        let held = (reply.get("hold") == Some(&true.into())).then(|| self.held.clone());
+        let answer = match reply.get("error").and_then(|e| e.as_str()) {
+            Some("unavailable") => Err(ConnectionHttpError::Unavailable("unavailable".to_string())),
+            Some("denied") => Err(ConnectionHttpError::Denied("denied".to_string())),
+            Some(message) => Err(ConnectionHttpError::Transport(message.to_string())),
+            None => {
+                let status = reply.get("status").and_then(|s| s.as_u64()).unwrap_or(200) as u16;
+                let body = match reply.get("body") {
+                    Some(serde_json::Value::String(text)) => text.as_bytes().to_vec(),
+                    Some(value) => serde_json::to_vec(value).unwrap_or_default(),
+                    None => b"{}".to_vec(),
+                };
+                Ok(ConnectionHttpResponse { status, body })
+            }
+        };
+        Box::pin(async move {
+            if let Some(held) = held {
+                held.acquire().await.expect("never closed").forget();
+            }
+            answer
+        })
     }
 }
 
@@ -867,6 +874,14 @@ impl UserData for LuaSession {
                 other => lua.from_value(other).map_err(problem)?,
             };
             http.push(value);
+            Ok(())
+        });
+        // Answer the oldest request whose reply has `hold = true`.
+        methods.add_method("http_release", |_, this, ()| {
+            let Some(http) = &this.http else {
+                return Err(Error::runtime("open it with `http`"));
+            };
+            http.held.add_permits(1);
             Ok(())
         });
         methods.add_method("http_requests", |lua, this, ()| {
