@@ -1,5 +1,33 @@
 # Release notes
 
+## v0.4.0 (2026-12-30)
+
+Infinite context now shows how much folding saves, lets you browse folds in a list, and reports its figures in the footer. OpenCode Go discovers chat models and uses their native APIs, and `/agents` and `/ps` list and stop agents and processes. Two changes to infinite context break direct callers of its tools and scripts that parse its command.
+
+Run `mote update`. It updates Mote and your plugins together.
+
+### What breaks
+
+Most setups need no changes. These matter if you call infinite context's tools or commands yourself.
+
+- **Fold complete ranges with `infinite_context_compress`** ([#111](https://github.com/Prometheus1400/Mote/pull/111)). Give each range `first`, `last` and `summary`, without `block_id`; to combine summaries, give the first and last positions of the whole range. Use `block_id` with `infinite_context_recall` to read a saved block. A batch that includes invalid or protected ranges now saves its valid folds and lists the skipped ranges in its receipt; overlapping ranges are skipped.
+- **Bare `/infinite-context` opens a list** ([#121](https://github.com/Prometheus1400/Mote/pull/121)). The list has three tabs: Overview shows the figures, Blocks lists each fold with its summary and Enter shows its originals, and Cache shows cached input and each fold's savings. Use `/infinite-context status` for the text report, which a headless client needs because it has no list to open. The list's words, preview height and style are options. [Infinite context](https://prometheus1400.github.io/Mote/plugin-infinite-context.html).
+
+### New
+
+- **Discover OpenCode Go models and use their native APIs** ([#113](https://github.com/Prometheus1400/Mote/pull/113)). OpenCode Go now discovers chat models instead of listing only DeepSeek V4.1 Flash, and keeps a bundled snapshot when discovery is unavailable. For example, `/model opencode-go:glm-5.4` uses Chat Completions, `opencode-go:gpt-6-luna` uses Responses, and `opencode-go:claude-haiku-5-5` uses the Anthropic Messages adapter; an unlisted `opencode-go:MODEL_ID` uses Go Chat Completions. [Providers and models](https://prometheus1400.github.io/Mote/providers.html#built-in-connections).
+- **List, open and stop agents and processes** ([#117](https://github.com/Prometheus1400/Mote/pull/117)). `/ps` lists background processes with their last output and stops one. `/agents` lists the session's agents, finished ones too, and opens or stops one. Without a dock, `mote.line` shows `1 process · /ps` while something runs. The commands' words and the footer item are options. [Processes](https://prometheus1400.github.io/Mote/plugin-processes.html), [subagents](https://prometheus1400.github.io/Mote/plugin-subagents.html).
+- **See how much infinite context folds and saves** ([#118](https://github.com/Prometheus1400/Mote/pull/118), [#119](https://github.com/Prometheus1400/Mote/pull/119)). `/infinite-context status` and the Overview tab show the folded share, how much smaller the summaries are, the window taken by the last request, and the share of input read from the provider's cache. With `mote.line`, the footer shows `≈64% folded`, `fold suggested`, `shortened 2 messages` (then `2 shortened`) or `fold reminders paused` as they apply. A fold's receipt shows what it saved, partial batches too, and a rejected fold, unknown block or bad recall range now ends the call as `failed`. Other plugins can read the figures with `mote.extensions.get("mote.infinite-context", "status")()` or listen for `infinite-context.changed`.
+- **Change or drop the `/compact` hint** ([#122](https://github.com/Prometheus1400/Mote/pull/122)). The `hint` setting of the `mote.line` context item changes the text shown from 90% full, or `false` drops it: `{ "mote.line", opts = { items = { context = { hint = false } } } }`. [The footer](https://prometheus1400.github.io/Mote/plugin-line.html).
+
+### Fixed
+
+- **Set the `mote-minimal` working row apart and sum up each turn** ([#109](https://github.com/Prometheus1400/Mote/pull/109)). The working row now has a blank row above it, so it no longer reads as another tool call. A finished turn shows its time and cache share, such as `8s · cache 83%`; a failed or stopped turn says so first.
+- **Find complete exchanges across plugin records** ([#110](https://github.com/Prometheus1400/Mote/pull/110)). Small exchanges can now add up to a fold even when the plugin saves bookkeeping records between them. Status, reminders and compression work from the same complete exchanges, and a range that ends on one parallel result includes the whole exchange.
+- **Pace reminders and warn when pressure rises** ([#112](https://github.com/Prometheus1400/Mote/pull/112)). After five ignored suggestions, reminders pause for ten minutes; crossing into a higher pressure band allows a fresh warning without repeating it on every request. The plugin offers the 12 largest eligible ranges, and three failed folds allow one recovery suggestion before pausing reminders.
+- **Keep looks consistent across footer items, notices and view options** ([#115](https://github.com/Prometheus1400/Mote/pull/115)). `mote-minimal` now shows items that other plugins add to the footer, draws notices and `mote.ask` questions with its own marks, and keeps the detail a tool gives for its call. `codex` and `claude-code` keep context items and the `/compact` hint in the footer; warnings and errors have their colour again. `mote.stash` takes its footer style from a look, and `mote.stash`, `mote.todo` and `mote.subagents` follow a look that turns their view off, also after `/preset`.
+- **Keep the last character of notices that a look draws** ([#116](https://github.com/Prometheus1400/Mote/pull/116)). `ctx.width` in the notice hook is now the width beside the gutter, so a wrapped notice row no longer loses its last character.
+
 ## v0.3.0 (2026-12-29)
 
 Mote's Lua API now uses one name for everything, MCP servers connect while the terminal opens, and there are new looks and connection options. This release breaks plugins and `init.lua` files written for earlier versions.
