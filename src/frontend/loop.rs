@@ -27,7 +27,7 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 use crate::commands::{COMMAND_COMPACT, COMMAND_HELP, COMMAND_RELOAD, HelpFocus, help_report};
 use crate::contracts::{
     Call, CallActivity, CancelToken, Entry, Fault, InvokeOutcome, LiveEvent, Pending, QueueChange,
-    Record, ResultOf,
+    Record, ResultOf, WaitKind,
 };
 use crate::extensions::host::{Loaded, UiComponent};
 use crate::prompt_history::SavedPrompt;
@@ -619,15 +619,53 @@ async fn resolve_live_frame<S: OutputSink>(
     }
 }
 
-/// Tell the terminal where things stand, when that changed. The waits are those
-/// of the host that serves the composer, which a shown session does not replace.
+/// What a plugin of the open session waits for, unless another session is shown:
+/// its question is not drawn over that one, and its keys do not work there. The
+/// wait is taken all the same, so that the loop wakes once for each change.
+fn wait_on_screen(host: Option<&Arc<Loaded>>, shown: bool) -> Option<WaitKind> {
+    host.and_then(|host| host.take_wait()).filter(|_| !shown)
+}
+
+/// Await a call of the loop's that runs a plugin's code, and tell the terminal
+/// what that code waits for. Nothing else changes while the loop is in the call,
+/// so `rest` is where things stand without a wait.
+async fn telling_waits<T>(
+    call: impl Future<Output = T>,
+    host: Option<Arc<Loaded>>,
+    rest: ProgramStatus,
+    shown: bool,
+    sink: &mut impl OutputSink,
+) -> T {
+    let Some(host) = host else {
+        return call.await;
+    };
+    let mut call = std::pin::pin!(call);
+    loop {
+        tokio::select! {
+            biased;
+            reply = &mut call => return reply,
+            () = host.wait_changed() => {
+                let status = match wait_on_screen(Some(&host), shown) {
+                    // A secret prompt of Mote's comes first.
+                    Some(kind) if rest != ProgramStatus::Blocked(WaitKind::Auth) => {
+                        ProgramStatus::Blocked(kind)
+                    }
+                    _ => rest,
+                };
+                let _ = sink.report_status(status);
+            }
+        }
+    }
+}
+
+/// Tell the terminal where things stand, when that changed.
 fn report_status(
     status: &mut StatusTracker,
     core: &TerminalCore,
     bridge: &UiBridge,
     sink: &mut impl OutputSink,
 ) {
-    let wait = bridge.host().and_then(|host| host.take_wait());
+    let wait = wait_on_screen(bridge.host(), core.shown().is_some());
     // Not worth ending the session over. A terminal that is gone fails the
     // next frame.
     let _ = sink.report_status(status.status(core, wait));
@@ -1044,8 +1082,11 @@ where
         // Notices posted by handlers that return no effects of their own.
         pending_effects.splice(0..0, core.take_notice_effects());
         // Every change is followed by this pass, so it is told before the
-        // loop waits again, whether or not a frame is due.
-        report_status(&mut status, &core, &bridge, &mut sink);
+        // loop waits again, whether or not a frame is due. Until an attach,
+        // the core can still hold the session that has left the screen.
+        if !pending_effects.contains(&Effect::Attach) {
+            report_status(&mut status, &core, &bridge, &mut sink);
+        }
         if !pending_effects.is_empty() || !pending_closing_commits.is_empty() {
             let mut effects = std::mem::take(&mut pending_effects);
             // Persisted notices are saved with the session before the frame
@@ -1282,7 +1323,10 @@ where
                             status.begin_compaction();
                             report_status(&mut status, &core, &bridge, &mut sink);
                         }
-                        let reply = port.invoke(&name, args).await;
+                        let rest = status.status(&core, None);
+                        let (host, shown) = (bridge.host().cloned(), core.shown().is_some());
+                        let call = port.invoke(&name, args);
+                        let reply = telling_waits(call, host, rest, shown, &mut sink).await;
                         if compacts {
                             status.on_compacted(&reply);
                         }
@@ -1292,7 +1336,10 @@ where
                         pending_effects.extend(core.on_invoke_reply(&name, reply));
                     }
                     Effect::UiCommand { name, args, draft } => {
-                        let reply = port.ui_command(&name, args, draft).await;
+                        let rest = status.status(&core, None);
+                        let (host, shown) = (bridge.host().cloned(), core.shown().is_some());
+                        let call = port.ui_command(&name, args, draft);
+                        let reply = telling_waits(call, host, rest, shown, &mut sink).await;
                         let builtin_help = name == COMMAND_HELP
                             && reply.is_ok()
                             && core.definitions().iter().any(|definition| {
@@ -2113,15 +2160,20 @@ where
                                 .strip_prefix('/')
                                 .and_then(|rest| rest.split_whitespace().next())
                                 == Some("theme");
+                        // A key action or a picker's choice may wait.
+                        let rest = status.status(&core, None);
+                        let (host, shown) = (bridge.host().cloned(), core.shown().is_some());
                         let effects = if core.provider_modal_active()
                             || is_provider_global_shortcut(&event)
                             || theme_command_submit
                         {
                             let mut effects = core.on_input(event);
-                            effects.extend(bridge.finish_pick(&mut core).await);
+                            let call = bridge.finish_pick(&mut core);
+                            effects.extend(telling_waits(call, host, rest, shown, &mut sink).await);
                             effects
                         } else {
-                            match bridge.route_input(&mut core, &event).await {
+                            let call = bridge.route_input(&mut core, &event);
+                            match telling_waits(call, host, rest, shown, &mut sink).await {
                                 Some(effects) => {
                                     core.disarm_rewind();
                                     effects
@@ -2989,6 +3041,36 @@ mod tests {
     }
 
     // -- Phase 6B integration: real host, real input, real loop --
+
+    /// A wait that was not told must still be taken, or the loop would find it
+    /// new on every pass and spin.
+    #[tokio::test]
+    async fn a_wait_under_a_shown_session_wakes_the_loop_only_once() {
+        let host = load_host(&[(
+            "user",
+            r#"return { setup = function()
+                local held
+                mote.extensions.export("hold", function()
+                    held = mote.ui.blocked("question")
+                end)
+            end }"#,
+        )])
+        .await;
+        let request = crate::runtime::InvokeRequest::new(
+            host.host.generation(),
+            host.host.cancel_token(),
+            "user",
+            "hold",
+            crate::runtime::CallbackKind::Export,
+            Vec::new(),
+        );
+        host.host.invoke(request).await.unwrap();
+        assert_eq!(super::wait_on_screen(Some(&host), true), None);
+        let mut changed = std::pin::pin!(host.wait_changed());
+        assert!(futures_util::poll!(&mut changed).is_pending());
+        let told = super::wait_on_screen(Some(&host), false);
+        assert_eq!(told, Some(crate::contracts::WaitKind::Question));
+    }
 
     async fn load_host(plugins: &[(&str, &str)]) -> Arc<crate::extensions::host::Loaded> {
         let bundled = plugins

@@ -42,12 +42,14 @@ Mote reports where it stands with [OSC 7501](https://www.superlogical.com/rex/do
 | State | When |
 | --- | --- |
 | `blocked`, `auth` | A secret prompt of `/login` is open |
-| `blocked` | A plugin [declares a wait](extension-host.md#running-and-reloading), with the kind of the newest, if it has one |
+| `blocked` | A plugin [declares a wait](extension-host.md#running-and-reloading) while the open session is on screen, with the kind of the newest, if it has one |
 | `working` | A turn or shell command runs, `/compact` runs, or a follow-up is about to start |
 | `done`, `error` | How the last work ended, until a key or a paste |
 | `idle` | Otherwise, also after an interrupt |
 
 The [status tracker](../../src/frontend/program_status.rs) derives this from the terminal state, and remembers only how work ended and that a compaction runs. The event loop asks it on each pass, so the terminal hears of a change before the loop waits, whether or not a frame is due. A turn ends only with the session's `Completed`, `Failed` or `Interrupted`: a saved record, an empty queue or a missing turn says nothing about success, and history read back after a resume or an overflow gives no `done`. The session [starts the next follow-up](../../src/session.rs) after it has announced the end of a turn, so a follow-up that is not held keeps the state `working`.
+
+Waits come from the open session's plugins. While another session is shown in its place, their questions are not drawn and their keys do not work, so the record is about the shown session alone and the wait is told again on return. The loop awaits commands, key actions and picker choices, some of which sign in somewhere, so it reports their waits while it is in them.
 
 The sink writes a report when it differs from the last. It clears the record before the external editor gets the terminal and when Mote ends, also from the [panic hook](../../src/terminal.rs), but only one that Mote has set: clearing the root record takes all others with it. After a failure that ends the session, `error` stays.
 

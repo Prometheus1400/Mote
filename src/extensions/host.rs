@@ -5389,6 +5389,7 @@ async fn load_inner(
     }
 
     shared.services.lock().unwrap().remove(&main_key);
+    shared.waits.loaded();
 
     // --- resolve exclusive roles (checks/listeners already committed) ---
     let mut selected_roles: BTreeMap<String, String> = BTreeMap::new();
@@ -11203,6 +11204,28 @@ mote.extensions.export("probe", {
         loaded.host.bump_generation();
         assert_eq!(loaded.take_wait(), None);
         assert_eq!(soon(waiting).await, Err(Fault::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn a_setup_cannot_wait_through_an_earlier_plugin() {
+        let helper = r#"return { setup = function()
+            local held
+            mote.extensions.export("hold", function()
+                held = mote.ui.blocked("question")
+            end)
+        end }"#;
+        let later = r#"return { setup = function()
+            local ok, refused = pcall(mote.extensions.get("helper", "hold"))
+            error(ok and "it could wait" or tostring(refused))
+        end }"#;
+        let plugins = bundled(&[("helper", helper), ("later", later)]);
+        let loaded = load(None, plugins).await.unwrap();
+        let problems = format!("{:?}", loaded.live_diagnostics());
+        assert!(problems.contains("not during setup"), "{problems}");
+        assert_eq!(loaded.take_wait(), None);
+        // The same helper waits once the plugins are loaded.
+        call_ok(&loaded, "helper", "hold", CallbackKind::Export, vec![]).await;
+        assert_eq!(loaded.take_wait(), Some(WaitKind::Question));
     }
 
     #[tokio::test]

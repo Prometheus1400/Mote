@@ -19,6 +19,8 @@ pub(super) struct Waits {
 
 #[derive(Default)]
 struct State {
+    /// Every plugin's setup has run.
+    loaded: bool,
     last_id: u64,
     /// The open ones, oldest first.
     open: Vec<Wait>,
@@ -41,6 +43,11 @@ impl State {
 }
 
 impl Waits {
+    /// From now on a plugin can wait.
+    pub(super) fn loaded(&self) {
+        self.state.lock().unwrap().loaded = true;
+    }
+
     fn open(&self, generation: Generation, kind: WaitKind) -> u64 {
         let mut state = self.state.lock().unwrap();
         state.last_id += 1;
@@ -135,8 +142,9 @@ pub(super) fn install(lua: &Lua, table: &Table, ctx: &Arc<PluginCtx>) -> mlua::R
                     ));
                 }
             };
-            // A setup that fails leaves nothing behind, so it cannot wait.
-            if !ctx.is_committed() {
+            // A setup that fails leaves nothing behind, so it cannot wait,
+            // also not through what an earlier plugin exports.
+            if !ctx.is_committed() || !ctx.shared.waits.state.lock().unwrap().loaded {
                 return Err(runtime_err(
                     "mote.ui.blocked: call it in a callback, not during setup",
                 ));

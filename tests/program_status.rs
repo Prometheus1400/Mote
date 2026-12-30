@@ -10,6 +10,7 @@ use mote::commands::{CommandDefinition, CommandTarget};
 use mote::contracts::{Fault, InvokeOutcome, LiveEvent, Stop};
 use mote::retry::RetryPolicy;
 use mote::terminal::frontend::composer::KeyStroke;
+use mote::terminal::frontend::shown::{Shown, ShownAs};
 use mote::terminal::{
     CaptureSink, InputEvent, LoopConfig, SharedQueueInput, StatusReport, SystemClock, WriteKind,
     run_terminal,
@@ -44,6 +45,17 @@ const WAITS: &str = r#"{ name = "test.waits", setup = function()
     key("question", "f6", function() held.question = mote.ui.blocked("question") end)
     key("end-permission", "f7", function() local _ <close> = held.permission end)
     key("end-question", "f8", function() local _ <close> = held.question end)
+    -- A call that the terminal waits for, such as a sign-in in a browser.
+    local function sign_in()
+        local waiting <close> = mote.ui.blocked("auth")
+        mote.process.spawn({ command = "sleep 0.1" }):wait()
+    end
+    mote.commands.register("signin", sign_in, { description = "Signs in" })
+    mote.commands.register("signin-here", sign_in, { description = "Signs in", target = "frontend" })
+    key("sign-in", "f10", sign_in)
+    key("list", "f11", function()
+        mote.ui.pick({ rows = { { title = "Account" } }, on_choose = sign_in })
+    end)
     -- No key or event goes with what a timer does.
     key("later", "f9", function()
         mote.timers.after("open", 100, function()
@@ -193,6 +205,64 @@ async fn the_newest_wait_shows_and_one_from_a_timer_wakes_an_idle_terminal() {
 }
 
 #[tokio::test]
+async fn a_wait_inside_a_call_that_the_loop_awaits_is_told() {
+    let session = session().await;
+    let terminal = Terminal::open(&session);
+    let mut want = vec!["idle"];
+    terminal.reported(&want).await;
+    for command in ["/signin", "/signin-here"] {
+        terminal.send(command);
+        want.extend(["auth", "idle"]);
+        terminal.reported(&want).await;
+    }
+    press(&terminal, &["f10"]);
+    want.extend(["auth", "idle"]);
+    terminal.reported(&want).await;
+    press(&terminal, &["f11"]);
+    terminal
+        .until("listed", |_, live| live.contains("Account"))
+        .await;
+    terminal.input.push(InputEvent::Enter);
+    want.extend(["auth", "idle"]);
+    terminal.reported(&want).await;
+}
+
+#[tokio::test]
+async fn a_wait_of_the_open_session_is_not_told_over_another_one() {
+    let session = session().await;
+    session.expect_call("wait_for", json!({ "kind": "question" }));
+    session.expect_answers(1);
+    let terminal = Terminal::open(&session);
+    terminal.send("first");
+    let mut want = vec!["idle", "working", "question"];
+    terminal.reported(&want).await;
+
+    let (events, receiver) = mpsc::unbounded_channel();
+    let helper = ScriptPort::new(None).running(1).channel(receiver);
+    let host = session.headless.ui_host().unwrap();
+    host.show(Some(Arc::new(Shown {
+        session: Arc::new(helper),
+        label: ShownAs {
+            title: "helper".into(),
+            ..ShownAs::default()
+        },
+    })));
+    // The other session works and finishes, with the question still open.
+    want.push("working");
+    terminal.reported(&want).await;
+    events.send(completed()).unwrap();
+    want.push("done");
+    terminal.reported(&want).await;
+
+    host.show(None);
+    want.push("question");
+    terminal.reported(&want).await;
+    press(&terminal, &["alt+y"]);
+    want.extend(["working", "done"]);
+    terminal.reported(&want).await;
+}
+
+#[tokio::test]
 async fn shell_commands_report_how_they_end() {
     let session = session().await;
     let terminal = Terminal::open(&session);
@@ -271,9 +341,7 @@ async fn an_end_that_was_lost_to_an_overflow_is_idle() {
         .then("scripted", Vec::new());
     let terminal = Scripted::open(port);
     // The second feed is empty, which ends the loop.
-    terminal
-        .reported(&["idle", "working", "idle", "clear"])
-        .await;
+    terminal.reported(&["working", "idle", "clear"]).await;
 }
 
 #[tokio::test]
@@ -285,11 +353,11 @@ async fn another_session_has_no_result_of_the_one_before() {
         .then("other", Vec::new());
     let terminal = Scripted::open(port);
     events.send(completed()).unwrap();
-    terminal.reported(&["idle", "working", "done"]).await;
+    terminal.reported(&["working", "done"]).await;
     // The loop attaches again, and finds another session.
     events.send(LiveEvent::Overflow).unwrap();
     terminal
-        .reported(&["idle", "working", "done", "idle", "clear"])
+        .reported(&["working", "done", "idle", "clear"])
         .await;
 }
 
@@ -326,7 +394,7 @@ async fn a_failed_save_leaves_error_in_the_terminal() {
     let (events, receiver) = mpsc::unbounded_channel();
     let port = ScriptPort::new(None).running(1).channel(receiver);
     let terminal = Scripted::open(port);
-    terminal.reported(&["idle", "working"]).await;
+    terminal.reported(&["working"]).await;
     let failed = LiveEvent::Failed {
         turn: 1,
         fault: Fault::Save("disk full".into()),
@@ -337,5 +405,5 @@ async fn a_failed_save_leaves_error_in_the_terminal() {
     assert!(ended.unwrap().unwrap().is_err());
     let reports = terminal.reports.lock().unwrap();
     let got: Vec<_> = reports.iter().copied().map(name).collect();
-    assert_eq!(got, ["idle", "working", "error"]);
+    assert_eq!(got, ["working", "error"]);
 }
