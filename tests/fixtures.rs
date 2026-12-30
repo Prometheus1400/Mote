@@ -215,7 +215,7 @@ async fn concurrent_attempt_rejected_while_expectation_pending() {
 
 #[tokio::test]
 async fn store_reports_unacknowledged_save() {
-    let only = record(1, Entry::User("one".to_owned()));
+    let only = record(1, Entry::User("one".into()));
     let store = ControlledStore::new(vec![only.clone()]);
 
     let (result, ()) = tokio::join!(store.append(only.clone()), async {
@@ -231,8 +231,8 @@ async fn store_reports_unacknowledged_save() {
 
 #[tokio::test]
 async fn store_rejects_wrong_record() {
-    let store = ControlledStore::new(vec![record(1, Entry::User("expected".to_owned()))]);
-    let wrong = record(1, Entry::User("wrong".to_owned()));
+    let store = ControlledStore::new(vec![record(1, Entry::User("expected".into()))]);
+    let wrong = record(1, Entry::User("wrong".into()));
 
     let result = store.append(wrong.clone()).await;
     match result {
@@ -245,8 +245,8 @@ async fn store_rejects_wrong_record() {
 
 #[tokio::test]
 async fn store_rejects_extra_record() {
-    let first = record(1, Entry::User("one".to_owned()));
-    let extra = record(2, Entry::User("extra".to_owned()));
+    let first = record(1, Entry::User("one".into()));
+    let extra = record(2, Entry::User("extra".into()));
     let store = ControlledStore::new(vec![first.clone()]);
 
     let (result, ()) = tokio::join!(store.append(first.clone()), async {
@@ -266,7 +266,7 @@ async fn store_rejects_extra_record() {
 
 #[tokio::test]
 async fn store_reports_unused_expected_records() {
-    let store = ControlledStore::new(vec![record(1, Entry::User("never".to_owned()))]);
+    let store = ControlledStore::new(vec![record(1, Entry::User("never".into()))]);
     let err = store.check().unwrap_err();
     assert!(err.contains("never saved"), "{err}");
 }

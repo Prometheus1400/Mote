@@ -7,6 +7,7 @@
 //! `codex-rs/tui/src/tui/scrollback.rs`). The emulator adds resize
 //! reflow and cursor-relative clearing regressions for Mote.
 
+use mote::contracts::UserText;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
@@ -2414,13 +2415,13 @@ impl SessionPort for RefusingPort {
     ) -> Pending<'_, ResultOf<Option<String>>> {
         refused()
     }
-    fn prompt(&self, _text: String) -> Pending<'_, ResultOf<ControlReply>> {
+    fn prompt(&self, _text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
         refused()
     }
-    fn steer(&self, _turn: TurnId, _text: String) -> Pending<'_, ResultOf<ControlReply>> {
+    fn steer(&self, _turn: TurnId, _text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
         refused()
     }
-    fn followup(&self, _text: String) -> Pending<'_, ResultOf<ControlReply>> {
+    fn followup(&self, _text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
         refused()
     }
     fn interrupt(&self, _turn: TurnId) -> Pending<'_, ResultOf<ControlReply>> {
@@ -2553,13 +2554,13 @@ impl SessionPort for RecordsPort {
     ) -> Pending<'_, ResultOf<Option<String>>> {
         refused()
     }
-    fn prompt(&self, _text: String) -> Pending<'_, ResultOf<ControlReply>> {
+    fn prompt(&self, _text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
         refused()
     }
-    fn steer(&self, _turn: TurnId, _text: String) -> Pending<'_, ResultOf<ControlReply>> {
+    fn steer(&self, _turn: TurnId, _text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
         refused()
     }
-    fn followup(&self, _text: String) -> Pending<'_, ResultOf<ControlReply>> {
+    fn followup(&self, _text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
         refused()
     }
     fn interrupt(&self, _turn: TurnId) -> Pending<'_, ResultOf<ControlReply>> {
@@ -2584,7 +2585,7 @@ fn shell_records() -> Vec<mote::contracts::Record> {
     vec![
         Record {
             pos: 1,
-            entry: Entry::User("run the shell".to_string()),
+            entry: Entry::User("run the shell".into()),
         },
         Record {
             pos: 2,

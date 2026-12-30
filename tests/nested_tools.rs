@@ -186,7 +186,7 @@ fn children_of(records: &[Value], id: &str) -> Value {
 
 fn entry_text(entry: &Entry) -> String {
     match entry {
-        Entry::User(text) => text.clone(),
+        Entry::User(text) => text.text.clone(),
         Entry::Message(message) => message.for_model(),
         Entry::Assistant(reply) => {
             let mut text = reply.text.clone();

@@ -594,7 +594,9 @@ async fn draft_queue_and_notices_survive_a_switch_and_the_choice_is_restored() {
     fixture.model.reply("SECONDANSWER", Vec::new());
     let running = turn(&hl, "first");
     terminal.shows("ALPHA-SPIN").await;
-    within(hl.followup("QUEUEDTEXT".to_string())).await.unwrap();
+    within(hl.followup("QUEUEDTEXT".to_string().into()))
+        .await
+        .unwrap();
     terminal.shows("ALPHA-QUEUE QUEUEDTEXT").await;
     terminal.type_text("HALFTYPED");
     terminal.shows("HALFTYPED").await;

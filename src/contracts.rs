@@ -657,9 +657,181 @@ impl AgentMessage {
     }
 }
 
+/// A part of a [`UserText`] that stays a chip where the message is shown.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chip {
+    /// The first byte of the part, counted from 0.
+    pub at: usize,
+    /// Its length in bytes.
+    pub len: usize,
+    /// What is shown in its place, such as `[Image #1]`.
+    pub label: String,
+}
+
+/// What the user wrote. The model reads `text`; the chips say which parts of
+/// it the transcript and the queue show as they stood in the composer.
+///
+/// It is not serialized by itself, so that no request to a model takes the
+/// whole of it for the text.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct UserText {
+    pub text: String,
+    pub chips: Vec<Chip>,
+}
+
+/// Printed as its text, unless it has chips.
+impl std::fmt::Debug for UserText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.chips.as_slice() {
+            [] => self.text.fmt(f),
+            chips => write!(f, "{:?} with {chips:?}", self.text),
+        }
+    }
+}
+
+/// How [`Entry::User`] is written.
+mod saved_user_text {
+    use super::{Chip, UserText};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Saved {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        chips: Vec<Chip>,
+    }
+
+    pub fn serialize<S: Serializer>(value: &UserText, to: S) -> Result<S::Ok, S::Error> {
+        let UserText { text, chips } = value.clone();
+        Saved { text, chips }.serialize(to)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<UserText, D::Error> {
+        let Saved { text, chips } = Saved::deserialize(from)?;
+        Ok(UserText { text, chips })
+    }
+}
+
+impl UserText {
+    pub fn new(text: String, chips: Vec<Chip>) -> UserText {
+        UserText { text, chips }
+    }
+
+    /// The text in pieces, in order: what is written, and whether it is a
+    /// chip. A chip that does not fit the text, as a saved one might not, is
+    /// left out.
+    pub fn pieces(&self) -> Vec<(&str, bool)> {
+        pieces(&self.text, &self.chips)
+    }
+
+    /// The text as it is shown, with each chip in place of its part.
+    pub fn shown(&self) -> String {
+        self.pieces().iter().map(|(piece, _)| *piece).collect()
+    }
+
+    /// `part` of this text, the last place it stands, with its chips.
+    pub fn part(&self, part: &str) -> UserText {
+        let Some(start) = self.text.rfind(part) else {
+            return part.into();
+        };
+        let end = start + part.len();
+        let chips = self
+            .chips
+            .iter()
+            .filter(|chip| chip.at >= start && chip.at.saturating_add(chip.len) <= end)
+            .map(|chip| Chip {
+                at: chip.at - start,
+                ..chip.clone()
+            })
+            .collect();
+        UserText::new(part.to_string(), chips)
+    }
+
+    /// Several messages as one, with a blank line between them.
+    pub fn join<'a>(parts: impl IntoIterator<Item = &'a UserText>) -> UserText {
+        let mut joined = UserText::default();
+        for (index, part) in parts.into_iter().enumerate() {
+            if index > 0 {
+                joined.text.push_str("\n\n");
+            }
+            let start = joined.text.len();
+            joined.chips.extend(part.chips.iter().map(|chip| Chip {
+                at: chip.at + start,
+                ..chip.clone()
+            }));
+            joined.text.push_str(&part.text);
+        }
+        joined
+    }
+}
+
+fn pieces<'a>(text: &'a str, chips: &'a [Chip]) -> Vec<(&'a str, bool)> {
+    let mut out = Vec::new();
+    let mut done = 0;
+    for chip in chips {
+        let end = chip.at.saturating_add(chip.len);
+        if chip.at < done || text.get(chip.at..end).is_none() {
+            continue;
+        }
+        if chip.at > done {
+            out.push((&text[done..chip.at], false));
+        }
+        out.push((chip.label.as_str(), true));
+        done = end;
+    }
+    if done < text.len() {
+        out.push((&text[done..], false));
+    }
+    out
+}
+
+impl std::ops::Deref for UserText {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl std::fmt::Display for UserText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl From<String> for UserText {
+    fn from(text: String) -> UserText {
+        UserText::new(text, Vec::new())
+    }
+}
+
+impl From<&str> for UserText {
+    fn from(text: &str) -> UserText {
+        text.to_string().into()
+    }
+}
+
+impl PartialEq<str> for UserText {
+    fn eq(&self, other: &str) -> bool {
+        self.text == other
+    }
+}
+
+impl PartialEq<&str> for UserText {
+    fn eq(&self, other: &&str) -> bool {
+        self.text == *other
+    }
+}
+
+impl PartialEq<String> for UserText {
+    fn eq(&self, other: &String) -> bool {
+        self.text == *other
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Entry {
-    User(String),
+    User(#[serde(with = "saved_user_text")] UserText),
     Message(AgentMessage),
     Assistant(Reply),
     Tool(Outcome),
@@ -723,7 +895,7 @@ impl Message {
                 Entry::Tool(outcome) => outcome.children.clear(),
                 _ => {
                     if let Some(run) = crate::user_shell::ShellRecord::from_entry(entry) {
-                        *entry = Entry::User(run.model_text());
+                        *entry = Entry::User(run.model_text().into());
                     }
                 }
             }
@@ -986,6 +1158,9 @@ impl From<OutcomeData> for Outcome {
 pub enum EntryData {
     User {
         text: String,
+        /// Parts of the user's text that are shown as chips.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        chips: Vec<Chip>,
         /// The plugin that wrote it. Absent for the user's own input.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<String>,
@@ -1089,12 +1264,14 @@ impl From<PageData> for Page {
 pub fn entry_data(entry: &Entry) -> EntryData {
     match entry {
         Entry::User(text) => EntryData::User {
-            text: text.clone(),
+            text: text.text.clone(),
+            chips: text.chips.clone(),
             from: None,
             display: None,
         },
         Entry::Message(message) => EntryData::User {
             text: message.text.clone(),
+            chips: Vec::new(),
             from: Some(message.from.clone()),
             display: message.display.clone(),
         },
@@ -1116,12 +1293,16 @@ pub fn entry_data(entry: &Entry) -> EntryData {
 pub fn entry_from_data(data: &EntryData) -> Entry {
     match data {
         EntryData::User {
-            text, from: None, ..
-        } => Entry::User(text.clone()),
+            text,
+            chips,
+            from: None,
+            ..
+        } => Entry::User(UserText::new(text.clone(), chips.clone())),
         EntryData::User {
             text,
             from: Some(from),
             display,
+            ..
         } => Entry::Message(AgentMessage {
             from: from.clone(),
             text: text.clone(),
@@ -1820,7 +2001,17 @@ pub struct PendingInput {
     pub id: QueueId,
     pub kind: PendingKind,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chips: Vec<Chip>,
     pub held: bool,
+}
+
+impl PendingInput {
+    /// The text as it is shown, with each chip in place of its part.
+    pub fn shown(&self) -> String {
+        let pieces = pieces(&self.text, &self.chips);
+        pieces.iter().map(|(piece, _)| *piece).collect()
+    }
 }
 
 pub type QueueId = u64;
@@ -3105,5 +3296,52 @@ mod tests {
         });
         // owner 1 + kind 1 + payload `{"k":"v"}` (9 bytes -> 3)
         assert_eq!(est.entry(&entry), 5);
+    }
+}
+
+#[cfg(test)]
+mod user_text_tests {
+    use super::*;
+
+    fn chip(at: usize, len: usize) -> Chip {
+        let label = "[chip]".to_string();
+        Chip { at, len, label }
+    }
+
+    #[test]
+    fn chips_move_with_their_text() {
+        let first = UserText::new("see a.png".to_string(), vec![chip(4, 5)]);
+        let joined = UserText::join([&first, &first]);
+        assert_eq!(joined.text, "see a.png\n\nsee a.png");
+        assert_eq!(joined.shown(), "see [chip]\n\nsee [chip]");
+        let rest = joined.part("see a.png");
+        assert_eq!(
+            (rest.text.as_str(), rest.shown()),
+            ("see a.png", "see [chip]".into())
+        );
+    }
+
+    #[test]
+    fn a_saved_message_keeps_its_chips() {
+        let entry = Entry::User(UserText::new("see a.png".to_string(), vec![chip(4, 5)]));
+        let saved = serde_json::to_value(entry_data(&entry)).unwrap();
+        assert_eq!(saved["text"], "see a.png");
+        let read: EntryData = serde_json::from_value(saved).unwrap();
+        assert_eq!(entry_from_data(&read), entry);
+    }
+
+    #[test]
+    fn a_chip_that_does_not_fit_the_text_is_left_out() {
+        // Past the end, inside a character, over the one before, and too long
+        // for a number.
+        for chips in [
+            vec![chip(2, 9)],
+            vec![chip(1, 1)],
+            vec![chip(usize::MAX, 2)],
+        ] {
+            assert_eq!(UserText::new("é a".to_string(), chips).shown(), "é a");
+        }
+        let overlapping = UserText::new("abcd".to_string(), vec![chip(0, 3), chip(2, 2)]);
+        assert_eq!(overlapping.shown(), "[chip]d");
     }
 }

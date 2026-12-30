@@ -2284,6 +2284,7 @@ where
 mod tests {
     use super::*;
     use crate::contracts::ControlReply;
+    use crate::contracts::UserText;
     use crate::contracts::{
         Entry, Fault, InvokeOutcome, LiveEvent, Page, Phase, Record, Snapshot, Undelivered,
     };
@@ -2427,10 +2428,10 @@ mod tests {
             Box::pin(async move { Ok(None) })
         }
 
-        fn prompt(&self, text: String) -> Pending<'_, ResultOf<ControlReply>> {
+        fn prompt(&self, text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
             let state = Arc::clone(&self.state);
             Box::pin(async move {
-                state.lock().unwrap().prompts.push(text);
+                state.lock().unwrap().prompts.push(text.text);
                 Ok(ControlReply::Started(1))
             })
         }
@@ -2438,12 +2439,12 @@ mod tests {
         fn steer(
             &self,
             turn: crate::contracts::TurnId,
-            _text: String,
+            _text: UserText,
         ) -> Pending<'_, ResultOf<ControlReply>> {
             Box::pin(async move { Ok(ControlReply::Queued(turn)) })
         }
 
-        fn followup(&self, _text: String) -> Pending<'_, ResultOf<ControlReply>> {
+        fn followup(&self, _text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
             Box::pin(async move { Ok(ControlReply::QueuedForLater) })
         }
 
@@ -2513,7 +2514,7 @@ mod tests {
             snapshot_through: 1,
             page_records: vec![Record {
                 pos: 1,
-                entry: Entry::User("question".to_string()),
+                entry: Entry::User("question".into()),
             }],
             live_events: vec![
                 LiveEvent::Preview {
@@ -3334,6 +3335,7 @@ mod tests {
             id: 1,
             kind: crate::contracts::PendingKind::FollowUp,
             text: "queued one".to_string(),
+            chips: Vec::new(),
             held: false,
         }];
         initial.host = Some(load_activity_views().await);

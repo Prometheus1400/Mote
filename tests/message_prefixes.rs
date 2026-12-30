@@ -47,7 +47,7 @@ fn a_painted_user_band_and_an_indent_keep_one_gap_while_streaming() {
         turn: 0,
         record: Record {
             pos: 1,
-            entry: Entry::User("hello".to_string()),
+            entry: Entry::User("hello".into()),
         },
     });
     let user = core.take_styled_commit().expect("user band committed");

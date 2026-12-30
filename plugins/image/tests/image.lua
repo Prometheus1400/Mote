@@ -82,3 +82,21 @@ test("render draws the chip", function()
 	t:paste("two words.gif")
 	t:shows("two words.gif", "[Image")
 end)
+
+test("the sent message keeps the chip, and the model reads the path", function()
+	for keep, shows in pairs({ [true] = "compare [Image #1, a.gif]", [false] = "a.gif" }) do
+		local s = open({
+			plugins = ("{ 'mote.image', opts = { keep_chip = %s } }"):format(tostring(keep)),
+			files = { ["a.gif"] = "GIF89a......" },
+		})
+		local t = s:terminal()
+		t:write("compare ")
+		t:paste("a.gif")
+		s:expect({ text = "ok" })
+		t:press("enter")
+		s:until_asked(1)
+		assert(s:asked()[1][1]:find("/a.gif", 1, true), s:asked()[1][1])
+		t:printed(shows)
+		if keep then t:printed("ok") end
+	end
+end)

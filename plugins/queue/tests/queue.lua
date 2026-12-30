@@ -192,3 +192,27 @@ for _, look in ipairs({ "claude-code", "codex", "mote" }) do
 		eq(working, 1, live)
 	end)
 end
+
+test("a queued message shows its chips, and is sent in full", function()
+	-- Whatever makes them.
+	local s = open({
+		plugins = "'mote.queue'",
+		after = [[{ name = "chips", setup = function()
+			mote.ui.register_paste(function() return { label = "Chip", keep_chip = true } end)
+		end },]],
+	})
+	local t = s:terminal()
+	s:expect_call("shell", { command = "while [ ! -e done ]; do sleep 0.02; done; rm done" })
+	t:send("go")
+	s:until_asked(1)
+	t:write("look at ")
+	t:paste("secret")
+	t:press("enter")
+	t:shows("queue look at [Chip #1]", "secret")
+	-- The running turn goes on, then the queued message starts one.
+	s:expect_answers(2)
+	finish(s)
+	s:until_asked(3)
+	eq(s:asked()[3], { "look at secret" })
+	t:printed("look at [Chip #1]")
+end)

@@ -116,10 +116,9 @@ async fn fixture(root: &std::path::Path, tokens: usize) -> (PathBuf, u64) {
     // A coding-shaped turn: prompt, ten call/result pairs of ~3 KB, answer.
     while chars < tokens * 4 {
         turn += 1;
-        put(Entry::User(format!(
-            "task {turn}: {}",
-            "please update the module ".repeat(8)
-        )));
+        put(Entry::User(
+            format!("task {turn}: {}", "please update the module ".repeat(8)).into(),
+        ));
         for step in 0..10 {
             let id = format!("c{turn}-{step}");
             put(Entry::Assistant(reply(

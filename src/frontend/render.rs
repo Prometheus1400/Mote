@@ -7,7 +7,7 @@ use crate::terminal::frontend::shell_view;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::contracts::{CallActivity, Entry, Fault, Record};
+use crate::contracts::{CallActivity, Entry, Fault, Record, UserText};
 use crate::terminal::frontend::styled::{
     Padding, Span, StyledLine, Token, tokens, wrap_styled_line,
 };
@@ -479,6 +479,40 @@ pub fn render_assistant_markdown(
 /// allocate an unbounded number of rows. Narrow widths collapse padding,
 /// then drop the inline marker when needed to keep message content visible.
 pub fn render_user_message(text: &str, width: usize, prefix: &[StyledLine]) -> Vec<StyledLine> {
+    user_message(&text.into(), width, prefix)
+}
+
+/// The rows of a user's text. A message with chips is wrapped span by span,
+/// so that each keeps its colour across rows.
+fn user_body(text: &UserText, width: usize) -> Vec<StyledLine> {
+    let token = Token::new(tokens::MESSAGE_USER);
+    if text.chips.is_empty() {
+        return wrap_styled_text(text, width, &token);
+    }
+    let mut lines = vec![Vec::new()];
+    for (piece, chip) in text.pieces() {
+        let token = match chip {
+            true => Token::new(tokens::ACCENT),
+            false => token.clone(),
+        };
+        for (index, part) in piece.split('\n').enumerate() {
+            if index > 0 {
+                lines.push(Vec::new());
+            }
+            if let Some(line) = lines.last_mut()
+                && !part.is_empty()
+            {
+                line.push(Span::new(part, token.clone()));
+            }
+        }
+    }
+    lines
+        .into_iter()
+        .flat_map(|spans| wrap_styled_line(&StyledLine::new(spans), width))
+        .collect()
+}
+
+fn user_message(text: &UserText, width: usize, prefix: &[StyledLine]) -> Vec<StyledLine> {
     const MAX_VERTICAL_ROWS: usize = 1;
     let width = width.max(1);
     let last_prefix = prefix.last();
@@ -508,7 +542,7 @@ pub fn render_user_message(text: &str, width: usize, prefix: &[StyledLine]) -> V
         .saturating_sub(reserved_marker)
         .saturating_sub(horizontal)
         .max(1);
-    let body = wrap_styled_text(text, body_width, &Token::new(tokens::MESSAGE_USER));
+    let body = user_body(text, body_width);
     let (mut lines, start) = if keep_marker {
         (
             apply_message_prefix(prefix, body, true),
@@ -568,7 +602,7 @@ pub fn render_record_styled_with_style(
             lines.extend(apply_message_prefix(&prefixes.assistant, calls, false));
             lines
         }
-        Entry::User(text) => render_user_message(text, width, &prefixes.user),
+        Entry::User(text) => user_message(text, width, &prefixes.user),
         Entry::Message(message) => {
             super::native::agent_message_rows(message, width, &prefixes.message, false)
         }
@@ -579,7 +613,7 @@ pub fn render_record_styled_with_style(
 /// Render one accepted history record as committed lines.
 pub fn render_record(record: &Record, width: usize) -> Vec<String> {
     match &record.entry {
-        Entry::User(text) => wrap_prefixed("›", text, width),
+        Entry::User(text) => wrap_prefixed("›", &text.shown(), width),
         Entry::Message(message) => {
             super::native::agent_message_rows(message, width, &agent_message_prefix(), false)
                 .iter()
@@ -678,9 +712,13 @@ fn wrap_styled_prefixed(
 /// child details.
 pub fn render_record_styled(record: &Record, width: usize) -> Vec<StyledLine> {
     match &record.entry {
-        Entry::User(text) => {
-            wrap_styled_prefixed("›", text, width, tokens::MESSAGE_USER, tokens::MESSAGE_USER)
-        }
+        Entry::User(text) => wrap_styled_prefixed(
+            "›",
+            &text.shown(),
+            width,
+            tokens::MESSAGE_USER,
+            tokens::MESSAGE_USER,
+        ),
         Entry::Message(message) => {
             super::native::agent_message_rows(message, width, &agent_message_prefix(), false)
         }

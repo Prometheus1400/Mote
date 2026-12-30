@@ -1014,6 +1014,7 @@ fn fresh_startup_dismisses_on_nonempty_pending_or_child_call_activity() {
             id: 1,
             kind: mote::contracts::PendingKind::FollowUp,
             text: "queued work".to_string(),
+            chips: Vec::new(),
             held: false,
         }],
     });

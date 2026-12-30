@@ -38,7 +38,7 @@ pub fn rewind_targets(records: &[Record]) -> Vec<RewindTarget> {
         if let Entry::User(text) = &record.entry {
             targets.push(RewindTarget {
                 prompt: record.pos,
-                text: text.clone(),
+                text: text.text.clone(),
                 fork_at: boundary,
                 dropped_prompts: unanswered,
             });
@@ -61,7 +61,7 @@ mod tests {
     use serde_json::json;
 
     fn user(text: &str) -> Entry {
-        Entry::User(text.to_string())
+        Entry::User(text.into())
     }
 
     fn answer(calls: &[&str]) -> Entry {

@@ -49,6 +49,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::composer_elements::{Elements, Labels, Pasted, is_element_char};
 use super::shown::ShownAs;
 use super::styled::{Alignment, Attributes, Caret, Padding, Span, StyledLine, Token};
+use crate::contracts::UserText;
 
 use super::input::InputEvent;
 use crate::commands::{CommandDefinition, CommandRegistry};
@@ -365,6 +366,12 @@ impl Composer {
     pub fn draft(&self) -> &str {
         &self.draft
     }
+    /// The message that sending the draft makes: what [`Composer::take_draft`]
+    /// returns, with its chips.
+    pub fn message(&self) -> UserText {
+        self.elements.message(self.draft.trim_end())
+    }
+
     /// The draft with the full text of every large paste.
     pub fn expanded_draft(&self) -> String {
         self.elements.expand(&self.draft)

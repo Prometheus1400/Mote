@@ -8,6 +8,7 @@
 ---@class MoteImageOptions
 ---@field label? string what the chip is called
 ---@field name? boolean show the file name in the chip
+---@field keep_chip? boolean the sent message shows the chip, not the path
 ---@field render? fun(file: MoteImageFile, default: MotePasteElement): MotePasteElement|string|nil draw it yourself; a text goes in as it is, nil keeps the path as text
 ---@field preview? MoteImagePreview|false `false` shows no pictures under tool calls
 

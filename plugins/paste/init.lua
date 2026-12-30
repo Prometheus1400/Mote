@@ -11,6 +11,7 @@ local DEFAULTS = {
 	label = "Pasted text",
 	words = { lines = "lines", chars = "characters" },
 	format = nil,
+	keep_chip = false,
 	render = nil,
 }
 
@@ -24,7 +25,12 @@ return {
 			if paste.lines <= options.lines and paste.chars <= options.chars then return nil end
 			local size = paste.lines > 1 and paste.lines .. " " .. options.words.lines
 				or paste.chars .. " " .. options.words.chars
-			local chip = { label = options.label, detail = size, format = options.format }
+			local chip = {
+				label = options.label,
+				detail = size,
+				format = options.format,
+				keep_chip = options.keep_chip,
+			}
 			if not options.render then return chip end
 			return options.render({ text = paste.text, lines = paste.lines, chars = paste.chars }, chip) or false
 		end, { priority = -1 })

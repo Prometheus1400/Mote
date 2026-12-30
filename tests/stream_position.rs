@@ -42,7 +42,7 @@ fn history_turn(prior_pairs: usize, start: Pos) -> Vec<Record> {
         let pos = start + (index as Pos) * 2;
         records.push(Record {
             pos,
-            entry: Entry::User(format!("prior question {index}")),
+            entry: Entry::User(format!("prior question {index}").into()),
         });
         records.push(Record {
             pos: pos + 1,
@@ -70,7 +70,7 @@ fn tool_group(start: Pos) -> Vec<Record> {
     vec![
         Record {
             pos: start,
-            entry: Entry::User(format!("current question {HISTORY_MARKER}")),
+            entry: Entry::User(format!("current question {HISTORY_MARKER}").into()),
         },
         Record {
             pos: start + 1,

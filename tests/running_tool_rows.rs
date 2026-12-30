@@ -455,7 +455,7 @@ fn assert_message_splits_the_calls(live: &str, message: &str) {
 }
 
 async fn steer(hl: &PersistentHeadless) {
-    within(SessionPort::steer(hl, 1, "STEERNOW".to_string()))
+    within(SessionPort::steer(hl, 1, "STEERNOW".to_string().into()))
         .await
         .unwrap();
 }

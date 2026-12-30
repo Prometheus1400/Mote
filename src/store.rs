@@ -1178,7 +1178,7 @@ mod tests {
     fn user(pos: Pos, text: &str) -> Record {
         Record {
             pos,
-            entry: Entry::User(text.to_string()),
+            entry: Entry::User(text.into()),
         }
     }
 

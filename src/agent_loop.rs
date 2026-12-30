@@ -2511,7 +2511,7 @@ mod tests {
             }),
             observe,
         ));
-        let (turn_id, through, handle) = session.submit("first".to_string()).await.unwrap();
+        let (turn_id, through, handle) = session.submit("first".into()).await.unwrap();
         assert_eq!(turn_id, 1);
 
         // Queue the follow-up from inside turn 1 (after its assistant
@@ -2526,7 +2526,7 @@ mod tests {
                 let queued = Arc::clone(&queued);
                 Box::pin(async move {
                     if queued.swap(1, Ordering::SeqCst) == 0 {
-                        session.follow_up("later".to_string()).await?;
+                        session.follow_up("later".into()).await?;
                     }
                     Ok(())
                 })
@@ -2577,9 +2577,9 @@ mod tests {
         assert_eq!(
             history,
             vec![
-                Entry::User("first".to_string()),
+                Entry::User("first".into()),
                 Entry::Assistant(reply("done", Vec::new())),
-                Entry::User("later".to_string()),
+                Entry::User("later".into()),
                 Entry::Assistant(reply("done later", Vec::new())),
             ]
         );
@@ -2742,7 +2742,7 @@ mod tests {
             }),
             observe,
         ));
-        let (turn_id, through, handle) = session.submit("first".to_string()).await.unwrap();
+        let (turn_id, through, handle) = session.submit("first".into()).await.unwrap();
         assert_eq!(turn_id, 1);
 
         let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
@@ -2777,7 +2777,7 @@ mod tests {
         // Steering lands while preparation is held: queued for the
         // active turn, visible as pending input, but not recorded.
         assert!(matches!(
-            session.steer(turn_id, "steer now".to_string()).await,
+            session.steer(turn_id, "steer now".into()).await,
             Ok(crate::contracts::ControlReply::Queued(1))
         ));
         let snapshot = session.attach().await.unwrap().snapshot;
@@ -2789,6 +2789,7 @@ mod tests {
                 id: 1,
                 kind: crate::contracts::PendingKind::Steering,
                 text: "steer now".to_string(),
+                chips: Vec::new(),
                 held: false,
             }]
         );
@@ -2800,7 +2801,7 @@ mod tests {
             .into_iter()
             .map(|record| record.entry)
             .collect::<Vec<_>>();
-        assert_eq!(held_history, vec![Entry::User("first".to_string())]);
+        assert_eq!(held_history, vec![Entry::User("first".into())]);
 
         release_tx.send(()).unwrap();
         let result = tokio::time::timeout(Duration::from_secs(5), running)
@@ -2824,10 +2825,10 @@ mod tests {
         assert_eq!(
             history,
             vec![
-                Entry::User("first".to_string()),
+                Entry::User("first".into()),
                 Entry::Assistant(reply("editing", edits)),
                 Entry::Tool(outcome("e1", Status::Succeeded, "ran edit")),
-                Entry::User("steer now".to_string()),
+                Entry::User("steer now".into()),
                 Entry::Assistant(reply("done", Vec::new())),
             ]
         );

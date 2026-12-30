@@ -10,7 +10,7 @@ Collapses a large paste to a chip in the composer, so that a log or a file doesn
 › why does this fail? [Pasted text #1, 312 lines]
 ```
 
-The chip is one character in the composer: the cursor steps over it, one deletion takes all of it, and undo brings it back. When you send, the model gets the whole text, and the transcript shows it. Ctrl+G in the composer opens it in your editor.
+The chip is one character in the composer: the cursor steps over it, one deletion takes all of it, and undo brings it back. When you send, the model gets the whole text, and the transcript shows it too; with `keep_chip`, the transcript and the queue show the chip. Ctrl+G in the composer opens it in your editor.
 
 A paste of up to 10 lines and 1,000 characters goes in as it is. Without this plugin, every paste does. [`mote.image`](../image/README.md) is asked first, so that dropped image files stay its own.
 
@@ -25,6 +25,7 @@ These are the defaults. Give only what you want to change.
     label = "Pasted text",    -- what the chip is called
     words = { lines = "lines", chars = "characters" },
     format = nil,             -- such as "[{label} #{n} +{detail}]"
+    keep_chip = false,        -- show the chip in the sent message too
     render = nil,             -- function(paste, default) draws it yourself
 } }
 ```

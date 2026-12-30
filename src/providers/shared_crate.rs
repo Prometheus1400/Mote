@@ -388,7 +388,7 @@ fn convert_messages(
             Message::Conversation(entry) => match entry {
                 Entry::User(text) => {
                     flush_tool_responses(&mut messages, &mut pending_tools);
-                    messages.push(ChatMessage::user(text.clone()));
+                    messages.push(ChatMessage::user(text.text.clone()));
                 }
                 Entry::Message(message) => {
                     flush_tool_responses(&mut messages, &mut pending_tools);
@@ -3122,7 +3122,7 @@ mod tests {
     }
 
     fn user(text: &str) -> Message {
-        Message::Conversation(Entry::User(text.to_string()))
+        Message::Conversation(Entry::User(text.into()))
     }
 
     fn turn_request(model: &str, effort: ResolvedEffort, input: Vec<Message>) -> Request {

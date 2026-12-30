@@ -547,7 +547,7 @@ async fn replay_inner<P: SessionPort + 'static>(
             // calls are never cut, so grouping cannot change.
             match &mut record.entry {
                 Entry::User(text) if text.len() > budget.source_bytes => {
-                    *text = bounded_suffix(text, budget.source_bytes);
+                    *text = text.part(&bounded_suffix(text, budget.source_bytes));
                     history_truncated = true;
                 }
                 Entry::Assistant(reply) if reply.text.len() > budget.source_bytes => {
@@ -1397,6 +1397,7 @@ fn record_source_bytes(record: &Record) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contracts::UserText;
     use crate::contracts::{
         AgentMessage, ExtensionEntry, InvokeOutcome, NOTICE_KIND, NOTICE_OWNER, Outcome, Page,
         Reply, SessionId, Status, TurnId,
@@ -1468,7 +1469,7 @@ mod tests {
 
         fn prompt(
             &self,
-            _text: String,
+            _text: UserText,
         ) -> crate::contracts::Pending<'_, ResultOf<crate::contracts::ControlReply>> {
             panic!("no prompt")
         }
@@ -1476,14 +1477,14 @@ mod tests {
         fn steer(
             &self,
             _turn: TurnId,
-            _text: String,
+            _text: UserText,
         ) -> crate::contracts::Pending<'_, ResultOf<crate::contracts::ControlReply>> {
             panic!("no steer")
         }
 
         fn followup(
             &self,
-            _text: String,
+            _text: UserText,
         ) -> crate::contracts::Pending<'_, ResultOf<crate::contracts::ControlReply>> {
             panic!("no followup")
         }
@@ -1522,7 +1523,10 @@ mod tests {
     fn rich_records() -> Vec<Record> {
         let mut records = Vec::new();
         for turn in 0..8u32 {
-            push_record(&mut records, Entry::User(format!("turn {turn} question")));
+            push_record(
+                &mut records,
+                Entry::User(format!("turn {turn} question").into()),
+            );
             push_record(
                 &mut records,
                 reply(
@@ -1614,7 +1618,7 @@ mod tests {
                 )),
             );
         }
-        push_record(&mut records, Entry::User("after wide".to_string()));
+        push_record(&mut records, Entry::User("after wide".into()));
         push_record(
             &mut records,
             reply(
@@ -1953,7 +1957,7 @@ mod tests {
             let mut records = Vec::new();
             for pos in 1..=160u64 {
                 let entry = match next() % 10 {
-                    0 => Entry::User(format!("u{pos}")),
+                    0 => Entry::User(format!("u{pos}").into()),
                     1 => Entry::Message(AgentMessage {
                         from: "fixture".to_string(),
                         text: format!("m{pos}"),

@@ -1302,7 +1302,7 @@ fn snapshot(session: &str, through: u64) -> Snapshot {
 fn user_record(pos: u64, text: &str) -> Record {
     Record {
         pos,
-        entry: Entry::User(text.to_string()),
+        entry: Entry::User(text.into()),
     }
 }
 

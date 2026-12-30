@@ -114,7 +114,7 @@ pub fn queue_lines(pending: &[PendingInput], width: usize, gutter: usize) -> Vec
             }
         };
         let line = StyledLine::new(vec![Span::new(
-            format!("{indent}↳ {label}{}", clean_line(&item.text)),
+            format!("{indent}↳ {label}{}", clean_line(&item.shown())),
             Token::new(tokens::TEXT_MUTED),
         )]);
         out.extend(wrap_styled_line(&line, width));
@@ -1062,6 +1062,7 @@ mod tests {
             id: 1,
             kind,
             text: text.to_string(),
+            chips: Vec::new(),
             held,
         };
         let queued = queue_lines(

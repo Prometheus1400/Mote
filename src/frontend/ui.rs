@@ -139,6 +139,7 @@ fn queue_data(pending: &[PendingInput]) -> Vec<JsonValue> {
         };
         row["id"] = json!(item.id);
         row["text"] = json!(item.text);
+        row["shown"] = json!(item.shown());
         row["held"] = json!(item.held);
         rows.push(row);
     }

@@ -164,8 +164,16 @@
 ---@class MoteUserEntry
 ---@field kind "user"
 ---@field text string the prompt
+---@field chips? MoteChip[] the parts of the user's text that are shown as chips
 ---@field from? string  the plugin that wrote it with `mote.agent.send`; absent when the user did
 ---@field display? MoteAgentMessageDisplay  how the transcript shows a plugin's message
+
+---A part of a user's text that stays a chip where the message is shown:
+---`text:sub(at + 1, at + len)` is what it stands for.
+---@class MoteChip
+---@field at integer its first byte, counted from 0
+---@field len integer its length in bytes
+---@field label string what is shown, such as `[Image #1]`
 
 ---A reply of the model.
 ---@class MoteAssistantEntry
@@ -830,6 +838,7 @@
 ---@field detail? string shown after the number, such as a file name
 ---@field format? string the whole chip, with `{label}`, `{n}` and `{detail}` filled in; `[{label} #{n}, {detail}]` by default
 ---@field text? string what it stands for, the whole paste by default
+---@field keep_chip? boolean show the chip in the sent message too, in the transcript and the queue; `false` by default. The model reads `text` either way
 
 ---An element, or a list of elements and plain texts that go in one after the
 ---other. `false` inserts the paste as it is, and nil leaves it to the next
@@ -2115,10 +2124,12 @@ function mote.session.start(spec) end
 ---@class MoteQueued
 ---@field id integer  unique in the session while Mote runs
 ---@field kind "steering"|"follow_up"  `steering` goes to the running turn at its next step, `follow_up` starts a turn after it
----@field text string
+---@field text string what will be sent
+---@field chips? MoteChip[] the parts of it that are shown as chips
 ---@field held boolean  the queue is paused, because the turn before it was stopped or failed
 
 ---@class MoteQueueRow : MoteQueued
+---@field shown string `text` with each chip in its place, to draw
 ---@field number? integer  its place among the follow-ups
 
 ---Show and change the messages that wait. When the user sends something while a

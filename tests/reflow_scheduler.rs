@@ -8,6 +8,7 @@
 //! modified for Mote's SessionPort pages, expanded-view replay merging, replay faults,
 //! live acceptance and reload/theme capture boundaries.
 
+use mote::contracts::UserText;
 use std::{
     collections::VecDeque,
     future::Future,
@@ -219,15 +220,15 @@ impl SessionPort for FakePort {
         Box::pin(async { Ok(None) })
     }
 
-    fn prompt(&self, _text: String) -> Pending<'_, ResultOf<ControlReply>> {
+    fn prompt(&self, _text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
         Box::pin(async { Ok(ControlReply::Started(1)) })
     }
 
-    fn steer(&self, turn: TurnId, _text: String) -> Pending<'_, ResultOf<ControlReply>> {
+    fn steer(&self, turn: TurnId, _text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
         Box::pin(async move { Ok(ControlReply::Queued(turn)) })
     }
 
-    fn followup(&self, _text: String) -> Pending<'_, ResultOf<ControlReply>> {
+    fn followup(&self, _text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
         Box::pin(async { Ok(ControlReply::QueuedForLater) })
     }
 
@@ -324,7 +325,7 @@ impl InputSource for HeldInput {
 fn record(pos: Pos, text: &str) -> Record {
     Record {
         pos,
-        entry: Entry::User(text.to_string()),
+        entry: Entry::User(text.into()),
     }
 }
 

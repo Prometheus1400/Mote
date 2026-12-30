@@ -723,11 +723,7 @@ async fn tool_group_spanning_multiple_pages_draws_once_with_custom_look() {
     }
     let mut records = Vec::new();
     let mut pos: Pos = 0;
-    push_at(
-        &mut records,
-        &mut pos,
-        Entry::User("group start".to_string()),
-    );
+    push_at(&mut records, &mut pos, Entry::User("group start".into()));
     for index in 0..count {
         let call = Call {
             id: format!("c{index}"),
@@ -758,7 +754,7 @@ async fn tool_group_spanning_multiple_pages_draws_once_with_custom_look() {
             )),
         );
     }
-    push_at(&mut records, &mut pos, Entry::User("group end".to_string()));
+    push_at(&mut records, &mut pos, Entry::User("group end".into()));
     let last = pos;
     let host = lua_host(
         r#"return { setup = function()

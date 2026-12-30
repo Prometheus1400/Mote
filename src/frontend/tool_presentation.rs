@@ -3242,7 +3242,7 @@ mod tests {
                 ],
             ),
             outcome_record(2, "completed-call", "completed-result"),
-            recorded_record(3, Entry::User("fresh user turn".to_string())),
+            recorded_record(3, Entry::User("fresh user turn".into())),
         ];
         let mut state = ToolHistorySummaryState::new();
         let blocks = state

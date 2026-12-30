@@ -3,6 +3,7 @@
 //! renders them with the current Markdown/tool presentation at the target
 //! width. The fresh incremental core is the comparison oracle.
 
+use mote::contracts::UserText;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -63,7 +64,7 @@ async fn load_counting_host() -> Arc<Loaded> {
 fn user(pos: Pos, text: impl Into<String>) -> Record {
     Record {
         pos,
-        entry: Entry::User(text.into()),
+        entry: Entry::User(text.into().into()),
     }
 }
 
@@ -237,7 +238,7 @@ impl SessionPort for ReplayPort {
 
     fn prompt(
         &self,
-        _text: String,
+        _text: UserText,
     ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
         panic!("replay must not submit prompts")
     }
@@ -245,14 +246,14 @@ impl SessionPort for ReplayPort {
     fn steer(
         &self,
         _turn: TurnId,
-        _text: String,
+        _text: UserText,
     ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
         panic!("replay must not steer")
     }
 
     fn followup(
         &self,
-        _text: String,
+        _text: UserText,
     ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
         panic!("replay must not queue follow-ups")
     }
@@ -983,7 +984,7 @@ impl SessionPort for ReadyYieldPort {
 
     fn prompt(
         &self,
-        text: String,
+        text: UserText,
     ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
         self.inner.prompt(text)
     }
@@ -991,14 +992,14 @@ impl SessionPort for ReadyYieldPort {
     fn steer(
         &self,
         turn: TurnId,
-        text: String,
+        text: UserText,
     ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
         self.inner.steer(turn, text)
     }
 
     fn followup(
         &self,
-        text: String,
+        text: UserText,
     ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
         self.inner.followup(text)
     }

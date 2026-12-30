@@ -74,6 +74,7 @@ fn active_core() -> TerminalCore {
             id: 1,
             kind: mote::contracts::PendingKind::FollowUp,
             text: "follow up".to_string(),
+            chips: Vec::new(),
             held: false,
         }],
         partial_reply: String::new(),

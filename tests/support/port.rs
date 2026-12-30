@@ -3,6 +3,7 @@
 //! Every other call answers with an empty history or an accepted control
 //! reply, so no provider, network or session store is involved.
 
+use mote::contracts::UserText;
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
@@ -154,7 +155,7 @@ impl SessionPort for ScriptPort {
 
     fn prompt(
         &self,
-        _text: String,
+        _text: UserText,
     ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
         Box::pin(async move { Ok(ControlReply::Started(1)) })
     }
@@ -162,14 +163,14 @@ impl SessionPort for ScriptPort {
     fn steer(
         &self,
         _turn: TurnId,
-        _text: String,
+        _text: UserText,
     ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
         Box::pin(async move { Ok(ControlReply::Queued(1)) })
     }
 
     fn followup(
         &self,
-        _text: String,
+        _text: UserText,
     ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
         Box::pin(async move { Ok(ControlReply::QueuedForLater) })
     }

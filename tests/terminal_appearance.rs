@@ -7,6 +7,7 @@
 mod fixtures;
 
 use crate::caret;
+use mote::contracts::UserText;
 use std::{
     collections::VecDeque,
     io::{self, Write},
@@ -174,7 +175,7 @@ impl SessionPort for ScriptPort {
 
     fn prompt(
         &self,
-        _text: String,
+        _text: UserText,
     ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
         Box::pin(async move { Ok(mote::contracts::ControlReply::Started(1)) })
     }
@@ -182,14 +183,14 @@ impl SessionPort for ScriptPort {
     fn steer(
         &self,
         turn: mote::contracts::TurnId,
-        _text: String,
+        _text: UserText,
     ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
         Box::pin(async move { Ok(mote::contracts::ControlReply::Queued(turn)) })
     }
 
     fn followup(
         &self,
-        _text: String,
+        _text: UserText,
     ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
         Box::pin(async move { Ok(mote::contracts::ControlReply::QueuedForLater) })
     }
@@ -291,7 +292,7 @@ fn sample_records() -> Vec<Record> {
     vec![
         Record {
             pos: 1,
-            entry: Entry::User("question".to_string()),
+            entry: Entry::User("question".into()),
         },
         Record {
             pos: 2,
@@ -826,7 +827,7 @@ async fn every_output_path_sanitizes_terminal_controls() {
     let records = vec![
         Record {
             pos: 1,
-            entry: Entry::User(malicious.to_string()),
+            entry: Entry::User(malicious.into()),
         },
         Record {
             pos: 2,

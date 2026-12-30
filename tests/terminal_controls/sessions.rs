@@ -242,10 +242,14 @@ async fn leaving_a_session_waits_for_the_turn_and_the_queue() {
     let hl = fx.headless(model.clone(), None);
     within(hl.create("s1")).await.unwrap();
     assert!(matches!(
-        within(hl.prompt("question".to_string())).await.unwrap(),
+        within(hl.prompt("question".to_string().into()))
+            .await
+            .unwrap(),
         ControlReply::Started(_)
     ));
-    within(hl.followup("queued".to_string())).await.unwrap();
+    within(hl.followup("queued".to_string().into()))
+        .await
+        .unwrap();
 
     let refused = async |command: &str| {
         let mut core = TerminalCore::new(100, 24);

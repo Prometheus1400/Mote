@@ -76,7 +76,7 @@ fn translate(
                         payload["text"] = json!(message.text);
                         payload["from"] = json!(message.from);
                     }
-                    Entry::User(text) => payload["text"] = json!(text),
+                    Entry::User(text) => payload["text"] = json!(text.text),
                     _ => {}
                 }
                 Some((TURN_STARTED, payload))
