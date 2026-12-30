@@ -1,5 +1,26 @@
 # Release notes
 
+## v0.4.1 (2026-12-30)
+
+### New
+
+- Show the Vim mode in the mote.line footer ([#130](https://github.com/Prometheus1400/Mote/pull/130))
+
+### Fixed
+
+- Align the queue widget in mote-minimal ([#125](https://github.com/Prometheus1400/Mote/pull/125))
+- **presets:** Replace native bar markers in mote-minimal ([#126](https://github.com/Prometheus1400/Mote/pull/126))
+- Raise transcript replay history limits ([#127](https://github.com/Prometheus1400/Mote/pull/127))
+- **presets:** Show edit diffs and writes in mote-minimal ([#128](https://github.com/Prometheus1400/Mote/pull/128))
+- Keep the live area at the bottom after a shorter rebuild ([#129](https://github.com/Prometheus1400/Mote/pull/129))
+- Make web search work when the completed output is empty ([#131](https://github.com/Prometheus1400/Mote/pull/131))
+- Fill edit and write diff bands from the line number to the right edge ([#132](https://github.com/Prometheus1400/Mote/pull/132))
+- **frontend:** Bound transcript replay by rendered rows ([#135](https://github.com/Prometheus1400/Mote/pull/135))
+
+### Faster
+
+- Reuse live tool rows while typing and redrawing the spinner ([#133](https://github.com/Prometheus1400/Mote/pull/133))
+
 ## v0.4.0 (2026-12-30)
 
 Infinite context now shows how much folding saves, lets you browse folds in a list, and reports its figures in the footer. OpenCode Go discovers chat models and uses their native APIs, and `/agents` and `/ps` list and stop agents and processes. Two changes to infinite context break direct callers of its tools and scripts that parse its command.
