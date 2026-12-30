@@ -18,7 +18,7 @@ local actions = require("./commands.lua")
 
 local MAX_COUNT = 999
 
--- What Insert mode looks like. The other modes have a block and their name.
+-- What Insert mode looks like. The other modes have a block.
 local INSERT = { cursor = "bar" }
 
 -- Keys with a name that act as a Normal-mode command.
@@ -76,15 +76,15 @@ local VISUAL_OPERATORS = {
 	["~"] = { "~" },
 }
 
--- What the composer shows in each mode, unless `opts.labels` says otherwise.
-local LABELS = { normal = "NORMAL", visual = "VISUAL", lines = "V-LINE" }
+-- What the mode is called, unless `opts.labels` says otherwise.
+local LABELS = { insert = "INSERT", normal = "NORMAL", visual = "VISUAL", lines = "V-LINE" }
 
 local DEFER = { handled = false }
 
 -- What `opts.keys` can bind, by mode.
 local BINDABLE = { insert = { normal_mode = true } }
 
----@param opts? {keys?: {insert?: table<string, "normal_mode">}, key_timeout_ms?: integer, labels?: table<"normal"|"visual"|"lines", string|false>}
+---@param opts? {keys?: {insert?: table<string, "normal_mode">}, key_timeout_ms?: integer, labels?: table<"insert"|"normal"|"visual"|"lines", string|false>}
 ---@return table<string, table<string, string>> bindings by mode, then by keys
 ---@return integer timeout
 ---@return table<string, string|false> labels
@@ -117,7 +117,7 @@ local function read_options(opts)
 	if opts.labels ~= nil and type(opts.labels) ~= "table" then error("vim: labels must be a table of modes") end
 	for mode, label in pairs(opts.labels or {}) do
 		if not LABELS[mode] then
-			error(("vim: labels has no mode %q; use normal, visual or lines"):format(tostring(mode)))
+			error(("vim: labels has no mode %q; use insert, normal, visual or lines"):format(tostring(mode)))
 		end
 		if label ~= false and type(label) ~= "string" then
 			error(("vim: labels.%s must be a text or false"):format(mode))
@@ -152,6 +152,32 @@ local function setup(opts)
 		return cached
 	end
 
+	-- Some plugin shows `line_items`, such as mote.line, so the mode goes there
+	-- instead of the composer's label. A footer plugin need not be present, and
+	-- it may load after this one.
+	local function line_shows() return #mote.extensions.providers("shows_line_items") > 0 end
+
+	-- What the composer shows. Insert mode never adds a label there; the footer
+	-- names all modes, including Insert.
+	local function presentation(cursor)
+		local label = not line_shows() and mode ~= "insert" and labels[mode] or nil
+		return { cursor = cursor, label = label or nil }
+	end
+
+	local function set_mode(next)
+		if mode == next then return end
+		mode = next
+		mote.emit("line.changed", {})
+	end
+
+	-- A new draft starts in Insert mode, as after a submit. The register, the
+	-- last change and the last find carry over.
+	local function sync_epoch(given)
+		if type(given) ~= "number" or given == epoch then return end
+		epoch = given
+		mode, pending, session, first_key, column = "insert", nil, nil, nil, nil
+	end
+
 	---Every reply outside Insert mode: the cursor or selection, and the look.
 	local function show(edit, undo_group)
 		local buf = edit.buf
@@ -177,7 +203,7 @@ local function setup(opts)
 			ops = ops,
 			undo_group = undo_group,
 			menu = "dismiss",
-			presentation = { cursor = "block", label = labels[mode] or nil },
+			presentation = presentation("block"),
 		}
 	end
 
@@ -187,7 +213,8 @@ local function setup(opts)
 	---step, remembering the text around the cursor to see what gets typed.
 	local function enter_insert(edit, command)
 		local buf = edit.buf
-		mode, first_key = "insert", nil
+		set_mode("insert")
+		first_key = nil
 		session = {
 			command = command,
 			before = buf:sub(0, edit.pos),
@@ -196,7 +223,7 @@ local function setup(opts)
 			separator = edit.insert.separator,
 		}
 		edit.ops[#edit.ops + 1] = { op = "set_cursor", at = buf:offset(edit.pos) }
-		return { ops = edit.ops, undo_group = "begin", menu = "dismiss", presentation = INSERT }
+		return { ops = edit.ops, undo_group = "begin", menu = "dismiss", presentation = presentation("bar") }
 	end
 
 	---What was typed since `enter_insert`, or nil when the text around it
@@ -224,7 +251,8 @@ local function setup(opts)
 			end
 		end
 		edit:leave_insert(pos)
-		mode, session, first_key, column = "normal", nil, nil, nil
+		set_mode("normal")
+		session, first_key, column = nil, nil, nil
 		return show(edit, "end")
 	end
 
@@ -382,7 +410,8 @@ local function setup(opts)
 		local key = command.key
 		if command.op == nil then
 			if key == "v" or key == "V" then
-				mode, anchor = key == "v" and "visual" or "lines", edit.pos
+				set_mode(key == "v" and "visual" or "lines")
+				anchor = edit.pos
 				return show(edit)
 			elseif key == "u" or key == "ctrl+r" then
 				local ops = {}
@@ -393,7 +422,7 @@ local function setup(opts)
 				return {
 					ops = ops,
 					menu = "dismiss",
-					presentation = { cursor = "block", label = labels.normal or nil },
+					presentation = presentation("block"),
 				}
 			elseif key == "." then
 				if last then
@@ -408,7 +437,7 @@ local function setup(opts)
 					return {
 						ops = { { op = op } },
 						menu = "dismiss",
-						presentation = { cursor = "block", label = LABELS.normal },
+						presentation = presentation("block"),
 					}
 				end
 				edit.pos = destination(ctx, edit.buf, edit.pos, command)
@@ -428,13 +457,13 @@ local function setup(opts)
 			local from, to, lines = objects[key](buf, edit.pos, command.count or 1, command.around)
 			if from and to > from then
 				if anchor == edit.pos then anchor = from end
-				if lines then mode = "lines" end
+				if lines then set_mode("lines") end
 				edit.pos = buf:clamp(to - 1)
 			end
 			return show(edit)
 		elseif key == "v" or key == "V" then
 			local wanted = key == "v" and "visual" or "lines"
-			mode = mode == wanted and "normal" or wanted
+			set_mode(mode == wanted and "normal" or wanted)
 			return show(edit)
 		elseif key == "o" then
 			anchor, edit.pos = edit.pos, anchor
@@ -457,7 +486,8 @@ local function setup(opts)
 			size = to - from
 		end
 		local done = { key = key, op = operator[1], arg = command.arg, lines = lines, size = size }
-		mode, column = "normal", nil
+		set_mode("normal")
+		column = nil
 		if actions.run_visual(edit, done, from, to, registers) then return finish(edit, done, false) end
 		return show(edit)
 	end
@@ -476,7 +506,8 @@ local function setup(opts)
 			from = buf:line_end(from)
 			to = from
 		end
-		mode, column = "normal", nil
+		set_mode("normal")
+		column = nil
 		local _, stop = edit:replace(from, to, text)
 		edit:leave_insert(stop)
 		return show(edit, "begin_end")
@@ -486,7 +517,7 @@ local function setup(opts)
 		local buf = buffer(ctx.draft)
 		local pos = buf:clamp(buf:index(ctx.cursor))
 		-- Something else moved the cursor and dropped the selection.
-		if mode ~= "normal" and not ctx.selection then mode = "normal" end
+		if mode ~= "normal" and not ctx.selection then set_mode("normal") end
 		local edit = actions.Edit.new(mote.text.graphemes, buf, pos)
 		local waiting = pending
 
@@ -497,7 +528,7 @@ local function setup(opts)
 				-- draft, so only an empty one is left to it.
 				if ctx.turn_active or ctx.draft == "" then return DEFER end
 			end
-			mode = "normal"
+			set_mode("normal")
 			return show(edit)
 		end
 		if key == "paste" then
@@ -538,18 +569,21 @@ local function setup(opts)
 	end
 
 	local function input(ctx)
-		if ctx.draft_epoch ~= epoch then
-			-- A new draft: start as after a submit. The register, the last
-			-- change and the last find carry over.
-			epoch = ctx.draft_epoch
-			mode, pending, session, first_key, column = "insert", nil, nil, nil, nil
-		end
+		sync_epoch(ctx.draft_epoch)
 		local key = ctx.key == "ctrl+[" and "escape" or ctx.key
 		local text = ctx.text
 		if text and key ~= "paste" and key:find("+", 1, true) and key ~= "+" then text = nil end
 		if mode == "insert" then return insert_key(ctx, key, key ~= "paste" and text or nil) end
 		return command_key(ctx, key, text)
 	end
+	-- The mode item for a footer that shows line items. `draft_epoch` lets it
+	-- return to Insert with a new draft, such as after Enter in Normal mode.
+	mote.extensions.export("line_items", function(ctx)
+		sync_epoch(ctx.draft_epoch)
+		local label = labels[mode]
+		if not label then return {} end
+		return { { id = "mode", text = label, first = true } }
+	end)
 	-- A new draft is in Insert mode, also before the first key.
 	mote.ui.register_editor({ handler = input, presentation = INSERT })
 end

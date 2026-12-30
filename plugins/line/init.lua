@@ -91,8 +91,8 @@ local function spans_of(content, token)
 		end
 		copy.text = (span.text or ""):gsub("[\r\n\t]", " ")
 		copy.token = token or span.token or "text.secondary"
-		-- An item can be its own span. These two are about the item.
-		copy.id, copy.when = nil, nil
+		-- An item can be its own span. These are about the item.
+		copy.id, copy.when, copy.first = nil, nil, nil
 		if copy.text ~= "" then out[#out + 1] = copy end
 	end
 	return out
@@ -150,7 +150,12 @@ return {
 				for _, item in ipairs(ok and items or {}) do
 					local when = item.when or "main"
 					if when == "always" or when == (ctx.shown and "shown" or "main") then
-						found[#found + 1] = { owner = owner, name = owner .. "/" .. item.id, content = item }
+						found[#found + 1] = {
+							owner = owner,
+							name = owner .. "/" .. item.id,
+							content = item,
+							first = item.first == true,
+						}
 					end
 				end
 			end
@@ -205,11 +210,11 @@ return {
 			-- The items an entry stands for.
 			local function items(entry)
 				local name, out = entry[1], {}
-				local function add(item_name, content, settings)
+				local function add(item_name, content, settings, first)
 					if settings == false then return end
 					settings = restyle.merge(settings or {}, entry)
 					local spans = spans_for(item_name, content, settings)
-					if spans[1] then out[#out + 1] = { spans = spans, cut = settings.cut } end
+					if spans[1] then out[#out + 1] = { spans = spans, cut = settings.cut, first = first } end
 				end
 				if type(name) == "function" then
 					local ok, content = pcall(name, ctx)
@@ -227,7 +232,12 @@ return {
 						if rest or name == item.owner or name == item.name then
 							local all, one = opts.items[item.owner], opts.items[item.name]
 							if all == false then one = false end
-							add(item.name, item.content, one ~= false and restyle.merge(all or {}, one))
+							add(
+								item.name,
+								item.content,
+								one ~= false and restyle.merge(all or {}, one),
+								rest and item.first
+							)
 						end
 					end
 				end
@@ -235,12 +245,21 @@ return {
 			end
 
 			local function all_items(side)
-				local out = {}
+				local out, first = {}, {}
 				for _, entry in ipairs(entries(side)) do
-					local some = items(entry)
-					table.move(some, 1, #some, #out + 1, out)
+					for _, item in ipairs(items(entry)) do
+						local into = item.first and first or out
+						into[#into + 1] = item
+					end
 				end
-				return out
+				local all = {}
+				for _, item in ipairs(first) do
+					all[#all + 1] = item
+				end
+				for _, item in ipairs(out) do
+					all[#all + 1] = item
+				end
+				return all
 			end
 
 			local before, after = restyle.margins(mote, opts.margin)
@@ -277,6 +296,8 @@ return {
 		end
 
 		mote.ui.register_status(draw)
+		-- So that a plugin with items knows that somebody shows them.
+		mote.extensions.export("shows_line_items", function() return true end)
 		-- A misspelled fact shows nothing, so say so. The name of a plugin that
 		-- is not there is fine.
 		mote.ui.after("check", 0, function()

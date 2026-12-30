@@ -24,13 +24,15 @@ Bind two typed characters to an action, by mode:
 | --- | --- | --- |
 | `keys` | none | Bindings by mode. Only `insert` can be bound, and its only action is `normal_mode`, which does what Escape does |
 | `key_timeout_ms` | `250` | How quickly the second character must follow. |
-| `labels` | `{ normal = "NORMAL", visual = "VISUAL", lines = "V-LINE" }` | What the composer shows in each mode. `false` shows nothing |
+| `labels` | `{ insert = "INSERT", normal = "NORMAL", visual = "VISUAL", lines = "V-LINE" }` | What each mode is called. `false` shows nothing |
 
 A wrong mode, key pair, action or label is reported at startup, and the plugin does not load.
 
 ## Keys
 
 A new prompt starts in Insert mode, where the cursor is a blinking bar. The other modes show a block cursor and their name.
+
+With [`mote.line`](../line/README.md) enabled, the mode is an item in the footer instead of a label in the composer. Another plugin that shows `line_items` can export `shows_line_items` for the same effect, so the two plugins do not need to know each other.
 
 | | |
 | --- | --- |

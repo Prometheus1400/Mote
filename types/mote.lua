@@ -1035,6 +1035,7 @@
 ---@field context_used? number Tokens of the newest request and its reply, as the provider counted them. Absent when unknown
 ---@field context_unknown? "compacted"|"uncounted" Why a conversation with replies has no `context_used`
 ---@field queued_count number
+---@field draft_epoch number changes when the draft is submitted, cleared, restored, loaded or edited externally; no draft text is shown
 ---@field effort? string Effort badge, e.g. `medium` or `medium · next high`
 ---@field effort_requested? string Confirmed choice (`default` or a level)
 ---@field effort_effective? string Level the next request resolves to

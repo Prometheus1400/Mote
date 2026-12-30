@@ -77,7 +77,9 @@ end)
 mote.emit("line.changed", {})   -- after your items change
 ```
 
-Give `spans` instead of `text` for several colours. `ctx` is what a [`status` hook](../../docs/design/terminal-appearance.md#replacing-one-part-of-the-ui) gets. An item is about the open session, so it is hidden while [another one](../../docs/design/frontend.md#another-session-on-screen) is on screen. `when = "shown"` or `when = "always"` changes that. An item that fails is named in the footer, and the rest stays.
+Give `spans` instead of `text` for several colours. `first = true` puts it before the other entries on its side when `*` shows it, unless `lines` names it. `ctx` is what a [`status` hook](../../docs/design/terminal-appearance.md#replacing-one-part-of-the-ui) gets. An item is about the open session, so it is hidden while [another one](../../docs/design/frontend.md#another-session-on-screen) is on screen. `when = "shown"` or `when = "always"` changes that. An item that fails is named in the footer, and the rest stays.
+
+`mote.line` exports `shows_line_items` for plugins that offer something in the footer and may otherwise show it themselves. Check `#mote.extensions.providers("shows_line_items") == 0`; another footer that shows these items should export it too.
 
 A look can bring its own options for it with [`ui.options`](../README.md#restyle-a-plugin-from-a-look).
 
