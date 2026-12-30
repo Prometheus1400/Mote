@@ -320,6 +320,7 @@ fn start_inner(
         Arc::clone(&context_use),
         Arc::clone(&queue),
         confirmed_tx,
+        save_rx.clone(),
         session_span,
     );
     let inbox = tokio::spawn(
@@ -759,26 +760,7 @@ impl Session {
     /// updates on every acknowledgement — the same barrier idle
     /// appends (manual compaction, recovery) wait on.
     pub async fn wait_confirmed(&self, pos: Pos) -> ResultOf<()> {
-        let mut confirmed_rx = self.confirmed_rx.clone();
-        let mut save_rx = self.save_rx.clone();
-        loop {
-            if *confirmed_rx.borrow() >= pos && self.confirmed_through() >= pos {
-                return Ok(());
-            }
-            if let Some(fault) = save_rx.borrow().clone() {
-                return Err(fault);
-            }
-            let mut confirmed_changed = Box::pin(confirmed_rx.changed());
-            let mut save_changed = Box::pin(save_rx.changed());
-            tokio::select! {
-                changed = &mut confirmed_changed => {
-                    if changed.is_err() && self.confirmed_through() < pos {
-                        return Err(Fault::Save("session writer stopped".into()));
-                    }
-                }
-                _ = &mut save_changed => {}
-            }
-        }
+        confirmation(pos, self.confirmed_rx.clone(), self.save_rx.clone()).await
     }
 
     /// Highest contiguous confirmed position accepted so far.
@@ -922,6 +904,33 @@ impl Session {
     }
 }
 
+/// Wait until the store has confirmed `pos`, or a save fails.
+async fn confirmation(
+    pos: Pos,
+    mut confirmed_rx: watch::Receiver<Pos>,
+    mut save_rx: watch::Receiver<Option<Fault>>,
+) -> ResultOf<()> {
+    // The writer closes this when it stops. Confirmations it already sent
+    // may still arrive then.
+    let mut writing = true;
+    loop {
+        if *confirmed_rx.borrow() >= pos {
+            return Ok(());
+        }
+        if let Some(fault) = save_rx.borrow().clone() {
+            return Err(fault);
+        }
+        tokio::select! {
+            changed = confirmed_rx.changed() => {
+                if changed.is_err() && *confirmed_rx.borrow() < pos {
+                    return Err(Fault::Save("session writer stopped".into()));
+                }
+            }
+            changed = save_rx.changed(), if writing => writing = changed.is_ok(),
+        }
+    }
+}
+
 /// Why the inbox no longer answers.
 fn closed_fault(save_rx: &watch::Receiver<Option<Fault>>) -> Fault {
     let current = save_rx.borrow().clone();
@@ -940,6 +949,8 @@ struct TurnHandle {
     tx: mpsc::UnboundedSender<Command>,
     history: Arc<Mutex<AcceptedHistory>>,
     confirmed: Arc<AtomicU64>,
+    confirmed_rx: watch::Receiver<Pos>,
+    save_rx: watch::Receiver<Option<Fault>>,
     backend: Option<Arc<dyn SessionBackend>>,
     session_id: Option<SessionId>,
     cancel: CancelToken,
@@ -974,6 +985,11 @@ impl ActiveTurn for TurnHandle {
             .map_err(|_| Fault::StaleTurn)?;
             reply_rx.await.map_err(|_| Fault::StaleTurn)?
         })
+    }
+
+    fn wait_confirmed(&self, pos: Pos) -> Pending<'_, ResultOf<()>> {
+        let wait = confirmation(pos, self.confirmed_rx.clone(), self.save_rx.clone());
+        Box::pin(wait)
     }
 
     fn end_step(&self, reason: StepEnd) -> Pending<'_, ResultOf<Next>> {
@@ -1304,6 +1320,8 @@ struct InboxState {
     active_flag: Arc<AtomicBool>,
     context_use: Arc<Mutex<ContextUse>>,
     confirmed_tx: watch::Sender<Pos>,
+    /// For turn handles, which wait for saves themselves.
+    save_rx: watch::Receiver<Option<Fault>>,
     step: u64,
     attempt: u64,
     preview: PreviewState,
@@ -1378,6 +1396,7 @@ impl InboxState {
         context_use: Arc<Mutex<ContextUse>>,
         queue: Arc<Mutex<Vec<PendingInput>>>,
         confirmed_tx: watch::Sender<Pos>,
+        save_rx: watch::Receiver<Option<Fault>>,
         session_span: tracing::Span,
     ) -> InboxState {
         InboxState {
@@ -1398,6 +1417,7 @@ impl InboxState {
             active_flag,
             context_use,
             confirmed_tx,
+            save_rx,
             step: 0,
             attempt: 0,
             preview: PreviewState::default(),
@@ -1771,6 +1791,8 @@ impl InboxState {
             tx,
             history: Arc::clone(&self.history),
             confirmed: Arc::clone(&self.confirmed),
+            confirmed_rx: self.confirmed_tx.subscribe(),
+            save_rx: self.save_rx.clone(),
             backend: self.backend.clone(),
             session_id: self.session_id.clone(),
             cancel: self.turn_cancel.clone().unwrap_or_default(),
@@ -3143,7 +3165,7 @@ async fn writer_task(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::time::Duration;
 
@@ -3181,9 +3203,9 @@ mod tests {
 
     type TurnEvent = (TurnId, Event);
 
-    struct AppendRequest {
-        record: Record,
-        reply: oneshot::Sender<ResultOf<Pos>>,
+    pub(crate) struct AppendRequest {
+        pub(crate) record: Record,
+        pub(crate) reply: oneshot::Sender<ResultOf<Pos>>,
     }
 
     struct ControlledStore {
@@ -3204,7 +3226,7 @@ mod tests {
         }
     }
 
-    fn controlled_store() -> (Arc<dyn Store>, mpsc::UnboundedReceiver<AppendRequest>) {
+    pub(crate) fn controlled_store() -> (Arc<dyn Store>, mpsc::UnboundedReceiver<AppendRequest>) {
         let (tx, rx) = mpsc::unbounded_channel();
         (Arc::new(ControlledStore { tx }), rx)
     }
@@ -3222,7 +3244,9 @@ mod tests {
         Ok(turn.record(entry).await?.pos)
     }
 
-    async fn next_append(rx: &mut mpsc::UnboundedReceiver<AppendRequest>) -> AppendRequest {
+    pub(crate) async fn next_append(
+        rx: &mut mpsc::UnboundedReceiver<AppendRequest>,
+    ) -> AppendRequest {
         tokio::time::timeout(WAIT, rx.recv())
             .await
             .expect("timed out waiting for store append")

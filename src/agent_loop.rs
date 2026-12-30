@@ -772,7 +772,10 @@ async fn run_inner(
                 step_trace.finish("cancelled");
                 return interrupt_turn(turn, skipped_outcomes(&calls[index..])).await;
             }
-            match turn.check_active().await {
+            match may_dispatch(turn, assistant_pos, index, cancel)
+                .instrument(step_span.clone())
+                .await
+            {
                 Ok(()) => {}
                 Err(Fault::Cancelled) => {
                     trace_skipped_calls(
@@ -1001,6 +1004,28 @@ async fn run_inner(
             }
         }
     }
+}
+
+/// Whether the call at `index` of the reply recorded at `reply` may run now.
+async fn may_dispatch(
+    turn: &Arc<dyn ActiveTurn>,
+    reply: Pos,
+    index: usize,
+    cancel: &CancelToken,
+) -> ResultOf<()> {
+    // A call can change things that outlive Mote, so the reply that asked for
+    // it is saved first. The save has been running since the reply was
+    // recorded, so waiting here, after the hook, adds the least delay.
+    if index == 0 {
+        tokio::select! {
+            // A failed save cancels the turn too. Looked at first, it is
+            // reported as what it is.
+            biased;
+            saved = turn.wait_confirmed(reply) => saved?,
+            _ = cancel.cancelled() => return Err(Fault::Cancelled),
+        }
+    }
+    turn.check_active().await
 }
 
 enum Raced<T> {
@@ -1371,7 +1396,9 @@ mod tests {
         Call, Definition, HistoryView, ModelError, Observe, Outcome, Pending, Record, Status, Stop,
         Store, ToolContext,
     };
+    use crate::session::Session;
     use crate::session::start as start_session;
+    use crate::session::tests::{AppendRequest, controlled_store, next_append};
 
     struct EmptyView;
 
@@ -1391,6 +1418,7 @@ mod tests {
         progress: Mutex<Vec<Preview>>,
         waits: Mutex<Vec<Option<RetryWait>>>,
         step_ends: Mutex<Vec<StepEnd>>,
+        saves_awaited: Mutex<Vec<Pos>>,
         views: Mutex<Vec<Pos>>,
         cancel: CancelToken,
         phases: Mutex<Vec<Phase>>,
@@ -1407,6 +1435,7 @@ mod tests {
                 progress: Mutex::new(Vec::new()),
                 waits: Mutex::new(Vec::new()),
                 step_ends: Mutex::new(Vec::new()),
+                saves_awaited: Mutex::new(Vec::new()),
                 views: Mutex::new(Vec::new()),
                 cancel: CancelToken::new(),
                 phases: Mutex::new(Vec::new()),
@@ -1436,6 +1465,11 @@ mod tests {
                 Ok(Record { pos, entry })
             };
             Box::pin(async move { result })
+        }
+
+        fn wait_confirmed(&self, pos: Pos) -> Pending<'_, ResultOf<()>> {
+            self.saves_awaited.lock().unwrap().push(pos);
+            Box::pin(async { Ok(()) })
         }
 
         fn end_step(&self, reason: StepEnd) -> Pending<'_, ResultOf<Next>> {
@@ -2081,6 +2115,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reply_is_waited_for_once_however_many_calls_it_has() {
+        let turn = Arc::new(FakeTurn::new(1));
+        let model = Arc::new(FakeModel::new(vec![
+            ModelStep::Reply {
+                previews: Vec::new(),
+                reply: reply("editing", vec![call("e1", "edit"), call("e2", "edit")]),
+            },
+            ModelStep::Reply {
+                previews: Vec::new(),
+                reply: reply("done", Vec::new()),
+            },
+        ]));
+        let tools = Arc::new(FakeTools::new());
+        let prepare = Arc::new(FakePrepare::new());
+        let result = run(turn.clone(), 1, model, tools.clone(), prepare).await;
+        assert_eq!(result, Ok(()));
+        assert_eq!(dispatched(&tools), ["e1", "e2"]);
+        // Position 2 is the reply with calls. The answer has none to run.
+        assert_eq!(*turn.saves_awaited.lock().unwrap(), [2]);
+    }
+
+    #[tokio::test]
     async fn check_active_failure_before_dispatch_stops_remaining_calls() {
         let model = Arc::new(FakeModel::new(vec![ModelStep::Reply {
             previews: Vec::new(),
@@ -2696,6 +2752,150 @@ mod tests {
         );
         assert_eq!(model.requests.lock().unwrap().len(), 1);
         assert_eq!(*turn.step_ends.lock().unwrap(), vec![StepEnd::Interrupted]);
+    }
+
+    /// Returns once nothing more can happen: the clock is paused, so it moves
+    /// only when every task waits.
+    async fn settle() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+
+    fn dispatched(tools: &FakeTools) -> Vec<String> {
+        let calls = tools.calls.lock().unwrap();
+        calls.iter().map(|call| call.id.clone()).collect()
+    }
+
+    struct HeldReply {
+        session: Session,
+        turn_id: crate::contracts::TurnId,
+        events: tokio::sync::mpsc::UnboundedReceiver<crate::contracts::Event>,
+        store: tokio::sync::mpsc::UnboundedReceiver<AppendRequest>,
+        /// The save of the reply, not yet answered.
+        save: AppendRequest,
+        tools: Arc<FakeTools>,
+        running: tokio::task::JoinHandle<ResultOf<()>>,
+    }
+
+    /// A turn whose model made two calls, with the save of that reply held.
+    async fn hold_reply_save() -> HeldReply {
+        let (store, mut store_rx) = controlled_store();
+        let (event_tx, events) = tokio::sync::mpsc::unbounded_channel();
+        let observe: Observe = Arc::new(move |_turn, event| {
+            let _ = event_tx.send(event);
+        });
+        let session = start_session(store, observe);
+        let (turn_id, through, handle) = session.submit("edit both".into()).await.unwrap();
+        let prompt = next_append(&mut store_rx).await;
+        prompt.reply.send(Ok(1)).unwrap();
+
+        let model = Arc::new(FakeModel::new(vec![
+            ModelStep::Reply {
+                previews: Vec::new(),
+                reply: reply("editing", vec![call("e1", "edit"), call("e2", "edit")]),
+            },
+            ModelStep::Reply {
+                previews: Vec::new(),
+                reply: reply("done", Vec::new()),
+            },
+        ]));
+        let tools = Arc::new(FakeTools::new());
+        let running = tokio::spawn(run(
+            handle,
+            through,
+            model,
+            tools.clone(),
+            Arc::new(FakePrepare::new()),
+        ));
+        let save = next_append(&mut store_rx).await;
+        assert!(matches!(save.record.entry, Entry::Assistant(_)));
+        settle().await;
+        HeldReply {
+            session,
+            turn_id,
+            events,
+            store: store_rx,
+            save,
+            tools,
+            running,
+        }
+    }
+
+    async fn confirm(store: &mut tokio::sync::mpsc::UnboundedReceiver<AppendRequest>, pos: Pos) {
+        let request = next_append(store).await;
+        assert_eq!(request.record.pos, pos);
+        request.reply.send(Ok(pos)).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_call_runs_before_its_reply_is_saved() {
+        let mut held = hold_reply_save().await;
+        assert_eq!(dispatched(&held.tools), Vec::<String>::new());
+
+        held.save.reply.send(Ok(2)).unwrap();
+        settle().await;
+        // Both ran while the first result is unsaved: only the reply is
+        // waited for.
+        assert_eq!(dispatched(&held.tools), ["e1", "e2"]);
+
+        for pos in 3..=5 {
+            confirm(&mut held.store, pos).await;
+        }
+        assert_eq!(held.running.await.unwrap(), Ok(()));
+        assert_eq!(dispatched(&held.tools), ["e1", "e2"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_while_the_reply_is_being_saved_runs_no_call() {
+        let mut held = hold_reply_save().await;
+        assert_eq!(dispatched(&held.tools), Vec::<String>::new());
+        held.session.cancel(held.turn_id).await.unwrap();
+        settle().await;
+
+        // Both outcomes are recorded at once, while the save is still held.
+        let records = held.session.view(4).read(3, 4).await.unwrap();
+        let skipped = |id: &str| {
+            Entry::Tool(outcome(
+                id,
+                Status::Cancelled,
+                "cancelled before dispatch: the tool did not run",
+            ))
+        };
+        let entries: Vec<_> = records.into_iter().map(|record| record.entry).collect();
+        assert_eq!(entries, [skipped("e1"), skipped("e2")]);
+        assert!(!held.running.is_finished(), "ended before saving did");
+
+        held.save.reply.send(Ok(2)).unwrap();
+        confirm(&mut held.store, 3).await;
+        confirm(&mut held.store, 4).await;
+        assert_eq!(held.running.await.unwrap(), Err(Fault::Cancelled));
+        assert_eq!(dispatched(&held.tools), Vec::<String>::new());
+        let mut last = None;
+        while let Ok(event) = held.events.try_recv() {
+            last = Some(event);
+        }
+        assert_eq!(last, Some(crate::contracts::Event::Interrupted(4)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reply_that_cannot_be_saved_runs_no_call() {
+        let held = hold_reply_save().await;
+        let fault = Fault::Save("disk full".into());
+        held.save.reply.send(Err(fault.clone())).unwrap();
+        // The failure also cancels the turn. It is still reported as itself.
+        assert_eq!(held.running.await.unwrap(), Err(fault));
+        assert_eq!(dispatched(&held.tools), Vec::<String>::new());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn closing_the_session_while_the_reply_is_being_saved_runs_no_call() {
+        let held = hold_reply_save().await;
+        assert_eq!(dispatched(&held.tools), Vec::<String>::new());
+        let closing = tokio::spawn(held.session.shutdown());
+        settle().await;
+        held.save.reply.send(Ok(2)).unwrap();
+        assert_eq!(closing.await.unwrap(), Ok(()));
+        assert_eq!(held.running.await.unwrap(), Err(Fault::StaleTurn));
+        assert_eq!(dispatched(&held.tools), Vec::<String>::new());
     }
 
     /// First build signals entry and holds until released; later

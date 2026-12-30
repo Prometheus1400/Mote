@@ -60,7 +60,7 @@ A client attaches by getting [the current state and a subscription together](../
 
 1. **Prepare.** Rust [works out the budget](../decisions/0078-request-budget.md): the model's window, minus tools, formatting and room for the reply. Extensions [contribute guidance once](../decisions/0079-prompt-timing.md). The context manager returns the input.
 2. **Stream.** Answer text, readable thinking and tool previews go to the client as they arrive. Previews are never executed. [Reply filters](../decisions/0091-reply-filters-and-prefixes.md) see only the answer text before it is shown or saved.
-3. **Record.** When the whole reply has succeeded, the session accepts it, then the loop runs its calls [one at a time, in order](../decisions/0009-code-mode-and-sequential-calls.md). Every call gets exactly one outcome.
+3. **Record.** When the whole reply has succeeded, the session accepts it. Once the store has [saved it](#what-complete-promises), the loop runs its calls [one at a time, in order](../decisions/0009-code-mode-and-sequential-calls.md). Every call gets exactly one outcome.
 4. **End the step.** The loop reports what happened. The session decides, in one operation, whether to continue or finish.
 
 | At the end of a step | The session |
@@ -111,4 +111,8 @@ When the step fails, the transcript keeps a notice with the cause, the HTTP stat
 
 The model can use a result as soon as the session accepts it. [Completion and interruption wait](../decisions/0075-turn-boundaries.md) until the store confirms everything up to the last record. If a save fails, Mote stops, reports it and exits; changes to your files stay.
 
+A tool can change things that outlive Mote, so a reply's calls run only after the reply is saved. The loop waits once, before the first call, and not for the results, which are saved while it goes on. It waits after plugins have heard of the reply: the save is already under way by then, so this adds the least time. Cancelling ends the wait at once, and if the save fails, none of the calls runs.
+
 If Mote dies in the middle of a tool call, the saved history has a request with no result. On resume the session records an unresolved outcome for it. It [never runs the call again](../decisions/0074-session-storage.md).
+
+This keeps a record of what may have run. It does not undo an effect or prevent a repeated one: the model can ask for the same thing again. It is also only as strong as what the [store confirms](context-and-session-store.md#the-store). A store that confirms a record before it is durable can lose the request after its call has run.

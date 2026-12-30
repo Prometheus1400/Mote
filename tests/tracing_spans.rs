@@ -656,14 +656,14 @@ async fn turn_model_tool_save_ancestry_and_persisted_completion_order() {
     let (_, through, turn) = session.submit("prompt".to_string().into()).await.unwrap();
     let run = tokio::spawn(run_with(turn, through, model, tools, hooks));
 
-    // The user prompt and assistant/tool records are accepted, but the store
-    // has not confirmed anything yet.
-    wait_accepted(&mut event_rx, 4).await;
+    // The prompt and the reply are accepted, but the store has not confirmed
+    // anything yet.
+    wait_accepted(&mut event_rx, 2).await;
     assert!(
         arrived_rx.recv().await.is_some(),
         "prompt write never arrived"
     );
-    {
+    let unfinished = |saving: usize| {
         let cap = capture.lock().unwrap();
         assert!(
             cap.events_named("turn.completed").is_empty(),
@@ -672,10 +672,17 @@ async fn turn_model_tool_save_ancestry_and_persisted_completion_order() {
         );
         let save_records = cap.spans_named("save.record");
         assert!(
-            save_records.len() <= 1,
+            save_records.len() <= saving,
             "unexpected confirmed records while store is gated"
         );
-    }
+    };
+    unfinished(1);
+
+    // The call waits for the reply to be saved. Confirm that much, so that its
+    // result and the answer are accepted while their saves are still held.
+    target_tx.send_replace(2);
+    wait_accepted(&mut event_rx, 4).await;
+    unfinished(3);
 
     target_tx.send_replace(4);
     let result = tokio::time::timeout(Duration::from_secs(5), run)

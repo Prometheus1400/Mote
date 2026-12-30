@@ -758,7 +758,12 @@ local function append_record(record)
     local sess = current
     if sess == nil then error("append with no open session") end
     local pos = record.pos
-    if pos == FAIL_POS then error("simulated save failure at pos " .. tostring(pos)) end
+    if pos == FAIL_POS then
+        -- A failing save takes a while, so whatever does not wait for it
+        -- gets to happen first.
+        for _ = 1, 500 do mote.store.io.list("") end
+        error("simulated save failure at pos " .. tostring(pos))
+    end
     if pos == HOLD_POS then
         while true do
             local files = mote.store.io.list("")
@@ -1213,41 +1218,73 @@ async fn held_save_blocks_confirmation_and_rejects_lifecycle() {
     within(hl.shutdown()).await;
 }
 
+/// The store is Lua in the same VM as everything else. A turn that waits for it
+/// does not keep Mote from closing.
+#[tokio::test]
+async fn closing_while_a_reply_is_being_saved_runs_no_call() {
+    let fx = Fixture::new();
+    fx.write("work/README.md", ALPHA);
+    let init = custom_store_init(&fx, Some(2), None);
+    let model = QueueModel::new();
+    let edit = json!({ "path": "README.md", "old": "alpha", "new": "omega" });
+    model.reply("", vec![call("c1", "edit", edit)]);
+
+    let events = events_log();
+    let (hl, _r) = fx.headless(model.clone(), Some(init), big_limits(), events.clone());
+    within(hl.create("s1")).await.unwrap();
+    let running = Arc::clone(&hl);
+    let turn = tokio::spawn(async move { running.turn("edit it".to_string()).await });
+    let accepted = |pos: Pos| {
+        let events = events.clone();
+        within(async move {
+            let wanted = Event::Accepted(pos);
+            while !events.lock().unwrap().iter().any(|(_, e)| *e == wanted) {
+                tokio::task::yield_now().await;
+            }
+        })
+    };
+    accepted(2).await;
+    let closing = Arc::clone(&hl);
+    let closing = tokio::spawn(async move { closing.shutdown().await });
+    // The call is given up while its request is still being saved.
+    accepted(3).await;
+    assert!(hl.confirmed_through() < 2, "the reply is not saved yet");
+
+    std::fs::write(fx.store_root.join("release-hold"), "").unwrap();
+    within(closing).await.expect("shutdown panicked");
+    let fault = within(turn).await.expect("turn task panicked").unwrap_err();
+    assert_eq!(fault, Fault::Cancelled);
+    assert_eq!(
+        std::fs::read_to_string(fx.work.join("README.md")).unwrap(),
+        ALPHA
+    );
+    let records = session_records(&fx.store_root, "c-s1.dat");
+    let c1 = outcomes_named(&records, "c1");
+    assert_eq!(c1[0]["entry"]["outcome"]["status"], json!("cancelled"));
+    model.check_exhausted();
+}
+
 #[tokio::test]
 async fn failed_save_stops_dispatch_and_shuts_down_cleanly() {
     let fx = Fixture::new();
     fx.write("work/README.md", ALPHA);
-    // Fail the append of pos 2 (the assistant reply record). The
-    // first call is a plugin tool that polls for a marker file via a
-    // nested native read, so the loop is deterministically parked
-    // inside call c1 when the save fails: the save-failure barrier
-    // must end the turn before c2 (the edit) is ever dispatched.
+    // Fail the append of pos 2 (the assistant reply record). No call runs
+    // before the reply that asked for it is saved, so neither edit does.
     let init = custom_store_init(&fx, None, Some(2));
-    fx.write(
-        "plugins/slow.lua",
-        r#"return { setup = function()
-    mote.tools.register("slowread", function(_call)
-        while true do
-            local out = mote.tools.call("read", { path = "release-tool.txt" })
-            if out.status == "succeeded" then return "slow-done" end
-        end
-    end, { type = "object", title = "SlowRead" })
-end }"#,
-    );
-    fx.write(
-        "plugins/init.lua",
-        r#"return { "./store.lua", "./slow.lua" }"#,
-    );
 
     let model = QueueModel::new();
     model.reply(
         "",
         vec![
-            call("c1", "slowread", json!({})),
+            call(
+                "c1",
+                "edit",
+                json!({ "path": "README.md", "old": "alpha", "new": "omega" }),
+            ),
             call(
                 "c2",
                 "edit",
-                json!({ "path": "README.md", "old": "alpha", "new": "omega" }),
+                json!({ "path": "README.md", "old": "readme", "new": "changed" }),
             ),
         ],
     );
@@ -1264,8 +1301,7 @@ end }"#,
     assert_eq!(hl.confirmed_through(), 1);
     assert_eq!(model.requests().len(), 1, "no second step was prepared");
 
-    // Dispatch stopped at the failed save: the edit never ran and no
-    // outcome for either call was recorded.
+    // Neither edit ran and no outcome for either call was recorded.
     assert_eq!(
         std::fs::read_to_string(fx.work.join("README.md")).unwrap(),
         ALPHA

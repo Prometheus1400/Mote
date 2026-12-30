@@ -1877,9 +1877,15 @@ pub trait ActiveTurn: Send + Sync {
     /// Publish the resolved effort currently being prepared for this turn.
     fn set_active_effort(&self, _resolved: Option<ResolvedEffort>) {}
 
-    /// Accept `entry` and return its record as the history has it: the session
-    /// adds to the outcome of a call what its nested calls did.
+    /// Accept `entry` into the history and queue it for the store. It may
+    /// not be saved yet when this returns. The record is as the history has
+    /// it: the session adds to the outcome of a call what its nested calls did.
     fn record(&self, entry: Entry) -> Pending<'_, ResultOf<Record>>;
+    /// Wait until the store has confirmed everything up to `pos`, or return
+    /// the save fault. The loop does this before the first call of a reply,
+    /// so no call runs before it is saved, and stops waiting when the turn
+    /// is cancelled.
+    fn wait_confirmed(&self, pos: Pos) -> Pending<'_, ResultOf<()>>;
     fn end_step(&self, reason: StepEnd) -> Pending<'_, ResultOf<Next>>;
     fn progress(&self, preview: Preview);
     /// The current attempt is being abandoned for another in the same step.
