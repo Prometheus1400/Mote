@@ -594,7 +594,7 @@ local function setup(mote, opts, blocks, runtime)
 				window_tokens = not meter.fallback and meter.window or nil,
 				used_tokens = not meter.fallback and used or nil,
 				cache_hit_rate = hit and hit / 100 or nil,
-			})
+			}, state)
 		end
 		return output
 	end

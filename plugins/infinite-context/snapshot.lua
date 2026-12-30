@@ -6,8 +6,9 @@ return function(mote, blocks)
 	-- Where the history ended when a compaction was drafted. Mote saves it
 	-- afterwards and tells no one, so a later end means the figures are old.
 	local drafted_at
-	-- What only the preparation of a request knows.
-	local request = {}
+	-- What only the preparation of a request knows: its figures, and the state
+	-- of the manager.
+	local request, state = {}, nil
 
 	local function copy(figures)
 		local out = {}
@@ -28,9 +29,11 @@ return function(mote, blocks)
 		return false
 	end
 
-	local function refresh(of_request)
-		request = of_request or request
-		local ok, figures = pcall(blocks.accounting)
+	local function refresh(of_request, of_manager)
+		if of_request then
+			request, state = of_request, of_manager
+		end
+		local ok, figures = pcall(blocks.accounting, state)
 		-- Some callbacks cannot read history. What is kept stays.
 		if not ok then return { unavailable = tostring(figures) } end
 		for key, value in pairs(request) do
@@ -48,7 +51,7 @@ return function(mote, blocks)
 		local old = drafted_at and mote.history.bound() > drafted_at
 		if current and not old then return copy(current) end
 		-- The last request was built before the compaction.
-		if old then return refresh({}) end
+		if old then return refresh({}, nil) end
 		return refresh()
 	end
 

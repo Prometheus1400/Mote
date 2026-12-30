@@ -867,8 +867,9 @@ return function(mote, opts)
 		return { spans = spans, protected = U.plist, pending = pending, counts = counts }
 	end
 	-- How much of the conversation folds stand for. All sizes are estimates of
-	-- messages, without the system prompt and tools.
-	local function accounting()
+	-- messages, without the system prompt and tools. A request being prepared
+	-- gives the manager's `state`: what it saves is not in its history yet.
+	local function accounting(manager_state)
 		local v, err = view()
 		if v == nil then return { unavailable = tostring(err) } end
 		local original, summary, unfolded = 0, 0, 0
@@ -881,7 +882,7 @@ return function(mote, opts)
 			unfolded = unfolded + token_cost(record)
 			present[record.pos] = true
 		end
-		local state, cut = persisted_state() or {}, 0
+		local state, cut = manager_state or persisted_state() or {}, 0
 		for _, pos in ipairs(type(state.clipped) == "table" and state.clipped or {}) do
 			if present[pos] then cut = cut + 1 end
 		end
