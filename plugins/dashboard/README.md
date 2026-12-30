@@ -1,6 +1,6 @@
 # mote.dashboard
 
-What a new session shows above the composer until you send the first message, with items from any plugin.
+What a new session shows above the composer, with items from any plugin. With your first message or command it moves up into the scrollback, and stays at the top of the session.
 
 ```lua
 { "Prometheus1400/Mote", plugins = { "mote.dashboard" } }
@@ -64,6 +64,8 @@ These are the defaults. Give only what you want to change; a list replaces the d
 An entry of `rows` is one of the names above, `""` for a blank row, a function that returns a row, a plugin, one item of a plugin (`you.news/latest`), or `"*"` for the items of plugins that no entry names.
 
 The logo stands left of the rows that follow it, up to a `""`. Where they do not fit there, or with `logo_beside = false`, it stands above them.
+
+Once it is in the scrollback, it is drawn again only when the screen is, such as after a resize or a theme change.
 
 `render(default, ctx)` draws it all yourself. `ctx` has `width`, `height`, `version`, `cwd`, `branch`, `provider` and `model`.
 

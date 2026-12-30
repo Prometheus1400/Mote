@@ -28,6 +28,7 @@ mod retry;
 mod rewind;
 mod sessions;
 mod shell;
+mod startup;
 
 pub use pick::PickChoice;
 
@@ -574,7 +575,7 @@ pub struct TerminalCore {
     /// port after each effort change or attach. `None` until the first
     /// refresh, so no badge is shown before the route is known.
     effort_route: Option<crate::contracts::EffortStatus>,
-    startup_dismissed: bool,
+    startup: startup::Startup,
     /// Highest position printed to scrollback, per session.
     printed: HashMap<Option<SessionId>, Pos>,
     /// Snapshot bound for page requests.
@@ -781,7 +782,7 @@ impl TerminalCore {
             startup_empty: false,
             effort: crate::contracts::EffortState::default(),
             effort_route: None,
-            startup_dismissed: false,
+            startup: Default::default(),
             printed: HashMap::new(),
             bound: 0,
             catchup_through: None,
@@ -895,18 +896,6 @@ impl TerminalCore {
     /// reloads and overflow reattachs.
     pub fn set_session_fresh(&mut self, fresh: bool) {
         self.session_fresh = fresh;
-    }
-
-    pub fn startup_active(&self) -> bool {
-        self.started
-            && self.session_fresh
-            && self.startup_empty
-            && !self.startup_dismissed
-            && self.active_turn.is_none()
-    }
-
-    fn dismiss_startup(&mut self) {
-        self.startup_dismissed = true;
     }
 
     /// Keep the composer from moving up by itself. Call it on every live
@@ -1463,16 +1452,27 @@ impl TerminalCore {
     /// trimmed edges and gutter. Live commits, loop-owned tool groups and
     /// replay all use this rule.
     pub fn place_commit(&mut self, kind: BlockKind, rows: Vec<StyledLine>) -> Vec<StyledLine> {
+        let mut placed = self.startup_before(kind);
         // Prose indents itself only when no assistant prefix supplies it.
-        let rust_drawn = kind != BlockKind::Prose || self.message_prefixes.assistant.is_empty();
-        place_block(
+        // The startup view draws its own margin.
+        let rust_drawn = kind != BlockKind::Startup
+            && (kind != BlockKind::Prose || self.message_prefixes.assistant.is_empty());
+        placed.extend(place_block(
             &mut self.last_block,
             kind,
             rows,
             self.transcript_style,
             rust_drawn,
             true,
-        )
+        ));
+        placed
+    }
+
+    fn startup_before(&mut self, kind: BlockKind) -> Vec<StyledLine> {
+        match kind {
+            BlockKind::Startup => Vec::new(),
+            _ => self.take_startup().unwrap_or_default(),
+        }
     }
 
     /// Commit one block of rows in order with the effects of the core.
@@ -1484,15 +1484,17 @@ impl TerminalCore {
     /// Placement for a stable prose stage that more prose follows: its
     /// trailing blank row is Markdown paragraph spacing.
     fn place_prose_stage(&mut self, rows: Vec<StyledLine>) -> Vec<StyledLine> {
+        let mut placed = self.startup_before(BlockKind::Prose);
         let rust_drawn = self.message_prefixes.assistant.is_empty();
-        place_block(
+        placed.extend(place_block(
             &mut self.last_block,
             BlockKind::Prose,
             rows,
             self.transcript_style,
             rust_drawn,
             false,
-        )
+        ));
+        placed
     }
 
     pub fn set_composer_style(&mut self, style: Option<ComposerStyle>) -> bool {
@@ -1908,7 +1910,7 @@ impl TerminalCore {
         let switched = self.started && snapshot.session != self.session;
         let turning = std::mem::take(&mut self.turning);
         if !self.started || switched {
-            self.startup_dismissed = false;
+            self.startup.switch_session();
         }
         self.startup_empty =
             snapshot.through == 0 && snapshot.turn.is_none() && snapshot.partial_reply.is_empty();
@@ -2198,9 +2200,11 @@ impl TerminalCore {
             streams: self.replay_streams.clone(),
             runs: self.shell.local.clone(),
             view: self.replay_view,
-            heading: (replaces.then_some(self.shown.as_ref()).flatten())
-                .map(|shown| shown.heading(self.width()))
-                .unwrap_or_default(),
+            heading: match self.shown.as_ref() {
+                _ if !replaces => Vec::new(),
+                Some(shown) => shown.heading(self.width()),
+                None => self.startup_heading(),
+            },
         };
         reflow::prepare_replay(port, host, snapshot)
     }
