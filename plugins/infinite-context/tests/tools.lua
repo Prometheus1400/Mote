@@ -71,6 +71,7 @@ test("a rejected fold names what could be folded instead", function()
 	s:turn("Read it")
 	local text = fold(s, 99, 100, "stale")
 	has(text, "Compression failed: invalid compression range")
+	has(table.concat(s:records()), '"status":"failed"')
 	-- "go" is active now, so request 1 bridges policy entries through reply 6.
 	has(text, "Current alternative T1 1–6")
 	eq(#text < 500, true, "it stays short")

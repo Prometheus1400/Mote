@@ -313,7 +313,7 @@ local function setup(mote, opts, blocks, runtime)
 	-- Tell the user what infinite-context just did to the request. Saved with the session,
 	-- never sent to the model. At most one per preparation, the most important.
 	local function announce(ctx, shortened, saved, decision)
-		local text, level
+		local text, level, routine
 		local reason = decision.reason
 		if ctx.overflow and shortened > 0 then
 			text = string.format(
@@ -345,6 +345,7 @@ local function setup(mote, opts, blocks, runtime)
 					)
 				or "Asked the model to fold older messages."
 			level = "info"
+			routine = not decision.urgent and not decision.rescue
 		elseif (reason == "ignored" or reason == "breaker") and state.paused ~= reason then
 			text = reason == "ignored"
 					and "Fold reminders are paused: the model ignored the last ones. See /infinite-context."
@@ -356,7 +357,7 @@ local function setup(mote, opts, blocks, runtime)
 		elseif reason == "ignored" or reason == "breaker" then
 			state.paused = reason
 		end
-		if text then mote.ui.notify(text, { level = level, persist = true }) end
+		if text then mote.ui.notify(text, { level = level, persist = not routine }) end
 	end
 	local function clip_list(set)
 		local list = {}
@@ -594,6 +595,7 @@ local function setup(mote, opts, blocks, runtime)
 				window_tokens = not meter.fallback and meter.window or nil,
 				used_tokens = not meter.fallback and used or nil,
 				cache_hit_rate = hit and hit / 100 or nil,
+				cut_now = shortened_count > 0 and shortened_count or nil,
 			}, state)
 		end
 		return output

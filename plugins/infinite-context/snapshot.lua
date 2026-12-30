@@ -1,11 +1,10 @@
 -- The newest figures of `blocks.accounting` and of the last request, kept so
--- that drawing them reads no history. `infinite-context.changed` says that they differ from before.
+-- that drawing them reads no history. `infinite-context.changed` says that they
+-- differ from before.
 -- A change of session restarts the plugin, so they are of the open one.
+-- `peek` reads nothing, `get` reads history if nothing is kept yet.
 return function(mote, blocks)
 	local current
-	-- Where the history ended when a compaction was drafted. Mote saves it
-	-- afterwards and tells no one, so a later end means the figures are old.
-	local drafted_at
 	-- What only the preparation of a request knows: its figures, and the state
 	-- of the manager.
 	local request, state = {}, nil
@@ -39,7 +38,6 @@ return function(mote, blocks)
 		for key, value in pairs(request) do
 			figures[key] = value
 		end
-		drafted_at = nil
 		if differs(current, figures) then
 			current = figures
 			mote.emit("infinite-context.changed", copy(figures))
@@ -47,13 +45,16 @@ return function(mote, blocks)
 		return copy(current)
 	end
 
-	local function get()
-		local old = drafted_at and mote.history.bound() > drafted_at
-		if current and not old then return copy(current) end
-		-- The last request was built before the compaction.
-		if old then return refresh({}, nil) end
-		return refresh()
+	local function peek() return current and copy(current) end
+
+	local function get() return peek() or refresh() end
+
+	-- Mote saves a compaction after it is drafted and tells no one, so what is
+	-- kept is dropped. The next request, fold or question computes it again.
+	local function compacting()
+		current, request, state = nil, {}, nil
+		mote.emit("line.changed", {})
 	end
 
-	return { refresh = refresh, get = get, compacting = function() drafted_at = mote.history.bound() end }
+	return { refresh = refresh, peek = peek, get = get, compacting = compacting }
 end

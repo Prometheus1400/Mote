@@ -73,9 +73,9 @@ function M.setup(mote, opts, blocks, runtime)
 	end
 
 	local function cache(detail, first, limit)
-		if type(runtime.report) ~= "function" then return "Cache report unavailable" end
+		if type(runtime.report) ~= "function" then return "Cache report unavailable", false end
 		local ok, report = pcall(runtime.report, detail)
-		if not ok then return "Cache report unavailable: " .. tostring(report) end
+		if not ok then return "Cache report unavailable: " .. tostring(report), false end
 		return presentation.cache(report, detail, first, limit)
 	end
 
@@ -99,14 +99,14 @@ function M.setup(mote, opts, blocks, runtime)
 	local function recall(args)
 		args = args or {}
 		local data, err = blocks.load()
-		if not data then return "Infinite context unavailable: " .. tostring(err) end
+		if not data then return "Infinite context unavailable: " .. tostring(err), false end
 		local selected = find_block(args.block_id, data.blocks)
-		if not selected then return "Unknown block_id" end
+		if not selected then return "Unknown block_id", false end
 
 		local first = tonumber(args.first) or selected.first
 		local last = tonumber(args.last) or selected.last
 		if first < selected.first or last > selected.last or first > last then
-			return "Recall range must be within the selected block"
+			return "Recall range must be within the selected block", false
 		end
 
 		local spans = {}
@@ -142,7 +142,7 @@ function M.setup(mote, opts, blocks, runtime)
 		local offset = math.max(0, math.floor(tonumber(args.offset) or 0))
 		local byte_cap = math.max(512, math.min(16000, tonumber(opts.recall_max_bytes) or 12000))
 		local s, status_err = status()
-		if not s then return "Infinite context unavailable: " .. tostring(status_err) end
+		if not s then return "Infinite context unavailable: " .. tostring(status_err), false end
 		local token_cap = tonumber(s.available_tokens)
 		if token_cap and token_cap > 0 then
 			token_cap = math.max(1, token_cap - 64)
@@ -191,7 +191,8 @@ function M.setup(mote, opts, blocks, runtime)
 						or (token_cap and tokens + (cost or 0) > token_cap)
 					then
 						if emitted == 0 then
-							return "Evidence item exceeds the recall output budget; request a narrower range. For a large tool result, infinite_context_search can return a bounded matching excerpt."
+							return "Evidence item exceeds the recall output budget; request a narrower range. For a large tool result, infinite_context_search can return a bounded matching excerpt.",
+								false
 						end
 						page_stopped = true
 						break
@@ -219,8 +220,14 @@ function M.setup(mote, opts, blocks, runtime)
 
 	local function inspect(args, session_id)
 		local s, err = status()
-		if not s then return "Infinite context status unavailable: " .. tostring(err) end
+		if not s then return "Infinite context status unavailable: " .. tostring(err), false end
 		return presentation.status(current_snapshot(session_id), s, args or {})
+	end
+
+	-- What a tool returns. A text that says it did not work fails the call.
+	local function outcome(call, text, worked)
+		if worked == false then return { id = call.id, status = "failed", content = text } end
+		return text
 	end
 
 	local function object(properties, required)
@@ -262,10 +269,10 @@ function M.setup(mote, opts, blocks, runtime)
 		schema = compression_schema,
 		handler = function(call)
 			local ok, result, err, noop = pcall(blocks.compress, call.args or {})
-			if not ok then return "Compression failed: " .. tostring(result) end
+			if not ok then return outcome(call, "Compression failed: " .. tostring(result), false) end
 			if not result then
 				if noop then return "Nothing folded: " .. tostring(err or "already folded") end
-				return rejection_message(err or "rejected", runtime.suppress_retry_hints)
+				return outcome(call, rejection_message(err or "rejected", runtime.suppress_retry_hints), false)
 			end
 			if type(runtime.record_fold) == "function" then pcall(runtime.record_fold, call, result) end
 			if runtime.figures then runtime.figures.refresh() end
@@ -299,7 +306,7 @@ function M.setup(mote, opts, blocks, runtime)
 			},
 			page_size = { type = "integer", description = "Max items per page, default 10, clamped to 1-25." },
 		}, { "block_id" }),
-		handler = function(call) return recall(call.args or {}) end,
+		handler = function(call) return outcome(call, recall(call.args or {})) end,
 	})
 	mote.tools.register({
 		name = "infinite_context_search",
@@ -315,7 +322,7 @@ function M.setup(mote, opts, blocks, runtime)
 		}, { "query" }),
 		handler = function(call)
 			local s, err = status()
-			if not s then return "Search unavailable: " .. tostring(err) end
+			if not s then return outcome(call, "Search unavailable: " .. tostring(err), false) end
 			local args = call.args or {}
 			return search.run(mote, args.query, args.limit, s.blocks, args.first)
 		end,
@@ -345,7 +352,7 @@ function M.setup(mote, opts, blocks, runtime)
 			local context = call.context or call.ctx
 			local session_id = call.session_id
 			if session_id == nil and type(context) == "table" then session_id = context.session_id end
-			return inspect(call.args or {}, session_id)
+			return outcome(call, inspect(call.args or {}, session_id))
 		end,
 	})
 	mote.tools.register({
@@ -367,23 +374,27 @@ function M.setup(mote, opts, blocks, runtime)
 		handler = function(call)
 			local args = call.args or {}
 			local detail = args.detail == "full" and "full" or "summary"
-			return cache(detail, args.first, args.limit)
+			return outcome(call, cache(detail, args.first, args.limit))
 		end,
 	})
 	local function answer(command, session_id)
 		local detail, first, limit = command:match("^cache%s*(%S*)%s*(%d*)%s*(%d*)")
 		if command:match("^cache") then
-			return cache(detail == "full" and "full" or "summary", tonumber(first), tonumber(limit))
+			return (cache(detail == "full" and "full" or "summary", tonumber(first), tonumber(limit)))
 		end
 		local id, first, last, offset = command:match("^recall%s+(%S+)%s*(%d*)%s*(%d*)%s*(%d*)")
 		if id then
-			return recall({ block_id = id, first = tonumber(first), last = tonumber(last), offset = tonumber(offset) })
+			return (
+				recall({ block_id = id, first = tonumber(first), last = tonumber(last), offset = tonumber(offset) })
+			)
 		end
 		local scope, view, page, limit = command:match("^status%s*(%S*)%s*(%S*)%s*(%d*)%s*(%d*)")
 		if scope and scope ~= "" then
-			return inspect({ scope = scope, view = view, first = tonumber(page), limit = tonumber(limit) }, session_id)
+			return (
+				inspect({ scope = scope, view = view, first = tonumber(page), limit = tonumber(limit) }, session_id)
+			)
 		end
-		return inspect({}, session_id)
+		return (inspect({}, session_id))
 	end
 	mote.commands.register(
 		"infinite-context",

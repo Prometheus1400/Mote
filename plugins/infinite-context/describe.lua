@@ -1,6 +1,8 @@
 -- What each infinite-context tool call does, for every look to draw in its own style.
--- The tools report most problems as an ordinary result, so the text of the
--- result decides whether a call worked.
+-- Older problems and no-ops can be ordinary results, so the text of the result
+-- decides whether a call worked, as well as its status.
+
+local size_label = require("./projection.lua").size_label
 
 local function one_line(text) return (tostring(text or ""):gsub("%s+", " "):match("^%s*(.-)%s*$")) end
 
@@ -28,10 +30,13 @@ function M.compress(call)
 	local output = call.output or ""
 	if call.status == "success" and output:match("^Nothing folded:") then return { verb = "Skipped folding" } end
 	local accepted, total = output:match("^Compressed blocks: (%d+) of (%d+)")
+	local estimate = worked and tonumber(output:match("Estimated savings: (%d+) tokens"))
+	local saved = estimate and estimate > 0 and "saved ≈" .. size_label(estimate) or nil
 	if worked and accepted and accepted ~= total then
 		return {
 			verb = text,
 			subject = accepted .. " of " .. total .. " ranges",
+			detail = saved,
 			body = output:match("\n(Skipped:.*)$"),
 		}
 	end
@@ -40,7 +45,9 @@ function M.compress(call)
 		local topic = type(range) == "table" and one_line(range.topic) or ""
 		if topic ~= "" then topics[#topics + 1] = topic end
 	end
-	return done({ verb = text, subject = plural(#ranges, "range"), detail = table.concat(topics, ", ") }, worked)
+	local named = table.concat(topics, ", ")
+	if saved then named = named == "" and saved or saved .. " · " .. named end
+	return done({ verb = text, subject = plural(#ranges, "range"), detail = named }, worked)
 end
 
 ---@param call MoteDescribeCall
