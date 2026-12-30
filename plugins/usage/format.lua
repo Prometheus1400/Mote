@@ -86,14 +86,17 @@ function M.report_lines(snapshot, opts, now)
 	local words = opts.words
 	local lines = { words.title, "" }
 	if #snapshot.providers == 0 then return { snapshot.checked_at > 0 and words.no_providers or words.no_data } end
+	-- One width for every provider, so that the bars line up.
+	local label_width = 0
+	for _, entry in ipairs(snapshot.providers) do
+		for _, w in ipairs(entry.windows) do
+			label_width = math.max(label_width, utf8.len(w.label))
+		end
+	end
 	for _, entry in ipairs(snapshot.providers) do
 		local header = sanitize(entry.label, 40)
 		if entry.plan then header = header .. " (" .. sanitize(entry.plan, 40) .. ")" end
 		table.insert(lines, header)
-		local label_width = 0
-		for _, w in ipairs(entry.windows) do
-			label_width = math.max(label_width, utf8.len(w.label))
-		end
 		for _, w in ipairs(entry.windows) do
 			local reset, passed = reset_text(w.reset_at, now)
 			local line = string.format(
