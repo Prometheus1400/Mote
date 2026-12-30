@@ -1424,6 +1424,14 @@ impl TerminalCore {
         true
     }
 
+    /// The columns a notice's own rows have. The transcript gutter is added
+    /// beside them.
+    pub fn notice_width(&self) -> usize {
+        self.width()
+            .saturating_sub(self.transcript_style.gutter)
+            .max(1)
+    }
+
     /// The configured transcript spacing (gap and gutter).
     pub fn transcript_style(&self) -> TranscriptStyle {
         self.transcript_style

@@ -107,3 +107,19 @@ async fn a_failed_save_is_reported_below_a_notice_the_look_draws() {
     assert!(shown.contains("drawn: SAVEME"), "{shown}");
     assert_diagnostic_follows(&shown);
 }
+
+/// The transcript gutter goes beside a notice, so the hook is told the width
+/// that is left, and a row that fills it keeps its end.
+#[tokio::test]
+async fn a_row_as_wide_as_the_notice_hook_is_told_fits_beside_the_gutter() {
+    const WIDE: &str = r#"return { setup = function()
+        mote.ui.register_notice(function(notice, ctx)
+            if notice.text ~= "SAVEME" then return nil end
+            return { lines = { ("x"):rep(ctx.width - 1) .. "Z" } }
+        end)
+    end }"#;
+    let shown = transcript(&[("me.note", NOTE), ("me.wide", WIDE)]).await;
+    let row = shown.lines().find(|row| row.contains('x')).expect("drawn");
+    assert!(row.ends_with("xZ"), "{row:?}");
+    assert_eq!(row.chars().count(), 80, "{row:?}");
+}

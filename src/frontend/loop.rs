@@ -1523,7 +1523,7 @@ where
                     Effect::Notice(order) => {
                         // Draw through the notice hook, then commit. The hook's
                         // own diagnostics and nested notices are native.
-                        let width = core.width();
+                        let width = core.notice_width();
                         let render = match (bridge.host().is_some(), core.recorded_notice(order)) {
                             (true, Some(record)) => {
                                 Some(bridge.render_notice(&record, width, false).await)
