@@ -904,6 +904,7 @@ return function(mote, opts)
 
 	local out = { token_cost = token_cost, active_and_recent = active_and_recent, compress = compress, status = status }
 	out.accounting = accounting
+	out.original_tokens = original_tokens
 	out.load, out.view, out.set_budget = load, view, set_budget
 	out.summary_message, out.candidates = summary_message, candidates
 	return out

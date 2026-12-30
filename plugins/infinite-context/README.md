@@ -20,7 +20,8 @@ With [`mote.line`](../line/README.md) the footer says how far folding has got, w
 
 | Command | Shows |
 | --- | --- |
-| `/infinite-context` | What is folded, and what can be |
+| `/infinite-context` | A list to look around in: the figures, each fold with its summary and originals, and the cache |
+| `/infinite-context status` | What is folded, and what can be, as text |
 | `/infinite-context recall ID` | One fold |
 | `/infinite-context cache` | Cached tokens, and what each fold saved |
 
@@ -35,6 +36,7 @@ These are the defaults. Give only what you want to change.
     preserve_recent_messages = 3,    -- never folded
     preserve_recent_tokens = 5000,   -- never folded
     line = {},                       -- words and colours of the footer items; false for none
+    inspector = {},                  -- title, tab and row words, preview_rows and list style
     min_range_chars = 5000,          -- smallest accepted original text for a raw fold call
     min_summary_chars = 50,
     max_summary_chars = 20000,
@@ -55,7 +57,7 @@ Search scans; there is no index. It stops at 2,000 records or 1,000,000 bytes an
 
 ## What folding has done
 
-`/infinite-context` says how much of the conversation is folded:
+`/infinite-context status` says how much of the conversation is folded, as does the first tab of `/infinite-context`:
 
 ```text
 Folded: ≈64% of the conversation. ≈210.0K of originals are now ≈18.0K of summaries (91% smaller). Unfolded history ≈118.0K

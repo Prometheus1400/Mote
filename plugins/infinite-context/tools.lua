@@ -396,13 +396,12 @@ function M.setup(mote, opts, blocks, runtime)
 		end
 		return (inspect({}, session_id))
 	end
-	mote.commands.register(
-		"infinite-context",
-		function(ctx) mote.ui.notify(answer(ctx.args or "", ctx.session_id)) end,
-		{
-			description = "Inspect infinite-context; /infinite-context cache [full], /infinite-context recall <id> [first] [last] [offset].",
-		}
-	)
+	mote.commands.register("infinite-context", function(ctx)
+		if (ctx.args or "") == "" and runtime.inspect then return runtime.inspect(1) end
+		mote.ui.notify(answer(ctx.args or "", ctx.session_id))
+	end, {
+		description = "Inspect infinite-context; /infinite-context status, cache [full], recall <id> [first] [last] [offset].",
+	})
 	return true
 end
 

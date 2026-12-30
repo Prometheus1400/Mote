@@ -33,3 +33,13 @@
 ---@field tokens? { paused?: string, cutting?: string, suggested?: string, cut?: string, folded?: string }
 
 ---Sent as `infinite-context.changed`, with the `MoteInfiniteContextStatus`.
+
+---What `/infinite-context` opens, as the `inspector` option or a look's
+---`ui.options` sets it. Spacing and borders are those of the look's lists.
+---@class MoteInfiniteContextInspector
+---@field title? string
+---@field preview_rows? integer
+---@field tabs? { overview?: string, blocks?: string, cache?: string }
+---@field labels? table<string, string> row titles: `folded`, `window`, `backlog`, `cut`, `reminder`, `summary`, `next_page`, `previous_page`, `back`, `cached`, `repaid`
+---@field empty? { blocks?: string, cache?: string }
+---@field style? MotePickerStyle

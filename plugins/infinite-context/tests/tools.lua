@@ -231,7 +231,7 @@ test("the tools and the command are there only with the plugin", function()
 	for _, field in ipairs({ "scope", "view", "first", "limit", "detail" }) do
 		has(sent, '\\"' .. field .. '\\"')
 	end
-	s:command("infinite-context")
+	s:command("infinite-context", "status")
 
 	local without = open({ plugins = "" })
 	without:turn("inspect")
@@ -270,7 +270,7 @@ for _, store in ipairs({ "sqlite", "jsonl" }) do
 
 		-- The command shows without writing anything, or asking the model.
 		local through, asked = s:through(), #s:requests()
-		s:command("infinite-context")
+		s:command("infinite-context", "status")
 		s:command("infinite-context", "cache", "full")
 		eq({ s:through(), #s:requests() }, { through, asked })
 
