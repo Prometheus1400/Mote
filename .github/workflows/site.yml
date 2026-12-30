@@ -11,7 +11,8 @@ on:
   push:
     branches: [main]
   # A release makes its tag with the token of its workflow, which starts no
-  # other workflow by itself.
+  # other workflow by itself. Validation also starts a Publish release run when
+  # it finds no release candidate; only one that published rebuilds the site.
   workflow_run:
     workflows: [Publish release]
     types: [completed]
@@ -32,8 +33,35 @@ defaults:
     shell: bash
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
+    steps:
+      - name: Check whether the run published a release
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          published=true
+          if [ "$EVENT" = workflow_run ]; then
+            published=false
+            conclusion=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs" \
+              --jq '.jobs[] | select(.name == "publish") | .conclusion')
+            if [ "$conclusion" = success ]; then published=true; fi
+          fi
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+
   build:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    needs: check
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && needs.check.outputs.published == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

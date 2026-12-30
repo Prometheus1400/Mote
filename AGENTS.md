@@ -93,7 +93,7 @@ Never change the repository's settings, rules or secrets, or publish a release, 
 
 Use the [Mote release skill](.agents/skills/mote-release/SKILL.md) when preparing, validating, or publishing a release.
 
-**Merging a release pull request cuts a release branch and starts validation.** Change the version in `Cargo.toml` only in a release pull request, when Kaleb asks for a release. Leave merging it to Kaleb unless told to. Publishing is a separate workflow for a passing candidate. Run it only when Kaleb approves that candidate. [Releasing](docs/design/releasing.md) has the steps.
+**Merging a release pull request cuts a release branch, validates it, and publishes it when validation passes.** Change the version in `Cargo.toml` only in a release pull request, when Kaleb asks for a release. Leave merging it to Kaleb unless told to. A passing candidate starts `Publish release` automatically; dispatch it by hand only to resume a failed upload or when the automatic run does not start. [Releasing](docs/design/releasing.md) has the steps.
 
 ## Documentation
 
