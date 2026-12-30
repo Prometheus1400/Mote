@@ -395,7 +395,11 @@ return function(mote)
 						kit.span(part.text, part.token or "text.primary", nil, part.changed and emphasis or background)
 				end
 			end
-			out[#out + 1] = kit.line(kit.fit(spans, width))
+			local fitted = kit.fit(spans, width)
+			if background then
+				fitted = mote.ui.pad_spans(fitted, width, { token = "text.muted", background = background })
+			end
+			out[#out + 1] = kit.line(fitted)
 		end
 		local omitted = math.max(0, math.floor(total) - #shown)
 		if omitted > 0 then

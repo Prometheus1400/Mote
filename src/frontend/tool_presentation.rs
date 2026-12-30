@@ -36,7 +36,7 @@ use crate::extensions::host::{Loaded, ToolDisplay, UiComponent};
 use crate::terminal::frontend::render::markdown::MarkdownStyle;
 use crate::terminal::frontend::render::{MessagePrefixes, render_record_styled_with_style};
 use crate::terminal::frontend::styled::{
-    Span, StyledLine, Token, strip_escape_sequences, tokens, wrap_styled_line,
+    Span, StyledLine, Token, pad_spans, strip_escape_sequences, tokens, wrap_styled_line,
 };
 use crate::terminal::frontend::ui_helpers::strip_ansi;
 use crate::terminal::frontend::views::parse_ui_lines;
@@ -1504,7 +1504,8 @@ pub fn diff_styled_lines(rows: &[DiffRow], width: usize) -> Vec<StyledLine> {
             span
         };
         // The background belongs to the diff's spans, not the line, so any
-        // indent added before the first column stays plain.
+        // indent added before the first column stays plain. Added and removed
+        // rows fill to the right edge from their line number.
         let body = StyledLine::new(vec![styled(row.text.clone())]);
         for (index, chunk) in wrap_styled_line(&body, body_width).into_iter().enumerate() {
             let prefix = if index == 0 {
@@ -1514,7 +1515,11 @@ pub fn diff_styled_lines(rows: &[DiffRow], width: usize) -> Vec<StyledLine> {
             };
             let mut spans = vec![styled(prefix)];
             spans.extend(chunk.spans);
-            out.push(StyledLine::new(spans));
+            let mut line = StyledLine::new(spans);
+            if let Some(background) = &row.background_token {
+                line.spans = pad_spans(&line.spans, width, &row.text_token, Some(background));
+            }
+            out.push(line);
         }
     }
     out

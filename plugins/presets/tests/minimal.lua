@@ -14,7 +14,20 @@ local function draw(s, calls, more)
 		args[key] = value
 	end
 	local rows, spans = s:draw("tool_group", args)
+	if rows then
+		for index, row in ipairs(rows) do
+			rows[index] = row:gsub("%s+$", "")
+		end
+	end
 	return rows, spans
+end
+
+local function spans_width(spans)
+	local total = 0
+	for _, span in ipairs(spans) do
+		total = total + utf8.len(span.text)
+	end
+	return total
 end
 
 local function token_of(spans, wanted)
@@ -129,8 +142,13 @@ test("each call folds to a short summary line, with an edit's diff below it", fu
 	eq(spans[4].background, nil)
 	eq(span_with(spans[3], "│ ").background, nil)
 	eq(span_with(spans[3], "1").background, "diff.removedBackground")
+	eq(spans_width(spans[3]), 100)
+	eq(spans[3][#spans[3]].background, "diff.removedBackground")
+	eq(spans[3][1].background, nil)
 	eq(span_with(spans[4], "╰ ").background, nil)
 	eq(span_with(spans[4], "1").background, "diff.addedBackground")
+	eq(spans_width(spans[4]), 100)
+	eq(spans[4][#spans[4]].background, "diff.addedBackground")
 	eq(token_of(spans[5], "×"), "tool.error")
 	eq(token_of(spans[5], "error: 1 error"), "tool.error")
 	eq(token_of(spans[8], "·"), "tool.running")
@@ -182,6 +200,8 @@ test("successful writes show their content and long diffs are cut with a count",
 	eq(spans[2].background, nil)
 	eq(span_with(spans[2], "│ ").background, nil)
 	eq(span_with(spans[2], "1").background, "diff.addedBackground")
+	eq(spans_width(spans[2]), 100)
+	eq(spans[2][#spans[2]].background, "diff.addedBackground")
 	eq(spans[10].background, nil)
 end)
 

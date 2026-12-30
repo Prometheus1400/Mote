@@ -1439,9 +1439,10 @@ async fn expanded_history_keeps_full_recorded_details_children_and_orphan_outcom
 
     let removed = rows
         .iter()
-        .find(|line| line.plain_text() == "1 - old")
+        .find(|line| line.plain_text().trim_end() == "1 - old")
         .expect("history keeps structured diff rows");
     assert_eq!(removed.background, None);
+    assert!(removed.plain_text().ends_with(' '));
     for span in &removed.spans {
         assert_eq!(
             span.background.as_ref().unwrap().as_str(),
@@ -1450,9 +1451,10 @@ async fn expanded_history_keeps_full_recorded_details_children_and_orphan_outcom
     }
     let added = rows
         .iter()
-        .find(|line| line.plain_text() == "1 + new")
+        .find(|line| line.plain_text().trim_end() == "1 + new")
         .expect("history keeps structured additions");
     assert_eq!(added.background, None);
+    assert!(added.plain_text().ends_with(' '));
     for span in &added.spans {
         assert_eq!(
             span.background.as_ref().unwrap().as_str(),

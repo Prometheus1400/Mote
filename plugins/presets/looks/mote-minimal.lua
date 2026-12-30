@@ -182,8 +182,8 @@ return function(mote)
 	-- A finished edit or write keeps its diff under the summary line; for a
 	-- write, the diff is the added content. One leading blank column puts the
 	-- gutter under the call's mark, up to `DIFF_ROWS` rows show, and the rest
-	-- is counted. The row background covers the line number, sign and text,
-	-- leaving the gutter and leading blank plain.
+	-- is counted. Added and removed rows paint from the line number to the
+	-- right edge, leaving the leading blank and gutter plain.
 	local function diff_rows(call, cols)
 		if call.status ~= "success" then return {} end
 		local rows = type(call.diff) == "table" and call.diff or {}
@@ -196,10 +196,15 @@ return function(mote)
 		local omitted = math.max(0, total - #shown)
 		local out = {}
 		local formatted = mote.ui.format_diff_rows(shown, cols - 1, { final = omitted == 0, tab_width = 2 })
-		for _, spans in ipairs(formatted) do
+		for index, spans in ipairs(formatted) do
 			local row = { { text = " ", token = "text.muted" } }
 			for _, item in ipairs(spans) do
 				row[#row + 1] = item
+			end
+			local sign = shown[index] and shown[index].sign
+			if sign == "+" or sign == "-" then
+				local background = sign == "+" and "diff.addedBackground" or "diff.removedBackground"
+				row = mote.ui.pad_spans(row, cols, { token = "text.muted", background = background })
 			end
 			out[#out + 1] = { spans = row }
 		end

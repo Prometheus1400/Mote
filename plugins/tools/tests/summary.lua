@@ -36,7 +36,7 @@ end
 
 local function row_of(rows, wanted)
 	for index, row in ipairs(rows) do
-		if row == wanted then return index end
+		if row == wanted or row:gsub("%s+$", "") == wanted then return index end
 	end
 	error("no row " .. wanted .. " in\n" .. joined(rows))
 end
@@ -99,9 +99,13 @@ test("an edit is a block in the summary, and keeps its detail in the full view",
 		"diff.removedBackground",
 	})
 	on_diff_background(removed, "removed")
+	eq(removed[1].background, nil)
+	eq(removed[#removed].background, "diff.removedBackground")
 	local added = spans[row_of(rows, "╰ 1 + new")]
 	eq({ added[1].token, added[2].token, added[2].background }, { "text.muted", "diff.added", "diff.addedBackground" })
 	on_diff_background(added, "added")
+	eq(added[1].background, nil)
+	eq(added[#added].background, "diff.addedBackground")
 	eq(count(rows, "Replaced 1 occurrence"), 0)
 
 	local full, all = s:group({ EDIT }, { width = 64, full = true })
@@ -544,6 +548,9 @@ test("a preview says what it leaves out, and closes on the last row", function()
 		{ edit(9, 0), { "╰ … +1 more lines" } },
 	}) do
 		local rows = s:draw("tool_group", { width = 100, calls = { case[1] } })
+		for index, row in ipairs(rows) do
+			rows[index] = row:gsub("%s+$", "")
+		end
 		local wanted, ending = case[2], {}
 		for index = #rows - #wanted + 1, #rows do
 			ending[#ending + 1] = rows[index]
