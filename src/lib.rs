@@ -1,4 +1,5 @@
 pub mod agent_loop;
+pub mod call_arguments;
 pub mod commands;
 pub mod context;
 pub mod context_usage;
@@ -19,6 +20,7 @@ pub mod remote;
 pub mod retry;
 pub mod rewind;
 pub mod runtime;
+pub mod sanitize;
 pub mod session;
 pub mod session_events;
 pub mod session_list;

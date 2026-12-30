@@ -337,11 +337,12 @@
 
 ---The functions of a session store.
 ---@class MoteStoreSpec
+---@field ready? fun() raises if the store cannot be used. Mote calls it at launch so that such a store fails there. Without it, Mote calls `list` instead, which takes longer the more sessions there are
 ---@field list? fun(): MoteSessionDescriptor[] every session
----@field create? fun(id: string, directory: string): MoteSessionDescriptor Usually called just before the first `append`, followed by `open`.
+---@field create? fun(id: string, directory: string): MoteSessionDescriptor Raises if the ID is taken. Usually called just before the first `append`, followed by `open`.
 ---@field open? fun(id: string): MoteOpenedSession a session that exists
 ---@field read? fun(id: string, first: number, last: number): MotePageData the records from `first` to `last`. A page may hold fewer, and say where to go on in `next`
----@field fork? fun(request: MoteForkRequest, boundary_checked: boolean?): MoteSessionDescriptor After `/rewind`, called just before the first `append` to the fork, followed by `open`.
+---@field fork? fun(request: MoteForkRequest, boundary_checked: boolean?): MoteSessionDescriptor Raises if the requested ID is taken. After `/rewind`, called just before the first `append` to the fork, followed by `open`.
 ---@field latest? fun(id: string, through: number, owner: string, key: string): MoteRecordData|nil Newest extension with this top-level payload key through the given position.
 ---@field fork_metadata? fun(parent: string, through: number): MoteForkMetadata[] what `mote.store.fork_check` needs to know about each record
 ---@field append? fun(record: MoteRecordData): number saves one record, and returns the last position that is safe on disk
@@ -2423,9 +2424,9 @@ function mote.sqlite.open(relative_filename) end
 ---@class MoteStoreApi
 mote.store = {}
 
----Take over as the session store. `latest` and `fork_metadata` are there for
----speed, and Mote does without them. The rest is needed. Only during setup;
----raises later.
+---Take over as the session store. `ready`, `latest` and `fork_metadata` are
+---there for speed, and Mote does without them. The rest is needed. Only during
+---setup; raises later.
 ---@param spec MoteStoreSpec
 ---@return nil
 function mote.store.register(spec) end

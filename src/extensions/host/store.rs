@@ -54,7 +54,9 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                     runtime_err("mote.store.register expects {list=fn, create=fn, ...}")
                 })?;
                 let mut registered = false;
-                for field in ["list", "create", "open", "read", "fork", "append", "latest"] {
+                for field in [
+                    "ready", "list", "create", "open", "read", "fork", "append", "latest",
+                ] {
                     if let Ok(Some(func)) = table.get::<Option<Function>>(field) {
                         c.add_callback(format!("store.{field}"), Value::Function(func));
                         registered = true;

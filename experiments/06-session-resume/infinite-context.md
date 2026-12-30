@@ -62,3 +62,27 @@ Release build, macOS 27.2 arm64. Median of 11 steps in milliseconds, two runs ea
 | 400,000 | 10.2, 10.3 | 8.1, 10.5 | 25 |
 
 Every request in every run began with the full previous request, so the provider's cached prefix stayed usable. Single steps reached 31 ms. These runs do not cover folded blocks, reminders or live providers.
+
+## Preparing a request with the bundled manager
+
+**Status: offline benchmark run · 2026-12-30**
+
+How much of each step is preparation with `bundled.context`, where `context.select` runs? The same probe as above also times the step's `prepare` trace span up to `prepare.finished`: effort, tool list, history, prompt and selection. Selection is not timed by itself.
+
+```sh
+cargo test --locked --release --features bench --test bench --no-run
+for tokens in 50000 150000 400000; do
+  MOTE_WINDOW_TOKENS=$tokens MOTE_MANAGER=default cargo test --locked --release --features bench \
+    --test bench infinite_context_window_bench:: -- --ignored --nocapture
+done
+```
+
+Apple M3, 8 cores, 24 GB, macOS 27.2.1, rustc 1.97.0-nightly (d7f14d3d8 2026-05-15), release build. Each size ran 7 times. The load average was about 3. Milliseconds, median with range. The first step follows a resume (cold); a later one is the median of the 11 steps after it (warm).
+
+| Visible tokens | Records | First step: preparation | Later step: preparation | Later step: reply to next request |
+| ---: | ---: | ---: | ---: | ---: |
+| 50,000 | 154 | 3.0 (3.0–3.4) | 1.3 (1.2–1.3) | 1.4 |
+| 150,000 | 440 | 7.7 (7.6–7.8) | 3.0 (3.0–3.0) | 3.1 |
+| 400,000 | 1,166 | 19 (19–20) | 7.5 (7.4–7.7) | 7.6 |
+
+Preparation is nearly all of the time between two requests, grows with the history and stays far below the time a model takes to answer. "Cold" here means the first step after the resume, with the file cache warm. A filled window that makes the manager summarise was not measured.

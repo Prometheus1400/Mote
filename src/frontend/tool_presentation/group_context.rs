@@ -11,9 +11,10 @@ use super::{
     DiffLineKind, DiffRow, PresentationLimits, TAB_REPLACEMENT, ToolHeaderContext, ToolInput,
     ToolPresentation, ToolState, ToolSummaryDetail,
 };
+use crate::sanitize::strip_escape_sequences;
 use crate::terminal::frontend::render::markdown::MarkdownStyle;
 use crate::terminal::frontend::render::markdown::highlight::CodeHighlighter;
-use crate::terminal::frontend::styled::{Span, strip_escape_sequences, tokens};
+use crate::terminal::frontend::styled::{Span, tokens};
 
 const FIELD_TEXT_LIMIT: usize = 512;
 /// Most child records one group call carries to a preset.

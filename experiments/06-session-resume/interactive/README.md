@@ -49,3 +49,29 @@ These single-run results predate the bundled SQLite default and used PTY-local e
 | 100 MiB | SQLite example | 115,904,512 | 22,040 | 182.31 | 189.93 |
 | 1,000 MiB | JSONL | 935,113,737 | 220,390 | 4,508.83 | 4,516.79 |
 | 1,000 MiB | SQLite example | 1,163,042,816 | 220,390 | 188.48 | 197.88 |
+
+## Launch with many saved sessions
+
+**Status: offline benchmark run · 2026-12-30**
+
+How long does a launch that opens a new session take to an editable prompt, when the store holds many sessions? Each saved session has one prompt and one answer of about 1 KiB. The probe calls `PersistentHeadless::start`, as a launch does. The "fresh create" above calls `create`, which never listed the store.
+
+```sh
+python3 -B experiments/06-session-resume/interactive/run.py \
+  --saved 0 1000 10000 --backends sqlite jsonl --repeat 15
+```
+
+"Before" is commit 54c169a, which listed every saved session at launch, built with this probe. "After" asks the store's `ready` instead. The two binaries (`--binary`) were run on the same stores, one launch of each in turn, 15 launches each, and the whole was run three times. Apple M3, 8 cores, 24 GB, macOS 27.2.1, rustc 1.97.0-nightly (d7f14d3d8 2026-05-15), Python 3.15.3, release build. Another agent was building and testing on the machine: the load average was about 20, 13 and 3.
+
+Milliseconds from process launch to the prompt: the median of all 45 launches, and the range of the three runs' medians.
+
+| Store | Saved sessions | Before | After |
+| --- | ---: | ---: | ---: |
+| SQLite | 0 | 28 (17–29) | 28 (15–30) |
+| SQLite | 1,000 | 35 (23–44) | 22 (16–28) |
+| SQLite | 10,000 | 109 (85–144) | 21 (12–28) |
+| JSONL | 0 | 25 (14–27) | 25 (13–28) |
+| JSONL | 1,000 | 187 (120–353) | 24 (15–33) |
+| JSONL | 10,000 | 1,061 (1,012–1,072) | 42 (40–42) |
+
+The gain at 10,000 sessions is far larger than the scatter. Times of one case differ by up to 2 times between runs, so differences of 10 ms or so, such as SQLite at 1,000, are weak evidence. JSONL still reads the names in its directory, which is what is left of the launch at 10,000. A launch after a restart of the machine, with a cold file cache, was not measured.

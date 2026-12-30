@@ -50,6 +50,7 @@ use super::composer_elements::{Elements, Labels, Pasted, is_element_char};
 use super::shown::ShownAs;
 use super::styled::{Alignment, Attributes, Caret, Padding, Span, StyledLine, Token};
 use crate::contracts::UserText;
+use crate::sanitize::sanitize_text;
 
 use super::input::InputEvent;
 use crate::commands::{CommandDefinition, CommandRegistry};
@@ -1800,7 +1801,7 @@ impl EditorPresentation {
         let label = match fields.get("label").map(|label| label.as_str()) {
             None => None,
             Some(Some(text)) => {
-                let text = super::styled::sanitize_text(text).replace('\n', " ");
+                let text = sanitize_text(text).replace('\n', " ");
                 let text = truncate_width(text.trim(), EDITOR_LABEL_WIDTH);
                 (!text.is_empty()).then_some(text)
             }
@@ -2884,7 +2885,7 @@ impl Composer {
             line
         };
 
-        let prompt = super::styled::sanitize_text(&presentation.prompt);
+        let prompt = sanitize_text(&presentation.prompt);
         let max_prefix = inner_width.saturating_sub(1);
         let prompt_prefix = truncate_width(&prompt, max_prefix);
         let prompt_width = crate::terminal::frontend::styled::display_width(&prompt_prefix);
@@ -2927,7 +2928,7 @@ impl Composer {
         let viewport = viewport_for(total_rows, cursor_row, content_budget);
         let scroll = viewport.scroll;
 
-        let placeholder = super::styled::sanitize_text(&presentation.placeholder);
+        let placeholder = sanitize_text(&presentation.placeholder);
         let mut content_rows: Vec<StyledLine> = Vec::new();
         let is_empty = draft.is_empty();
         if viewport.show_above {
@@ -3095,7 +3096,7 @@ impl Composer {
             };
             // An empty marker takes no column.
             let marker = |selected: bool| {
-                let marker = super::styled::sanitize_text(if selected {
+                let marker = sanitize_text(if selected {
                     &presentation.menu_selected
                 } else {
                     &presentation.menu_unselected
@@ -3121,9 +3122,7 @@ impl Composer {
                 .suggestions
                 .iter()
                 .filter(|suggestion| suggestion.detail.is_some())
-                .map(|suggestion| {
-                    super::styled::display_width(&super::styled::sanitize_text(&suggestion.label))
-                })
+                .map(|suggestion| super::styled::display_width(&sanitize_text(&suggestion.label)))
                 .max()
                 .unwrap_or(0)
                 .min(inner_width / 2);
@@ -3150,7 +3149,7 @@ impl Composer {
                 } else {
                     detail_token.clone()
                 };
-                let label = super::styled::sanitize_text(&suggestion.label);
+                let label = sanitize_text(&suggestion.label);
                 let label_width = super::styled::display_width(&label);
                 let mut spans = vec![
                     Span::new(marker(selected_row), marker_token),
@@ -3158,12 +3157,12 @@ impl Composer {
                 ];
                 if let Some(detail) = &suggestion.detail {
                     let gap = " ".repeat(label_column.saturating_sub(label_width) + 2);
-                    let detail = super::styled::sanitize_text(detail);
+                    let detail = sanitize_text(detail);
                     spans.push(Span::new(format!("{gap}{detail}"), detail_token));
                 }
                 if presentation.menu_sources && !suggestion.source.is_empty() {
                     spans.push(Span::new(
-                        format!("  {}", super::styled::sanitize_text(&suggestion.source)),
+                        format!("  {}", sanitize_text(&suggestion.source)),
                         Token::new(tokens.menu_source.clone()),
                     ));
                 }
@@ -3177,7 +3176,7 @@ impl Composer {
             }
         }
 
-        let border_glyph = super::styled::sanitize_text(&presentation.border_glyph);
+        let border_glyph = sanitize_text(&presentation.border_glyph);
         let border_glyph = if border_glyph.is_empty() {
             "─".to_string()
         } else {

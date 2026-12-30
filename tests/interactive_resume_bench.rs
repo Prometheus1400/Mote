@@ -93,6 +93,11 @@ async fn interactive_resume_probe() {
                 .await
                 .expect("create fresh fixture session");
         }
+        // An ordinary launch, which saves nothing and asks the store whether it
+        // can be used. `fresh` saves the session at once and asks nothing.
+        "start" => {
+            client.start().await.expect("open a new session");
+        }
         "resume" => {
             client
                 .resume(&session)

@@ -120,6 +120,46 @@ def seed(binary, root, backend, target):
     return actual, count, exchanges
 
 
+def seed_saved(binary, root, backend, count):
+    """A store with `count` sessions of one prompt and answer, for a launch that opens another."""
+    store = root / "store"
+    for folder in (store, root / "work", root / "home"):
+        folder.mkdir()
+    directory = str((root / "work").resolve())
+    records = [json.dumps(entry(pos, kind, 1024, 1), separators=(",", ":"))
+               for pos, kind in ((1, "user"), (2, "assistant"))]
+
+    def session(path, ident):
+        header = json.dumps({"mote_header": 1, "id": ident, "directory": directory}, separators=(",", ":"))
+        path.write_text("\n".join([header, *records]) + "\n")
+
+    if backend == "jsonl":
+        for index in range(count):
+            session(store / f"saved-{index}.jsonl", f"saved-{index}")
+        (root / "init.lua").write_text("return {{name='bundled.store',opts={backend='jsonl'}}}\n")
+    else:
+        # The store makes the schema and one session, which is then copied.
+        transcript = root / "one.jsonl"
+        session(transcript, "saved-0")
+        seed_session(binary, store, "saved-0", directory, transcript)
+        db = sqlite3.connect(store / "sessions.sqlite3")
+        tables = (("sessions", "id"), ("records", "session_id"), ("extension_keys", "session_id"))
+        with db:
+            for table, column in tables:
+                db.execute(f"CREATE TEMP TABLE one_{table} AS SELECT * FROM {table} WHERE {column}='saved-0'")
+            for index in range(1, count):
+                for table, column in tables:
+                    db.execute(f"UPDATE one_{table} SET {column}=?", (f"saved-{index}",))
+                    db.execute(f"INSERT INTO {table} SELECT * FROM one_{table}")
+            if count == 0:
+                for table, _ in reversed(tables):
+                    db.execute(f"DELETE FROM {table}")
+        assert db.execute("SELECT count(*) FROM sessions").fetchone()[0] == count
+        db.close()
+        (root / "init.lua").write_text(SQLITE_INIT)
+    (root / "ready").write_text("ready\n")
+
+
 def clean(data):
     return re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)", b"", data)
 
@@ -168,7 +208,7 @@ def measure(binary, root, backend, mode, timeout):
                 echo = elapsed
             if visible is None and MARKER.encode() in text:
                 visible = elapsed
-            if echo is not None and (mode == "fresh" or visible is not None):
+            if echo is not None and (mode != "resume" or visible is not None):
                 break
         if startup is None or echo is None or (mode == "resume" and visible is None):
             raise RuntimeError(f"timeout after {timeout}s; mode={mode}; prompt={startup}; transcript={visible}; early_echo={echo}; tail={clean(bytes(buf))[-600:]!r}")
@@ -218,9 +258,22 @@ def main():
     ap.add_argument("--backends", nargs="+", choices=("jsonl", "sqlite-example", "sqlite"), default=("jsonl", "sqlite-example", "sqlite"))
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--fresh-repeat", type=int, default=3)
+    ap.add_argument("--saved", nargs="+", type=int,
+                    help="only time a launch that opens a new session, with this many saved ones")
     a = ap.parse_args()
     binary = a.binary or build()
     print(f"binary={binary}; {subprocess.check_output(['rustc', '--version'], text=True).strip()}", flush=True)
+    if a.saved:
+        for backend in (one for one in a.backends if one != "sqlite-example"):
+            for count in a.saved:
+                with tempfile.TemporaryDirectory(prefix="mote-launch-bench-") as tmp:
+                    root = pathlib.Path(tmp)
+                    seed_saved(binary, root, backend, count)
+                    runs = [measure(binary, root, backend, "start", a.timeout) for _ in range(a.repeat)]
+                name = f"launch {backend} with {count} saved sessions"
+                report(f"{name}: prompt", [run[0] * 1000 for run in runs])
+                report(f"{name}: typed text", [run[1] * 1000 for run in runs])
+        return
     for size in a.sizes:
         for backend in a.backends:
             prompts, echoes, transcripts = [], [], []

@@ -11,6 +11,7 @@ use super::{
     ui_spans_to_lua, ui_width, waits,
 };
 use crate::contracts::{ActionCondition, ActionScope, ViewData, ViewWhen};
+use crate::sanitize::sanitize_text;
 use crate::terminal::frontend::composer::EditorPresentation;
 use crate::terminal::frontend::graphics;
 
@@ -403,9 +404,7 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
         )?;
         table.raw_set(
             "sanitize_text",
-            lua.create_function(|_lua, text: String| {
-                Ok(crate::terminal::frontend::styled::sanitize_text(&text))
-            })?,
+            lua.create_function(|_lua, text: String| Ok(sanitize_text(&text)))?,
         )?;
         table.raw_set(
             "strip_ansi",

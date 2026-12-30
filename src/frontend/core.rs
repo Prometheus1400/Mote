@@ -39,6 +39,7 @@ use crate::contracts::{
     Undelivered, UserText,
 };
 use crate::providers::catalog::management::ModelKey;
+use crate::sanitize::sanitize_text;
 use crate::terminal::frontend::clock::{Clock, SystemClock};
 use crate::terminal::frontend::composer::{
     Composer, ComposerPresentation, ComposerStyle, ComposerTokens, DefaultAction, KeyStroke,
@@ -478,7 +479,7 @@ pub fn clean_notice_text(text: &str) -> String {
     let flat = text
         .lines()
         .map(|line| {
-            styled::sanitize_text(line)
+            sanitize_text(line)
                 .chars()
                 .map(|c| if c.is_control() { ' ' } else { c })
                 .collect::<String>()
@@ -2514,7 +2515,7 @@ impl TerminalCore {
         )];
         for text in undelivered {
             for line in text.split('\n') {
-                let clean: String = styled::sanitize_text(line)
+                let clean: String = sanitize_text(line)
                     .chars()
                     .map(|c| if c.is_control() { ' ' } else { c })
                     .collect();

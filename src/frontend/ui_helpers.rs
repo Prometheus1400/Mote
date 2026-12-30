@@ -1,4 +1,5 @@
 //! Layout helpers behind `mote.ui`, for any plugin that draws rows.
+use crate::sanitize::strip_escape_sequences;
 use crate::terminal::frontend::styled::{Span, Token, spans_width, truncate_spans};
 use serde_json::Value;
 use unicode_width::UnicodeWidthStr;
@@ -160,7 +161,7 @@ fn path_spans(dir: &str, name: &str) -> Vec<Span> {
 /// Remove terminal escape sequences without removing newlines. Carriage
 /// returns are dropped. Uses the same sequence rules as the display path.
 pub fn strip_ansi(text: &str) -> String {
-    super::styled::strip_escape_sequences(text).replace('\r', "")
+    strip_escape_sequences(text).replace('\r', "")
 }
 
 /// Split spans at line boundaries, preserving style and expanding tabs.

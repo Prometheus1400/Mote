@@ -1,8 +1,8 @@
 # SQLite session store example
 
 A small typed implementation of the public `MoteStoreSpec` session store
-contract (`list`, `create`, `open`, `read`, `append`, `fork`) backed by a
-single SQLite database file.
+contract (`list`, `create`, `open`, `read`, `append`, `fork`, and the optional
+`ready`) backed by a single SQLite database file.
 
 ## Requirements
 
@@ -51,6 +51,8 @@ not inherit the entrypoint's private `mote` global.
   (`parent`, `forked_through`) and confirmed position.
 - `mote_records` stores each record's payload as JSON under
   `(session_id, pos)`, with a foreign key to `mote_sessions`.
+- `ready` reads no row. It lets Mote check the database at launch without
+  listing the sessions.
 - `list` sorts by id; `create` rejects invalid ids, missing directories and
   duplicate ids; `open` switches the active session and returns
   `{ descriptor = ... }`.

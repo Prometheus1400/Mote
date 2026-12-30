@@ -17,6 +17,7 @@ use crate::extensions::host::Loaded;
 use crate::prompt_history::SavedPrompt;
 use crate::providers::catalog::management::ModelKey;
 use crate::rewind::{RewindTarget, Rewound};
+use crate::sanitize::sanitize_text;
 use crate::session_list::SessionRow;
 use crate::terminal::frontend::picker::{ProviderActionReply, ProviderOverview};
 use crate::terminal::frontend::render::fault_label;
@@ -47,9 +48,9 @@ impl ShownAs {
 
     /// Its title and detail, or as much of them as fits.
     fn label(&self, width: usize) -> String {
-        let mut label = styled::sanitize_text(&self.title);
+        let mut label = sanitize_text(&self.title);
         if let Some(detail) = &self.detail {
-            label = format!("{label} · {}", styled::sanitize_text(detail));
+            label = format!("{label} · {}", sanitize_text(detail));
         }
         styled::truncate_text(&label, width.max(1), true)
     }

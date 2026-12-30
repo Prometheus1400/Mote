@@ -76,7 +76,7 @@ All working directories [share one default store](../decisions/0114-central-sess
 
 `--continue`, the session picker and prompt recall default to the current directory. Ctrl+A in either picker searches every directory in the selected store. An explicit session ID or name also searches the whole store. IDs must be unique within a store.
 
-A store implements `create`, `open`, `list`, `read`, `append` and `fork`. It confirms the highest position up to which everything is saved. An optional `latest` finds an extension's newest entry quickly. Without it, Rust reads backwards 64 records at a time.
+A store implements `create`, `open`, `list`, `read`, `append` and `fork`. It confirms the highest position up to which everything is saved. `create` and `fork` refuse an ID that is taken. An optional `latest` finds an extension's newest entry quickly. Without it, Rust reads backwards 64 records at a time. An optional `ready` raises if the store cannot be used, so that [launch](#resume-and-fork) does not have to list the sessions.
 
 `list` may also return a name, the start of the first prompt (or `!` and the first command when there is none), and when a session was created and last used. The SQLite store returns all four. JSONL returns none, so Rust reads the name and first prompt from the history of each listed session. `mote --continue` needs the times.
 
@@ -89,7 +89,7 @@ A store implements `create`, `open`, `list`, `read`, `append` and `fork`. It con
 
 ## Resume and fork
 
-**A new session** is created in the store with its first record, so opening Mote and closing it again saves nothing. That record is usually a prompt, but a `!` command, a name, a model or effort choice, or a plugin's entry counts too. A `!!` command saves nothing. Launch still lists the store, so one that cannot be used fails at once. That took about 6 ms more with 1,000 SQLite sessions and 80 ms more with 1,000 JSONL ones (release build, macOS, 2026-12-26). `--new ID` creates the session at launch, so a taken ID also fails at once.
+**A new session** is created in the store with its first record, so opening Mote and closing it again saves nothing. That record is usually a prompt, but a `!` command, a name, a model or effort choice, or a plugin's entry counts too. A `!!` command saves nothing. Launch asks the store whether it is `ready`, so one that cannot be used still fails at once: SQLite opens its database and checks the version, and JSONL reads the names in its directory. Neither reads a saved session, so a damaged one is found when it is listed or opened. A store without `ready` is listed instead. A new session's ID is made from the process and the time and not looked up, so if it is taken, `create` or `fork` refuses it with the first record. `--new ID` creates the session at launch, so a taken ID there fails at once. With 10,000 saved sessions of one prompt and answer each, asking instead of listing made a launch about 100 ms shorter with SQLite and 1 s shorter with JSONL, whose 10,000 names still cost 15 to 30 ms ([measured](../../experiments/06-session-resume/interactive/README.md#launch-with-many-saved-sessions), 2026-12-30).
 
 **Finding a session** goes by ID first, then by exact name. A name is an extension entry owned by `mote.session`, so a fork keeps it and the model never sees it. Lists put the last used session first. They leave out sessions with no prompt, `!` command or name. A session without a prompt is listed by its first command.
 

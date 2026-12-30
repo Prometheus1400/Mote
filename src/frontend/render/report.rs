@@ -1,60 +1,17 @@
 //! What the user reads about a failed model request: the line shown while
 //! Mote waits to send it again, and the report left when it gives up. Every
-//! word comes from [`ModelError`], which never holds provider body text.
+//! word comes from [`ModelError`](crate::contracts::ModelError), which never
+//! holds provider body text.
 
 use std::time::Duration;
 
-use crate::contracts::{Fault, ModelError, READ_TIMEOUT_CODE, RetryWait, Stop};
-
-/// What a transient failure was.
-#[derive(Clone, Copy)]
-enum Cause {
-    RateLimited,
-    Overloaded,
-    ServerError,
-    Unreachable,
-    Dropped,
-    Silent,
-    Other,
-}
-
-fn cause(error: &ModelError) -> Cause {
-    let code = error.code.as_deref().unwrap_or_default();
-    match (error.http_status, code) {
-        (Some(429), _) | (_, "rate_limit_error" | "rate_limit_exceeded") => Cause::RateLimited,
-        (Some(503 | 529), _) | (_, "overloaded_error" | "service_unavailable") => Cause::Overloaded,
-        (Some(500..=599), _) | (_, "server_error" | "internal_server_error" | "api_error") => {
-            Cause::ServerError
-        }
-        (None, READ_TIMEOUT_CODE) => Cause::Silent,
-        (None, "http_transient" | "transport_error") => Cause::Unreachable,
-        (None, "early_eof" | "web_stream_error") => Cause::Dropped,
-        _ => Cause::Other,
-    }
-}
-
-fn provider(error: &ModelError) -> &str {
-    error.provider.as_deref().unwrap_or("the provider")
-}
+use crate::contracts::{Fault, RetryWait, Stop};
+use crate::retry::{Cause, cause, provider, retry_reason};
 
 /// Whole seconds for a countdown: the nearest, so jitter does not add one, and
 /// at least one while anything is left.
 pub fn countdown_seconds(left: Duration) -> u64 {
     ((left.as_millis() + 500) / 1000).max(1) as u64
-}
-
-/// Why a request is sent again: `openai overloaded`.
-pub fn retry_reason(wait: &RetryWait) -> String {
-    let name = provider(&wait.error);
-    match cause(&wait.error) {
-        Cause::RateLimited => format!("{name} rate limited"),
-        Cause::Overloaded => format!("{name} overloaded"),
-        Cause::ServerError => format!("{name} server error"),
-        Cause::Unreachable => format!("cannot reach {name}"),
-        Cause::Dropped => format!("lost the connection to {name}"),
-        Cause::Silent => format!("{name} stopped responding"),
-        Cause::Other => format!("{name} request failed"),
-    }
 }
 
 /// `openai overloaded · retrying in 8s · attempt 2 of 5`
@@ -223,6 +180,7 @@ fn rounded(delay: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contracts::{ModelError, READ_TIMEOUT_CODE};
 
     fn error(stop: Stop, status: Option<u16>, code: &str) -> ModelError {
         ModelError {

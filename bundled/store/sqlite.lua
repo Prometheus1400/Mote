@@ -2,7 +2,7 @@
 -- so the native handle is rooted in the active store service.
 local jsonl
 local db
-local ready = false
+local checked = false
 local current
 local sessions = {}
 
@@ -23,7 +23,7 @@ local function check_id(id)
 end
 
 local function init()
-	if ready then return end
+	if checked then return end
 	local d = database()
 	local version = d:query_one("PRAGMA user_version").user_version
 	if version > SCHEMA_VERSION then error("sessions database version is newer than this Mote") end
@@ -46,7 +46,7 @@ local function init()
 			{ sql = "PRAGMA user_version=" .. SCHEMA_VERSION },
 		})
 	end
-	ready = true
+	checked = true
 end
 
 local function value(cell)
@@ -98,10 +98,18 @@ local function list_sessions()
 	return out
 end
 
+-- The primary key refuses a taken ID too, but does not say which.
+local function refuse_taken(id)
+	if database():query_one("SELECT id FROM sessions WHERE id=?", { id }) then
+		error("session already exists: " .. id)
+	end
+end
+
 local function create(id, directory)
 	check_id(id)
 	if type(directory) ~= "string" or directory == "" then error("create requires a working directory") end
 	init()
+	refuse_taken(id)
 	local d = database()
 	d:execute(
 		"INSERT INTO sessions(id,directory,confirmed,created_at,updated_at) VALUES(?,?,0," .. NOW .. "," .. NOW .. ")",
@@ -185,6 +193,7 @@ local function fork(req, boundary_checked)
 	local id = req.id
 	if id ~= nil then
 		check_id(id)
+		refuse_taken(id)
 	else
 		local base, suffix = parent .. "-f" .. through, 2
 		id = base
@@ -264,6 +273,7 @@ return {
 			return jsonl.with_mote(mote).setup(opts)
 		end
 		mote.store.register({
+			ready = init,
 			list = list_sessions,
 			create = create,
 			open = open,

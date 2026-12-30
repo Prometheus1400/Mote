@@ -1144,6 +1144,84 @@ async fn custom_store_swap_via_real_init() {
     within(hl.shutdown()).await;
 }
 
+/// A store that keeps one session in memory. `ready` and `list` are Lua
+/// statements; without `ready` it has no such callback.
+fn launch_store_init(fx: &Fixture, ready: Option<&str>, list: &str) -> PathBuf {
+    let ready = ready.map_or(String::new(), |body| {
+        format!("ready = function() {body} end,")
+    });
+    let source = r#"local records, current = {}, nil
+return { setup = function()
+    mote.store.register({
+        __READY__
+        list = function() __LIST__ end,
+        create = function(id, directory)
+            current = { id = id, directory = directory, lineage = {}, confirmed = 0 }
+            return current
+        end,
+        open = function() return { descriptor = current } end,
+        read = function(id, first, last)
+            local out = mote.json.array()
+            for pos = first, math.min(last, #records) do out[#out + 1] = records[pos] end
+            return { records = out }
+        end,
+        append = function(record)
+            records[#records + 1] = record
+            return record.pos
+        end,
+    })
+end }
+"#
+    .replace("__READY__", &ready)
+    .replace("__LIST__", list);
+    fx.write("plugins/store.lua", &source);
+    fx.write("plugins/init.lua", r#"return { "./store.lua" }"#)
+}
+
+#[tokio::test]
+async fn a_store_with_ready_opens_a_new_session_without_listing() {
+    let fx = Fixture::new();
+    let init = launch_store_init(&fx, Some(""), "error('the sessions were listed')");
+    let model = QueueModel::new();
+    let (hl, _r) = fx.headless(model.clone(), Some(init), big_limits(), events_log());
+    within(hl.start()).await.unwrap();
+    // The first record creates the session, and listing still fails.
+    within(hl.rename_session("kept")).await.unwrap();
+    assert_eq!(hl.confirmed_through(), 1);
+    let listed = format!("{:?}", within(hl.list()).await.unwrap_err());
+    assert!(listed.contains("the sessions were listed"), "{listed}");
+    model.check_exhausted();
+    within(hl.shutdown()).await;
+}
+
+#[tokio::test]
+async fn a_store_that_is_not_ready_fails_at_launch() {
+    let fx = Fixture::new();
+    let init = launch_store_init(
+        &fx,
+        Some("error('the store is offline')"),
+        "return mote.json.array()",
+    );
+    let model = QueueModel::new();
+    let (hl, _r) = fx.headless(model.clone(), Some(init), big_limits(), events_log());
+    let fault = format!("{:?}", within(hl.start()).await.unwrap_err());
+    assert!(fault.contains("the store is offline"), "{fault}");
+    model.check_exhausted();
+    within(hl.shutdown()).await;
+}
+
+#[tokio::test]
+async fn a_store_without_ready_is_listed_at_launch() {
+    let fx = Fixture::new();
+    let init = launch_store_init(&fx, None, "error('the store is offline')");
+    let model = QueueModel::new();
+    let (hl, _r) = fx.headless(model.clone(), Some(init), big_limits(), events_log());
+    let fault = format!("{:?}", within(hl.start()).await.unwrap_err());
+    assert!(fault.contains("the store is offline"), "{fault}");
+    model.check_exhausted();
+    within(hl.shutdown()).await;
+}
+
 // ---------------------------------------------------------------------------
 // 3. Manual + automatic compaction through the injected direct model.
 // ---------------------------------------------------------------------------

@@ -7,7 +7,8 @@
 //! take the length the caller expects and return the confirmed length).
 //!
 //! Lua contract: the selected backend owner exports
-//! `store.list`, `store.create(id, directory)`, `store.open(id)`,
+//! `store.ready()` (optional), `store.list`,
+//! `store.create(id, directory)`, `store.open(id)`,
 //! `store.read(id, first, last)`, `store.fork(req)` and
 //! `store.append(record)` returning the DTOs in `crate::contracts`
 //! (`Vec<SessionDescriptor>`, `SessionDescriptor`, `OpenedSession`,
@@ -250,6 +251,7 @@ pub struct LuaSessionBackend {
     store_io: Option<Arc<dyn ByteStore>>,
     direct_model: Option<Arc<dyn DirectModel>>,
     has_latest: bool,
+    has_ready: bool,
     unsaved: UnsavedSession,
 }
 
@@ -266,15 +268,21 @@ impl LuaSessionBackend {
             store_io: None,
             direct_model: None,
             has_latest: false,
+            has_ready: false,
             unsaved: UnsavedSession::default(),
         }
     }
 
     /// Open a session without saving it: the store hears of it with the
-    /// first record. Listing first makes a store that cannot be used fail
-    /// now instead of at the first prompt.
+    /// first record. A store that cannot be used has to fail now instead of at
+    /// the first prompt, so it is asked whether it is `ready`. One without
+    /// `ready` is listed, which also finds a taken ID here. Otherwise `create`
+    /// or `fork` refuses a taken ID with the first record.
     pub async fn open_unsaved(&self, session: SessionDescriptor) -> ResultOf<()> {
-        if self
+        if self.has_ready {
+            let req = self.request("store.ready", CallbackKind::StoreOpen, vec![]);
+            self.host.invoke(req).await?;
+        } else if self
             .list()
             .await?
             .iter()
@@ -301,6 +309,11 @@ impl LuaSessionBackend {
 
     pub fn with_latest(mut self, supported: bool) -> Self {
         self.has_latest = supported;
+        self
+    }
+
+    pub fn with_ready(mut self, supported: bool) -> Self {
+        self.has_ready = supported;
         self
     }
 

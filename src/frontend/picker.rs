@@ -7,6 +7,7 @@
 
 use crate::contracts::{Fault, ResultOf};
 use crate::providers::catalog::management::{ModelEntry, ModelKey};
+use crate::sanitize::sanitize_text;
 use anyhow::Context as _;
 use serde_json::Value as JsonValue;
 
@@ -753,21 +754,21 @@ impl ModelPicker {
         presentation: &PickerPresentation,
     ) -> PickerFrame {
         let width = width.max(1);
-        let title_text = super::styled::sanitize_text(&presentation.title);
+        let title_text = sanitize_text(&presentation.title);
         let title = picker_line(vec![Span::new(
             title_text.clone(),
             Token::new(presentation.tokens.title.clone()),
         )]);
         let title = clip_styled_line(&title, width);
         let query_prefix = truncate_tail(
-            &super::styled::sanitize_text(&presentation.query_prefix),
+            &sanitize_text(&presentation.query_prefix),
             width.saturating_sub(1),
         );
         // The cursor has a cell after the query.
         let query_budget = width
             .saturating_sub(super::styled::display_width(&query_prefix))
             .saturating_sub(1);
-        let query_text = truncate_tail(&super::styled::sanitize_text(self.query()), query_budget);
+        let query_text = truncate_tail(&sanitize_text(self.query()), query_budget);
         let query = picker_line(vec![
             Span::new(
                 query_prefix,
@@ -781,7 +782,7 @@ impl ModelPicker {
                 .with_attributes(Attributes::caret(Caret::Default)),
         ]);
         let hint = picker_line(vec![Span::new(
-            super::styled::sanitize_text(&presentation.hint),
+            sanitize_text(&presentation.hint),
             Token::new(presentation.tokens.hint.clone()),
         )]);
         let hint = clip_styled_line(&hint, width);
@@ -822,7 +823,7 @@ impl ModelPicker {
             };
             let row = clip_styled_line(
                 &picker_line(vec![Span::new(
-                    super::styled::sanitize_text(message),
+                    sanitize_text(message),
                     Token::new(presentation.tokens.empty.clone()),
                 )]),
                 width,
@@ -872,7 +873,7 @@ impl ModelPicker {
                 let mut header_spans = vec![
                     Span::new("▸ ", Token::new(presentation.tokens.group.clone())),
                     Span::new(
-                        super::styled::sanitize_text(&first.provider),
+                        sanitize_text(&first.provider),
                         Token::new(presentation.tokens.provider.clone()),
                     ),
                 ];
@@ -882,7 +883,7 @@ impl ModelPicker {
                         Token::new(presentation.tokens.connection.clone()),
                     ));
                     header_spans.push(Span::new(
-                        super::styled::sanitize_text(account),
+                        sanitize_text(account),
                         Token::new(presentation.tokens.account.clone()),
                     ));
                 }
@@ -908,11 +909,11 @@ impl ModelPicker {
                 };
                 let mut spans = vec![
                     Span::new(
-                        format!("{} ", super::styled::sanitize_text(marker)),
+                        format!("{} ", sanitize_text(marker)),
                         Token::new(marker_token.clone()),
                     ),
                     Span::new(
-                        super::styled::sanitize_text(&entry.key.model),
+                        sanitize_text(&entry.key.model),
                         Token::new(
                             presentation
                                 .tokens
@@ -922,7 +923,7 @@ impl ModelPicker {
                     ),
                     Span::new(" — ", Token::new(presentation.tokens.connection.clone())),
                     Span::new(
-                        super::styled::sanitize_text(&entry.provider),
+                        sanitize_text(&entry.provider),
                         Token::new(presentation.tokens.provider.clone()),
                     ),
                 ];
@@ -932,7 +933,7 @@ impl ModelPicker {
                         Token::new(presentation.tokens.connection.clone()),
                     ));
                     spans.push(Span::new(
-                        super::styled::sanitize_text(account),
+                        sanitize_text(account),
                         Token::new(presentation.tokens.account.clone()),
                     ));
                 }
@@ -942,7 +943,7 @@ impl ModelPicker {
                         Token::new(presentation.tokens.connection.clone()),
                     ));
                     spans.push(Span::new(
-                        super::styled::sanitize_text(&entry.key.connection),
+                        sanitize_text(&entry.key.connection),
                         Token::new(presentation.tokens.connection.clone()),
                     ));
                 }
@@ -954,19 +955,13 @@ impl ModelPicker {
                 }
                 if self.current_model.as_ref() == Some(&entry.key) {
                     spans.push(Span::new(
-                        format!(
-                            " {} current",
-                            super::styled::sanitize_text(&presentation.marker_current)
-                        ),
+                        format!(" {} current", sanitize_text(&presentation.marker_current)),
                         Token::new(presentation.tokens.badge_current.clone()),
                     ));
                 }
                 if self.default_model.as_ref() == Some(&entry.key) {
                     spans.push(Span::new(
-                        format!(
-                            " {} default",
-                            super::styled::sanitize_text(&presentation.marker_default)
-                        ),
+                        format!(" {} default", sanitize_text(&presentation.marker_default)),
                         Token::new(presentation.tokens.badge_default.clone()),
                     ));
                 }
@@ -974,7 +969,7 @@ impl ModelPicker {
                     spans.push(Span::new(
                         format!(
                             " {} unavailable",
-                            super::styled::sanitize_text(&presentation.marker_unavailable)
+                            sanitize_text(&presentation.marker_unavailable)
                         ),
                         Token::new(presentation.tokens.badge_unavailable.clone()),
                     ));
@@ -1044,7 +1039,7 @@ pub fn masked_prompt_frame(
     height: usize,
 ) -> MaskedPromptFrame {
     let width = width.max(1);
-    let raw_prefix = format!("{}: ", super::styled::sanitize_text(prompt.prompt()));
+    let raw_prefix = format!("{}: ", sanitize_text(prompt.prompt()));
     let prefix = super::composer::truncate_width(&raw_prefix, width.saturating_sub(1));
     let prefix_width = super::styled::display_width(&prefix);
     let bullet_budget = width.saturating_sub(prefix_width + 1);
