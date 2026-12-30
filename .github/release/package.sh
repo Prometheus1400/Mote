@@ -21,8 +21,10 @@ name=mote-v$version-$target
 rm -rf "dist/$name"
 mkdir -p "dist/$name"
 cp -R "$program" LICENSE NOTICE third_party "dist/$name/"
-# The archive has no docs/ or plugins/, so the README links to this tag on GitHub.
-sed -E "s#]\((docs/|plugins/|AGENTS\.md|CHANGELOG\.md)#](https://github.com/Prometheus1400/Mote/blob/v$version/\1#g" README.md > "dist/$name/README.md"
+# The archive has no docs/, plugins/ or assets/, so the README links to this tag on GitHub.
+sed -E -e "s#]\((docs/|plugins/|AGENTS\.md|CHANGELOG\.md)#](https://github.com/Prometheus1400/Mote/blob/v$version/\1#g" \
+  -e "s#(src|srcset)=\"assets/#\1=\"https://raw.githubusercontent.com/Prometheus1400/Mote/v$version/assets/#g" \
+  README.md > "dist/$name/README.md"
 cp "$licences" "dist/$name/THIRD_PARTY_LICENSES.txt"
 cd dist
 # Without the extra files that a Mac would add for its own attributes.

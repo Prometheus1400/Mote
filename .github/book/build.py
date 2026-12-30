@@ -23,6 +23,7 @@ import os
 import pathlib
 import posixpath
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -153,6 +154,8 @@ def main():
         (source_dir / "SUMMARY.md").write_text("\n".join(summary) + "\n")
         for name in ("book.toml", "book.css"):
             (pathlib.Path(work) / name).write_bytes((root / "docs/book" / name).read_bytes())
+        # The favicons. mdBook takes what is in `theme/` over its own.
+        shutil.copytree(root / "docs/book/theme", pathlib.Path(work) / "theme")
 
         environment = dict(
             os.environ,
