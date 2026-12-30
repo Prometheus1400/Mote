@@ -1,5 +1,6 @@
 ---@meta
--- Options, exports and events of mote.dock, and the rows it shows.
+-- Options, exports and events of mote.dock, and the rows it shows. It exports
+-- `shows_dock_rows`, so that a plugin with rows knows that somebody shows them.
 
 ---What a `dock_rows` export returns a list of.
 ---@class MoteDockRow

@@ -16,11 +16,13 @@ Agents
 ╰ ⠹ gpt-6-luna/low · Find every caller of send · 12k · 48s · $ rg "send\("
 ```
 
-[`mote.dock`](../dock/README.md) is optional. With it, they are also in the dock, where you can open or stop them. A finished agent leaves both. The main agent can still read its answer and give it more to do.
+`/agents` lists the agents of the session, also the finished ones, and opens or stops one.
+
+[`mote.dock`](../dock/README.md) is optional. With it, running agents are also in the dock, where you can open or stop them. A finished agent leaves the dock and the list above the composer. The main agent can still read its answer and give it more to do.
 
 ## Open an agent
 
-Enter on its row in the dock puts its conversation in place of the main one. The main agent goes on meanwhile.
+Enter on its row in the dock, or Open in `/agents`, puts its conversation in place of the main one. The main agent goes on meanwhile.
 
 You can tell the two apart: a bar above the composer names the agent and its model, the composer has the same colour and says `Message reviewer…`, and the transcript starts with the agent's name. The colour is the one in its file. What plugins show about the main conversation is gone until you go back, the list of agents included. Down in an empty composer still opens the dock, to go to another agent.
 
@@ -140,6 +142,8 @@ These are the defaults. Give only what you want to change.
     store = nil,                 -- defaults to agent-sessions under the open session's store
     launch = nil,                -- function(run) changes a run, or refuses it: return nil, "why"
     notify = nil,                -- function(run, event) decides what the agent hears
+    command = "agents",          -- its name; false: no command
+    picker = { title = "Agents", empty = "no agents", open = "Open", stop = "Stop", back = "Back" },
     widget = {                   -- the list above the composer; false for none
         max_rows = 4,
         heading = "Agents",     -- a look can change all of these; yours win

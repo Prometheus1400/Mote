@@ -6,7 +6,9 @@ Commands that keep running beside the conversation: servers, watchers, long buil
 { "Prometheus1400/Mote", plugins = { "mote.processes", "mote.dock" } }
 ```
 
-[`mote.dock`](../dock/README.md) is optional. It lists running processes, and lets you scroll through their output, see how they ended, and stop them.
+`/ps` lists the processes with their last output, and stops one.
+
+[`mote.dock`](../dock/README.md) is optional. It lists running processes below the composer, and lets you scroll through their output, see how they ended, and stop them. Without it, [`mote.line`](../line/README.md) shows `1 process · /ps` while something runs.
 
 Mote stops every process on `/reload`, when you change session and when it exits. That includes a `--headless` run, which exits after its turn.
 
@@ -22,6 +24,13 @@ These are the defaults. Give only what you want to change.
     tail_lines = 10,          -- last lines in a message about the end
     output_lines = 40,
     block_background = true,  -- refuse & and nohup in the shell tool, and say what to do instead
+    command = "ps",           -- its name; false: no command
+    line = {                  -- the footer item without a dock; false: none
+        words = { one = "%d process", many = "%d processes" },
+        separator = " · ",
+        tokens = { count = "text.secondary", separator = "text.muted", hint = "text.muted" },
+    },
+    picker = { title = "Processes", empty = "no processes", stop = "Stop", back = "Back" },
     dock = {
         singular = "process", plural = "processes",
         icon = nil,           -- instead of the state's icon in the dock

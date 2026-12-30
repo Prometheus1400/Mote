@@ -98,6 +98,8 @@
 ---@field launch? fun(run: MoteSubagentLaunch): MoteSubagentLaunch|nil, string? change a run, or refuse it with a reason
 ---@field notify? MoteSubagentNotify
 ---@field widget? MoteSubagentsWidget|false `false` draws nothing above the composer
+---@field command? string|false its name
+---@field picker? { title?: string, empty?: string, open?: string, stop?: string, back?: string } words of the list that the command opens
 ---@field dock? MoteSubagentsDock
 
 ---@class MoteSubagentStart

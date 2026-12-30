@@ -13,6 +13,13 @@ local DEFAULTS = {
 	output_lines = 40,
 	block_background = true,
 	notify = nil,
+	command = "ps",
+	line = {
+		words = { one = "%d process", many = "%d processes" },
+		separator = " · ",
+		tokens = { count = "text.secondary", separator = "text.muted", hint = "text.muted" },
+	},
+	picker = { title = "Processes", empty = "no processes", stop = "Stop", back = "Back" },
 	dock = {
 		singular = "process",
 		plural = "processes",
@@ -161,6 +168,7 @@ return {
 		local function changed(item, what)
 			mote.emit("processes.changed", { what = what, process = describe(item) })
 			mote.emit("dock.changed", { owner = "mote.processes" })
+			mote.emit("line.changed", {})
 		end
 
 		-- Tell the agent, unless `opts.notify` says otherwise.
@@ -433,6 +441,83 @@ return {
 				}
 			end)
 		end
+
+		-- The options now: a look can offer some, and the user's win.
+		local function options() return restyle.options(mote, "mote.processes", DEFAULTS, given) end
+
+		if opts.command then
+			local list_them
+
+			local function act(item)
+				local words = options().picker
+				mote.ui.pick({
+					title = label(item),
+					preview_rows = 0,
+					rows = { { title = words.stop, value = "stop" }, { title = words.back, value = "back" } },
+					on_choose = function(row)
+						if row.value == "stop" then
+							stop(item, "user")
+						else
+							list_them()
+						end
+					end,
+				})
+			end
+
+			function list_them()
+				local words, rows = options().picker, {}
+				for _, item in ipairs(items) do
+					rows[#rows + 1] = {
+						title = label(item),
+						detail = ("%s %s · %s"):format(
+							status(item),
+							duration((item.ended or os.time()) - item.started),
+							(item.command:gsub("%s+", " "))
+						),
+						preview = table.concat(last_lines(item.handle:output(), 8), "\n"),
+						value = item.id,
+					}
+				end
+				mote.ui.pick({
+					title = words.title,
+					empty = words.empty,
+					rows = rows,
+					on_choose = function(row)
+						-- It may have ended, or be gone, since the list was drawn.
+						for _, item in ipairs(items) do
+							if item.id == row.value and not item.exit then act(item) end
+						end
+					end,
+				})
+			end
+
+			mote.commands.register(opts.command, function() list_them() end, {
+				description = "List the background processes, and stop one",
+				target = "frontend",
+			})
+		end
+
+		-- For whichever plugin draws the footer, such as mote.line. Only where
+		-- nothing shows the rows below.
+		mote.extensions.export("line_items", function()
+			if #mote.extensions.providers("shows_dock_rows") > 0 then return {} end
+			local running = 0
+			for _, item in ipairs(items) do
+				if not item.exit then running = running + 1 end
+			end
+			local look = running > 0 and options().line
+			if not look then return {} end
+			-- A table of the user's over a look's `false` has no defaults under it.
+			look = restyle.merge(DEFAULTS.line, look)
+			local words, tokens = look.words, look.tokens
+			local spans =
+				{ { text = (running == 1 and words.one or words.many):format(running), token = tokens.count } }
+			if opts.command then
+				spans[2] = { text = look.separator, token = tokens.separator }
+				spans[3] = { text = "/" .. opts.command, token = tokens.hint }
+			end
+			return { { id = "running", spans = spans } }
+		end)
 
 		mote.extensions.export("list", list)
 		mote.extensions.export("get", function(id) return describe(find(id)) end)

@@ -28,6 +28,19 @@
 ---@field tokens? { running?: MoteSemanticToken, stopping?: MoteSemanticToken, succeeded?: MoteSemanticToken, failed?: MoteSemanticToken, stopped?: MoteSemanticToken } of the status
 ---@field row? fun(process: MoteProcessInfo, default: MoteDockRow): MoteDockRow|nil change a row, or return nil to leave it out
 
+---The footer item, which shows only while no plugin shows `dock_rows`.
+---@class MoteProcessesLine
+---@field words? { one?: string, many?: string } with `%d` for the number
+---@field separator? string before the command
+---@field tokens? { count?: MoteSemanticToken, separator?: MoteSemanticToken, hint?: MoteSemanticToken }
+
+---The words of the list that the command opens.
+---@class MoteProcessesPicker
+---@field title? string
+---@field empty? string
+---@field stop? string
+---@field back? string
+
 ---@class MoteProcessesOptions
 ---@field max_running? integer
 ---@field keep_finished? integer
@@ -37,6 +50,9 @@
 ---@field block_background? boolean refuse `&`, `nohup`, `setsid` and `disown` in the shell tool
 ---@field notify? MoteProcessNotify
 ---@field dock? MoteProcessesDock
+---@field command? string|false its name
+---@field line? MoteProcessesLine|false `false` offers no footer item
+---@field picker? MoteProcessesPicker
 
 ---@class MoteProcessStart
 ---@field command string

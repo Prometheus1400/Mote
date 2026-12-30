@@ -141,6 +141,8 @@ mote.emit("dock.changed", {})   -- after your rows change
 
 Mote asks for the details again on every redraw, also after you no longer return the row, so that the user sees how it ended.
 
+To show something yourself when there is no dock, check `#mote.extensions.providers("shows_dock_rows") == 0`. Another plugin that shows these rows should export it too.
+
 A row with `open = function() handle:show() end` opens [a session](../../docs/design/extension-host.md#sessions-of-a-plugin) instead; give its id as `session`.
 
 [`types.lua`](types.lua) lists every field.
