@@ -692,7 +692,7 @@
 ---@field view string the view that had the keys
 ---@field target_id string|nil the `id` of the row that was clicked or chosen
 ---@field selected string|nil the `id` of the selected row
----@field draft string  the text in the composer, large pastes in full
+---@field draft string  the text in the composer, collapsed pastes in full
 
 ---`shown` holds while another session is on screen, and `main` while none is.
 ---`view_visible` holds while the `view` of the action has rows on screen.
@@ -737,7 +737,7 @@
 ---@field start number
 ---@field end number exclusive
 
----Offsets count Unicode scalar values from 0, as `utf8.len` does. A large
+---Offsets count Unicode scalar values from 0, as `utf8.len` does. A collapsed
 ---paste is one character from U+10F000 up, in `draft` and in `text`: keep it
 ---to keep the paste. Autocomplete contributors see the same character.
 ---@class MoteEditorContext
@@ -811,6 +811,33 @@
 ---@field handler MoteEditorHandler gets each key
 
 -- ---------------------------------------------------------------------------
+-- Pastes
+-- ---------------------------------------------------------------------------
+
+---A paste into the composer, before it is in the draft.
+---@class MotePasteContext
+---@field text string what was pasted, with `\n` line breaks
+---@field lines integer how many lines it has
+---@field chars integer how many characters
+---@field draft string the composer's text, where a collapsed paste is one character
+---@field cursor number before which character the paste goes, from 0
+
+---A part of the draft that is one character: it is drawn as `[label #1, detail]`,
+---the cursor steps over it, one deletion takes all of it, and its `text` is what
+---gets sent. Elements with the same `label` are numbered in the order they stand.
+---@class MotePasteElement
+---@field label string what it is, such as `Image`
+---@field detail? string shown after the number, such as a file name
+---@field format? string the whole chip, with `{label}`, `{n}` and `{detail}` filled in; `[{label} #{n}, {detail}]` by default
+---@field text? string what it stands for, the whole paste by default
+
+---An element, or a list of elements and plain texts that go in one after the
+---other. `false` inserts the paste as it is, and nil leaves it to the next
+---handler.
+---@alias MotePasteResult MotePasteElement|(MotePasteElement|string)[]|false|nil
+---@alias MotePasteHandler fun(ctx: MotePasteContext): MotePasteResult
+
+-- ---------------------------------------------------------------------------
 -- Autocomplete
 -- ---------------------------------------------------------------------------
 
@@ -878,7 +905,7 @@
 ---@field placeholder? MoteSemanticToken
 ---@field border? MoteSemanticToken
 ---@field continuation? MoteSemanticToken
----@field element? MoteSemanticToken the label of a large paste
+---@field element? MoteSemanticToken the label of a collapsed paste
 ---@field selection_background? MoteSemanticToken
 ---@field menu_marker? MoteSemanticToken
 ---@field menu_label? MoteSemanticToken
@@ -3134,6 +3161,24 @@ function mote.ui.register_layout(callback) end
 ---```
 ---
 ---[`mote.vim`](plugin-vim.md) is a whole editor.
+
+---Decide what a paste into the composer becomes. Handlers are asked until one
+---answers: those with a higher `priority` first, and in the order their plugins
+---load among equals. Without an answer, the paste goes in as it is. A handler
+---for what no other one takes, as `mote.paste` has, takes a priority below 0.
+---Keys wait while a handler runs, so be quick. Only during setup; raises later.
+---
+---```lua
+----- Collapse from 3 lines on.
+---mote.ui.register_paste(function(ctx)
+---    if ctx.lines < 3 then return nil end
+---    return { label = "Snippet", detail = ctx.lines .. " lines" }
+---end)
+---```
+---@param handler MotePasteHandler
+---@param options? { priority?: integer } 0 by default
+---@return nil
+function mote.ui.register_paste(handler, options) end
 
 ---Handle the keys of the composer yourself, as Vim does. The function gets each
 ---key with the state of the draft, and returns what to do. Return nil to leave

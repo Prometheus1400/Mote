@@ -5607,6 +5607,14 @@ mod tests {
     }
 
     /// A log long enough to collapse into one placeholder.
+    /// Paste `text` as a paste handler that collapses it would.
+    fn collapse_paste(core: &mut TerminalCore, text: &str) {
+        let lines = text.lines().count();
+        let answer =
+            serde_json::json!({ "label": "Pasted text", "detail": format!("{lines} lines") });
+        core.composer_mut().paste_answered(text, &answer);
+    }
+
     fn pasted_log() -> String {
         (1..=500).map(|line| format!("log line {line}\n")).collect()
     }
@@ -5618,7 +5626,7 @@ mod tests {
         for c in "why? ".chars() {
             let _ = core.on_input(InputEvent::Char(c));
         }
-        let _ = core.on_input(InputEvent::Paste(pasted_log()));
+        collapse_paste(&mut core, &pasted_log());
         let rows = core.live_frame();
         assert!(
             rows.iter()
@@ -5635,7 +5643,7 @@ mod tests {
     fn a_refused_prompt_comes_back_with_its_paste_collapsed() {
         let mut core = TerminalCore::new(60, 12);
         let _ = core.on_attached(idle_snapshot(0));
-        let _ = core.on_input(InputEvent::Paste(pasted_log()));
+        collapse_paste(&mut core, &pasted_log());
         let collapsed = core.draft().to_string();
         let _ = core.on_input(InputEvent::Enter);
         let _ = core.on_control_reply(Err(Fault::extension("test", "refused")));
@@ -5648,7 +5656,7 @@ mod tests {
         let pasted = format!("!echo hidden\n{}", pasted_log());
         let mut core = TerminalCore::new(60, 12);
         let _ = core.on_attached(idle_snapshot(0));
-        let _ = core.on_input(InputEvent::Paste(pasted.clone()));
+        collapse_paste(&mut core, &pasted.clone());
         let effects = core.on_input(InputEvent::Enter);
         assert!(effects.contains(&Effect::Prompt(pasted)), "{effects:?}");
 
@@ -5656,7 +5664,7 @@ mod tests {
         let mut core = TerminalCore::new(60, 12);
         let _ = core.on_attached(idle_snapshot(0));
         let _ = core.on_input(InputEvent::Char('!'));
-        let _ = core.on_input(InputEvent::Paste(pasted_log()));
+        collapse_paste(&mut core, &pasted_log());
         let effects = core.on_input(InputEvent::Enter);
         assert!(
             effects.iter().any(|effect| matches!(
@@ -5672,7 +5680,7 @@ mod tests {
         let command = format!("/help\n{}", pasted_log());
         let mut core = TerminalCore::new(60, 12);
         let _ = core.on_attached(idle_snapshot(0));
-        let _ = core.on_input(InputEvent::Paste(command.clone()));
+        collapse_paste(&mut core, &command.clone());
         let effects = core.on_input(InputEvent::Enter);
         assert!(
             effects.contains(&Effect::Prompt(command.clone())),
@@ -5682,7 +5690,7 @@ mod tests {
         for c in "/followup ".chars() {
             let _ = core.on_input(InputEvent::Char(c));
         }
-        let _ = core.on_input(InputEvent::Paste(pasted_log()));
+        collapse_paste(&mut core, &pasted_log());
         let effects = core.on_input(InputEvent::Enter);
         // A command's text is trimmed, as when typed.
         let argument = pasted_log().trim_end().to_string();

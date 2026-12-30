@@ -137,11 +137,13 @@ Escape first closes whatever is open. Then it [stops a running turn and keeps th
 
 Rust owns the text, cursor, selection and undo. An [editor plugin](../decisions/0026-composer-editing-behavior.md) can replace what keys do. It learns whether a turn is running and which rows are on screen, and can set the cursor's shape and a mode label ([0093](../decisions/0093-editor-contract.md), [0119](../decisions/0119-terminal-cursor.md)). The shape is `default` (the user's own), `block` (steady) or `bar` (blinking). It can also register the shape and label a new draft starts with. The [Vim plugin](../../plugins/vim/README.md) uses only this. When a footer plugin such as [`mote.line`](../../plugins/line/README.md) exports `shows_line_items`, Vim puts the mode at the start of the footer instead of the composer label. The status hook also gets `draft_epoch`, so that item returns to Insert after a submit without text from the draft.
 
-A paste of more than 10 lines or 1,000 characters is drawn as `[Pasted text #1, 312 lines]`. In the draft it is one character, from U+10F000 up, so the cursor steps over it, every deletion takes all of it, and undo, Ctrl+Y and an editor plugin's registers carry it without knowing what it is.
+A paste can be drawn as a chip, such as `[Pasted text #1, 312 lines]`. In the draft it is one character, from U+10F000 up, so the cursor steps over it, every deletion takes all of it, and undo, Ctrl+Y and an editor plugin's registers carry it without knowing what it is.
 
-- **Sending** puts the text back where it stands. A message that comes back to the composer, or an earlier prompt, has its paste collapsed again if it was made in this composer.
-- **Ctrl+G** opens the full text. A paste you leave unchanged there collapses again.
-- **Commands** are only what is on screen. A large paste that starts with `/` or `!` is a message, though it can follow a command you typed.
+Rust keeps what such a character stands for, draws its chip and puts the content back. A plugin's [paste handler](../../types/mote.lua) (`mote.ui.register_paste`) decides which pastes become one and what the chip says: [`mote.paste`](../../plugins/paste/README.md) takes large ones and [`mote.image`](../../plugins/image/README.md) image files. Handlers are asked before the editor sees the key, by priority and then load order, and the first answer wins. Without one a paste goes in as it is: how long is too long, and what the chip says, are choices a look or the user makes. Mote used to collapse large pastes itself, which no plugin could change. The other alternative was an edit operation of the editor plugin, but there is one editor, so it could not be used beside Vim.
+
+- **Sending** puts the text back where it stands. A message that comes back to the composer, or an earlier prompt, has its chip again if it was made in this composer.
+- **Ctrl+G** opens the full text. A chip you leave unchanged there comes back.
+- **Commands** are only what is on screen. A chip that stands for text starting with `/` or `!` is a message, though it can follow a command you typed.
 - **Plugins:** an action gets the full text as its `draft`, and may return it. Editors and autocomplete contributors work with positions in the draft, so they see the one character and cannot read what it stands for.
 
 [Default keys](../decisions/0087-composer-editor-and-newline.md), which `/help` also lists. A selected editor or a global shortcut takes any of them first:

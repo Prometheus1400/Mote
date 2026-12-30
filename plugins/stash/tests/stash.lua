@@ -89,15 +89,22 @@ test("its key, words and item can be changed", function()
 	t:shows("[4]", "four")
 end)
 
-test("a large paste is stashed in full and comes back collapsed", function()
-	local _, t = start()
+test("a collapsed paste is stashed in full and comes back collapsed", function()
+	-- Whatever collapses it.
+	local s = open({
+		plugins = "'mote.stash', { 'mote.line', opts = { lines = { { left = { '*' } } } } }",
+		after = [[{ name = "chips", setup = function()
+			mote.ui.register_paste(function() return { label = "Chip" } end)
+		end },]],
+	})
+	local t = s:terminal()
 	local log = {}
 	for line = 1, 40 do
 		log[line] = "log " .. line .. "\n"
 	end
 	t:write("why ")
 	t:paste(table.concat(log))
-	local label = "why [Pasted text #1, 40 lines]"
+	local label = "why [Chip #1]"
 	t:shows(label, "log 1")
 	-- The plugin has the text itself, so it outlives this composer.
 	t:press(KEY)

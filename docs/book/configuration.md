@@ -15,7 +15,7 @@ mote.ui.set_theme("tokyo-night")
 
 return {
     { "Prometheus1400/Mote", plugins = {
-        "mote.line", "mote.tools", "mote.activity",
+        "mote.line", "mote.tools", "mote.activity", "mote.paste",
         { "mote.ui.presets", opts = { preset = "codex" } },
     } },
 }
@@ -82,7 +82,7 @@ entries and installs only what they name.
 ```lua
 return {
     { "Prometheus1400/Mote", plugins = {
-        "mote.vim", "mote.line", "mote.tools", "mote.activity",
+        "mote.vim", "mote.line", "mote.tools", "mote.activity", "mote.paste",
         { "mote.ui.presets", opts = { preset = "codex" } },
     } },
 }

@@ -46,7 +46,7 @@ use std::cell::Cell;
 use serde_json::{Value, json};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::composer_elements::{Elements, Labels, is_element_char};
+use super::composer_elements::{Elements, Labels, Pasted, is_element_char};
 use super::shown::ShownAs;
 use super::styled::{Alignment, Attributes, Caret, Padding, Span, StyledLine, Token};
 
@@ -712,9 +712,17 @@ impl Composer {
         self.typing_run = false;
     }
 
-    /// Paste `text` as one undo step. A large paste becomes one character.
+    /// Paste `text` as one undo step, without any plugin's paste handler.
     pub fn paste(&mut self, text: &str) {
         let text = self.elements.paste(text);
+        self.apply_default_key(&KeyStroke::named("paste", Some(text)));
+    }
+
+    /// Paste `text` as a paste handler that answered `answer` would have it.
+    #[cfg(test)]
+    pub(super) fn paste_answered(&mut self, text: &str, answer: &serde_json::Value) {
+        let answer = Pasted::from_json(answer).unwrap().unwrap();
+        let text = self.elements.pasted(text, answer);
         self.apply_default_key(&KeyStroke::named("paste", Some(text)));
     }
 
@@ -1123,10 +1131,12 @@ impl Composer {
         ctx: &RouteContext,
     ) -> RouteOutcome {
         let key = normalize_key(&stroke.key);
-        // An editor gets the character that stands for a large paste, so it
-        // inserts, keeps and moves it like any other.
+        // An editor gets the character that stands for a paste, so it inserts,
+        // keeps and moves it like any other.
         let text = match (key.as_str(), &stroke.text) {
-            ("paste", Some(text)) if ctx.focused_view.is_none() => Some(self.elements.paste(text)),
+            ("paste", Some(text)) if ctx.focused_view.is_none() => {
+                Some(self.pasted(loaded, text).await)
+            }
             (_, text) => text.clone(),
         };
         let stroke = KeyStroke {
@@ -1205,6 +1215,34 @@ impl Composer {
             DefaultAction::Submit => RouteOutcome::Submit,
             DefaultAction::Unhandled => RouteOutcome::Unhandled,
         }
+    }
+
+    /// What a paste puts in the draft: what the first paste handler that
+    /// answers makes of it, or the default.
+    async fn pasted(&mut self, loaded: &Loaded, text: &str) -> String {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        for handler in loaded.paste_handlers() {
+            let paste = json!({
+                "text": text,
+                "lines": text.lines().count(),
+                "chars": text.chars().count(),
+                "draft": self.draft,
+                "cursor": self.cursor,
+            });
+            let failed = match loaded.invoke_paste_handler(&handler, vec![paste]).await {
+                Ok(answer) => match Pasted::from_json(&answer) {
+                    Ok(Some(answer)) => return self.elements.pasted(&text, answer),
+                    Ok(None) => continue,
+                    Err(error) => format!("{error:#}"),
+                },
+                Err(fault) => format!("{fault:?}"),
+            };
+            self.warnings.push(format!(
+                "paste handler of {} failed: {failed}",
+                handler.owner
+            ));
+        }
+        self.elements.paste(&text)
     }
 
     fn apply_menu_action(&mut self, action: Option<MenuAction>) {
@@ -3943,6 +3981,120 @@ mod tests {
             let error = parse_suggestions(&wrong, "src", range).unwrap_err();
             assert!(error.to_string().contains(wanted), "{error}");
         }
+    }
+
+    async fn paste(composer: &mut Composer, loaded: &Loaded, text: &str) {
+        let stroke = KeyStroke::named("paste", Some(text.to_string()));
+        composer
+            .route_key(loaded, &stroke, &RouteContext::composer())
+            .await;
+    }
+
+    #[tokio::test]
+    async fn paste_handlers_are_asked_in_order_until_one_answers() {
+        let loaded = load_plugins(&[
+            (
+                "first",
+                r#"
+return { setup = function()
+    mote.ui.register_paste(function(paste)
+        if paste.text == "literal" then return false end
+        if paste.text == "both" then
+            return { { label = "A", text = "one" }, " and ", { label = "A", detail = "2" } }
+        end
+    end)
+end }
+"#,
+            ),
+            (
+                "second",
+                r#"
+return { setup = function()
+    mote.ui.register_paste(function(paste)
+        return { label = "B", detail = paste.lines .. "/" .. paste.chars .. "@" .. paste.cursor }
+    end)
+end }
+"#,
+            ),
+        ])
+        .await;
+        let mut composer = Composer::new();
+
+        // The first leaves it, so the second answers.
+        paste(&mut composer, &loaded, "a\r\nbc").await;
+        assert_eq!(composer.labels().show(composer.draft()), "[B #1, 2/4@0]");
+        assert_eq!(composer.expanded_draft(), "a\nbc");
+
+        // `false` keeps it as text, even one the default would collapse.
+        composer.load_draft("", 0);
+        paste(&mut composer, &loaded, "literal").await;
+        assert_eq!(composer.draft(), "literal");
+
+        composer.load_draft("", 0);
+        paste(&mut composer, &loaded, "both").await;
+        assert_eq!(
+            composer.labels().show(composer.draft()),
+            "[A #1] and [A #2, 2]"
+        );
+        assert_eq!(composer.expanded_draft(), "one and both");
+        assert!(composer.warnings().is_empty(), "{:?}", composer.warnings());
+    }
+
+    #[tokio::test]
+    async fn a_paste_handler_of_higher_priority_is_asked_first() {
+        let loaded = load_plugins(&[
+            (
+                "rest",
+                r#"return { setup = function()
+    mote.ui.register_paste(function() return { label = "rest" } end, { priority = -1 })
+end }"#,
+            ),
+            (
+                "some",
+                r#"return { setup = function()
+    mote.ui.register_paste(function(paste)
+        if paste.text == "mine" then return { label = "some" } end
+    end)
+end }"#,
+            ),
+        ])
+        .await;
+        let mut composer = Composer::new();
+        paste(&mut composer, &loaded, "mine").await;
+        paste(&mut composer, &loaded, "other").await;
+        assert_eq!(
+            composer.labels().show(composer.draft()),
+            "[some #1][rest #1]"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failing_paste_handler_leaves_the_paste_as_it_is() {
+        let loaded = load_plugins(&[
+            (
+                "raises",
+                r#"return { setup = function()
+    mote.ui.register_paste(function() error("boom") end)
+end }"#,
+            ),
+            (
+                "wrong",
+                r#"return { setup = function()
+    mote.ui.register_paste(function() return { labe = "typo" } end)
+end }"#,
+            ),
+        ])
+        .await;
+        let mut composer = Composer::new();
+        let large = "x\n".repeat(20);
+        paste(&mut composer, &loaded, &large).await;
+        assert_eq!(composer.draft(), large);
+        let warnings = composer.take_warnings().join("\n");
+        assert!(
+            warnings.contains("raises") && warnings.contains("boom"),
+            "{warnings}"
+        );
+        assert!(warnings.contains("no field `labe`"), "{warnings}");
     }
 
     const SEARCH_ACTION_SOURCE: &str = r#"

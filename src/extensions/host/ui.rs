@@ -274,6 +274,28 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
     {
         let c = ctx.clone();
         table.raw_set(
+            "register_paste",
+            lua.create_function(move |_lua, (handler, options): (Function, Option<Table>)| {
+                let mut priority = 0;
+                if let Some(options) = &options {
+                    only_fields(
+                        options,
+                        "mote.ui.register_paste: the options",
+                        &["priority"],
+                    )?;
+                    priority = options.get::<Option<i64>>("priority")?.unwrap_or(0);
+                }
+                c.register(|regs| {
+                    regs.paste_handlers
+                        .push((priority, Value::Function(handler)))
+                });
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        table.raw_set(
             "register_tool_display",
             lua.create_function(move |_lua, (name, value): (String, Value)| {
                 if name.trim().is_empty() {

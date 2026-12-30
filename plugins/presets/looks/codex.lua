@@ -61,6 +61,16 @@ return function(mote)
 
 	-- Options for the other plugins.
 	return {
+		-- `[Pasted Content 1234 chars]`, `[Image #1]`
+		paste = {
+			label = "Pasted Content",
+			format = "[{label} {detail}]",
+			render = function(paste, chip)
+				chip.detail = paste.chars .. " chars"
+				return chip
+			end,
+		},
+		image = { name = false },
 		margin = { left = 1 },
 		tools = {
 			layout = "blocks",

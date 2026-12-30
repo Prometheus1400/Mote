@@ -16,7 +16,9 @@ The [install example](#install) is a complete `init.lua`. In a plugin's README, 
 | `dock/` | `mote.dock` | Running work from any plugin below the composer, to look at or stop. See [its README](dock/README.md) |
 | `history/` | `mote.history` | Searches what you wrote before, from an empty composer. Its optional command defaults to off because `/history` is Mote's own. See [its README](history/README.md) |
 | `line/` | `mote.line` | The footer, with items from any plugin. See [its README](line/README.md) |
+| `image/` | `mote.image` | A pasted or dropped image file shows as a chip in the composer. See [its README](image/README.md) |
 | `infinite-context/` | `mote.infinite-context` | The model folds finished work into summaries and can read the originals back. See [its README](infinite-context/README.md) |
+| `paste/` | `mote.paste` | A large paste shows as a chip in the composer. See [its README](paste/README.md) |
 | `processes/` | `mote.processes` | Background commands that tell the agent when they end. See [its README](processes/README.md) |
 | `queue/` | `mote.queue` | Queues what you send while a turn runs, to steer, edit, remove or send now. See [its README](queue/README.md) |
 | `stash/` | `mote.stash` | Puts the text in the composer aside and takes it back. See [its README](stash/README.md) |
@@ -39,6 +41,7 @@ return {
         "mote.line",
         "mote.tools",
         "mote.activity",
+        "mote.paste",
         { "mote.ui.presets", opts = { preset = "codex" } },
     } },
 }
