@@ -24,8 +24,12 @@
 //! * A reply becomes executable only on an explicit
 //!   `response.completed` event whose response reports status
 //!   `completed` and carries its authoritative `output` array.
-//!   Parseable JSON or EOF alone never completes, stream previews
-//!   are never promoted into a reply, and call arguments are never
+//!   When the provider ran a server tool such as web search, that
+//!   array can be empty and the items arrive only through
+//!   `response.output_item.done`; those complete items stand in for
+//!   it then, never streamed deltas. Parseable JSON or EOF alone
+//!   never completes, stream previews are never promoted into a
+//!   reply, and call arguments are never
 //!   synthesized: a completed call item whose `status` (when
 //!   present) is not `completed`, or whose `arguments` are missing,
 //!   empty, or not a string, rejects the whole completion.
@@ -646,6 +650,10 @@ pub struct OpenAiSession {
     text_part_done: bool,
     /// Readable summaries, keyed by output item and summary part in wire order.
     summaries: BTreeMap<(u64, u64), String>,
+    /// Complete items from `response.output_item.done`, keyed by output
+    /// position. Used only when `response.completed` carries an empty
+    /// `output` array, as it does after a server tool such as web search.
+    done_items: BTreeMap<u64, Value>,
     fragments: Vec<Fragment>,
     fragment_keys: HashMap<String, usize>,
     terminal: Option<SessionUpdate>,
@@ -666,6 +674,7 @@ impl OpenAiSession {
             text_part_start: 0,
             text_part_done: false,
             summaries: BTreeMap::new(),
+            done_items: BTreeMap::new(),
             fragments: Vec::new(),
             fragment_keys: HashMap::new(),
             terminal: None,
@@ -984,6 +993,9 @@ impl OpenAiSession {
             }
             "response.output_item.done" => {
                 if let Some(item) = value.get("item") {
+                    if let Some(index) = value.get("output_index").and_then(Value::as_u64) {
+                        self.done_items.insert(index, item.clone());
+                    }
                     match item.get("type").and_then(Value::as_str) {
                         Some("function_call") => {
                             let index = fragment_index(self, value, item);
@@ -1193,6 +1205,18 @@ impl OpenAiSession {
                 "malformed_completion",
                 "completion output is not an array",
             )));
+        };
+        // After a server tool such as web search, the completed response
+        // carries an empty output array and the items arrived only through
+        // `response.output_item.done`. Those complete items are the
+        // authoritative output then; streamed deltas are still checked
+        // against their text below.
+        let from_done: Vec<Value>;
+        let items: &[Value] = if items.is_empty() && !self.done_items.is_empty() {
+            from_done = self.done_items.values().cloned().collect();
+            &from_done
+        } else {
+            items
         };
         struct FinalCall {
             call: Call,
@@ -2483,6 +2507,43 @@ description: String::new(),
             "data: {\"type\":\"response.output_text.done\",\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0,\"text\":\"HelloX\"}\n\n",
         );
         let error = stopped(run_stream(inconsistent, ConnectionKind::ApiKey));
+        assert_eq!(error.stop, Stop::Failed);
+        assert_eq!(error.code.as_deref(), Some("inconsistent_text"));
+    }
+
+    #[test]
+    fn server_tool_output_items_complete_when_completed_output_is_empty() {
+        let stream = concat!(
+            "event: response.output_item.added\n",
+            "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"ws_1\",\"type\":\"web_search_call\",\"status\":\"in_progress\"}}\n\n",
+            "event: response.output_item.done\n",
+            "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"ws_1\",\"type\":\"web_search_call\",\"status\":\"completed\"}}\n\n",
+            "event: response.output_item.added\n",
+            "data: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"id\":\"msg_1\",\"type\":\"message\",\"status\":\"in_progress\",\"content\":[]}}\n\n",
+            "event: response.output_text.delta\n",
+            "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":1,\"content_index\":0,\"delta\":\"Yes.\"}\n\n",
+            "event: response.output_text.done\n",
+            "data: {\"type\":\"response.output_text.done\",\"item_id\":\"msg_1\",\"output_index\":1,\"content_index\":0,\"text\":\"Yes.\"}\n\n",
+            "event: response.output_item.done\n",
+            "data: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"id\":\"msg_1\",\"type\":\"message\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Yes.\",\"annotations\":[{\"type\":\"url_citation\",\"url\":\"https://a\",\"title\":\"A page\"}]}]}}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"model\":\"gpt-fake\",\"output\":[]}}\n\n",
+        );
+        let reply = completed(run_stream(stream, ConnectionKind::ChatGptSubscription));
+        assert_eq!(reply.text, "Yes.");
+        assert_eq!(reply.sources.len(), 1);
+        assert_eq!(reply.sources[0].url, "https://a");
+        assert_eq!(reply.sources[0].title, "A page");
+
+        // Without the complete message item, an empty completion cannot
+        // promote streamed deltas into a reply.
+        let partial = concat!(
+            "event: response.output_text.delta\n",
+            "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":1,\"content_index\":0,\"delta\":\"Yes.\"}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"model\":\"gpt-fake\",\"output\":[]}}\n\n",
+        );
+        let error = stopped(run_stream(partial, ConnectionKind::ChatGptSubscription));
         assert_eq!(error.stop, Stop::Failed);
         assert_eq!(error.code.as_deref(), Some("inconsistent_text"));
     }
