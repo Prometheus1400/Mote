@@ -1,5 +1,6 @@
--- The mote-minimal look: one summary line per call or run of calls, native
--- detail when expanded, and a compact live area with native messages.
+-- The mote-minimal look: one summary line per call or run of calls, diffs under
+-- edits and writes, native detail when expanded, and a compact live area with
+-- native messages.
 
 local function start(plugins)
 	return open({
@@ -23,7 +24,7 @@ local function token_of(spans, wanted)
 	return nil
 end
 
-test("each call folds to a short summary line that only shows error or edit facts", function()
+test("each call folds to a short summary line, with an edit's diff below it", function()
 	local s = start()
 	local rows, spans = draw(s, {
 		{
@@ -104,6 +105,8 @@ test("each call folds to a short summary line that only shows error or edit fact
 	eq(rows, {
 		" • $ cargo test",
 		" • edit src/agent.rs  +3 -1",
+		" │ 1 - let retries = 1;",
+		" ╰ 1 + let retries = 3;",
 		" × $ cargo clippy  error: 1 error found",
 		" • write notes/plan.md",
 		" • read src/session.rs",
@@ -115,12 +118,57 @@ test("each call folds to a short summary line that only shows error or edit fact
 	eq(token_of(spans[1], "•"), "tool.success")
 	eq(token_of(spans[1], "$"), "text.muted")
 	eq(token_of(spans[1], "cargo test"), "text.primary")
-	eq(token_of(spans[3], "×"), "tool.error")
-	eq(token_of(spans[3], "error: 1 error"), "tool.error")
-	eq(token_of(spans[6], "·"), "tool.running")
+	eq(token_of(spans[5], "×"), "tool.error")
+	eq(token_of(spans[5], "error: 1 error"), "tool.error")
+	eq(token_of(spans[8], "·"), "tool.running")
 end)
 
-test("consecutive reads, edits and shell calls fold into group summary lines", function()
+test("successful writes show their content and long diffs are cut with a count", function()
+	local s = start()
+	local content = {}
+	for index = 1, 20 do
+		content[index] = "line " .. index
+	end
+	local diff = {}
+	for index = 1, 20 do
+		diff[index] = { number = index, sign = "+", spans = { { text = content[index] } } }
+	end
+	local rows, spans = draw(s, {
+		{
+			kind = "write",
+			label = "write",
+			argument = "notes/plan.md",
+			status = "success",
+			added = 20,
+			diff_rows = 20,
+			diff = diff,
+		},
+		{
+			kind = "write",
+			label = "write",
+			argument = "notes/done.md",
+			status = "success",
+			added = 2,
+			diff_rows = 2,
+			diff = {
+				{ number = 1, sign = "+", spans = { { text = "# done" } } },
+				{ number = 2, sign = "+", spans = { { text = "- checked" } } },
+			},
+		},
+	})
+	eq(#rows, 13)
+	eq(rows[1], " • write notes/plan.md")
+	for index = 1, 8 do
+		eq(rows[index + 1], (" │ %d + line %d"):format(index, index))
+	end
+	eq(rows[10], " ╰ … +12 more lines")
+	eq(rows[11], " • write notes/done.md")
+	eq(rows[12], " │ 1 + # done")
+	eq(rows[13], " ╰ 2 + - checked")
+	eq(token_of(spans[2], "+"), "diff.added")
+end)
+
+test("consecutive reads and shell calls fold into groups while edits and writes stay apart", function()
 	local s = start()
 	local rows, spans = draw(s, {
 		{ kind = "shell", label = "shell", argument = "cargo test", status = "success" },
@@ -149,7 +197,8 @@ test("consecutive reads, edits and shell calls fold into group summary lines", f
 	eq(rows, {
 		" • ran 2 commands  cargo test",
 		" • explored 3 files  src/a.lua, src/b.lua, src/c.lua",
-		" • edited 2 files  +14 -2",
+		" • edit src/a.lua  +4 -2",
+		" • write tests/a.lua",
 		" × ran 4 commands  git switch main: fatal: invalid reference: main",
 		" • search_issues repo:mote",
 		" • read README.md",
@@ -158,10 +207,10 @@ test("consecutive reads, edits and shell calls fold into group summary lines", f
 	eq(token_of(spans[1], "ran"), "text.muted")
 	eq(token_of(spans[2], "explored"), "text.muted")
 	eq(token_of(spans[2], "src/a.lua"), "text.primary")
-	eq(token_of(spans[3], "+14 -2"), "text.muted")
-	eq(token_of(spans[4], "×"), "tool.error")
-	eq(token_of(spans[4], "fatal:"), "tool.error")
-	eq(token_of(spans[7], "·"), "tool.running")
+	eq(token_of(spans[3], "+4 -2"), "text.muted")
+	eq(token_of(spans[5], "×"), "tool.error")
+	eq(token_of(spans[5], "fatal:"), "tool.error")
+	eq(token_of(spans[8], "·"), "tool.running")
 
 	for _, width in ipairs({ 1, 2, 8, 20, 40, 80, 120 }) do
 		local fitted = draw(s, {

@@ -159,7 +159,8 @@ saved or configured choice the terminal uses native. Look and plugin options
 merge so user options win over a look's, and a look can supply defaults for
 any plugin. `/preset mote-minimal` puts the composer on the plain terminal
 background and reduces the space used by the widgets. With `mote.tools`, it folds
-tool calls into summary lines. Ctrl+O brings back the detail.
+tool calls into summary lines and keeps the diff under edits and writes. Ctrl+O
+brings back the detail.
 
 To create a look, copy a file beside `init.lua` and register it
 under a new lowercase name:
