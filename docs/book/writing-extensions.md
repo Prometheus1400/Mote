@@ -187,6 +187,8 @@ return {
 
 `when` limits a key to some states, such as `when = { "idle" }`. A key that two plugins ask for does nothing, and Mote says so, so let the user choose yours.
 
+A callback that waits for the user says so with `mote.ui.blocked`, and the terminal can [show it in its tabs](usage.md#status-in-your-terminal). Hold what it returns in a `<close>` variable, so that the wait ends however the callback does: `local waiting <close> = mote.ui.blocked("question")`. The kind is `question`, `permission` or `auth`, which are the ones terminals know. Leave it out, `mote.ui.blocked()`, when you wait for something else.
+
 ### Go further
 
 | To | Read |

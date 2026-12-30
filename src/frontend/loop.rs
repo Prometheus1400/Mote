@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
 
-use crate::commands::{COMMAND_HELP, COMMAND_RELOAD, HelpFocus, help_report};
+use crate::commands::{COMMAND_COMPACT, COMMAND_HELP, COMMAND_RELOAD, HelpFocus, help_report};
 use crate::contracts::{
     Call, CallActivity, CancelToken, Entry, Fault, InvokeOutcome, LiveEvent, Pending, QueueChange,
     Record, ResultOf,
@@ -44,6 +44,7 @@ use crate::terminal::frontend::input::{InputEvent, InputSource};
 use crate::terminal::frontend::picker::{
     PickerStyle, ProviderActionReply, ProviderOverview, parse_picker_style,
 };
+use crate::terminal::frontend::program_status::{ProgramStatus, StatusTracker};
 use crate::terminal::frontend::recall::Load;
 use crate::terminal::frontend::render::MessagePrefixes;
 use crate::terminal::frontend::render::markdown::{self, MarkdownStyle};
@@ -618,6 +619,20 @@ async fn resolve_live_frame<S: OutputSink>(
     }
 }
 
+/// Tell the terminal where things stand, when that changed. The waits are those
+/// of the host that serves the composer, which a shown session does not replace.
+fn report_status(
+    status: &mut StatusTracker,
+    core: &TerminalCore,
+    bridge: &UiBridge,
+    sink: &mut impl OutputSink,
+) {
+    let wait = bridge.host().and_then(|host| host.take_wait());
+    // Not worth ending the session over. A terminal that is gone fails the
+    // next frame.
+    let _ = sink.report_status(status.status(core, wait));
+}
+
 /// Draw a fresh live frame, writing `commits` above it in the same write.
 /// Every live frame and every commit goes through here, so the composer
 /// hold sees exactly what moved (see [`TerminalCore::hold_composer`]).
@@ -742,6 +757,7 @@ where
     // (`ui_host() == None` keeps the legacy terminal exactly).
     let mut bridge = UiBridge::new();
     bridge.set_clock(clock.clone());
+    let mut status = StatusTracker::default();
     bridge.set_image_cell(sink.image_cell());
     let (saved_theme, preference_diagnostic) = match &settings_root {
         Some(root) => load_preference(root),
@@ -1027,6 +1043,9 @@ where
         core.set_group_open(bridge.group_open());
         // Notices posted by handlers that return no effects of their own.
         pending_effects.splice(0..0, core.take_notice_effects());
+        // Every change is followed by this pass, so it is told before the
+        // loop waits again, whether or not a frame is due.
+        report_status(&mut status, &core, &bridge, &mut sink);
         if !pending_effects.is_empty() || !pending_closing_commits.is_empty() {
             let mut effects = std::mem::take(&mut pending_effects);
             // Persisted notices are saved with the session before the frame
@@ -1110,6 +1129,7 @@ where
                                 let retry_was_pending = replace_retry_immediate;
                                 if switched {
                                     bridge.on_session_changed(&core, &snapshot);
+                                    status.reset();
                                 }
                                 history_summary = ToolHistorySummaryState::new()
                                     .with_gap(core.transcript_style().gap);
@@ -1201,6 +1221,8 @@ where
                                     let _ = sink.set_pointer_capture(false);
                                 }
                                 let _ = sink.live(&[format!("attach failed: {fault:?}")]);
+                                let _ = sink.report_status(ProgramStatus::Error);
+                                sink.keep_status();
                                 return Err(fault);
                             }
                         }
@@ -1254,7 +1276,16 @@ where
                         pending_effects.extend(core.on_removed_followup(number, reply));
                     }
                     Effect::Invoke { name, args } => {
+                        // A compaction runs inside this call, so say so first.
+                        let compacts = name == COMMAND_COMPACT;
+                        if compacts {
+                            status.begin_compaction();
+                            report_status(&mut status, &core, &bridge, &mut sink);
+                        }
                         let reply = port.invoke(&name, args).await;
+                        if compacts {
+                            status.on_compacted(&reply);
+                        }
                         if name == COMMAND_RELOAD && matches!(&reply, Ok(InvokeOutcome::Handled)) {
                             reload_attach_pending = true;
                         }
@@ -1612,6 +1643,9 @@ where
                         if pointer_capture {
                             let _ = sink.set_pointer_capture(false);
                         }
+                        // It stays, so that another tab sees why Mote is gone.
+                        let _ = sink.report_status(ProgramStatus::Error);
+                        sink.keep_status();
                         let _ = sink.finish();
                         return Err(fault);
                     }
@@ -1812,6 +1846,16 @@ where
             }
         };
         tokio::pin!(refresh_wait);
+        // A wait that a plugin declares or ends changes no view, so it has a
+        // wake-up of its own. The next pass reports it.
+        let wait_host = bridge.host().cloned();
+        let wait_changed = async move {
+            match wait_host {
+                Some(loaded) => loaded.wait_changed().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(wait_changed);
         let mut replay_result: Option<ResultOf<TranscriptReplay>> = None;
 
         tokio::select! {
@@ -1940,6 +1984,7 @@ where
             }
             Some(reply) = shell_jobs.next(), if !shell_jobs.is_empty() => {
                 bridge.mark_dirty();
+                status.on_shell_done(&reply);
                 pending_effects.extend(core.on_shell_done(reply));
             }
             Some((load, reply)) = prompt_jobs.next(), if !prompt_jobs.is_empty() => {
@@ -2034,6 +2079,7 @@ where
                         }
                         core.set_tracker_active(tracker_owns_record);
                         core.set_group_open(bridge.group_open());
+                        status.on_live(&event);
                         effects.extend(core.on_live(event));
                         pending_effects.extend(effects);
                     }
@@ -2052,6 +2098,9 @@ where
                     Some(event) => {
                         bridge.mark_dirty();
                         core.set_model_missing(port.model_missing());
+                        // Before a plugin can take the key, which may be slow.
+                        status.on_input(&event);
+                        report_status(&mut status, &core, &bridge, &mut sink);
                         // The bridge routes through editor / menu /
                         // shortcut stages when a host is present;
                         // `None` (no host, or an explicit fall-through)
@@ -2095,6 +2144,7 @@ where
                     bridge.sync_host(port.ui_host(), &mut core);
                 }
             }
+            _ = &mut wait_changed, if bridge.has_host() && !eof_drain => {}
             _ = &mut replay_timer, if replay_deadline.is_some() => {}
             _ = tokio::time::sleep(Duration::ZERO), if (input_done || source_done)
                 && replay_future.is_none()

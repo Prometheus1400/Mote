@@ -8,7 +8,7 @@ use super::{
     Clock, DELAY_MAX_MS, PendingView, PluginCtx, ROLE_COMPOSER_EDITOR, UI_SURFACES, domain,
     json_to_lua, lua_to_json, only_fields, runtime_err, tool_detail_ui_key,
     tool_display_from_value, ui_diff_style_options, ui_parse_spans, ui_span_rows_to_lua,
-    ui_spans_to_lua, ui_width,
+    ui_spans_to_lua, ui_width, waits,
 };
 use crate::contracts::{ActionCondition, ActionScope, ViewData, ViewWhen};
 use crate::terminal::frontend::composer::EditorPresentation;
@@ -21,6 +21,7 @@ const ACTION_FIELDS: [&str; 7] = [
 
 pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Result<()> {
     let table = domain(lua, mote, "ui")?;
+    waits::install(lua, &table, ctx)?;
     {
         let c = ctx.clone();
         table.raw_set(

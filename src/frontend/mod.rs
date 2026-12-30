@@ -19,6 +19,7 @@ pub mod list_picker;
 pub mod loop_;
 pub mod native;
 pub mod picker;
+pub mod program_status;
 pub mod recall;
 pub mod render;
 pub mod session_port;
@@ -42,6 +43,7 @@ pub use loop_::{LoopConfig, run_terminal};
 pub use picker::{
     MaskedPrompt, ModelPicker, ProviderActionReply, ProviderOverview, SecretInput, model_label,
 };
+pub use program_status::{ProgramStatus, StatusReport};
 pub use session_port::{Attached, LiveSource, ReceiverSource, SessionPort};
 pub use styled::{
     Alignment, Attributes, Border, BorderKind, Color, DefaultPalette, Padding, Palette,

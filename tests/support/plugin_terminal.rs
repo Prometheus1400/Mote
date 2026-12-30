@@ -4,17 +4,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mote::terminal::{
-    CaptureSink, Clock, InputEvent, LoopConfig, SharedQueueInput, StyledLine, SystemClock,
-    TypedTraceEntry, WriteKind, run_terminal,
+    CaptureSink, Clock, InputEvent, LoopConfig, SharedQueueInput, StatusReport, StyledLine,
+    SystemClock, TypedTraceEntry, WriteKind, run_terminal,
 };
 
 use super::plugin_session::Session;
 use crate::caret;
+use crate::statuses;
 
 /// The terminal of a session, without a real one.
 pub struct Terminal {
     pub input: SharedQueueInput,
     trace: Arc<Mutex<Vec<TypedTraceEntry>>>,
+    statuses: Arc<Mutex<Vec<StatusReport>>>,
     pub running: tokio::task::JoinHandle<mote::contracts::ResultOf<()>>,
 }
 
@@ -45,6 +47,7 @@ impl Terminal {
             sink = sink.with_images();
         }
         let (input, trace) = (SharedQueueInput::new(), sink.typed_trace_handle());
+        let statuses = sink.status_handle();
         let config = LoopConfig {
             width,
             height,
@@ -55,6 +58,7 @@ impl Terminal {
         Terminal {
             input,
             trace,
+            statuses,
             running,
         }
     }
@@ -80,6 +84,17 @@ impl Terminal {
             }
         }
         (transcript.join("\n"), live.join("\n"))
+    }
+
+    /// Wait until the statuses reported to the terminal are `want`.
+    pub async fn reported(&self, want: &[&str]) {
+        statuses::reported(&self.statuses, want).await;
+    }
+
+    /// The statuses reported so far.
+    pub fn statuses(&self) -> Vec<&'static str> {
+        let reports = self.statuses.lock().unwrap();
+        reports.iter().copied().map(statuses::name).collect()
     }
 
     /// Every write so far, in order.

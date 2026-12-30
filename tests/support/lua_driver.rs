@@ -1128,6 +1128,13 @@ impl UserData for LuaTerminal {
             this.0.input.push(InputEvent::Paste(text));
             Ok(())
         });
+        // Wait until the statuses reported to the terminal (OSC 7501) are
+        // these, in order: "idle", "working", "question", "permission",
+        // "auth", "blocked" (no kind), "done", "error" and "clear".
+        methods.add_async_method("reported", |_, this, want: Variadic<String>| async move {
+            let want: Vec<&str> = want.iter().map(String::as_str).collect();
+            caught(this.0.reported(&want)).await
+        });
         // Every write so far, in order: `kind` is "committed", "replaced" or
         // "live", with `rows` and whether each is `painted` on a background.
         methods.add_method("writes", |lua, this, ()| {

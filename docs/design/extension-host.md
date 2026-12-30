@@ -228,6 +228,8 @@ Host calls that reach the session, a model or another process raise a failure wi
 
 A callback can also wait for another one. `mote.promise()` has `wait(timeout_ms)` and `resolve(value)`, so a tool can wait for a key press. When the user stops the turn, a waiting tool ends there: its `<close>` variables close, and nothing after the wait runs.
 
+A callback that waits for the user declares it with `mote.ui.blocked(kind)`, for the [terminal's status](frontend.md#program-status). The kinds are those of the terminal protocol, which [fixes the list](https://www.superlogical.com/rex/docs/build/program-status) and lets a report have none, so the kind is optional and no wait has to fit one. Mote cannot tell from a promise, a tool name or what a view draws whether anyone is waited for, so the plugin says it. What it gets back closes like any `<close>` variable, so a wait ends with its callback however that ends, and needs no state of its own to clean up. Each wait has its own identity and belongs to the host generation that made it: closing one leaves the others, and a wait from before a reload counts for nothing. The frontend has a wake-up for a change of the newest kind, because no view has to change with it. [Waits](../../src/extensions/host/waits.rs).
+
 `/reload` works [only between turns](../decisions/0015-idle-only-reload.md), and not while messages are queued, because they live only in the session it replaces. It cancels idle plugin work and rebuilds everything in a new VM. Switching sessions does the same. Lua state is lost, so keep anything important in history or settings. A late result from the old VM cannot reach the new one.
 
 If `setup` throws, Mote names the plugin, drops everything it registered and loads the rest.

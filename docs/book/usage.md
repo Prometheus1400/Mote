@@ -158,6 +158,22 @@ usable. Tool checks, filters and replaced `shell` tools do not apply because
 you are running the command. Only the terminal treats `!` this way. Headless
 and line mode send the text unchanged. See [shell mode](../../docs/design/frontend.md#shell-mode).
 
+### Status in your terminal
+
+Mote tells your terminal where it stands, with [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status). A terminal that knows it, such as Rex, shows this in its tabs, so you see from another tab when Mote needs you or has finished. There is nothing to set up.
+
+| Status | When |
+| --- | --- |
+| `working` | A turn, a `!` command or `/compact` runs |
+| `blocked` | It waits for you: a [question](../../plugins/ask/README.md), a permission or a sign-in |
+| `done` | The work succeeded, and you have not pressed a key or pasted since |
+| `error` | The work failed, and you have not pressed a key or pasted since |
+| `idle` | Otherwise, also after you stop a turn |
+
+It is about the session on screen. The reports hold these words only: no prompts, paths or errors. Mote removes its status when it exits or opens your editor, and leaves `error` when it ends because the session cannot be saved.
+
+Nothing is reported when the output is not a terminal, in [headless and JSON](automation.md) runs, or in VTE terminals older than 0.54, which would print the sequence.
+
 ## Commands, queues and session controls
 
 A prompt is sent to the model. Slash commands such as `/help` run at once

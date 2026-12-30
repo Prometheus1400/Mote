@@ -22,6 +22,7 @@ pub use frontend::loop_::{LoopConfig, run_terminal, run_terminal_with_theme};
 pub use frontend::picker::{
     MaskedPrompt, ModelPicker, ProviderActionReply, ProviderOverview, SecretInput, model_label,
 };
+pub use frontend::program_status::{ProgramStatus, StatusReport};
 pub use frontend::render::{render_call_styled, render_record_styled, wrap_styled_text};
 pub use frontend::session_port::{Attached, LiveSource, ReceiverSource, SessionPort};
 pub use frontend::styled::{
@@ -35,8 +36,9 @@ pub use frontend::writer::{
     CaptureSink, OutputSink, RatatuiSink, TraceEntry, TypedTraceEntry, WriteKind,
 };
 
+use frontend::program_status::{self, StatusRecord};
 use frontend::terminal_modes::{KeyboardProtocol, RealTerminal, TerminalModes};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal as _, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Once};
 
@@ -140,10 +142,19 @@ where
     let mut config = config;
     config.width = width.max(1);
     config.height = height.max(1);
+    // Reports go to stdout's terminal, and never into a pipe or a file.
+    let reports = program_status::supported(
+        io::stdout().is_terminal(),
+        std::env::var("VTE_VERSION").ok().as_deref(),
+    );
+    let status = terminal_mode.status.clone();
     let result = async {
-        let sink = RatatuiSink::new_with_startup_lines(writer, config.height, startup_lines)
+        let mut sink = RatatuiSink::new_with_startup_lines(writer, config.height, startup_lines)
             .map_err(|error| crate::contracts::Fault::Read(error.to_string()))?
             .with_terminal_modes(modes());
+        if reports {
+            sink = sink.with_program_status(status);
+        }
         let input = CrosstermInput::new();
         run_terminal_with_theme(
             port,
@@ -162,9 +173,10 @@ where
 }
 
 /// Process state the panic hook needs without a guard or sink: the keyboard
-/// protocol of the terminal this process owns. `Some` only while a claimed
-/// guard is alive and the hook has not yet restored the terminal.
-static PANIC_STATE: Mutex<Option<KeyboardProtocol>> = Mutex::new(None);
+/// protocol of the terminal this process owns, and the status record it may
+/// hold. `Some` only while a claimed guard is alive and the hook has not yet
+/// restored the terminal.
+static PANIC_STATE: Mutex<Option<(KeyboardProtocol, StatusRecord)>> = Mutex::new(None);
 static PANIC_HOOK: Once = Once::new();
 
 /// The single function that restores terminal output state, shared by the
@@ -201,6 +213,9 @@ pub(crate) fn restore_terminal_output<W: Write>(
 pub(crate) struct TerminalModeGuard<W: Write> {
     out: W,
     pub(crate) modes: TerminalModes,
+    /// The sink reports with it. The sink clears it first, and this is for
+    /// when it could not.
+    pub(crate) status: StatusRecord,
     owns_terminal: bool,
 }
 
@@ -210,11 +225,12 @@ impl TerminalModeGuard<io::Stdout> {
             let previous = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
                 let state = PANIC_STATE.lock().ok().and_then(|mut slot| slot.take());
-                if let Some(keyboard) = state {
+                if let Some((keyboard, status)) = state {
                     let mut out = io::stdout();
                     let _ = crossterm::queue!(out, crossterm::terminal::EndSynchronizedUpdate);
                     let _ = out.write_all(frontend::link::CLOSE);
                     frontend::writer::restore_after_panic(&mut out);
+                    let _ = status.clear(&mut out);
                     let _ = restore_terminal_output(&mut out, true);
                     let _ = keyboard.pop(&mut out);
                     let _ = crossterm::execute!(out, crossterm::event::DisableBracketedPaste);
@@ -223,12 +239,14 @@ impl TerminalModeGuard<io::Stdout> {
                 previous(info);
             }));
         });
+        let status = StatusRecord::default();
         if let Ok(mut slot) = PANIC_STATE.lock() {
-            *slot = Some(modes.keyboard);
+            *slot = Some((modes.keyboard, status.clone()));
         }
         TerminalModeGuard {
             out: io::stdout(),
             modes,
+            status,
             owns_terminal: true,
         }
     }
@@ -242,6 +260,7 @@ impl<W: Write> TerminalModeGuard<W> {
         TerminalModeGuard {
             out,
             modes,
+            status: StatusRecord::default(),
             owns_terminal: false,
         }
     }
@@ -260,6 +279,7 @@ impl<W: Write> Drop for TerminalModeGuard<W> {
                 return;
             }
         }
+        let _ = self.status.clear(&mut self.out);
         let _ = restore_terminal_output(&mut self.out, true);
         let _ = self.modes.leave(&mut self.out);
     }
@@ -301,6 +321,23 @@ mod guard_tests {
         fn size(&self) -> io::Result<(u16, u16)> {
             Ok((80, 24))
         }
+    }
+
+    #[test]
+    fn the_guard_clears_a_record_that_the_sink_could_not() {
+        let out = Bytes::default();
+        let device = FakeDevice {
+            raw_left: Arc::default(),
+        };
+        let modes = TerminalModes::new(Box::new(device), KeyboardProtocol::LEGACY);
+        let guard = TerminalModeGuard::new(out.clone(), modes);
+        let mut writer = program_status::StatusWriter::new(guard.status.clone());
+        writer
+            .report(&mut Vec::new(), ProgramStatus::Working)
+            .unwrap();
+        drop(guard);
+        let text = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("\x1b]7501;state=clear\x1b\\"), "{text:?}");
     }
 
     #[test]

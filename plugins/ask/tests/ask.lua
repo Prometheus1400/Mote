@@ -174,6 +174,41 @@ test("it works with the queue, the history and Vim", function()
 	)
 end)
 
+test("the terminal hears that the turn waits for an answer", function()
+	local s, t = start()
+	local heard = { "idle" }
+	local function reports(...)
+		for _, status in ipairs({ ... }) do
+			heard[#heard + 1] = status
+		end
+		t:reported(table.unpack(heard))
+	end
+	t:reported("idle")
+	for _, key in ipairs({ "enter", "escape" }) do
+		answered(s, t, { CACHE }, function()
+			reports("working", "question")
+			t:press(key)
+		end)
+		reports("working", "done")
+		-- The next key says that the result was seen.
+		t:press("left")
+		reports("idle")
+	end
+	s:expect_call("ask", { questions = { CACHE } })
+	t:send("go")
+	reports("working", "question")
+	t:press("interrupt")
+	s:idle()
+	t:printed("interrupted")
+	t:close()
+	-- The question may go before the turn does.
+	local ok = pcall(reports, "idle", "clear")
+	if not ok then
+		heard[#heard - 1], heard[#heard] = "working", "idle"
+		reports("clear")
+	end
+end)
+
 test("the tool exists only with a terminal", function()
 	local s = open({ plugins = QUICK })
 	local text, status = s:call("ask", { questions = { CACHE } })

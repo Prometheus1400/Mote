@@ -2252,6 +2252,18 @@ impl std::fmt::Debug for LiveReceiver {
     }
 }
 
+/// What a wait for the user is about, as `mote.ui.blocked` declares it. The
+/// named ones are the `kind` values of the terminal protocol, OSC 7501, whose
+/// list is closed. A wait need not be one of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitKind {
+    Question,
+    Permission,
+    Auth,
+    /// Anything else, which the terminal is told without a kind.
+    Other,
+}
+
 /// Result of a named command invocation against the shared registry.
 /// Invocation creates no chat entry and starts no turn by itself.
 #[derive(Clone, Debug, PartialEq)]

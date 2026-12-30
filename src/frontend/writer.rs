@@ -38,6 +38,9 @@ use ratatui::style::{Color as RatColor, Modifier, Style};
 
 use crate::terminal::frontend::clock::Clock;
 use crate::terminal::frontend::link::{self, OpenLink};
+use crate::terminal::frontend::program_status::{
+    ProgramStatus, StatusRecord, StatusReport, StatusWriter,
+};
 use crate::terminal::frontend::styled::{
     self, Color, Palette, ResolvedStyle, StyledLine, sanitize_styled_lines,
 };
@@ -101,6 +104,14 @@ pub trait OutputSink: Send {
     fn finish(&mut self) -> io::Result<()> {
         Ok(())
     }
+    /// Tell the terminal where the program stands, when that changed. The
+    /// record is cleared before the sink gives up the terminal, and written
+    /// again when this is next called after `resume`.
+    fn report_status(&mut self, _status: ProgramStatus) -> io::Result<()> {
+        Ok(())
+    }
+    /// Leave the last report in the terminal when this sink ends.
+    fn keep_status(&mut self) {}
     /// The size of a cell, when this output can show images in its rows.
     fn image_cell(&self) -> Option<graphics::Cell> {
         None
@@ -185,6 +196,8 @@ pub struct CaptureSink {
     clock: Arc<dyn Clock>,
     pointer_capture_calls: Arc<Mutex<Vec<bool>>>,
     image_cell: Option<graphics::Cell>,
+    status: StatusWriter,
+    statuses: Arc<Mutex<Vec<StatusReport>>>,
 }
 
 impl CaptureSink {
@@ -195,7 +208,21 @@ impl CaptureSink {
             clock,
             pointer_capture_calls: Arc::new(Mutex::new(Vec::new())),
             image_cell: None,
+            status: StatusWriter::default(),
+            statuses: Default::default(),
         }
+    }
+
+    /// Shared handle on the status reports a terminal would have been given.
+    pub fn status_handle(&self) -> Arc<Mutex<Vec<StatusReport>>> {
+        Arc::clone(&self.statuses)
+    }
+
+    fn clear_status(&mut self) -> io::Result<()> {
+        if self.status.clear(&mut io::sink())? {
+            self.statuses.lock().unwrap().push(StatusReport::Clear);
+        }
+        Ok(())
     }
 
     /// Stand for a terminal that shows images.
@@ -357,6 +384,28 @@ impl CaptureSink {
 }
 
 impl OutputSink for CaptureSink {
+    fn report_status(&mut self, status: ProgramStatus) -> io::Result<()> {
+        if self.status.report(&mut io::sink(), status)? {
+            self.statuses
+                .lock()
+                .unwrap()
+                .push(StatusReport::State(status));
+        }
+        Ok(())
+    }
+
+    fn keep_status(&mut self) {
+        self.status.keep();
+    }
+
+    fn suspend(&mut self) -> io::Result<()> {
+        self.clear_status()
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        self.clear_status()
+    }
+
     fn image_cell(&self) -> Option<graphics::Cell> {
         self.image_cell
     }
@@ -761,6 +810,8 @@ pub struct RatatuiSink<W: Write> {
     /// Input modes this sink hands over with the terminal. Fixtures that
     /// only render have none.
     modes: Option<TerminalModes>,
+    /// Reports the program's status, where the terminal takes reports.
+    status: Option<StatusWriter>,
     prev_live: Option<LiveFrame>,
     /// The live frame has reached the bottom of the screen (the transcript
     /// fills the screen). A replay must not move the composer back up after
@@ -914,6 +965,19 @@ impl<W: Write> RatatuiSink<W> {
         self
     }
 
+    /// Report the program's status to this terminal. `record` is shared with
+    /// whatever else may have to clear it.
+    pub(crate) fn with_program_status(mut self, record: StatusRecord) -> Self {
+        self.status = Some(StatusWriter::new(record));
+        self
+    }
+
+    /// [`RatatuiSink::with_program_status`] for a test over an injected writer.
+    #[doc(hidden)]
+    pub fn reporting_program_status(self) -> Self {
+        self.with_program_status(StatusRecord::default())
+    }
+
     /// Build a sink against a fixed terminal size. Used by offline render
     /// fixtures; the writer must implement `Write` (for example a buffer).
     pub fn new_with_size(
@@ -972,6 +1036,7 @@ impl<W: Write> RatatuiSink<W> {
             suspended: false,
             restored: false,
             modes: None,
+            status: None,
             prev_live: None,
             filled_screen: false,
             pointer_capture: false,
@@ -1693,6 +1758,12 @@ impl<W: Write> RatatuiSink<W> {
         {
             first_error = Some(error);
         }
+        if let Some(writer) = &mut self.status
+            && let Err(error) = writer.clear(&mut self.backend)
+            && first_error.is_none()
+        {
+            first_error = Some(error);
+        }
         // Mouse, colours, cursor and synchronized update: the shared output
         // restore. Input modes (paste, keyboard, raw) are the guard's.
         let pointer_capture = std::mem::replace(&mut self.pointer_capture, false);
@@ -1730,6 +1801,23 @@ impl<W: Write> RatatuiSink<W> {
 }
 
 impl<W: Write + Send> OutputSink for RatatuiSink<W> {
+    fn report_status(&mut self, status: ProgramStatus) -> io::Result<()> {
+        if self.suspended || self.restored {
+            return Ok(());
+        }
+        self.ensure_usable()?;
+        if let Some(writer) = &mut self.status {
+            writer.report(&mut self.backend, status)?;
+        }
+        Ok(())
+    }
+
+    fn keep_status(&mut self) {
+        if let Some(writer) = &mut self.status {
+            writer.keep();
+        }
+    }
+
     fn set_palette(&mut self, palette: Box<dyn Palette + Send + Sync>) -> bool {
         if self.explicit_palette {
             return false;
@@ -1884,6 +1972,11 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
             Ok(())
         })?;
         self.suspended = true;
+        // The program that takes over reports for itself. A record that cannot
+        // be cleared now is left to the mode guard.
+        if let Some(writer) = &mut self.status {
+            let _ = writer.clear(&mut self.backend);
+        }
         if self.pointer_capture {
             queue!(self.backend, crossterm::event::DisableMouseCapture)?;
         }
