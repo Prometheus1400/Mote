@@ -109,14 +109,17 @@ pub struct McpServerEntry {
     pub instructions: Option<String>,
 }
 
-/// Which source a resolved tool came from — reported to dynamic
-/// Lua filters and used for routing (never derived by parsing
-/// the advertised name at dispatch).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ToolSourceKind {
+/// Where a resolved tool comes from, with what running it takes. It is
+/// reported to dynamic Lua filters and used for routing (never derived by
+/// parsing the advertised name at dispatch).
+#[derive(Clone)]
+enum ToolSource {
     Native,
-    Lua,
-    Mcp,
+    /// The selected Lua definition.
+    Lua(ToolDef),
+    /// The server and the original server-side name, kept separate from the
+    /// advertised qualified name.
+    Mcp(Arc<McpServerEntry>, McpToolRef),
     CodeMode,
 }
 
@@ -130,23 +133,16 @@ struct ResolvedTool {
     /// The definition's own availability, before configured
     /// overrides/hidden restrictions are applied.
     availability: Availability,
-    kind: ToolSourceKind,
-    /// Selected Lua definition, for `ToolSourceKind::Lua`.
-    plugin: Option<ToolDef>,
-    /// `(server entry, tool reference)` for
-    /// `ToolSourceKind::Mcp` — the server and original
-    /// server-side name, kept separate from the advertised
-    /// qualified name.
-    mcp: Option<(Arc<McpServerEntry>, McpToolRef)>,
+    source: ToolSource,
 }
 
-impl ToolSourceKind {
-    fn as_str(self) -> &'static str {
+impl ToolSource {
+    fn as_str(&self) -> &'static str {
         match self {
-            ToolSourceKind::Native => "native",
-            ToolSourceKind::Lua => "lua",
-            ToolSourceKind::Mcp => "mcp",
-            ToolSourceKind::CodeMode => "code_mode",
+            ToolSource::Native => "native",
+            ToolSource::Lua(_) => "lua",
+            ToolSource::Mcp(..) => "mcp",
+            ToolSource::CodeMode => "code_mode",
         }
     }
 }
@@ -501,9 +497,7 @@ impl CheckedTools {
                 description: def.description,
                 schema: def.schema,
                 availability: def.availability,
-                kind: ToolSourceKind::Native,
-                plugin: None,
-                mcp: None,
+                source: ToolSource::Native,
             })
             .collect();
         for def in self.shared.plugin_tools.iter().filter(|def| {
@@ -515,9 +509,7 @@ impl CheckedTools {
                 description: def.description.clone(),
                 schema: def.schema.clone(),
                 availability: def.availability,
-                kind: ToolSourceKind::Lua,
-                plugin: Some(def.clone()),
-                mcp: None,
+                source: ToolSource::Lua(def.clone()),
             };
             match resolved.iter_mut().find(|e| e.name == entry.name) {
                 Some(existing) => *existing = entry,
@@ -536,19 +528,15 @@ impl CheckedTools {
                     description: discovered.description.clone(),
                     schema: discovered.input_schema.to_string(),
                     availability: reference.definition(&discovered.input_schema).availability,
-                    kind: ToolSourceKind::Mcp,
-                    plugin: None,
-                    mcp: Some((Arc::clone(&server), reference)),
+                    source: ToolSource::Mcp(Arc::clone(&server), reference),
                 });
             }
         }
         let codemode_name = codemode::CODEMODE_TOOL_NAME;
         match resolved.iter_mut().find(|e| e.name == codemode_name) {
-            Some(existing) if existing.kind == ToolSourceKind::Lua => {}
+            Some(existing) if matches!(existing.source, ToolSource::Lua(_)) => {}
             Some(existing) => {
-                existing.kind = ToolSourceKind::CodeMode;
-                existing.plugin = None;
-                existing.mcp = None;
+                existing.source = ToolSource::CodeMode;
                 let def = codemode::definition();
                 existing.description = def.description;
                 existing.schema = def.schema;
@@ -561,9 +549,7 @@ impl CheckedTools {
                     description: def.description,
                     schema: def.schema,
                     availability: def.availability,
-                    kind: ToolSourceKind::CodeMode,
-                    plugin: None,
-                    mcp: None,
+                    source: ToolSource::CodeMode,
                 });
             }
         }
@@ -612,12 +598,12 @@ impl CheckedTools {
         let Some(host) = &self.shared.host else {
             return false;
         };
-        let (server, original_name) = match &resolved.mcp {
-            Some((server, reference)) => (
+        let (server, original_name) = match &resolved.source {
+            ToolSource::Mcp(server, reference) => (
                 Some(server.config.name.clone()),
                 Some(reference.original_name.clone()),
             ),
-            None => (None, None),
+            ToolSource::Native | ToolSource::Lua(_) | ToolSource::CodeMode => (None, None),
         };
         let mut services = self.services_for(ctx);
         services.tools = None;
@@ -631,7 +617,7 @@ impl CheckedTools {
             CallbackKind::ToolFilter,
             vec![json!({
                 "name": resolved.name,
-                "source": resolved.kind.as_str(),
+                "source": resolved.source.as_str(),
                 "scope": if ctx.scope.inside_code_mode() {
                     "inside_code_mode"
                 } else {
@@ -856,14 +842,13 @@ impl Tools for CheckedTools {
                     // and looks up no tools, so every tool stays declared.
                     let engine_owns_codemode = resolved.iter().any(|entry| {
                         entry.name == codemode::CODEMODE_TOOL_NAME
-                            && entry.kind == ToolSourceKind::CodeMode
+                            && matches!(entry.source, ToolSource::CodeMode)
                     });
                     let through_scripts: HashSet<String> = resolved
                         .iter()
                         .filter(|entry| {
-                            entry.mcp.as_ref().is_some_and(|(server, _)| {
-                                server.config.exposure == Exposure::CodeMode
-                            })
+                            matches!(&entry.source, ToolSource::Mcp(server, _)
+                                if server.config.exposure == Exposure::CodeMode)
                         })
                         .map(|entry| entry.name.clone())
                         .collect();
@@ -1065,7 +1050,7 @@ impl CheckedTools {
                 };
             }
         };
-        span.record("source", resolved.kind.as_str());
+        span.record("source", resolved.source.as_str());
         // Hard rule: codemode never available inside Code Mode, any source.
         if call.name == codemode::CODEMODE_TOOL_NAME && ctx.scope.inside_code_mode() {
             return Outcome {
@@ -1181,28 +1166,18 @@ impl CheckedTools {
         dispatched.store(true, Ordering::SeqCst);
         span.record("dispatched", true);
         // Route by the structurally resolved source.
-        match resolved.kind {
-            ToolSourceKind::Lua => {
-                let def = resolved
-                    .plugin
-                    .clone()
-                    .expect("lua resolution carries its def");
-                self.run_plugin_tool(&def, &call, &ctx).await
-            }
-            ToolSourceKind::Mcp => {
-                let (entry, reference) = resolved
-                    .mcp
-                    .clone()
-                    .expect("mcp resolution carries its reference");
+        match resolved.source {
+            ToolSource::Lua(def) => self.run_plugin_tool(&def, &call, &ctx).await,
+            ToolSource::Mcp(entry, reference) => {
                 self.run_mcp_tool(&entry, &reference, &call, &ctx).await
             }
-            ToolSourceKind::CodeMode => {
+            ToolSource::CodeMode => {
                 let tools: Arc<dyn Tools> = Arc::new(CheckedTools {
                     shared: Arc::clone(&self.shared),
                 });
                 codemode::execute(self.shared.codemode_engine.as_ref(), tools, &ctx, &call).await
             }
-            ToolSourceKind::Native => self.shared.inner.run_ctx(call, ctx).await,
+            ToolSource::Native => self.shared.inner.run_ctx(call, ctx).await,
         }
     }
 
