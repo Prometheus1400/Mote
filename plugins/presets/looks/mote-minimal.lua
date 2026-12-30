@@ -221,6 +221,7 @@ return function(mote)
 
 	return {
 		margin = { left = 1 },
+		paste = { label = "paste", format = "[{label} #{n} · {detail}]" },
 		activity = {
 			working = {
 				frames = { "·" },

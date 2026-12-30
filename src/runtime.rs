@@ -55,6 +55,7 @@ pub enum CallbackKind {
     ViewRender,
     ViewAction,
     EditorInput,
+    PasteHandler,
     AutocompleteContribute,
     AutocompleteFilter,
     AutocompleteRanker,

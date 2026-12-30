@@ -2711,6 +2711,15 @@ pub struct AutocompleteContributorRef {
     pub trigger: Option<String>,
 }
 
+/// One `mote.ui.register_paste` handler. They are asked about each paste into
+/// the composer until one answers: higher priority first, then in load order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PasteHandlerRef {
+    pub owner: String,
+    pub export: String,
+    pub priority: i64,
+}
+
 /// One independent autocomplete filter/annotation step applied to
 /// candidate suggestions before the selected ranker (decision 0031).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

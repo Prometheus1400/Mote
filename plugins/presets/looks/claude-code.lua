@@ -61,6 +61,9 @@ return function(mote)
 
 	-- Options for the other plugins.
 	return {
+		-- `[Pasted text #1 +312 lines]`, `[Image #1]`
+		paste = { format = "[{label} #{n} +{detail}]" },
+		image = { name = false },
 		margin = { left = 1 },
 		tools = {
 			layout = "blocks",

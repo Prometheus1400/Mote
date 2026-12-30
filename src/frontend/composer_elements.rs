@@ -5,62 +5,215 @@
 //! registers all treat it as a unit without knowing about it. The composer
 //! draws a label in its place, and submitting puts the content back.
 //!
+//! A plugin's paste handler decides which pastes become one and what their
+//! labels say. Without one, a paste goes into the draft as it is.
+//!
 //! Elements are kept for as long as the composer, because undo and an
 //! editor's registers can bring a character back at any time.
 
+use anyhow::Context as _;
+use serde_json::Value;
 use std::sync::Arc;
 
 /// The last 4,094 private-use characters. Icon fonts use lower ones.
 const FIRST: u32 = 0x10_F000;
 const LAST: u32 = 0x10_FFFD;
 
-/// A longer paste, by either measure, becomes an element.
-pub const PASTE_LINES: usize = 10;
-pub const PASTE_CHARS: usize = 1_000;
-
 pub fn is_element_char(c: char) -> bool {
     (FIRST..=LAST).contains(&(c as u32))
+}
+
+/// What a plugin's paste handler has the label of an element say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Named {
+    label: String,
+    detail: Option<String>,
+    /// How the chip is written, `[{label} #{n}, {detail}]` when `None`.
+    format: Option<String>,
+}
+
+impl Named {
+    /// The chip of the `number`th element with this label.
+    fn chip(&self, number: usize) -> String {
+        let detail = self.detail.as_deref().unwrap_or_default();
+        let Some(format) = &self.format else {
+            let comma = if detail.is_empty() { "" } else { ", " };
+            return format!("[{} #{number}{comma}{detail}]", self.label);
+        };
+        // One pass, so that a `{n}` in a file name stays one.
+        let mut out = String::new();
+        let mut rest = format.as_str();
+        while let Some(at) = rest.find('{') {
+            out.push_str(&rest[..at]);
+            rest = &rest[at..];
+            let filled = [
+                ("{label}", self.label.clone()),
+                ("{n}", number.to_string()),
+                ("{detail}", detail.to_string()),
+            ];
+            match filled.iter().find(|(name, _)| rest.starts_with(name)) {
+                Some((name, value)) => {
+                    out.push_str(value);
+                    rest = &rest[name.len()..];
+                }
+                None => {
+                    out.push('{');
+                    rest = &rest[1..];
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Element {
+    content: Arc<str>,
+    /// `None` for text that holds the characters elements use.
+    named: Option<Named>,
+}
+
+/// One part of what a paste handler makes of a paste.
+#[derive(Debug, PartialEq, Eq)]
+enum Piece {
+    Text(String),
+    Element {
+        content: Option<String>,
+        named: Named,
+    },
+}
+
+/// A paste handler's answer.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Pasted(Vec<Piece>);
+
+impl Pasted {
+    /// `None` when the handler leaves the paste to the next one. `false` has
+    /// the text inserted as it is.
+    pub fn from_json(value: &Value) -> anyhow::Result<Option<Pasted>> {
+        match value {
+            Value::Null => Ok(None),
+            // `false` is no pieces: the paste itself, as text.
+            Value::Bool(false) => Ok(Some(Pasted(Vec::new()))),
+            Value::Object(fields) if fields.is_empty() => Ok(None),
+            Value::Object(_) => Ok(Some(Pasted(vec![piece(value)?]))),
+            Value::Array(pieces) if pieces.is_empty() => Ok(None),
+            Value::Array(pieces) => Ok(Some(Pasted(
+                pieces.iter().map(piece).collect::<anyhow::Result<_>>()?,
+            ))),
+            _ => anyhow::bail!("return nil, false, an element or a list of them"),
+        }
+    }
+}
+
+fn piece(value: &Value) -> anyhow::Result<Piece> {
+    if let Value::String(text) = value {
+        return Ok(Piece::Text(text.clone()));
+    }
+    let fields = value
+        .as_object()
+        .context("a piece is a text or an element")?;
+    if let Some(name) = fields
+        .keys()
+        .find(|name| !["label", "detail", "format", "text"].contains(&name.as_str()))
+    {
+        anyhow::bail!("an element has no field `{name}`");
+    }
+    let string = |name: &str| match fields.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => anyhow::bail!("`{name}` is a text"),
+    };
+    // A label is drawn in the composer, so it is one line of plain text.
+    let shown = |text: String| one_line(&text);
+    let label = string("label")?
+        .map(shown)
+        .filter(|label| !label.is_empty())
+        .context("an element needs a `label`")?;
+    Ok(Piece::Element {
+        content: string("text")?,
+        named: Named {
+            label,
+            detail: string("detail")?.map(shown).filter(|text| !text.is_empty()),
+            format: string("format")?.map(shown).filter(|text| !text.is_empty()),
+        },
+    })
+}
+
+fn one_line(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).collect()
+}
+
+fn lines_of(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Elements {
     /// The element at index `n` is the character `FIRST + n`.
-    pasted: Vec<Arc<str>>,
+    all: Vec<Element>,
 }
 
 impl Elements {
-    fn get(&self, c: char) -> Option<&Arc<str>> {
+    fn get(&self, c: char) -> Option<&Element> {
         let index = (c as u32).checked_sub(FIRST)?;
-        self.pasted.get(index as usize)
+        self.all.get(index as usize)
     }
 
-    /// `text` as one character, or unchanged once they have run out.
-    fn add(&mut self, text: &str) -> String {
-        let known = self.pasted.iter().position(|known| **known == *text);
-        let index = known.unwrap_or(self.pasted.len());
+    /// `content` as one character, or unchanged once they have run out.
+    fn add(&mut self, content: &str, named: Option<Named>) -> String {
+        let known = self
+            .all
+            .iter()
+            .position(|known| *known.content == *content && known.named == named);
+        let index = known.unwrap_or(self.all.len());
         match char::from_u32(FIRST + index as u32).filter(|c| is_element_char(*c)) {
             Some(c) => {
                 if known.is_none() {
-                    self.pasted.push(text.into());
+                    self.all.push(Element {
+                        content: content.into(),
+                        named,
+                    });
                 }
                 c.to_string()
             }
-            None => text.to_string(),
+            None => content.to_string(),
         }
     }
 
-    /// What a paste puts in the draft: the text, or an element for it. Text
-    /// that already has one of these characters is always an element, so it
-    /// can never be mistaken for another.
-    pub fn paste(&mut self, text: &str) -> String {
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        if text.lines().count() > PASTE_LINES
-            || text.chars().count() > PASTE_CHARS
-            || text.contains(is_element_char)
-        {
-            return self.add(&text);
+    /// Text that stands in the draft as it is. Text that already has one of
+    /// these characters is always an element, so it can never be mistaken for
+    /// another.
+    fn literal(&mut self, text: &str) -> String {
+        if text.contains(is_element_char) {
+            return self.add(text, None);
         }
-        text
+        text.to_string()
+    }
+
+    /// What a paste puts in the draft without a handler.
+    pub fn paste(&mut self, text: &str) -> String {
+        self.literal(&lines_of(text))
+    }
+
+    /// What a paste puts in the draft when a handler answered for it.
+    pub fn pasted(&mut self, text: &str, answer: Pasted) -> String {
+        let text = lines_of(text);
+        if answer.0.is_empty() {
+            return self.literal(&text);
+        }
+        let mut out = String::new();
+        for piece in answer.0 {
+            out.push_str(&match piece {
+                Piece::Text(piece) => self.literal(&lines_of(&piece)),
+                Piece::Element { content, named } => {
+                    let content = content.map_or_else(|| text.clone(), |own| lines_of(&own));
+                    self.add(&content, Some(named))
+                }
+            });
+        }
+        out
     }
 
     /// The draft with every element's content in its place.
@@ -68,7 +221,7 @@ impl Elements {
         let mut out = String::with_capacity(draft.len());
         for c in draft.chars() {
             match self.get(c) {
-                Some(text) => out.push_str(text),
+                Some(element) => out.push_str(&element.content),
                 None => out.push(c),
             }
         }
@@ -80,10 +233,10 @@ impl Elements {
     /// is still there unchanged becomes its element again.
     pub fn collapse(&mut self, text: &str, among: impl Fn(char) -> bool) -> String {
         let mut known: Vec<(char, Arc<str>)> = self
-            .pasted
+            .all
             .iter()
             .zip(FIRST..)
-            .filter_map(|(content, code)| Some((char::from_u32(code)?, content.clone())))
+            .filter_map(|(element, code)| Some((char::from_u32(code)?, element.content.clone())))
             // One character of its own is handled below.
             .filter(|(element, content)| content.chars().nth(1).is_some() && among(*element))
             .collect();
@@ -100,7 +253,7 @@ impl Elements {
                 continue;
             }
             if is_element_char(next) {
-                out.push_str(&self.add(next.encode_utf8(&mut [0; 4])));
+                out.push_str(&self.add(next.encode_utf8(&mut [0; 4]), None));
             } else {
                 out.push(next);
             }
@@ -109,22 +262,31 @@ impl Elements {
         out
     }
 
-    /// The labels of the elements in `draft`, numbered in order.
+    /// The labels of the elements in `draft`. Those with the same name are
+    /// numbered in order.
     pub fn labels(&self, draft: &str) -> Labels {
         let mut labels = Vec::new();
+        let mut numbers: Vec<(String, usize)> = Vec::new();
         for c in draft.chars().filter(|c| is_element_char(*c)) {
-            if let Some(text) = self.get(c)
+            if let Some(element) = self.get(c)
                 && !labels.iter().any(|(known, _)| *known == c)
             {
-                let number = labels.len() + 1;
-                let lines = text.lines().count();
-                let size = if lines > 1 {
-                    format!("{lines} lines")
-                } else {
-                    let count = text.chars().count();
-                    format!("{count} character{}", if count == 1 { "" } else { "s" })
+                let named = element.named.clone().unwrap_or_else(|| Named {
+                    label: "Pasted text".to_string(),
+                    detail: None,
+                    format: None,
+                });
+                let number = match numbers.iter_mut().find(|(known, _)| *known == named.label) {
+                    Some((_, number)) => {
+                        *number += 1;
+                        *number
+                    }
+                    None => {
+                        numbers.push((named.label.clone(), 1));
+                        1
+                    }
                 };
-                labels.push((c, format!("[Pasted text #{number}, {size}]")));
+                labels.push((c, named.chip(number)));
             }
         }
         Labels(labels)
@@ -165,6 +327,16 @@ mod tests {
     use super::super::composer::{Composer, KeyStroke};
     use super::*;
 
+    /// Collapse `text` as a paste handler does, labelled with its lines.
+    fn collapse_paste(composer: &mut Composer, text: &str) {
+        let size = match text.lines().count() {
+            0 | 1 => format!("{} characters", text.chars().count()),
+            lines => format!("{lines} lines"),
+        };
+        let answer = serde_json::json!({ "label": "Pasted text", "detail": size });
+        composer.paste_answered(text, &answer);
+    }
+
     fn lines(count: usize) -> String {
         (1..=count)
             .map(|line| format!("line {line}"))
@@ -186,7 +358,7 @@ mod tests {
     fn around(paste: &str) -> Composer {
         let mut composer = Composer::new();
         typed(&mut composer, "ab ");
-        composer.paste(paste);
+        collapse_paste(&mut composer, paste);
         let after = composer.cursor();
         typed(&mut composer, " cd");
         composer.set_cursor(after);
@@ -194,26 +366,51 @@ mod tests {
     }
 
     #[test]
-    fn large_paste_becomes_one_character_and_is_sent_in_full() {
-        for small in [lines(PASTE_LINES), "x".repeat(PASTE_CHARS)] {
-            let mut composer = Composer::new();
-            composer.paste(&small);
-            assert_eq!(composer.draft(), small);
-        }
-        for large in [lines(PASTE_LINES + 1), "é".repeat(PASTE_CHARS + 1)] {
-            let composer = around(&large);
-            assert_eq!(composer.char_len(), 7);
-            assert_eq!(composer.expanded_draft(), format!("ab {large} cd"));
-        }
+    fn without_a_handler_a_paste_goes_in_as_it_is() {
+        let mut composer = Composer::new();
+        composer.paste(&"a\r\nb\r".repeat(100));
+        assert_eq!(composer.draft(), "a\nb\n".repeat(100));
+    }
+
+    #[test]
+    fn an_element_is_one_character_and_is_sent_in_full() {
+        let large = lines(20);
+        let mut composer = Composer::new();
+        collapse_paste(&mut composer, &large);
+        assert_eq!(composer.draft().chars().count(), 1);
+        assert_eq!(composer.take_draft(), large);
+    }
+
+    #[test]
+    fn a_format_writes_the_whole_chip() {
+        let answer = serde_json::json!({
+            "label": "Paste", "detail": "{n}", "format": "{label} {n}: {detail} {other"
+        });
+        let mut composer = Composer::new();
+        composer.paste_answered("text", &answer);
+        assert_eq!(
+            composer.labels().show(composer.draft()),
+            "Paste 1: {n} {other"
+        );
     }
 
     #[test]
     fn line_endings_are_normalised_and_a_final_newline_is_kept() {
-        let paste = "a\r\nb\r".repeat(PASTE_LINES);
+        let paste = "a\r\nb\r".repeat(10);
         let mut composer = Composer::new();
-        composer.paste(&paste);
+        collapse_paste(&mut composer, &paste);
         assert_eq!(composer.char_len(), 1);
-        assert_eq!(composer.take_draft(), "a\nb\n".repeat(PASTE_LINES));
+        assert_eq!(composer.take_draft(), "a\nb\n".repeat(10));
+    }
+
+    #[test]
+    fn a_label_from_a_plugin_is_one_line_of_plain_text() {
+        let answer = serde_json::json!({ "label": "Im\u{1b}[31mage\n", "detail": "a\tb" });
+        let answer = Pasted::from_json(&answer).unwrap().unwrap();
+        let mut elements = Elements::default();
+        let draft = elements.pasted("path", answer);
+        assert_eq!(elements.labels(&draft).show(&draft), "[Im[31mage #1, ab]");
+        assert_eq!(elements.expand(&draft), "path");
     }
 
     #[test]
@@ -272,11 +469,11 @@ mod tests {
     }
 
     #[test]
-    fn labels_count_lines_or_characters_in_the_order_they_stand() {
+    fn elements_with_one_label_are_numbered_in_the_order_they_stand() {
         let mut composer = Composer::new();
-        composer.paste(&"y".repeat(PASTE_CHARS + 1));
+        collapse_paste(&mut composer, &"y".repeat(1001));
         composer.set_cursor(0);
-        composer.paste(&lines(20));
+        collapse_paste(&mut composer, &lines(20));
         assert_eq!(
             composer.labels().show(composer.draft()),
             "[Pasted text #1, 20 lines][Pasted text #2, 1001 characters]"
@@ -298,9 +495,9 @@ mod tests {
     #[test]
     fn a_paste_holding_the_reserved_characters_is_not_mistaken_for_another() {
         let mut composer = Composer::new();
-        composer.paste(&lines(20));
+        collapse_paste(&mut composer, &lines(20));
         let first = composer.draft().to_string();
-        composer.paste(&first);
+        collapse_paste(&mut composer, &first);
         assert_eq!(composer.expanded_draft(), format!("{}{first}", lines(20)));
     }
 
@@ -327,7 +524,7 @@ mod tests {
         let mut composer = around(&paste);
         let sent = composer.take_draft();
         composer.prompts_mut().record(&sent, 1);
-        composer.paste(&lines(30));
+        collapse_paste(&mut composer, &lines(30));
         let draft = composer.draft().to_string();
         key(&mut composer, "up");
         assert_eq!(composer.char_len(), 7, "{}", composer.draft());

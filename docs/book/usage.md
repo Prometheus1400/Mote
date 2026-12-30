@@ -88,13 +88,18 @@ The [extension guide](writing-extensions.md) shows the hooks.
 
 ### Paste and long drafts
 
-A paste over 10 lines or 1,000 characters is collapsed to a token such as
-`[Pasted text #1, 312 lines]`. It is one character in the composer, so the
-cursor moves over it and deletion removes all of it. Ctrl+G opens the full
-text in an external editor for editing. When a message returns to the composer
-or a draft is recalled, a paste made there is collapsed again. Plugins see the
-whole text through an action's `draft`, while an editor plugin works with the
-token as a position in the draft.
+A paste goes into the composer as it is. With
+[`mote.paste`](../../plugins/paste/README.md), one over 10 lines or 1,000
+characters is collapsed to a chip such as `[Pasted text #1, 312 lines]`, and
+with [`mote.image`](../../plugins/image/README.md) a pasted or dropped image
+file shows as `[Image #1, shot.png]`.
+
+A chip is one character in the composer, so the cursor moves over it and
+deletion removes all of it. Ctrl+G opens what it stands for in an external
+editor. When a message returns to the composer or a draft is recalled, a chip
+made there comes back. Plugins see the whole text through an action's `draft`,
+while an editor plugin works with the chip as a position in the draft.
+`mote.ui.register_paste` makes chips of your own.
 
 ### File mentions and images
 

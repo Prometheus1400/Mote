@@ -404,13 +404,14 @@ add("paste at a line end in Normal", "abc|", { "escape", "paste:xy" }, "abcx|y",
 add("paste over a selection", "ab|cd", { "escape", "v", "l", "paste:x" }, "a|xd", NORMAL)
 add("a paste is one undo step", "ab|c", { "escape", "paste:xy", "u" }, "a|bc", NORMAL)
 
--- Mote hands a large paste over as one character, so it is one to Vim too.
-local LARGE = "paste:" .. string.rep("log\n", 20)
+-- Mote hands a collapsed paste over as one character, so it is one to Vim too.
+-- Pasting such a character makes one, without any plugin that collapses.
 local P = utf8.char(0x10F000)
-add("x removes a large paste", "ab |", { LARGE, "escape", "x" }, "ab| ")
-add("dw removes a large paste", "ab |", { LARGE, "escape", "0", "w", "d", "w" }, "ab| ")
-add("u restores a large paste", "ab |", { LARGE, "escape", "x", "u" }, "ab |" .. P)
-add("p puts a large paste back", "|", { LARGE, "escape", "x", "p" }, "|" .. P)
-add("yanking a large paste copies it", "|", { LARGE, "escape", "y", "l", "p" }, P .. "|" .. P)
+local CHIP = "paste:" .. P
+add("x removes a collapsed paste", "ab |", { CHIP, "escape", "x" }, "ab| ")
+add("dw removes a collapsed paste", "ab |", { CHIP, "escape", "0", "w", "d", "w" }, "ab| ")
+add("u restores a collapsed paste", "ab |", { CHIP, "escape", "x", "u" }, "ab |" .. P)
+add("p puts a collapsed paste back", "|", { CHIP, "escape", "x", "p" }, "|" .. P)
+add("yanking a collapsed paste copies it", "|", { CHIP, "escape", "y", "l", "p" }, P .. "|" .. P)
 
 return cases

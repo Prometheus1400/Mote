@@ -86,8 +86,9 @@ use crate::contracts::{
     ActionCondition, ActionScope, AgentMessage, AutocompleteContributorRef, AutocompleteFilterRef,
     AutocompleteRankerRef, Availability, CancelToken, CharEstimator, Definition, DirectRequest,
     EditorRef, Entry, ExtensionEntry, Fault, Generation, JsonValue, MessageData, MessageDisplay,
-    NATIVE_OWNER, Pending, PendingInput, RecordData, RefreshRequest, ReplyData, ResultOf,
-    TokenEstimator, ViewActionRegistration, ViewData, ViewRegistration, ViewSnapshot, ViewWhen,
+    NATIVE_OWNER, PasteHandlerRef, Pending, PendingInput, RecordData, RefreshRequest, ReplyData,
+    ResultOf, TokenEstimator, ViewActionRegistration, ViewData, ViewRegistration, ViewSnapshot,
+    ViewWhen,
 };
 use crate::effort::{EffortChoice, EffortSupport};
 use crate::extensions::host::prompt::PromptContributor;
@@ -733,6 +734,10 @@ impl Loaded {
             .find(|editor| editor.owner == owner)
     }
 
+    pub fn paste_handlers(&self) -> Vec<PasteHandlerRef> {
+        self.shared.paste_handlers.lock().unwrap().clone()
+    }
+
     pub fn autocomplete_contributors(&self) -> Vec<AutocompleteContributorRef> {
         self.shared
             .autocomplete_contributors
@@ -1013,6 +1018,22 @@ impl Loaded {
         Ok(Some(result))
     }
 
+    /// Ask one paste handler (kind `PasteHandler`) what a paste becomes.
+    pub async fn invoke_paste_handler(
+        &self,
+        handler: &PasteHandlerRef,
+        args: Vec<JsonValue>,
+    ) -> ResultOf<JsonValue> {
+        self.invoke_with(
+            &handler.owner,
+            &handler.export,
+            CallbackKind::PasteHandler,
+            args,
+            None,
+        )
+        .await
+    }
+
     /// Invoke one autocomplete contributor (kind
     /// `AutocompleteContribute`); contributors are independent.
     pub async fn invoke_autocomplete_contributor(
@@ -1120,6 +1141,8 @@ struct PendingRegs {
     )>,
     /// The input callback and the presentation it starts from.
     editors: Vec<(Value, Option<JsonValue>)>,
+    /// Priority and callback.
+    paste_handlers: Vec<(i64, Value)>,
     /// Source, callback and trigger.
     autocomplete_contributors: Vec<(String, Value, Option<String>)>,
     autocomplete_filters: Vec<Value>,
@@ -1202,7 +1225,7 @@ enum When {
 /// `mote` functions that register something other than UI, as `(subtable,
 /// name)`. `mote.ui.set_look` refuses all of them. The presentation functions
 /// that are not here work at any time and inside a look.
-const REGISTRATIONS: [(&str, &str, When); 20] = [
+const REGISTRATIONS: [(&str, &str, When); 21] = [
     ("", "on", When::Any),
     ("extensions", "export", When::Any),
     ("ui", "register_action", When::Any),
@@ -1219,6 +1242,7 @@ const REGISTRATIONS: [(&str, &str, When); 20] = [
     ("prompt", "register_builder", When::Setup),
     ("prompt", "register_contributor", When::Setup),
     ("ui", "register_editor", When::Setup),
+    ("ui", "register_paste", When::Setup),
     ("autocomplete", "register_ranker", When::Setup),
     ("ui", "register_theme", When::Setup),
     ("ui", "set_theme", When::Setup),
@@ -1822,6 +1846,7 @@ struct Shared {
     hidden_views: Mutex<BTreeSet<String>>,
     actions: Mutex<Vec<ViewActionRegistration>>,
     editors: Mutex<Vec<EditorRef>>,
+    paste_handlers: Mutex<Vec<PasteHandlerRef>>,
     autocomplete_contributors: Mutex<Vec<AutocompleteContributorRef>>,
     autocomplete_filters: Mutex<Vec<AutocompleteFilterRef>>,
     autocomplete_rankers: Mutex<Vec<AutocompleteRankerRef>>,
@@ -1898,6 +1923,7 @@ impl Shared {
             hidden_views: Mutex::new(BTreeSet::new()),
             actions: Mutex::new(Vec::new()),
             editors: Mutex::new(Vec::new()),
+            paste_handlers: Mutex::new(Vec::new()),
             autocomplete_contributors: Mutex::new(Vec::new()),
             autocomplete_filters: Mutex::new(Vec::new()),
             autocomplete_rankers: Mutex::new(Vec::new()),
@@ -2138,6 +2164,19 @@ impl Shared {
                 export,
                 trigger,
             });
+        }
+        for (priority, value) in pending.paste_handlers {
+            let export = format!("paste:{}", self.next_id());
+            self.insert_callback(owner, &export, value);
+            let mut handlers = self.paste_handlers.lock().unwrap();
+            let handler = PasteHandlerRef {
+                owner: owner.to_string(),
+                export,
+                priority,
+            };
+            // Higher first, and in load order among equals.
+            let at = handlers.partition_point(|old| old.priority >= priority);
+            handlers.insert(at, handler);
         }
         for value in pending.autocomplete_filters {
             let export = format!("autocomplete.filter:{}", self.next_id());
