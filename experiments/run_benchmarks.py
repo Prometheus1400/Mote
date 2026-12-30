@@ -104,6 +104,8 @@ NIGHTLY = PR + [
          [f"replay of 512 notices: {name}" for name in ("native", "trivial notifier", "codex notifier")], 300),
     test("ui", "transcript_expansion::bench_toggle_to_finished_replay",
          [f"Ctrl+O with {records} records" for records in (100, 1000, 10000)], 300),
+    test("ui", "transcript_expansion::bench_large_hidden_outputs_replay",
+         [f"large hidden outputs {groups}x25 (outer)" for groups in (40, 240)], 300),
     test("ui", "terminal_controls::recall::time_reading_saved_prompts",
          [f"saved prompts of {size}: {store}" for store in ("sqlite", "jsonl")
           for size in ("1 sessions of 10000", "20 sessions of 500", "100 sessions of 20", "500 sessions of 20")], 900),
