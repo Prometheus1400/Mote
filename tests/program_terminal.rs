@@ -98,7 +98,7 @@ fn an_idle_terminal_says_that_there_is_a_new_release() {
         Plugins::default(),
         &["--new", "s1"],
         (80, 24),
-        ("MOTE_RELEASES", &releases),
+        &[("MOTE_RELEASES", &releases)],
     );
     let (mut stream, _) = github.accept().unwrap();
     mote.idle();
@@ -431,6 +431,46 @@ fn closing_the_terminal_stops_the_command() {
     // Not ended by the signal, which would leave the turn unsaved.
     assert!(status.code().is_some(), "{status}");
     provider.check_exhausted();
+}
+
+/// Rex keeps no record of what a program sends, so there its indicator is
+/// checked by eye.
+#[test]
+fn a_terminal_that_knows_program_status_is_told_and_an_old_vte_is_not() {
+    for (vte, told) in [("7600", true), ("5300", false)] {
+        let root = tempfile::tempdir().unwrap();
+        let provider = FixtureProvider::start();
+        let mut mote = Program::launch_with(
+            root.path(),
+            &provider,
+            Plugins::default(),
+            &["--new", "s1"],
+            (80, 24),
+            &[("MOTE_UPDATE_CHECK", "off"), ("VTE_VERSION", vte)],
+        );
+        if mote.statuses().is_none() {
+            return;
+        }
+        provider.reply("The answer.");
+        mote.send("question");
+        mote.shows("The answer.");
+        mote.idle();
+        mote.press("ctrl+c");
+        assert!(mote.exit().success());
+        mote.until("reset the terminal", |view| view.left_on.is_empty());
+
+        let want: &[&str] = &[
+            "state=idle:app=mote",
+            "state=working:app=mote",
+            "state=done:app=mote",
+            // Ctrl+C is a key, which says that the result was seen.
+            "state=idle:app=mote",
+            "state=clear",
+        ];
+        let want = if told { want } else { &[] };
+        mote.until("reported", |_| mote.statuses().unwrap().len() >= want.len());
+        assert_eq!(mote.statuses().unwrap(), want, "VTE {vte}");
+    }
 }
 
 /// The terminal of these tests is ours, so it needs a test of its own.

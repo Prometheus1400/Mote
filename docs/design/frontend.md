@@ -35,6 +35,26 @@ With thinking shown, an unfinished step stays live until accepted: its provider 
 
 Connecting returns [a snapshot and a live subscription together](../decisions/0046-frontend-snapshot-and-subscription.md). Older entries load in pages. Records are matched to live activity by call ID, so each result appears once. If the frontend falls too far behind, it connects again and continues after the last entry it printed.
 
+## Program status
+
+Mote reports where it stands with [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status), so that a terminal can show it in its tabs ([what the user sees](../book/usage.md#status-in-your-terminal)). It keeps one record, for the session on screen. Background sessions are not added up and get no records of their own. The first state that applies wins:
+
+| State | When |
+| --- | --- |
+| `blocked`, `auth` | A secret prompt of `/login` is open |
+| `blocked` | A plugin [declares a wait](extension-host.md#running-and-reloading) while the open session is on screen, with the kind of the newest, if it has one |
+| `working` | A turn or shell command runs, `/compact` runs, or a follow-up is about to start |
+| `done`, `error` | How the last work ended, until a key or a paste |
+| `idle` | Otherwise, also after an interrupt |
+
+The [status tracker](../../src/frontend/program_status.rs) derives this from the terminal state, and remembers only how work ended and that a compaction runs. The event loop asks it on each pass, so the terminal hears of a change before the loop waits, whether or not a frame is due. A turn ends only with the session's `Completed`, `Failed` or `Interrupted`: a saved record, an empty queue or a missing turn says nothing about success, and history read back after a resume or an overflow gives no `done`. The session [starts the next follow-up](../../src/session.rs) after it has announced the end of a turn, so a follow-up that is not held keeps the state `working`.
+
+Waits come from the open session's plugins. While another session is shown in its place, their questions are not drawn and their keys do not work, so the record is about the shown session alone and the wait is told again on return. The loop awaits commands, key actions and picker choices, some of which sign in somewhere, so it reports their waits while it is in them.
+
+The sink writes a report when it differs from the last. It clears the record before the external editor gets the terminal and when Mote ends, also from the [panic hook](../../src/terminal.rs), but only one that Mote has set: clearing the root record takes all others with it. After a failure that ends the session, `error` stays.
+
+Reports are fixed words. There is no message, title or progress, and no way for Lua to write the sequence, so no prompt, path or error text reaches a tab bar. They are written to an interactive terminal only, and not to VTE before 0.54, which prints what it does not know. Mote does not ask the terminal whether it takes them: a terminal that does not ignores an unknown sequence, and a query would cost a read of the input.
+
 ## Changing session
 
 `/resume` opens a list of this directory's sessions, and Ctrl+A widens it to every directory in the store. `/resume` with an ID or name goes straight there, and shows the list only when several sessions share the name. `/new`, `/name` and `/session` start, name and describe a session. `/resume`, `/new`, `/rewind`, `/fork` and `/reload` refuse while a turn runs or messages are queued, and leave the command in the composer.

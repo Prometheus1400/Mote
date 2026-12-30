@@ -43,6 +43,8 @@ A model can ask up to four questions in one call, and they come one after the ot
 
 For its first 400 ms a question ignores Enter, which may have been meant for something else. To stop the turn, press Esc twice, or Ctrl+C. With `mote.vim` in Insert mode, the first Esc goes to Normal mode as usual. While an [agent's conversation](../subagents/README.md#open-an-agent) is on screen, the question waits out of sight.
 
+While a question is open, Mote [tells the terminal](../../docs/book/usage.md#status-in-your-terminal) that it waits for an answer.
+
 The tool exists only where there is a terminal. Without one, and in the agents of `mote.subagents`, the model asks in its reply instead.
 
 If you hide the view, you cannot answer, and only stopping the turn ends the question.

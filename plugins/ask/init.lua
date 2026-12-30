@@ -223,6 +223,8 @@ return {
 			look_at(1)
 			mote.ui.after("ready", opts.guard_ms, function() mine.ready = true end)
 			mote.emit("ask.opened", { questions = mine.questions })
+			-- Closed first, so the work is on again before anyone hears it is answered.
+			local waiting <close> = mote.ui.blocked("question")
 			return mine.result:wait()
 		end
 

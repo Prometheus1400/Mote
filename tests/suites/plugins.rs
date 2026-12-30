@@ -51,6 +51,9 @@ mod saves;
 #[path = "../support/scripted.rs"]
 #[allow(dead_code)]
 mod scripted;
+#[path = "../support/statuses.rs"]
+#[allow(dead_code)]
+mod statuses;
 #[path = "../support/wait.rs"]
 #[allow(dead_code)]
 mod wait;

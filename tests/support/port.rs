@@ -15,6 +15,7 @@ use mote::contracts::{
 use mote::extensions::host::Loaded;
 use mote::terminal::{Attached, LiveSource, SessionPort};
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::oneshot;
 
 enum Feed {
     Events(VecDeque<LiveEvent>),
@@ -35,46 +36,96 @@ impl LiveSource for Source {
     }
 }
 
+/// What one attach hands out.
+struct Attachment {
+    session: String,
+    turn: Option<TurnId>,
+    feed: Feed,
+}
+
 pub struct ScriptPort {
     host: Option<Arc<Loaded>>,
-    session: String,
-    feed: Mutex<Option<Feed>>,
+    attachments: Mutex<VecDeque<Attachment>>,
+    commands: Vec<mote::commands::CommandDefinition>,
+    /// Holds back the reply to the next command.
+    invoke: Mutex<Option<oneshot::Receiver<ResultOf<InvokeOutcome>>>>,
 }
 
 impl ScriptPort {
     /// An idle session with no history and no live events.
     pub fn new(host: Option<Arc<Loaded>>) -> ScriptPort {
+        let first = Attachment {
+            session: "scripted".to_string(),
+            turn: None,
+            feed: Feed::Events(VecDeque::new()),
+        };
         ScriptPort {
             host,
-            session: "scripted".to_string(),
-            feed: Mutex::new(Some(Feed::Events(VecDeque::new()))),
+            attachments: Mutex::new(VecDeque::from([first])),
+            commands: Vec::new(),
+            invoke: Mutex::new(None),
         }
     }
 
+    fn first(&mut self) -> &mut Attachment {
+        let attachments = self.attachments.get_mut().unwrap();
+        attachments.front_mut().expect("not attached yet")
+    }
+
     pub fn session(mut self, name: &str) -> ScriptPort {
-        self.session = name.to_string();
+        self.first().session = name.to_string();
+        self
+    }
+
+    /// The first snapshot has this turn running.
+    pub fn running(mut self, turn: TurnId) -> ScriptPort {
+        self.first().turn = Some(turn);
+        self
+    }
+
+    /// The next attach shows `session`, idle, with these live events.
+    pub fn then(self, session: &str, events: Vec<LiveEvent>) -> ScriptPort {
+        self.attachments.lock().unwrap().push_back(Attachment {
+            session: session.to_string(),
+            turn: None,
+            feed: Feed::Events(VecDeque::from(events)),
+        });
+        self
+    }
+
+    pub fn commands(mut self, commands: Vec<mote::commands::CommandDefinition>) -> ScriptPort {
+        self.commands = commands;
+        self
+    }
+
+    /// The next command gets its reply when the test sends it.
+    pub fn held_invoke(mut self, reply: oneshot::Receiver<ResultOf<InvokeOutcome>>) -> ScriptPort {
+        *self.invoke.get_mut().unwrap() = Some(reply);
         self
     }
 
     /// Live events delivered in order, then end of stream.
-    pub fn events(self, events: Vec<LiveEvent>) -> ScriptPort {
-        *self.feed.lock().unwrap() = Some(Feed::Events(VecDeque::from(events)));
+    pub fn events(mut self, events: Vec<LiveEvent>) -> ScriptPort {
+        self.first().feed = Feed::Events(VecDeque::from(events));
         self
     }
 
     /// Live events fed by the test through `tx`; the source ends when the
     /// receiver's sender is dropped.
-    pub fn channel(self, rx: UnboundedReceiver<LiveEvent>) -> ScriptPort {
-        *self.feed.lock().unwrap() = Some(Feed::Channel(rx));
+    pub fn channel(mut self, rx: UnboundedReceiver<LiveEvent>) -> ScriptPort {
+        self.first().feed = Feed::Channel(rx);
         self
     }
 
-    fn snapshot(&self) -> Snapshot {
+    fn snapshot(session: String, turn: Option<TurnId>) -> Snapshot {
         Snapshot {
             ended_undelivered: None,
-            session: Some(self.session.clone()),
-            turn: None,
-            phase: Phase::Idle,
+            session: Some(session),
+            turn,
+            phase: match turn {
+                Some(_) => Phase::Running,
+                None => Phase::Idle,
+            },
             step: 0,
             attempt: 0,
             through: 0,
@@ -91,17 +142,13 @@ impl ScriptPort {
 
 impl SessionPort for ScriptPort {
     fn attach(&self) -> mote::contracts::Pending<'_, ResultOf<Attached>> {
-        let snapshot = self.snapshot();
-        let feed = self
-            .feed
-            .lock()
-            .unwrap()
-            .take()
-            .expect("attach requested once");
+        let next = self.attachments.lock().unwrap().pop_front();
+        let next = next.expect("an attach that the test did not script");
+        let snapshot = Self::snapshot(next.session, next.turn);
         Box::pin(async move {
             Ok(Attached {
                 snapshot,
-                source: Box::new(Source(feed)),
+                source: Box::new(Source(next.feed)),
             })
         })
     }
@@ -126,13 +173,20 @@ impl SessionPort for ScriptPort {
         _name: &str,
         _arguments: Vec<String>,
     ) -> mote::contracts::Pending<'_, ResultOf<InvokeOutcome>> {
-        Box::pin(async move { Ok(InvokeOutcome::Handled) })
+        let held = self.invoke.lock().unwrap().take();
+        Box::pin(async move {
+            match held {
+                Some(reply) => reply.await.expect("the test replies"),
+                None => Ok(InvokeOutcome::Handled),
+            }
+        })
     }
 
     fn command_definitions(
         &self,
     ) -> mote::contracts::Pending<'_, ResultOf<Vec<mote::commands::CommandDefinition>>> {
-        Box::pin(async move { Ok(Vec::new()) })
+        let commands = self.commands.clone();
+        Box::pin(async move { Ok(commands) })
     }
 
     fn complete_argument(

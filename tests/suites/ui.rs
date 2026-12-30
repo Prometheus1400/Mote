@@ -33,6 +33,9 @@ mod replay;
 #[path = "../support/scripted.rs"]
 #[allow(dead_code)]
 mod scripted;
+#[path = "../support/statuses.rs"]
+#[allow(dead_code)]
+mod statuses;
 #[path = "../support/wait.rs"]
 #[allow(dead_code)]
 mod wait;
@@ -78,6 +81,8 @@ mod message_prefixes;
 mod notices;
 #[path = "../plugin_picker.rs"]
 mod plugin_picker;
+#[path = "../program_status.rs"]
+mod program_status;
 #[path = "../reflow_scheduler.rs"]
 mod reflow_scheduler;
 #[path = "../reflow_source.rs"]

@@ -516,6 +516,9 @@ fn stdout_carries_only_json_whatever_plugins_print() {
     };
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
+    let printed = String::from_utf8_lossy(&output.stdout);
+    // No program status (OSC 7501) where there is no terminal to show it.
+    assert!(!printed.contains("]7501;") && !stderr.contains("]7501;"));
     let lines: Vec<Value> = output.stdout.lines().map(parsed).collect();
     assert!(lines[0]["ready"]["session"].is_string(), "{lines:?}");
     assert_eq!(accepted(&lines), ["hello", "echo: hello"]);

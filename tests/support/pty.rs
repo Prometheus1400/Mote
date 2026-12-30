@@ -52,6 +52,8 @@ pub struct Screen {
     /// Keyboard protocol levels that were pushed and not popped.
     keyboard: usize,
     pub unknown: Vec<String>,
+    /// The operating system commands so far, without `ESC ]` and their end.
+    commands: Vec<String>,
     /// What came after the last complete sequence.
     rest: Vec<u8>,
     /// Answers the program waits for.
@@ -163,7 +165,10 @@ impl Screen {
             "\x07" => {}
             _ if part.starts_with("\x1b[") => self.control(&part[2..]),
             // Titles, notifications and colour changes draw nothing.
-            _ if part.starts_with("\x1b]") => {}
+            _ if part.starts_with("\x1b]") => {
+                let command = part[2..].trim_end_matches(['\x07', '\\', '\x1b']);
+                self.commands.push(command.to_string());
+            }
             _ if part.starts_with('\x1b') => self.unknown.push(format!("{part:?}")),
             _ => self.print(part.chars().next().unwrap()),
         }
@@ -467,6 +472,10 @@ impl Terminal for Pty {
 
     fn all(&self) -> String {
         self.screen.lock().unwrap().all()
+    }
+
+    fn commands(&self) -> Option<Vec<String>> {
+        Some(self.screen.lock().unwrap().commands.clone())
     }
 
     fn pid(&self) -> i32 {

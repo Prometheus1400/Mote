@@ -35,6 +35,11 @@ pub trait Terminal: Send {
     /// Everything the user can scroll to, then the screen.
     fn all(&self) -> String;
     fn pid(&self) -> i32;
+    /// The operating system commands the program sent. `None` where the
+    /// terminal keeps no record of them.
+    fn commands(&self) -> Option<Vec<String>> {
+        None
+    }
     /// How the program ended, once it has.
     fn exit(&mut self) -> Option<ExitStatus>;
 }
@@ -106,20 +111,21 @@ impl Program {
     ) -> Program {
         // Built for release, Mote would ask GitHub.
         let offline = ("MOTE_UPDATE_CHECK", "off");
-        Program::launch_with(root, provider, plugins, args, size, offline)
+        Program::launch_with(root, provider, plugins, args, size, &[offline])
     }
 
-    /// [`Program::launch`] with a variable of its environment.
+    /// [`Program::launch`] with these variables in its environment instead of
+    /// the one that keeps a release build offline.
     pub fn launch_with(
         root: &Path,
         provider: &FixtureProvider,
         plugins: Plugins,
         args: &[&str],
         (width, height): (u16, u16),
-        (name, value): (&str, &str),
+        vars: &[(&str, &str)],
     ) -> Program {
         let mut command = command(root, provider, plugins, args);
-        command.env(name, value);
+        command.envs(vars.iter().copied());
         let terminal: Box<dyn Terminal> = match std::env::var("MOTE_TEST_TERMINAL").as_deref() {
             Err(_) | Ok("pty") => Box::new(Pty::spawn(command, width, height)),
             Ok("rex") => Box::new(Rex::spawn(&command, width, height)),
@@ -171,6 +177,13 @@ impl Program {
     /// Everything the user can scroll to, then the screen.
     pub fn all(&self) -> String {
         self.terminal.all()
+    }
+
+    /// The program status reports (OSC 7501) so far, without their number.
+    pub fn statuses(&self) -> Option<Vec<String>> {
+        let commands = self.terminal.commands()?;
+        let statuses = commands.iter().filter_map(|one| one.strip_prefix("7501;"));
+        Some(statuses.map(str::to_string).collect())
     }
 
     /// Wait for something, and return what the screen shows then.

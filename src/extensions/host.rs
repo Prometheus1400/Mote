@@ -123,6 +123,7 @@ mod prompts;
 mod queue;
 mod sessions;
 mod suggestions;
+mod waits;
 pub use sessions::{SessionPrograms, SessionRun};
 
 /// Owner attributed to inline registrations made directly by `init.lua`.
@@ -1893,6 +1894,8 @@ struct Shared {
     /// Set when autocomplete suggestions already given are out of date.
     suggestions: suggestions::Suggestions,
     files: files::SessionFiles,
+    /// What `mote.ui.blocked` declares.
+    waits: waits::Waits,
     view_revisions: Mutex<BTreeMap<(String, String), u64>>,
     ui_revision: AtomicU64,
     events: Mutex<EventQueue>,
@@ -1961,6 +1964,7 @@ impl Shared {
             events_moved: tokio::sync::Notify::new(),
             suggestions: Default::default(),
             files: files::SessionFiles::default(),
+            waits: Default::default(),
             view_revisions: Mutex::new(BTreeMap::new()),
             ui_revision: AtomicU64::new(0),
             events: Mutex::new(EventQueue::default()),
@@ -5385,6 +5389,7 @@ async fn load_inner(
     }
 
     shared.services.lock().unwrap().remove(&main_key);
+    shared.waits.loaded();
 
     // --- resolve exclusive roles (checks/listeners already committed) ---
     let mut selected_roles: BTreeMap<String, String> = BTreeMap::new();
@@ -5544,7 +5549,7 @@ mod tests {
     use super::*;
     use crate::contracts::{
         Appender, ByteStore, Call, DirectModel, HistoryView, Outcome, Pos, Status, ToolContext,
-        Tools,
+        Tools, WaitKind,
     };
     use tokio::sync::{Barrier, oneshot};
 
@@ -11089,6 +11094,165 @@ mote.extensions.export("probe", {
             assert_eq!(next.expect("the database is free"), json!(1));
             assert_eq!(call("closed").await, json!(3 * dropped));
         }
+    }
+
+    /// A plugin that opens waits and closes them by each way a callback can
+    /// end. `held` keeps waits that no block closes, and assigning one to a
+    /// `<close>` variable closes it.
+    const WAITS: &str = r#"return { setup = function()
+        local held, gate = {}, nil
+        mote.extensions.export("waits", {
+            open = function(name, kind) held[name] = mote.ui.blocked(kind) end,
+            other = function(name) held[name] = mote.ui.blocked() end,
+            close = function(name) local _ <close> = held[name] end,
+            back = function()
+                local _ <close> = mote.ui.blocked("question")
+            end,
+            fail = function()
+                local _ <close> = mote.ui.blocked("question")
+                error("no")
+            end,
+            wait = function(kind)
+                gate = mote.promise()
+                local _ <close> = mote.ui.blocked(kind)
+                return gate:wait()
+            end,
+        })
+    end }"#;
+
+    async fn waits_call(loaded: &Loaded, name: &str, args: Vec<JsonValue>) -> ResultOf<JsonValue> {
+        let export = format!("waits.{name}");
+        loaded
+            .host
+            .invoke(req(loaded, "user", &export, CallbackKind::Export, args))
+            .await
+    }
+
+    async fn soon<T>(future: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(5), future)
+            .await
+            .expect("it happens")
+    }
+
+    #[tokio::test]
+    async fn the_newest_open_wait_counts_and_each_closes_by_itself() {
+        let loaded = load(None, bundled(&[("user", WAITS)])).await.unwrap();
+        let call = async |name: &str, args: Vec<JsonValue>| {
+            waits_call(&loaded, name, args).await.unwrap();
+        };
+        call("open", vec![json!("a"), json!("permission")]).await;
+        call("open", vec![json!("b"), json!("question")]).await;
+        assert_eq!(loaded.take_wait(), Some(WaitKind::Question));
+        call("close", vec![json!("a")]).await;
+        assert_eq!(loaded.take_wait(), Some(WaitKind::Question));
+        call("open", vec![json!("c"), json!("question")]).await;
+        call("open", vec![json!("d"), json!("auth")]).await;
+        call("close", vec![json!("b")]).await;
+        assert_eq!(loaded.take_wait(), Some(WaitKind::Auth));
+        call("close", vec![json!("d")]).await;
+        assert_eq!(loaded.take_wait(), Some(WaitKind::Question));
+        call("close", vec![json!("c")]).await;
+        assert_eq!(loaded.take_wait(), None);
+        // One that is none of the protocol's kinds.
+        call("other", vec![json!("e")]).await;
+        assert_eq!(loaded.take_wait(), Some(WaitKind::Other));
+        call("close", vec![json!("e")]).await;
+    }
+
+    #[tokio::test]
+    async fn a_wait_ends_with_its_callback_without_garbage_collection() {
+        let loaded = load(None, bundled(&[("user", WAITS)])).await.unwrap();
+        waits_call(&loaded, "back", vec![]).await.unwrap();
+        assert_eq!(loaded.take_wait(), None, "returned");
+        assert!(waits_call(&loaded, "fail", vec![]).await.is_err());
+        assert_eq!(loaded.take_wait(), None, "failed");
+        let mut waiting = Box::pin(waits_call(&loaded, "wait", vec![json!("question")]));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        soon(loaded.wait_changed()).await;
+        assert_eq!(loaded.take_wait(), Some(WaitKind::Question));
+        drop(waiting);
+        soon(loaded.wait_changed()).await;
+        assert_eq!(loaded.take_wait(), None, "cancelled");
+    }
+
+    #[tokio::test]
+    async fn a_change_of_the_newest_wait_wakes_and_nothing_else_does() {
+        let loaded = load(None, bundled(&[("user", WAITS)])).await.unwrap();
+        let open = async |name: &str| {
+            let args = vec![json!(name), json!("question")];
+            waits_call(&loaded, "open", args).await.unwrap();
+        };
+        let mut changed = Box::pin(loaded.wait_changed());
+        assert!(futures_util::poll!(&mut changed).is_pending());
+        open("a").await;
+        soon(changed).await;
+        // Until it is taken, it is still news.
+        soon(loaded.wait_changed()).await;
+        assert_eq!(loaded.take_wait(), Some(WaitKind::Question));
+        let mut changed = Box::pin(loaded.wait_changed());
+        open("b").await;
+        assert!(futures_util::poll!(&mut changed).is_pending());
+    }
+
+    #[tokio::test]
+    async fn a_retired_generation_has_no_waits() {
+        let loaded = load(None, bundled(&[("user", WAITS)])).await.unwrap();
+        let mut waiting = Box::pin(waits_call(&loaded, "wait", vec![json!("permission")]));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        soon(loaded.wait_changed()).await;
+        assert_eq!(loaded.take_wait(), Some(WaitKind::Permission));
+        loaded.host.bump_generation();
+        assert_eq!(loaded.take_wait(), None);
+        assert_eq!(soon(waiting).await, Err(Fault::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn a_setup_cannot_wait_through_an_earlier_plugin() {
+        let helper = r#"return { setup = function()
+            local held
+            mote.extensions.export("hold", function()
+                held = mote.ui.blocked("question")
+            end)
+        end }"#;
+        let later = r#"return { setup = function()
+            local ok, refused = pcall(mote.extensions.get("helper", "hold"))
+            error(ok and "it could wait" or tostring(refused))
+        end }"#;
+        let plugins = bundled(&[("helper", helper), ("later", later)]);
+        let loaded = load(None, plugins).await.unwrap();
+        let problems = format!("{:?}", loaded.live_diagnostics());
+        assert!(problems.contains("not during setup"), "{problems}");
+        assert_eq!(loaded.take_wait(), None);
+        // The same helper waits once the plugins are loaded.
+        call_ok(&loaded, "helper", "hold", CallbackKind::Export, vec![]).await;
+        assert_eq!(loaded.take_wait(), Some(WaitKind::Question));
+    }
+
+    #[tokio::test]
+    async fn a_wait_needs_a_known_kind_and_a_callback() {
+        let source = r#"return { setup = function()
+            local _, during_setup = pcall(mote.ui.blocked, "question")
+            mote.extensions.export("probe", {
+                setup = function() return tostring(during_setup) end,
+                kind = function(kind)
+                    local _, refused = pcall(mote.ui.blocked, kind)
+                    return tostring(refused)
+                end,
+            })
+        end }"#;
+        let loaded = load(None, bundled(&[("user", source)])).await.unwrap();
+        let call = async |name: &str, args: Vec<JsonValue>| {
+            let export = format!("probe.{name}");
+            call_ok(&loaded, "user", &export, CallbackKind::Export, args).await
+        };
+        let refused = call("setup", vec![]).await;
+        assert!(refused.as_str().unwrap().contains("not during setup"));
+        for kind in [json!("other"), json!("Question"), json!(1), json!(false)] {
+            let refused = call("kind", vec![kind]).await;
+            let refused = refused.as_str().unwrap();
+            assert!(refused.contains("the kind is"), "{refused}");
+        }
+        assert_eq!(loaded.take_wait(), None);
     }
 
     #[tokio::test]

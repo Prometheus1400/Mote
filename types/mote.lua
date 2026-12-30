@@ -2711,6 +2711,10 @@ function mote.emit(event, payload) end
 ---@return MotePromise
 function mote.promise() end
 
+---A wait that `mote.ui.blocked` declares. It has no fields: closing it ends
+---the wait.
+---@class MoteWait
+
 ---@class MoteProvider
 ---@field owner string the plugin that exports it
 ---@field call function what it exports
@@ -2912,6 +2916,37 @@ function mote.ui.notify(text, opts) end
 ---@param spec MotePickSpec
 ---@return nil
 function mote.ui.pick(spec) end
+
+---Say that you wait for the user, until the value returned is closed. Hold it
+---in a `<close>` variable, so that it closes however the block is left: on
+---return, on an error, when the turn is stopped and on a reload.
+---
+---```lua
+---local answer
+---
+---mote.tools.register({
+---    name = "deploy",
+---    description = "Deploy, once the user agrees.",
+---    handler = function()
+---        answer = mote.promise()
+---        mote.ui.notify("Deploy? Alt+Y for yes")
+---        local waiting <close> = mote.ui.blocked("permission")
+---        return answer:wait(60000) and "deployed" or "no answer, so nothing was deployed"
+---    end,
+---})
+---
+---mote.ui.register_action("deploy-yes", function()
+---    if answer then answer:resolve() end
+---end, { scope = "global", shortcut = "alt+y" })
+---```
+---
+---Mote tells the terminal, which can then show in its tabs that this one waits
+---for the user. It changes nothing on screen, so ask your question with a view
+---or a notice. With several open waits, the newest one is told. Not during
+---setup.
+---@param kind? "question"|"permission"|"auth"  an answer, a yes or no to something you are about to do, or a sign-in. These are all the kinds that terminals know, so leave it out when you wait for something else
+---@return MoteWait
+function mote.ui.blocked(kind) end
 
 ---Show rows above or below the composer. The function returns what to draw, or
 ---nil to take no room. Mote keeps the result and asks again when the width,
