@@ -2239,17 +2239,17 @@ function mote.commands.register(name, handler) end
 ---                local guidance = { kind = "instruction", text = ctx.guidance }
 ---                local left = ctx.remaining_tokens - mote.tokens.estimate_message(guidance)
 ---                -- Walk back, and start only at a prompt, so that no tool result
----                -- is sent without its call.
----                local first, records = ctx.through, mote.history.read(1, ctx.through)
+---                -- is sent without its call. The newest prompt is always sent.
+---                local first, records = nil, mote.history.read(1, ctx.through)
 ---                for index = #records, 1, -1 do
 ---                    local record = records[index]
 ---                    left = left - mote.tokens.estimate_message({ kind = "conversation", entry = record.entry })
----                    if left < 0 then break end
+---                    if first and left < 0 then break end
 ---                    if record.entry.kind == "user" then first = record.pos end
 ---                end
 ---                return {
 ---                    { kind = "new", message = guidance },
----                    { kind = "history", first = first, last = ctx.through },
+---                    { kind = "history", first = first or 1, last = ctx.through },
 ---                }
 ---            end,
 ---        })
@@ -2259,7 +2259,8 @@ function mote.commands.register(name, handler) end
 ---
 ---There is one context manager. A session does not open without one, so if
 ---yours fails to load, Mote says so and does not fall back to its own. Mote
----checks that what you return fits, and keeps each tool call with its result.
+---checks that what you return fits and has each tool call with its result, and
+---fails the request if not.
 ---@class MoteContextApi
 mote.context = {}
 

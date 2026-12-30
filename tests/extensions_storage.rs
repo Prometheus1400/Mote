@@ -673,6 +673,231 @@ end }"#,
     within(hl.shutdown()).await;
 }
 
+/// Selects all of history by reference, except where the newest prompt asks it
+/// to break or to rewrite a call group.
+const SPLITTING_MANAGER: &str = r#"return { setup = function()
+    local function new(entry)
+        return { kind = "new", message = { kind = "conversation", entry = entry } }
+    end
+    local function calls(id)
+        local call = { id = id, name = "read", args = "{}" }
+        return new({ kind = "assistant", reply = { text = "", calls = { call } } })
+    end
+    local function result(id)
+        return new({ kind = "tool", outcome = { id = id, status = "succeeded", content = "made up" } })
+    end
+    mote.context.register({
+        select = function(ctx)
+            local records = mote.history.read(1, ctx.through)
+            local asked, prompt
+            for _, record in ipairs(records) do
+                if record.entry.kind == "user" then asked, prompt = record.entry.text, record.pos end
+            end
+            local newest = { kind = "history", first = prompt, last = prompt }
+            if asked == "make up a call" then return { calls("n1"), newest } end
+            if asked == "make up a result" then return { result("n2"), newest } end
+            if asked == "answer twice" then return { calls("n3"), result("n3"), result("n3"), newest } end
+            local drop = asked == "drop the results" or (asked == "overflow" and ctx.overflow)
+            local items = {}
+            for _, record in ipairs(records) do
+                local entry = record.entry
+                if entry.kind ~= "tool" or not (drop or asked == "mix") then
+                    items[#items + 1] = { kind = "history", first = record.pos, last = record.pos }
+                elseif asked == "mix" then
+                    entry.outcome.content = "shortened"
+                    items[#items + 1] = new(entry)
+                end
+            end
+            if asked == "mix" then
+                table.insert(items, 1, calls("n4"))
+                table.insert(items, 2, result("n4"))
+            end
+            return items
+        end,
+        compact = function(_ctx) return nil end,
+    })
+end }"#;
+
+/// A selection that splits a tool call from its result fails the step before
+/// the model is asked, and says which manager made it and which call it is.
+#[tokio::test]
+async fn a_selection_that_splits_a_call_from_its_result_is_refused() {
+    let fx = Fixture::new();
+    fx.write("work/README.md", ALPHA);
+    fx.write("plugins/manager.lua", SPLITTING_MANAGER);
+    let init = fx.write("plugins/init.lua", r#"return { "./manager.lua" }"#);
+    let model = QueueModel::new();
+    model.reply("", vec![call("c1", "read", json!({ "path": "README.md" }))]);
+    model.reply("read it", vec![]);
+    let (hl, _r) = fx.headless(model.clone(), Some(init), big_limits(), events_log());
+    within(hl.create("s1")).await.unwrap();
+    turn_ok(&hl, "read the README").await;
+
+    let refused = async |prompt: &str, expected: &str| {
+        let asked = model.requests().len();
+        let fault = within(hl.turn(prompt.to_string())).await.unwrap_err();
+        let Fault::Extension { owner, message } = &fault else {
+            panic!("{prompt}: {fault:?}");
+        };
+        assert!(owner.ends_with("manager.lua"), "{prompt}: {owner}");
+        assert_eq!(message, expected, "{prompt}");
+        assert_eq!(model.requests().len(), asked, "{prompt}");
+    };
+    refused(
+        "drop the results",
+        r#"tool call "c1" has no result in the request"#,
+    )
+    .await;
+    refused(
+        "make up a call",
+        r#"tool call "n1" has no result in the request"#,
+    )
+    .await;
+    refused(
+        "make up a result",
+        r#"the request has a result for tool call "n2" without the call"#,
+    )
+    .await;
+    refused(
+        "answer twice",
+        r#"the request has two results for tool call "n3""#,
+    )
+    .await;
+
+    // The smaller selection asked for after an overflow is checked too.
+    model.fail(Stop::ContextOverflow);
+    let asked = model.requests().len();
+    let fault = within(hl.turn("overflow".to_string())).await.unwrap_err();
+    assert!(
+        matches!(&fault, Fault::Extension { message, .. } if message.contains(r#""c1""#)),
+        "{fault:?}"
+    );
+    assert_eq!(model.requests().len(), asked + 1);
+
+    // References and new messages may make up a group between them.
+    model.reply("mixed", vec![]);
+    turn_ok(&hl, "mix").await;
+    let request = model.requests().pop().unwrap();
+    let results: Vec<(&str, &str)> = request
+        .input
+        .iter()
+        .filter_map(|message| match message {
+            Message::Conversation(Entry::Tool(outcome)) => {
+                Some((outcome.id.as_str(), outcome.content.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results, [("n4", "made up"), ("c1", "shortened")]);
+    model.check_exhausted();
+    within(hl.shutdown()).await;
+}
+
+/// Nothing Mote writes leaves a call group split: after each way a turn can
+/// stop or a history can be branched, the next request still passes.
+#[tokio::test]
+async fn histories_mote_writes_keep_each_call_with_its_result() {
+    use mote::terminal::SessionPort;
+    let fx = Fixture::new();
+    fx.write("work/README.md", ALPHA);
+    let model = QueueModel::new();
+    let (hl, _r) = fx.headless(model.clone(), None, big_limits(), events_log());
+    within(hl.create("s1")).await.unwrap();
+    let read = |id| call(id, "read", json!({ "path": "README.md" }));
+
+    // Interrupted while the first of two calls runs.
+    let wait = "touch started; while [ ! -f go ]; do sleep 0.02; done";
+    model.reply(
+        "",
+        vec![call("c1", "shell", json!({ "command": wait })), read("c2")],
+    );
+    let running = tokio::spawn({
+        let hl = Arc::clone(&hl);
+        async move { hl.turn("interrupt me".to_string()).await }
+    });
+    within(async {
+        while !fx.work.join("started").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    let turn = within(SessionPort::attach(&*hl))
+        .await
+        .unwrap()
+        .snapshot
+        .turn;
+    within(SessionPort::interrupt(&*hl, turn.unwrap()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        within(running).await.unwrap(),
+        Err(Fault::Cancelled)
+    ));
+
+    // Failed after a tool ran, then retried.
+    model.reply("", vec![read("c3")]);
+    model.fail(Stop::Failed);
+    within(hl.turn("fail after a tool".to_string()))
+        .await
+        .unwrap_err();
+    model.reply("retried", vec![]);
+    within(hl.retry()).await.unwrap();
+
+    let shell = mote::user_shell::ShellCommand {
+        command: "echo from-the-user".to_string(),
+        hidden: false,
+    };
+    within(SessionPort::run_shell(
+        &*hl,
+        shell,
+        Default::default(),
+        Arc::new(|_| {}),
+    ))
+    .await
+    .unwrap();
+    model.reply("seen", vec![]);
+    turn_ok(&hl, "after a command").await;
+
+    // Closed with a call saved and no result for it, then resumed.
+    within(hl.shutdown()).await;
+    let pos = session_records(&fx.store_root, "s1.jsonl").len() + 1;
+    let unfinished = json!({ "pos": pos, "entry": { "kind": "assistant", "reply": {
+        "text": "", "calls": [{ "id": "c4", "name": "read", "args": "{}" }] } } });
+    {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(fx.store_root.join("s1.jsonl"))
+            .unwrap();
+        writeln!(file, "{unfinished}").unwrap();
+    }
+    let (hl, _r) = fx.headless(model.clone(), None, big_limits(), events_log());
+    within(hl.resume("s1")).await.unwrap();
+    assert_eq!(hl.last_recovery(), [pos as u64 + 1]);
+    model.reply("resumed", vec![]);
+    turn_ok(&hl, "after resuming").await;
+
+    let through = hl.confirmed_through();
+    within(hl.fork(through, None)).await.unwrap();
+    model.reply("forked", vec![]);
+    turn_ok(&hl, "after forking").await;
+
+    let prompts = within(hl.rewind_targets()).await.unwrap();
+    within(hl.rewind(prompts[2].prompt)).await.unwrap();
+    model.reply("rewound", vec![]);
+    turn_ok(&hl, "after rewinding").await;
+
+    let request = model.requests().pop().unwrap();
+    let answered = request
+        .input
+        .iter()
+        .filter(|message| matches!(message, Message::Conversation(Entry::Tool(_))))
+        .count();
+    assert_eq!(answered, 3, "c1 to c3 are still in the conversation");
+    model.check_exhausted();
+    within(hl.shutdown()).await;
+}
+
 /// A minimal but real Lua session store over `mote.store.io`
 /// (file "c-<id>.dat": header line + RecordData lines). `hold_pos`
 /// makes append of that position poll for a "release-hold" marker
