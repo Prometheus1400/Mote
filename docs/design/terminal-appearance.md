@@ -196,7 +196,7 @@ mote.ui.register_status(function(ctx)
 end)
 ```
 
-One plugin draws the whole footer. For a footer that several plugins can add to, use [`mote.line`](../../plugins/line/README.md): a plugin exports `line_items`, a look offers options for it with `ui.options`, and your options decide the rows, order and colours. The looks of the presets plugin do that, and have no footer without it. The hook accepts several rows, is called again when its context changes, and `mote.ui.request_refresh("<status>")` asks for one more call.
+One plugin draws the whole footer. For a footer that several plugins can add to, use [`mote.line`](../../plugins/line/README.md): a plugin exports `line_items`, a look offers options for it with `ui.options`, and your options decide the rows, order and colours. An item with `first = true` comes before the other entries on its side when `*` shows it; naming it in `lines` chooses its place. The looks of the presets plugin do that, and have no footer without it. The hook accepts several rows, is called again when its context changes, and `mote.ui.request_refresh("<status>")` asks for one more call.
 
 To share a look, put those calls in a [plugin’s `setup` function](extension-host.md) and load it like any other plugin. Enable the presets plugin with the `codex` look to fill in untouched surfaces, or leave it out for a complete replacement:
 

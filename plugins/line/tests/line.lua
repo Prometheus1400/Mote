@@ -93,6 +93,25 @@ test("it shows facts and the items of every plugin", function()
 	eq(#draw(s, 20), 1)
 end)
 
+test("an item marked first comes before the entries on its side", function()
+	local entries = [[{ name = "me.lead", setup = function()
+		mote.extensions.export("line_items", function() return {
+			{ id = "mode", text = "NORMAL", first = true }, { id = "other", text = "other" },
+		} end)
+	end },]]
+	local s = open({ entries = entries, plugins = "'mote.line'" })
+	local rows = draw(s, 90)
+	eq(rows[1]:find("NORMAL · ~/mote · on main · other ", 1, true), 1)
+	eq(rows[1]:sub(-#" gpt-5 · medium · 25% context"), " gpt-5 · medium · 25% context")
+
+	-- An entry that names it chooses its place.
+	local named = open({
+		entries = entries,
+		plugins = "{ 'mote.line', opts = { lines = { { left = { 'cwd', 'me.lead/mode' } } } } }",
+	})
+	eq(draw(named, 90), { "~/mote · NORMAL" })
+end)
+
 test("thinking visibility follows effort in every look", function()
 	for _, look in ipairs({ "default", "codex", "claude-code" }) do
 		local preset = look ~= "default" and (", { 'mote.ui.presets', opts = { preset = '%s' } }"):format(look)

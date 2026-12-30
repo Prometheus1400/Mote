@@ -582,7 +582,7 @@ local function setup(opts)
 		sync_epoch(ctx.draft_epoch)
 		local label = labels[mode]
 		if not label then return {} end
-		return { { id = "mode", text = label } }
+		return { { id = "mode", text = label, first = true } }
 	end)
 	-- A new draft is in Insert mode, also before the first key.
 	mote.ui.register_editor({ handler = input, presentation = INSERT })

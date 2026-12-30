@@ -38,40 +38,52 @@ test("the cursor is a bar in Insert mode and a block in the others", function()
 	eq(t:cursor(), "bar", "after a submit")
 end)
 
-test("the footer shows the mode when mote.line is enabled", function()
+test("the footer shows the mode all the way on the left when mote.line is enabled", function()
 	local s = open({
 		-- mote.line loads after vim, so vim checks for it when it answers a key.
-		plugins = "'mote.vim', { 'mote.line', opts = { lines = { { left = { 'mote.vim' } } } } }",
+		plugins = "'mote.vim', 'mote.line'",
 	})
 	local t = s:terminal()
 	local function count(text, part)
 		local _, found = text:gsub(part, "")
 		return found
 	end
+	local function at_left(text, part)
+		for line in text:gmatch("[^\n]+") do
+			if line:find(part, 1, true) then return line:sub(1, #part) == part end
+		end
+		return false
+	end
 	local live = t:shows("INSERT")
 	eq(count(live, "INSERT"), 1, "the composer does not also show it")
+	eq(at_left(live, "INSERT"), true, "the mode is at the left")
 	t:write("hi")
 	t:press("escape")
 	live = t:shows("NORMAL")
 	eq(count(live, "NORMAL"), 1, "the composer does not also show it")
+	eq(at_left(live, "NORMAL"), true, "the mode is at the left")
 	t:hides("INSERT")
 	eq(t:cursor(), "block")
 	t:write("v")
-	t:shows("VISUAL")
+	live = t:shows("VISUAL")
+	eq(at_left(live, "VISUAL"), true, "the mode is at the left")
 	t:hides({ "NORMAL", "INSERT" })
 	t:press("escape")
 	t:write("i")
-	t:shows("INSERT")
+	live = t:shows("INSERT")
+	eq(at_left(live, "INSERT"), true, "the mode is at the left")
 	t:hides({ "NORMAL", "VISUAL" })
 	eq(t:cursor(), "bar")
 	-- A submit from Normal starts a new prompt, in Insert mode, and the footer
 	-- follows it before the next key.
 	t:press("escape")
-	t:shows("NORMAL")
+	live = t:shows("NORMAL")
+	eq(at_left(live, "NORMAL"), true, "the mode is at the left")
 	s:expect_reply("done")
 	t:press("enter")
 	t:printed("done")
-	t:shows("INSERT")
+	live = t:shows("INSERT")
+	eq(at_left(live, "INSERT"), true, "the mode is at the left")
 	t:hides("NORMAL")
 	eq(t:cursor(), "bar", "after a submit")
 end)
