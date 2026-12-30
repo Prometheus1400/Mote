@@ -405,7 +405,7 @@ pub struct TurnAppender(pub Arc<dyn crate::contracts::ActiveTurn>);
 
 impl Appender for TurnAppender {
     fn append(&self, entry: Entry) -> Pending<'_, ResultOf<Pos>> {
-        self.0.record(entry)
+        Box::pin(async move { Ok(self.0.record(entry).await?.pos) })
     }
 }
 

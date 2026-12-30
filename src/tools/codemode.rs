@@ -186,6 +186,12 @@ pub fn execute<'a>(
         match engine.execute(tools, ctx, code).await {
             Ok(text) => Outcome::new(call.id.clone(), Status::Succeeded, text),
             Err(Fault::Cancelled) => Outcome::new(call.id.clone(), Status::Cancelled, "cancelled"),
+            // As text, so that its lines stay lines.
+            Err(Fault::Invalid(reason)) => Outcome::new(
+                call.id.clone(),
+                Status::Failed,
+                format!("codemode failed: {reason}"),
+            ),
             Err(fault) => Outcome::new(
                 call.id.clone(),
                 Status::Failed,
@@ -312,22 +318,23 @@ async fn run_script(
     if token.is_cancelled() {
         return Err(Fault::Cancelled);
     }
-    match scripted {
+    let mut error = match scripted {
         ScriptOutcome::Done(returned) => {
             let mut parts = outputs;
             if let Some(text) = returned {
                 parts.push(text);
             }
-            Ok(parts.join("\n"))
+            return Ok(parts.join("\n"));
         }
-        ScriptOutcome::OutOfMemory => Err(Fault::Invalid(
-            "script ran out of memory (the limit is 256 MiB)".to_string(),
-        )),
-        ScriptOutcome::Failed(message) => {
-            Err(Fault::Invalid(format!("script error: {}", message.trim())))
-        }
-        ScriptOutcome::Cancelled => Err(Fault::Cancelled),
+        ScriptOutcome::Cancelled => return Err(Fault::Cancelled),
+        ScriptOutcome::OutOfMemory => "script ran out of memory (the limit is 256 MiB)".to_string(),
+        ScriptOutcome::Failed(message) => format!("script error: {}", message.trim()),
+    };
+    if !outputs.is_empty() {
+        error.push_str("\n\nOutput before the error:\n");
+        error.push_str(&outputs.join("\n"));
     }
+    Err(Fault::Invalid(error))
 }
 
 /// Admission state behind one `tools.<name>` binding. Holds no
@@ -1516,6 +1523,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_script_that_throws_keeps_the_output_before_the_error() {
+        let (tools, _dispatched) = fake_tools(immediate_handler());
+        let outcome = run_codemode(
+            Arc::clone(&tools),
+            CancelToken::new(),
+            "output('one'); output({two: 2}); throw new Error('first line\\nsecond line');",
+        )
+        .await;
+        assert_eq!(outcome.status, Status::Failed, "{}", outcome.content);
+        let (error, output) = outcome
+            .content
+            .split_once("\n\nOutput before the error:\n")
+            .unwrap_or_else(|| panic!("no output section: {}", outcome.content));
+        assert!(
+            error.starts_with("codemode failed: script error: Error: first line\nsecond line"),
+            "{error}"
+        );
+        assert_eq!(output, "one\n{\"two\":2}");
+
+        let silent = run_codemode(tools, CancelToken::new(), "throw new Error('boom');").await;
+        assert!(
+            silent
+                .content
+                .starts_with("codemode failed: script error: Error: boom"),
+            "{}",
+            silent.content
+        );
+        assert!(!silent.content.contains("Output"), "{}", silent.content);
+    }
+
+    #[tokio::test]
     async fn malformed_script_fails_without_panicking() {
         let (tools, _dispatched) = fake_tools(immediate_handler());
         let outcome = run_codemode(Arc::clone(&tools), CancelToken::new(), "const = ;").await;
@@ -1579,14 +1617,14 @@ mod tests {
         let outcome = run_codemode(
             Arc::clone(&tools),
             CancelToken::new(),
-            "const kept = []; for (;;) { kept.push(new Array(1000).fill(1)); }",
+            "output('begun'); const kept = []; for (;;) { kept.push(new Array(1000).fill(1)); }",
         )
         .await;
         assert_eq!(outcome.status, Status::Failed, "{}", outcome.content);
-        assert!(
-            outcome.content.contains("ran out of memory"),
-            "content: {}",
-            outcome.content
+        assert_eq!(
+            outcome.content,
+            "codemode failed: script ran out of memory (the limit is 256 MiB)\
+             \n\nOutput before the error:\nbegun"
         );
         let next = run_codemode(tools, CancelToken::new(), "return 'still works';").await;
         assert_eq!(next.status, Status::Succeeded);

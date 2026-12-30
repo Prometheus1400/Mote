@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use super::shell::{StreamSink, shell_schema};
 use crate::contracts::{
-    Call, CallReport, Definition, Image, Outcome, Pending, Status, ToolContext, Tools,
+    Call, CallReport, CancelToken, Definition, Image, Outcome, Pending, Status, ToolContext, Tools,
 };
 use crate::images::{self, ImageStore};
 
@@ -49,6 +49,13 @@ impl FileLock {
         // It guards no data, so a panic while it was held leaves nothing broken.
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// The lock for a change, or nothing if the call was cancelled while it
+    /// waited, so that no change starts after that.
+    fn hold_unless(&self, cancel: &CancelToken) -> Option<MutexGuard<'_, ()>> {
+        let held = self.hold();
+        (!cancel.is_cancelled()).then_some(held)
+    }
 }
 
 impl NativeTools {
@@ -77,7 +84,12 @@ impl NativeTools {
         }
     }
 
-    fn dispatch(&self, call: &Call, before_commit: impl FnOnce(&Path)) -> Outcome {
+    fn dispatch(
+        &self,
+        call: &Call,
+        cancel: &CancelToken,
+        before_commit: impl FnOnce(&Path),
+    ) -> Outcome {
         let schema = match call.name.as_str() {
             "read" => read_schema(),
             "edit" => edit_schema(),
@@ -95,15 +107,16 @@ impl NativeTools {
             // Shell runs as a process; `run_ctx` dispatches it async.
             return failed(&call.id, "shell tool must run via run_ctx".to_string());
         }
+        let text = |done: Option<String>| done.map(|content| (content, Vec::new()));
+        // `None` is a change that was cancelled before it began.
         let result = match call.name.as_str() {
-            "read" => self.read(&args),
-            "write" => self.write(&args).map(|content| (content, Vec::new())),
-            _ => self
-                .edit(&args, before_commit)
-                .map(|content| (content, Vec::new())),
+            "read" => self.read(&args).map(Some),
+            "write" => self.write(&args, cancel).map(text),
+            _ => self.edit(&args, cancel, before_commit).map(text),
         };
         match result {
-            Ok((content, images)) => Outcome {
+            Ok(None) => NativeTools::cancelled(&call.id),
+            Ok(Some((content, images))) => Outcome {
                 children: Vec::new(),
                 images,
                 id: call.id.clone(),
@@ -141,8 +154,9 @@ impl NativeTools {
     fn edit(
         &self,
         args: &Map<String, Value>,
+        cancel: &CancelToken,
         before_commit: impl FnOnce(&Path),
-    ) -> anyhow::Result<String> {
+    ) -> anyhow::Result<Option<String>> {
         let path = string_arg(args, "path")?;
         let old = string_arg(args, "old")?;
         let new = string_arg(args, "new")?;
@@ -150,7 +164,9 @@ impl NativeTools {
             anyhow::bail!("invalid arguments: `old` must not be empty");
         }
         let full = self.resolve(path)?;
-        let _held = self.files.hold();
+        let Some(_held) = self.files.hold_unless(cancel) else {
+            return Ok(None);
+        };
         let snapshot = read_whole(&full, path)?;
         let old_bytes = old.as_bytes();
         let (first, ambiguous) = locate(&snapshot, old_bytes);
@@ -167,7 +183,7 @@ impl NativeTools {
         replacement.extend_from_slice(&snapshot[index + old_bytes.len()..]);
 
         self.commit_checked(path, &full, &snapshot, &replacement, before_commit)?;
-        Ok(format!("Replaced 1 occurrence in {path}."))
+        Ok(Some(format!("Replaced 1 occurrence in {path}.")))
     }
 
     /// Checked commit shared by checked editors: invoke `before_commit`,
@@ -191,19 +207,25 @@ impl NativeTools {
         replace_file(full, path, replacement)
     }
 
-    fn write(&self, args: &Map<String, Value>) -> anyhow::Result<String> {
+    fn write(
+        &self,
+        args: &Map<String, Value>,
+        cancel: &CancelToken,
+    ) -> anyhow::Result<Option<String>> {
         let path = string_arg(args, "path")?;
         let content = string_arg(args, "content")?;
         let full = self.resolve(path)?;
+        let Some(_held) = self.files.hold_unless(cancel) else {
+            return Ok(None);
+        };
         if let Some(parent) = full.parent()
             && !parent.as_os_str().is_empty()
         {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("failed to create parent directory for {path}"))?;
         }
-        let _held = self.files.hold();
         replace_file(&full, path, content.as_bytes())?;
-        Ok(format!("Wrote {path}."))
+        Ok(Some(format!("Wrote {path}.")))
     }
 }
 
@@ -270,7 +292,9 @@ impl Tools for NativeTools {
                 return super::shell::run(&tools.root, &call, &ctx.cancel, sink).await;
             }
             let id = call.id.clone();
-            match tokio::task::spawn_blocking(move || tools.dispatch(&call, |_| {})).await {
+            let cancel = ctx.cancel.clone();
+            let task = tokio::task::spawn_blocking(move || tools.dispatch(&call, &cancel, |_| {}));
+            match task.await {
                 Ok(mut outcome) => {
                     if ctx.scope.inside_code_mode() && !outcome.images.is_empty() {
                         // A script's result is text.
@@ -1136,7 +1160,7 @@ mod tests {
         let other = b"Another writer changed this.\n".to_vec();
         let other_for_hook = other.clone();
 
-        let outcome = tools.dispatch(&edit, move |path| {
+        let outcome = tools.dispatch(&edit, &CancelToken::new(), move |path| {
             std::fs::write(path, &other_for_hook).unwrap();
         });
         assert_eq!(outcome.id, "e1");
@@ -1190,7 +1214,7 @@ mod tests {
                 let tools = Arc::clone(&tools);
                 move || {
                     let args = json!({"path": "file.txt", "old": "alpha", "new": "ALPHA"});
-                    tools.dispatch(&call("first", "edit", args), |_| {
+                    tools.dispatch(&call("first", "edit", args), &CancelToken::new(), |_| {
                         reached.send(()).unwrap();
                         released.recv_timeout(DEADLOCK).unwrap();
                     })
@@ -1277,6 +1301,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_change_cancelled_while_it_waits_for_the_lock_changes_nothing() {
+        for (name, args) in [
+            (
+                "edit",
+                json!({"path": "file.txt", "old": "alpha", "new": "omega"}),
+            ),
+            ("write", json!({"path": "file.txt", "content": "omega\n"})),
+            (
+                "write",
+                json!({"path": "new/deep/file.txt", "content": "omega\n"}),
+            ),
+        ] {
+            let dir = tempdir().unwrap();
+            let path = dir.path().join("file.txt");
+            std::fs::write(&path, "alpha\n").unwrap();
+            let tools = NativeTools::new(dir.path().to_path_buf());
+            let mut contended = contention(&tools);
+            let files = Arc::clone(&tools.files);
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let (taken, holding) = tokio::sync::oneshot::channel();
+            let holder = std::thread::spawn(move || {
+                let _held = files.hold();
+                taken.send(()).unwrap();
+                let _ = released.recv_timeout(DEADLOCK);
+            });
+            holding.await.unwrap();
+
+            let cancel = crate::contracts::CancelToken::new();
+            let ctx = ToolContext {
+                scope: crate::contracts::ToolScope::OutsideCodeMode,
+                call_id: "c1".to_string(),
+                generation: 0,
+                cancel: cancel.clone(),
+                parent: None,
+            };
+            let mut change = tools.run_ctx(call("c1", name, args.clone()), ctx);
+            tokio::time::timeout(DEADLOCK, async {
+                tokio::select! {
+                    _ = contended.recv() => {}
+                    outcome = &mut change => panic!("did not wait: {}", outcome.content),
+                }
+            })
+            .await
+            .expect("deadlock: the change did not reach the lock");
+            cancel.cancel();
+            release.send(()).unwrap();
+            let outcome = change.await;
+            holder.join().unwrap();
+
+            assert_eq!(outcome.status, Status::Cancelled, "{name} {args}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "alpha\n", "{args}");
+            assert_eq!(entry_names(dir.path()), ["file.txt"], "{args}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_panic_while_an_edit_holds_the_lock_does_not_block_later_ones() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("file.txt");
@@ -1284,7 +1364,11 @@ mod tests {
         let tools = NativeTools::new(dir.path().to_path_buf());
         let args = json!({"path": "file.txt", "old": "alpha", "new": "omega"});
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            tools.dispatch(&call("e1", "edit", args.clone()), |_| panic!("broken edit"))
+            tools.dispatch(
+                &call("e1", "edit", args.clone()),
+                &CancelToken::new(),
+                |_| panic!("broken edit"),
+            )
         }));
         assert!(panicked.is_err());
 

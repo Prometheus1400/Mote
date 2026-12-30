@@ -116,12 +116,12 @@ A release build [embeds this Lua](../decisions/0057-embedded-luau-defaults.md). 
 | --- | --- | --- |
 | `turn_started` | A prompt, a queued message or a [plugin's message](#processes-and-messages-to-the-agent) starts a turn. Steering does not | Its text and position, and the plugin if it came from one |
 | `reply_accepted` | The model's reply is in history | Step, tool calls with the argument that identifies each, token use of the reply and of the turn so far |
-| `tool_result_accepted` | A tool's result is in history | The tool's name, the outcome and its position |
+| `tool_result_accepted` | A tool's result is in history | The tool's name, the outcome as history has it and its position |
 | `step_retrying` | A failed request will be sent again | The attempt number, why, and how long Mote waits first |
 | `turn_ended` | The turn completed, failed or was interrupted | Status, time, steps, tools, token use |
 | `queue_changed` | A message joins or leaves the queue, or it pauses | The messages that wait |
 
-Plugins hear events in the order in which they happen, and a turn's calls run only after its earlier events were heard. The turn waits for `tool_result_accepted` listeners to finish. The others run [soon after](../../src/session_events.rs). One that waits for something itself, such as a model, doesn't hold up the turn. Until it is done, the queued events after it wait too, and calls and their results can come before them. A headless run may exit before a `turn_ended` listener finishes. Calls made inside Code Mode are not announced. [`types/mote.lua`](../../types/mote.lua) has every field.
+Plugins hear events in the order in which they happen, and a turn's calls run only after its earlier events were heard. The turn waits for `tool_result_accepted` listeners to finish. The others run [soon after](../../src/session_events.rs). One that waits for something itself, such as a model, doesn't hold up the turn. Until it is done, the queued events after it wait too, and calls and their results can come before them. A headless run may exit before a `turn_ended` listener finishes. Calls made inside Code Mode are not announced. Neither are results recorded after the user stops the turn, also from a call that still finishes in the [grace period](session-runtime-and-agent-loop.md#cancelling), so that a listener can't hold up the stop. They are in history when `turn_ended` comes. [`types/mote.lua`](../../types/mote.lua) has every field.
 
 ## Processes and messages to the agent
 

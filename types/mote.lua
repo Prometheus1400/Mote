@@ -2638,7 +2638,9 @@ mote.ui = {}
 
 ---The result of a tool call is in the history. The turn waits for the listeners
 ---of this one. They may read the history up to `pos`, record in it and call
----tools.
+---tools. Once the user stops the turn, its remaining results are not announced,
+---because stopping does not wait for listeners. They are in the history when
+---`turn_ended` comes.
 ---@class MoteToolResultAccepted
 ---@field name string  the tool that was called
 ---@field outcome MoteOutcomeData how the call ended

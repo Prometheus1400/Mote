@@ -42,7 +42,7 @@ const HEADER_LEAD: usize = 3;
 const HEAD_DIFF_ROWS: usize = 12;
 const HEAD_CODE_ROWS: usize = 8;
 const TAIL_OUTPUT_ROWS: usize = 5;
-const TAIL_FAILURE_ROWS: usize = 8;
+const FAILURE_ROWS: usize = 8;
 const HEAD_TEXT_ROWS: usize = 4;
 /// Newest bytes of tool output considered for one body. Counts are taken
 /// over this window, so very long output is announced from its tail.
@@ -598,8 +598,10 @@ fn body_rows(tool: &ToolPresentation, width: usize, expanded: bool) -> Vec<Style
         };
         let keep = if expanded {
             Keep::All
+        } else if error_comes_first(tool) {
+            Keep::Head(FAILURE_ROWS)
         } else {
-            Keep::Tail(TAIL_FAILURE_ROWS)
+            Keep::Tail(FAILURE_ROWS)
         };
         select(text_rows(&text, body_width, tokens::TOOL_ERROR, ""), keep)
     } else {
@@ -716,7 +718,26 @@ fn output_text(tool: &ToolPresentation) -> Option<String> {
     if text.trim().is_empty() {
         return None;
     }
-    Some(tail_bytes(&text, MAX_BODY_BYTES).to_string())
+    let kept = if error_comes_first(tool) {
+        head_bytes(&text, MAX_BODY_BYTES)
+    } else {
+        tail_bytes(&text, MAX_BODY_BYTES)
+    };
+    Some(kept.to_string())
+}
+
+/// A script's failure starts with its error, before what it had printed, so
+/// its start is what to keep. Other failures end with theirs.
+fn error_comes_first(tool: &ToolPresentation) -> bool {
+    tool.kind == ToolKind::CodeMode && tool.state == ToolState::Failed
+}
+
+fn head_bytes(text: &str, max_bytes: usize) -> &str {
+    let mut end = text.len().min(max_bytes);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 fn tail_bytes(text: &str, max_bytes: usize) -> &str {
@@ -858,6 +879,47 @@ mod tests {
 
     fn plain(lines: &[StyledLine]) -> Vec<String> {
         to_plain_lines(lines)
+    }
+
+    /// The result of a script that wrote `lines` rows and then threw.
+    fn thrown(lines: usize, width: usize) -> String {
+        let output: Vec<String> = (1..=lines)
+            .map(|n| format!("line {n} {}", "x".repeat(width)))
+            .collect();
+        format!(
+            "codemode failed: script error: Error: boom\n    at <anonymous> (eval_script:2:5)\
+             \n\nOutput before the error:\n{}",
+            output.join("\n")
+        )
+    }
+
+    #[test]
+    fn a_failed_script_keeps_the_rows_that_say_why() {
+        // The second case is past the size that a body keeps.
+        for (lines, width) in [(12, 0), (3_000, 1_000)] {
+            let content = thrown(lines, width);
+            let script = tool(
+                "codemode",
+                r#"{"code":"throw new Error('boom')"}"#,
+                Some((&content, Status::Failed)),
+            );
+            let text = plain(&render_tool_group(&[script], &HashMap::new(), 100, false));
+            assert!(
+                text.iter()
+                    .any(|row| row.contains("script error: Error: boom")),
+                "{lines} lines: {text:?}"
+            );
+            assert!(
+                text.last().is_some_and(|row| row.contains("more lines")),
+                "{lines} lines: {text:?}"
+            );
+        }
+        // Other tools end with what went wrong.
+        let content = thrown(12, 0);
+        let other = tool("lookup", "{}", Some((&content, Status::Failed)));
+        let text = plain(&render_tool_group(&[other], &HashMap::new(), 100, false));
+        assert!(!text.iter().any(|row| row.contains("boom")), "{text:?}");
+        assert!(text.iter().any(|row| row.contains("line 12")), "{text:?}");
     }
 
     #[test]
