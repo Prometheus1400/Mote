@@ -150,12 +150,12 @@ impl State {
 
     fn happened(&mut self, event: &LiveEvent) {
         match event {
+            LiveEvent::Started { turn, .. } => {
+                self.turn = Some(*turn);
+                self.text.clear();
+            }
             // Turn 0 is an entry outside any turn.
             LiveEvent::Accepted { turn, record } if *turn > 0 => {
-                if self.turn != Some(*turn) {
-                    self.turn = Some(*turn);
-                    self.text.clear();
-                }
                 if let Entry::Assistant(reply) = &record.entry {
                     self.text.clone_from(&reply.text);
                 }
@@ -755,5 +755,23 @@ impl SessionPort for Viewer {
         _draft: String,
     ) -> Pending<'_, ResultOf<Option<String>>> {
         Box::pin(async { Ok(None) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contracts::TurnCause;
+
+    /// A retry adds no record, so nothing else tells of it until a reply.
+    #[test]
+    fn a_retried_turn_is_known_before_its_first_reply() {
+        let mut state = State::default();
+        state.happened(&LiveEvent::Started {
+            turn: 2,
+            cause: TurnCause::Retry,
+        });
+        assert_eq!(state.turn, Some(2));
+        assert!(!state.at_rest());
     }
 }

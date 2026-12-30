@@ -477,7 +477,7 @@ return {
 			watch_silence(run)
 			local kind = event.type
 			-- Events come a little late, so one of a turn that is over says nothing.
-			if kind == "accepted" and event.turn > run.turn and not live(run) then
+			if kind == "started" and event.turn > run.turn and not live(run) then
 				-- The user opened its conversation and wrote there.
 				run.status, run.stopped_by, run.answer, run.error, run.ended = "running", nil, nil, nil, nil
 				run.began, run.by_user = os.time(), true

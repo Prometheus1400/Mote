@@ -15,9 +15,9 @@ use mlua::{
     Variadic,
 };
 use mote::contracts::{
-    Call, CallActivity, CallState, ChildCallRecord, Entry, InvokeOutcome, Limits, Message,
-    ModelError, Outcome, Preview, ProviderMetadata, Record, Reply, Request, Source, Status, Stop,
-    ToolPreview,
+    Call, CallActivity, CallState, ChildCallRecord, ControlReply, Entry, InvokeOutcome, Limits,
+    Message, ModelError, Outcome, Preview, ProviderMetadata, Record, Reply, Request, Source,
+    Status, Stop, ToolPreview,
 };
 use mote::extensions::host::{Diagnostic, Loaded};
 use mote::retry::RetryPolicy;
@@ -562,6 +562,14 @@ impl UserData for LuaSession {
             let headless = Arc::clone(&this.session.headless);
             tokio::spawn(async move { headless.turn(text).await });
             Ok(())
+        });
+        // `/retry` without waiting for its end. Gives the number of the turn.
+        methods.add_async_method("retry", |_, this, ()| async move {
+            caught(this.session.idle()).await?;
+            match this.session.headless.retry_turn().await.map_err(problem)? {
+                ControlReply::Started(turn) => Ok(turn),
+                other => Err(Error::runtime(format!("not started: {other:?}"))),
+            }
         });
         // Run a command as the user's `!command` or `!!command`, to its end.
         methods.add_async_method("shell", |_, this, draft: String| async move {

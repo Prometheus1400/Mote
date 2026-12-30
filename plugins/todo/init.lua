@@ -140,7 +140,10 @@ return {
 			end,
 		})
 
-		mote.on("turn_started", function()
+		mote.on("turn_started", function(event)
+			-- A retry goes on with the last message: a finished list stays, and
+			-- so does what the turn before it did to the list.
+			if event.cause == "retry" then return end
 			used, reminded = false, false
 			local done, total = List.count(list)
 			if total > 0 and done == total then

@@ -206,6 +206,19 @@ test("stopping the turn stops the agent it waits for", function()
 	eq(s:messages(), {})
 end)
 
+test("stopping a retried turn stops the agent it waits for", function()
+	local s = start()
+	s:expect_failure()
+	assert(not pcall(s.run, s, "go"), "the turn to retry fails")
+	s:expect_call("agent", waiting("HOLD here"))
+	local turn = s:retry()
+	s:until_loopback("HOLD here")
+	s:interrupt(turn)
+	s:idle()
+	s:eventually(function() has(ok(s, { action = "list" }), "a1  general  stopped") end)
+	eq(s:messages(), {})
+end)
+
 test("hidden tools are gone also for the agents an agent starts and after a reload", function()
 	local s = start("", {
 		["careful.md"] = agent_file("description: x\nhide: write, ed*, teleport"),

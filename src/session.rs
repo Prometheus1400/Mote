@@ -17,7 +17,7 @@ use crate::contracts::{
     MAX_PAGE_ENTRIES, Next, Observe, OpenedSession, Outcome, Page, Pending, PendingInput,
     PendingKind, PendingTurn, Phase, Pos, Preview, PreviewSlot, PreviewState, QueueChange, QueueId,
     Record, ResultOf, RetryWait, SessionBackend, SessionId, Snapshot, Status, StepEnd, Store,
-    TurnId, Undelivered, UserText,
+    TurnCause, TurnId, Undelivered, UserText,
 };
 use crate::contracts::{
     EFFORT_KIND, EFFORT_OWNER, EFFORT_REQUESTED_KEY, EffortChange, EffortSelectionBoundary,
@@ -1724,7 +1724,14 @@ impl InboxState {
         (session_id, turn_id, span, elapsed_ms)
     }
 
-    fn begin_turn(&mut self) {
+    /// Start a turn and announce it. Every turn starts here, so subscribers
+    /// hear of each one before its records and until its one terminal event.
+    fn begin_turn(&mut self, cause: TurnCause) -> TurnId {
+        let turn_id = self.next_turn_id;
+        self.next_turn_id += 1;
+        self.last_turn_id = turn_id;
+        self.active = Some(turn_id);
+        self.sync_active_flag();
         self.ended_undelivered = None;
         self.step = 1;
         self.attempt = 1;
@@ -1736,7 +1743,6 @@ impl InboxState {
         self.cancelling = false;
         self.resume_requested = false;
         self.steering.clear();
-        let turn_id = self.active_turn_id();
         let session_id = self.session_id.clone().unwrap_or_default();
         let span = tracing::info_span!(
             target: "mote::session",
@@ -1756,6 +1762,28 @@ impl InboxState {
         );
         self.turn_span = Some(span);
         self.turn_started = Some(Instant::now());
+        self.broadcast_reliable(LiveEvent::Started {
+            turn: turn_id,
+            cause,
+        });
+        turn_id
+    }
+
+    /// Start a turn with `entry`, followed by the plugin messages that wait,
+    /// and return the newest position. A record is refused only by a save
+    /// fault, which has then ended the turn ([`Self::handle_save_fault`]).
+    fn begin_turn_with(
+        &mut self,
+        entry: Entry,
+        writer_tx: &WriterSender,
+    ) -> ResultOf<(TurnId, Pos)> {
+        let turn = self.begin_turn(match entry {
+            Entry::Message(_) => TurnCause::Message,
+            _ => TurnCause::Prompt,
+        });
+        let pos = self.accept(turn, turn, entry, writer_tx)?;
+        let pos = self.drain_messages(turn, writer_tx)?.unwrap_or(pos);
+        Ok((turn, pos))
     }
 
     fn next_step(&mut self) {
@@ -1875,33 +1903,17 @@ impl InboxState {
         let Some(entry) = entry else {
             return false;
         };
-        let id = self.next_turn_id;
-        self.next_turn_id += 1;
-        self.last_turn_id = id;
-        self.active = Some(id);
-        self.sync_active_flag();
-        self.begin_turn();
-        let accepted = self
-            .accept(id, id, entry, writer_tx)
-            .and_then(|pos| Ok(self.drain_messages(id, writer_tx)?.unwrap_or(pos)));
-        match accepted {
-            Ok(pos) => {
-                let handle = self.make_handle(id, turn_tx);
-                self.ready_turn = Some(PendingTurn {
-                    turn: id,
-                    through: pos,
-                    handle,
-                });
-                self.publish_pending();
-                true
-            }
-            Err(_) => {
-                self.active = None;
-                self.sync_active_flag();
-                self.clear_finished_turn();
-                false
-            }
-        }
+        let Ok((turn, through)) = self.begin_turn_with(entry, writer_tx) else {
+            return false;
+        };
+        let handle = self.make_handle(turn, turn_tx);
+        self.ready_turn = Some(PendingTurn {
+            turn,
+            through,
+            handle,
+        });
+        self.publish_pending();
+        true
     }
 
     fn broadcast_reliable(&mut self, event: LiveEvent) {
@@ -2418,27 +2430,10 @@ async fn inbox_task(
                             let _ = reply.send(Err(Fault::Busy));
                             continue;
                         }
-                        let id = state.next_turn_id;
-                        state.next_turn_id += 1;
-                        state.last_turn_id = id;
-                        state.active = Some(id);
-                        state.sync_active_flag();
-                        state.begin_turn();
-                        let accepted = state
-                            .accept(id, id, Entry::User(text), &writer_tx)
-                            .and_then(|pos| {
-                                Ok(state.drain_messages(id, &writer_tx)?.unwrap_or(pos))
-                            });
-                        match accepted {
-                            Ok(pos) => {
-                                let handle = state.make_handle(id, turn_tx);
-                                let _ = reply.send(Ok((id, pos, handle)));
-                            }
-                            Err(fault) => {
-                                state.active = None;
-                                let _ = reply.send(Err(fault));
-                            }
-                        }
+                        let started = state
+                            .begin_turn_with(Entry::User(text), &writer_tx)
+                            .map(|(turn, pos)| (turn, pos, state.make_handle(turn, turn_tx)));
+                        let _ = reply.send(started);
                     }
                     Command::Retry { reply, turn_tx } => {
                         if let Some(fault) = state.save_fault.clone() {
@@ -2449,14 +2444,9 @@ async fn inbox_task(
                             let _ = reply.send(Err(Fault::Busy));
                             continue;
                         }
-                        let id = state.next_turn_id;
-                        state.next_turn_id += 1;
-                        state.last_turn_id = id;
-                        state.active = Some(id);
-                        state.sync_active_flag();
-                        state.begin_turn();
-                        let handle = state.make_handle(id, turn_tx);
-                        let _ = reply.send(Ok((id, state.accepted_max(), handle)));
+                        let turn = state.begin_turn(TurnCause::Retry);
+                        let handle = state.make_handle(turn, turn_tx);
+                        let _ = reply.send(Ok((turn, state.accepted_max(), handle)));
                     }
                     Command::Record { turn, entry, reply } => {
                         let mut entry = entry;
@@ -5088,6 +5078,174 @@ pub(crate) mod tests {
                 .expect("shutdown timed out"),
             Err(Fault::Save(_))
         ));
+    }
+
+    /// The turns announced and the records accepted, up to the end of `turn`.
+    async fn starts_and_records(receiver: &mut LiveReceiver, turn: TurnId) -> Vec<String> {
+        let mut seen = Vec::new();
+        loop {
+            match next_live(receiver).await {
+                LiveEvent::Started { turn, cause } => seen.push(format!("{turn} {cause:?}")),
+                LiveEvent::Accepted { turn, record } => {
+                    seen.push(format!("{turn} {}", entry_kind(&record.entry)));
+                }
+                LiveEvent::Completed { turn: done, .. }
+                | LiveEvent::Interrupted { turn: done, .. }
+                    if done == turn =>
+                {
+                    return seen;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn every_turn_is_announced_once_before_its_records() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, _event_rx) = test_session(store);
+        tokio::spawn(async move {
+            while let Some(append) = store_rx.recv().await {
+                let pos = append.record.pos;
+                let _ = append.reply.send(Ok(pos));
+            }
+        });
+        let mut attached = session.attach().await.unwrap();
+        let receiver = &mut attached.receiver;
+
+        // A prompt, a correction to it and a follow-up of its own.
+        let (turn_id, _, turn) = session.submit("first".into()).await.unwrap();
+        session.follow_up("second".into()).await.unwrap();
+        session.steer(turn_id, "shorter".into()).await.unwrap();
+        turn.record(answer("one")).await.unwrap();
+        assert!(matches!(
+            turn.end_step(StepEnd::Answer).await,
+            Ok(Next::Continue(_))
+        ));
+        turn.record(answer("one, shorter")).await.unwrap();
+        turn.end_step(StepEnd::Answer).await.unwrap();
+        assert_eq!(
+            starts_and_records(receiver, 1).await,
+            ["1 Prompt", "1 user", "1 assistant", "1 user", "1 assistant"]
+        );
+        let followed = session.take_next_turn().await.unwrap().unwrap();
+        followed
+            .handle
+            .end_step(StepEnd::Interrupted)
+            .await
+            .unwrap();
+        assert_eq!(
+            starts_and_records(receiver, 2).await,
+            ["2 Prompt", "2 user"]
+        );
+
+        // A retry adds no record.
+        let (_, _, turn) = session.retry_turn().await.unwrap();
+        turn.end_step(StepEnd::Interrupted).await.unwrap();
+        assert_eq!(starts_and_records(receiver, 3).await, ["3 Retry"]);
+
+        let message = AgentMessage {
+            from: "tests".into(),
+            text: "news".into(),
+            display: None,
+        };
+        session.message(message, true).await.unwrap();
+        let woken = session.take_next_turn().await.unwrap().unwrap();
+        woken.handle.end_step(StepEnd::Interrupted).await.unwrap();
+        assert_eq!(
+            starts_and_records(receiver, 4).await,
+            ["4 Message", "4 message"]
+        );
+    }
+
+    /// An inbox whose writer is gone, which it learns when it hands over a
+    /// record. The sender of reports has to outlive it.
+    fn inbox_without_writer() -> (
+        mpsc::UnboundedSender<Command>,
+        mpsc::UnboundedSender<Report>,
+        Arc<AtomicBool>,
+    ) {
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (writer_tx, _) = mpsc::unbounded_channel();
+        let (report_tx, report_rx) = mpsc::unbounded_channel();
+        let (_, save_rx) = watch::channel(None);
+        let active = Arc::new(AtomicBool::new(false));
+        let state = InboxState::new(
+            Arc::new(Mutex::new(AcceptedHistory::new(1))),
+            Arc::default(),
+            Arc::new(|_, _| {}),
+            None,
+            0,
+            false,
+            None,
+            None,
+            Arc::clone(&active),
+            Arc::default(),
+            Arc::default(),
+            watch::Sender::new(0),
+            save_rx.clone(),
+            tracing::Span::none(),
+        );
+        tokio::spawn(inbox_task(
+            state,
+            cmd_rx,
+            writer_tx,
+            report_rx,
+            save_rx,
+            cmd_tx.downgrade(),
+        ));
+        (cmd_tx, report_tx, active)
+    }
+
+    async fn ask<T>(
+        inbox: &mpsc::UnboundedSender<Command>,
+        command: impl FnOnce(oneshot::Sender<T>) -> Command,
+    ) -> T {
+        let (reply, answer) = oneshot::channel();
+        assert!(inbox.send(command(reply)).is_ok(), "the inbox is gone");
+        tokio::time::timeout(WAIT, answer).await.unwrap().unwrap()
+    }
+
+    /// The turn was announced, so it has to end, once.
+    #[tokio::test]
+    async fn a_turn_whose_first_record_is_refused_ends_once() {
+        for queued in [false, true] {
+            let (inbox, _reports, active) = inbox_without_writer();
+            let mut attached = ask(&inbox, |reply| Command::Attach { reply })
+                .await
+                .unwrap();
+            if queued {
+                ask(&inbox, |reply| Command::FollowUp {
+                    text: "go".into(),
+                    reply,
+                })
+                .await
+                .unwrap();
+                let next = ask(&inbox, |reply| Command::TakeNextTurn { reply }).await;
+                assert!(matches!(next, Ok(None)));
+            } else {
+                let turn_tx = inbox.clone();
+                let refused = ask(&inbox, |reply| Command::Submit {
+                    text: "go".into(),
+                    reply,
+                    turn_tx,
+                })
+                .await;
+                assert!(matches!(refused, Err(Fault::Save(_))));
+            }
+            assert!(!active.load(Ordering::SeqCst), "queued: {queued}");
+            ask(&inbox, |reply| Command::Shutdown { reply }).await;
+            let mut seen = Vec::new();
+            while let Some(event) = attached.receiver.recv().await {
+                match event {
+                    LiveEvent::PendingInput { .. } => {}
+                    LiveEvent::Started { turn, .. } => seen.push(format!("{turn} started")),
+                    LiveEvent::Failed { turn, .. } => seen.push(format!("{turn} failed")),
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+            assert_eq!(seen, ["1 started", "1 failed"], "queued: {queued}");
+        }
     }
 
     async fn submit_confirmed(

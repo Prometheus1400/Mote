@@ -2002,13 +2002,14 @@ function mote.process.spawn(spec) end
 ---`mote --headless --json`. While a reply is written, a busy listener gets
 ---only the newest `preview`.
 ---@class MoteSessionEvent
----@field type "ready"|"accepted"|"confirmed"|"preview"|"retrying"|"call"|"completed"|"failed"|"interrupted"|"pending_input"|"effort"|"overflow"|"exit"
+---@field type "ready"|"started"|"accepted"|"confirmed"|"preview"|"retrying"|"call"|"completed"|"failed"|"interrupted"|"pending_input"|"effort"|"overflow"|"exit"
 ---@field session? string  `ready`: its id
 ---@field directory? string  `ready`
 ---@field connection? string  `ready`
 ---@field model? string  `ready`
 ---@field context_window? integer  `ready`
 ---@field turn? integer
+---@field cause? MoteTurnCause  `started`
 ---@field through? integer  `confirmed`, `completed`, `interrupted`: the last saved position
 ---@field record? MoteRecordData  `accepted`
 ---@field step? integer  `preview`, `retrying`, `call`
@@ -2608,12 +2609,17 @@ mote.ui = {}
 -- Root API and event/callback registration
 -- ---------------------------------------------------------------------------
 
----A prompt, a queued message or a plugin's message has started a turn. Steering
----a running turn does not send this.
+---What started a turn: a message of the user's, typed or queued, a plugin's
+---message, or `/retry`, which adds none.
+---@alias MoteTurnCause "prompt"|"message"|"retry"
+
+---A prompt, a queued message, a plugin's message or `/retry` has started a
+---turn. Steering a running turn does not send this.
 ---@class MoteTurnStarted
 ---@field turn integer its number in this session
----@field pos integer  position of the message that started it
----@field text string what the message says
+---@field cause MoteTurnCause
+---@field pos? integer  position of the message that started it; absent for a retry
+---@field text? string what the message says; absent for a retry
 ---@field from? string  the plugin that sent the message; absent when the user did
 
 ---A reply of the model is in the history. If it asks for tools, they run after

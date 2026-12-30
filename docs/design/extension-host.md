@@ -114,7 +114,7 @@ A release build [embeds this Lua](../decisions/0057-embedded-luau-defaults.md). 
 
 | Event | When | Carries |
 | --- | --- | --- |
-| `turn_started` | A prompt, a queued message or a [plugin's message](#processes-and-messages-to-the-agent) starts a turn. Steering does not | Its text and position, and the plugin if it came from one |
+| `turn_started` | A prompt, a queued message, a [plugin's message](#processes-and-messages-to-the-agent) or [`/retry`](session-runtime-and-agent-loop.md#retrying) starts a turn. Steering does not | The cause: `prompt`, `message` or `retry`. A message's text and position, and the plugin if it came from one. A retry adds no message, so it has none of these |
 | `reply_accepted` | The model's reply is in history | Step, tool calls with the argument that identifies each, token use of the reply and of the turn so far |
 | `tool_result_accepted` | A tool's result is in history | The tool's name, the outcome as history has it and its position |
 | `step_retrying` | A failed request will be sent again | The attempt number, why, and how long Mote waits first |

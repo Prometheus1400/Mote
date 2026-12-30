@@ -2333,7 +2333,11 @@ impl TerminalCore {
     pub fn on_live(&mut self, event: LiveEvent) -> Vec<Effect> {
         if !matches!(
             event,
-            LiveEvent::PendingInput { .. } | LiveEvent::Effort(_) | LiveEvent::Confirmed { .. }
+            LiveEvent::PendingInput { .. }
+                | LiveEvent::Effort(_)
+                | LiveEvent::Confirmed { .. }
+                // The prompt is not printed yet.
+                | LiveEvent::Started { .. }
         ) {
             self.prompt_sent = None;
         }
@@ -2342,7 +2346,11 @@ impl TerminalCore {
                 self.effort = state;
                 vec![Effect::EffortRefresh, self.live()]
             }
-            LiveEvent::Accepted { turn, record } => self.on_accepted(turn, record),
+            LiveEvent::Started { turn, .. } => {
+                self.active_turn = Some(turn);
+                Vec::new()
+            }
+            LiveEvent::Accepted { turn: _, record } => self.on_accepted(record),
             LiveEvent::Confirmed { turn: _, through } => {
                 let _ = through;
                 Vec::new()
@@ -2516,14 +2524,8 @@ impl TerminalCore {
         self.emit_block(BlockKind::Notice, rows)
     }
 
-    fn on_accepted(&mut self, turn: TurnId, record: Record) -> Vec<Effect> {
-        // Turn 0 is the idle sentinel (e.g. extension entries
-        // recorded outside any turn): print the record, but never
-        // let it mark a turn active.
+    fn on_accepted(&mut self, record: Record) -> Vec<Effect> {
         self.dismiss_startup();
-        if turn != 0 {
-            self.active_turn = Some(turn);
-        }
         if !self.paging_done {
             let owned = self.tracker_active;
             self.buffered.insert(record.pos, (record, owned, true));
@@ -6367,6 +6369,24 @@ mod tests {
             "accepted preview text prints once, after history: {printed:?}"
         );
         assert!(printed.iter().any(|line| line.trim() == "block two"));
+    }
+
+    #[test]
+    fn a_started_turn_can_be_interrupted_and_keeps_the_sent_prompt_held() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        for ch in "go".chars() {
+            let _ = core.on_input(InputEvent::Char(ch));
+        }
+        let _ = core.on_input(InputEvent::Enter);
+        let effects = core.on_live(LiveEvent::Started {
+            turn: 4,
+            cause: crate::contracts::TurnCause::Prompt,
+        });
+        // The prompt is not printed yet, so this draws nothing.
+        assert!(effects.is_empty(), "{effects:?}");
+        assert!(core.prompt_in_flight());
+        assert_eq!(core.active_turn(), Some(4));
     }
 
     #[test]
