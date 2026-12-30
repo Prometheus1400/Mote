@@ -813,6 +813,65 @@ end }"#,
 }
 
 // ---------------------------------------------------------------------------
+// 8. MCP offered to scripts only: the request does not declare the
+//    tool, so `codemode`'s description names it and `describe` gives
+//    its arguments.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn script_only_mcp_tools_are_named_to_the_model() {
+    let fx = Fixture::new();
+    fx.write(
+        "plugins/filter.lua",
+        r#"return { setup = function()
+    mote.tools.register_filter(function(info)
+        return info.source ~= "mcp" or info.scope == "inside_code_mode"
+    end)
+end }"#,
+    );
+    let init = fx.write("plugins/init.lua", r#"return { "./filter.lua" }"#);
+    let (options, _handle, fake_task) =
+        within(mcp_options(fake::FakeMcpServerConfig::default())).await;
+    let model = QueueModel::new();
+    model.reply(
+        "",
+        vec![call(
+            "c1",
+            "codemode",
+            json!({ "code": "return describe('srv__get_issue').schema.type;" }),
+        )],
+    );
+    model.reply("done", vec![]);
+
+    let hl = fx.headless(model.clone(), Some(init), options);
+    within(hl.create("s1")).await.unwrap();
+    turn_ok(&hl, "script-only mcp").await;
+    within(hl.shutdown()).await;
+
+    let request = model.requests().remove(0);
+    assert!(
+        request
+            .tools
+            .iter()
+            .all(|tool| tool.name != "srv__get_issue")
+    );
+    let codemode = request
+        .tools
+        .iter()
+        .find(|tool| tool.name == "codemode")
+        .expect("codemode offered");
+    assert!(
+        codemode.description.contains("\n- srv__get_issue"),
+        "{}",
+        codemode.description
+    );
+    let records = session_records(&fx.store_root, "s1.jsonl");
+    assert_eq!(outcome_of(&records, "c1")["content"], json!("object"));
+    model.check_exhausted();
+    fake_task.abort();
+}
+
+// ---------------------------------------------------------------------------
 // 8b. Cancellation of a direct MCP call after it was sent: the server
 //     never answers within the grace, so the call is recorded with its
 //     own unknown-outcome text, not the agent loop's generic one.

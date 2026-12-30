@@ -564,6 +564,34 @@ impl CheckedTools {
         resolved
     }
 
+    /// The tools of `resolved` that `ctx`'s scope offers: available
+    /// there, and allowed by every filter.
+    async fn listed(&self, resolved: Vec<ResolvedTool>, ctx: &ToolContext) -> Vec<Definition> {
+        let mut listed = Vec::new();
+        for entry in resolved {
+            if entry.name == codemode::CODEMODE_TOOL_NAME && ctx.scope.inside_code_mode() {
+                continue;
+            }
+            let Some(availability) = self.effective_availability(entry.availability, &entry.name)
+            else {
+                continue;
+            };
+            if !availability.allows(ctx.scope) {
+                continue;
+            }
+            if !self.filters_allow(&entry, ctx).await {
+                continue;
+            }
+            listed.push(Definition {
+                availability,
+                name: entry.name,
+                description: entry.description,
+                schema: entry.schema,
+            });
+        }
+        listed
+    }
+
     /// Run one dynamic exposure filter for `resolved`. Read-only:
     /// the callback's services carry no tools, direct model, or
     /// appender, so a filter cannot invoke tools. Fail-closed:
@@ -804,30 +832,31 @@ impl Tools for CheckedTools {
                     if ctx.cancel.is_cancelled() {
                         return Vec::new();
                     }
-                    let mut listed = Vec::new();
-                    for entry in this.resolved_tools() {
-                        if entry.name == codemode::CODEMODE_TOOL_NAME
-                            && ctx.scope.inside_code_mode()
-                        {
-                            continue;
-                        }
-                        let Some(availability) =
-                            this.effective_availability(entry.availability, &entry.name)
-                        else {
-                            continue;
+                    let resolved = this.resolved_tools();
+                    // A `codemode` that a plugin replaced describes itself.
+                    let engine_owns_codemode = resolved.iter().any(|entry| {
+                        entry.name == codemode::CODEMODE_TOOL_NAME
+                            && entry.kind == ToolSourceKind::CodeMode
+                    });
+                    let mut listed = this.listed(resolved, &ctx).await;
+                    let outside = !ctx.scope.inside_code_mode();
+                    if outside
+                        && engine_owns_codemode
+                        && let Some(at) = listed
+                            .iter()
+                            .position(|def| def.name == codemode::CODEMODE_TOOL_NAME)
+                    {
+                        let inside = ToolContext {
+                            scope: ToolScope::InsideCodeMode,
+                            ..ctx.clone()
                         };
-                        if !availability.allows(ctx.scope) {
-                            continue;
+                        let mut script_only = this.listed(this.resolved_tools(), &inside).await;
+                        script_only.retain(|tool| listed.iter().all(|def| def.name != tool.name));
+                        if let Some(section) = codemode::script_only_section(&script_only) {
+                            let description = &mut listed[at].description;
+                            description.push_str("\n\n");
+                            description.push_str(&section);
                         }
-                        if !this.filters_allow(&entry, &ctx).await {
-                            continue;
-                        }
-                        listed.push(Definition {
-                            availability,
-                            name: entry.name,
-                            description: entry.description,
-                            schema: entry.schema,
-                        });
                     }
                     listed
                 }
@@ -2293,6 +2322,52 @@ mod tests {
             assert_eq!(outcome.status, status);
             assert_eq!(outcome.content, content);
         }
+    }
+
+    #[tokio::test]
+    async fn codemode_description_names_only_the_script_only_tools() {
+        use crate::contracts::{Availability, ToolScope};
+        let client = Arc::new(FakeMcpClient {
+            calls: Arc::new(Mutex::new(Vec::new())),
+        });
+        let description = |overrides: &[(&str, Availability)]| {
+            let mut options = options_with_mcp(client.clone());
+            options.availability = overrides
+                .iter()
+                .map(|(name, availability)| (name.to_string(), *availability))
+                .collect();
+            let tools = CheckedTools::new_with_options(
+                Arc::new(ScopedInner {
+                    dispatched: Arc::new(Mutex::new(Vec::new())),
+                }) as Arc<dyn Tools>,
+                None,
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+                options,
+            );
+            async move {
+                tools
+                    .definitions_scoped(&ctx_for("t", ToolScope::OutsideCodeMode))
+                    .await
+                    .into_iter()
+                    .find(|def| def.name == "codemode")
+                    .unwrap()
+                    .description
+            }
+        };
+
+        let plain = codemode::definition().description;
+        // `js_only` of the fixture is script-only from the start.
+        let before = description(&[]).await;
+        let section = before.strip_prefix(&plain).unwrap();
+        assert!(section.contains("\n- js_only"), "{section}");
+        assert!(!section.contains("srv__edit"), "{section}");
+        assert!(!section.contains("\n- read"), "{section}");
+
+        let restricted = description(&[("srv__edit", Availability::CodeModeOnly)]).await;
+        assert!(restricted.contains("\n- srv__edit"), "{restricted}");
     }
 
     #[tokio::test]

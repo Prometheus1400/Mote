@@ -59,6 +59,10 @@ An image reaches the model as [a file it reads](../decisions/0111-images-are-rea
 
 Every request lists the tools that are available, each with its name, `description` and argument schema. The description says what the tool does and when to use it, so advice about one tool belongs there and not in the [system prompt](context-and-session-store.md#building-a-request): it comes and goes with the tool. A plugin gives it to `mote.tools.register`, and an MCP server sends its own. A field that `mote.tools.register` does not know is an error, because advice in a misspelled one would never reach the model.
 
+A tool that only scripts can call is not listed, so the description of `codemode` names it, with the first line of its own description. This covers a tool registered with `code_mode_only` and one that a filter hides from direct calls, from any source. A script gets the arguments with `describe(name)`. A summary has at most 250 characters, and all of them together about 4,096, so they shrink as tools are added. The names are always listed. A plugin's own `codemode` writes its own description.
+
+The list is part of the tool and not of the system prompt, for the same reason as other advice about a tool: it comes and goes with the tool, and a replaced prompt builder cannot lose it. Listing every schema would cost as much as offering the tools directly. Listing only the MCP server names, as Pi does, needs a search inside scripts.
+
 ## Controlling tools
 
 - **Checks** (`mote.tools.register_check`) run before each call. Any one can block it. This is where approval prompts belong. `mote.agent.register_check` is a different thing: it reads the reply that would end a turn, and can send the agent back to work.
