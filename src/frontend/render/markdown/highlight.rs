@@ -14,7 +14,8 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use super::{MarkdownStyle, TextStyle};
-use crate::terminal::frontend::styled::{Span, Token, sanitize_text, tokens};
+use crate::sanitize::sanitize_text;
+use crate::terminal::frontend::styled::{Span, Token, tokens};
 
 /// Default syntax definitions are decoded on first use, never at startup.
 fn syntax_set() -> &'static SyntaxSet {

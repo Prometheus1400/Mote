@@ -20,6 +20,7 @@
 //! `codex-rs/tui/src/tui/scrollback.rs`). Full-screen live frames clear
 //! before scrolling so stale rows never enter scrollback.
 
+use crate::sanitize::sanitize_text;
 use crate::terminal::frontend::graphics;
 use std::collections::HashSet;
 use std::io::{self, Write};
@@ -347,10 +348,7 @@ impl CaptureSink {
     }
 
     fn record(&self, kind: WriteKind, lines: &[String]) {
-        let lines: Vec<String> = lines
-            .iter()
-            .map(|line| styled::sanitize_text(line))
-            .collect();
+        let lines: Vec<String> = lines.iter().map(|line| sanitize_text(line)).collect();
         self.trace
             .lock()
             .expect("capture trace lock poisoned")

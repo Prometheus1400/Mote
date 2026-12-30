@@ -7,7 +7,8 @@ use std::cell::Cell;
 use super::composer::clip_styled_line;
 use super::picker::{PickerPresentation, highlight_spans, picker_line, truncate_tail};
 use super::render::wrap_styled_text;
-use super::styled::{Attributes, Caret, Span, StyledLine, Token, display_width, sanitize_text};
+use super::styled::{Attributes, Caret, Span, StyledLine, Token, display_width};
+use crate::sanitize::sanitize_text;
 
 /// Blank columns between the longest title and the details.
 const DETAIL_GAP: usize = 3;

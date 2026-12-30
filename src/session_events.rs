@@ -8,11 +8,11 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
+use crate::call_arguments::identifying_argument;
 use crate::contracts::{Call, Entry, LiveEvent, TurnCause, TurnId, Usage};
 use crate::extensions::host::Loaded;
+use crate::retry::retry_reason;
 use crate::session::LiveHook;
-use crate::terminal::frontend::render::report::retry_reason;
-use crate::terminal::frontend::tool_presentation::identifying_argument;
 
 pub const TURN_STARTED: &str = "turn_started";
 pub const REPLY_ACCEPTED: &str = "reply_accepted";

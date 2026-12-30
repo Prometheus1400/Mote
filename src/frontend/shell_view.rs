@@ -5,11 +5,10 @@
 use std::collections::{HashMap, VecDeque};
 
 use crate::contracts::{Call, Entry, Outcome, Status};
+use crate::sanitize::sanitize_text;
 use crate::terminal::frontend::native::render_tool_group;
 use crate::terminal::frontend::render::wrap_line;
-use crate::terminal::frontend::styled::{
-    Span, StyledLine, Token, sanitize_text, tokens, wrap_styled_line,
-};
+use crate::terminal::frontend::styled::{Span, StyledLine, Token, tokens, wrap_styled_line};
 use crate::terminal::frontend::tool_presentation::ToolPresentation;
 use crate::terminal::frontend::ui_helpers::strip_ansi;
 use crate::user_shell::{ShellCommand, ShellRecord};

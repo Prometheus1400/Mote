@@ -174,7 +174,7 @@ A span with a `url` is a hyperlink, written as OSC 8:
 { text = "PR #59", url = "https://example.com/pull/59", token = "markdown.link" }
 ```
 
-The field is the only way to make one. Mote [removes escape sequences](../../src/frontend/styled.rs) from all text it draws, because that text can come from a model or a tool, so it writes the escape itself from a URL it has [checked](../../src/frontend/link.rs): `http`, `https` or `mailto`, printable ASCII without spaces, at most 2048 bytes. The check keeps a URL from ending the sequence early and keeps a click from reaching `file:` or an application's own scheme. The link stays with its text through the `mote.ui` helpers, wrapping and redraws, and a label that wraps is one link on all its rows.
+The field is the only way to make one. Mote [removes escape sequences](../../src/sanitize.rs) from all text it draws, because that text can come from a model or a tool, so it writes the escape itself from a URL it has [checked](../../src/frontend/link.rs): `http`, `https` or `mailto`, printable ASCII without spaces, at most 2048 bytes. The check keeps a URL from ending the sequence early and keeps a click from reaching `file:` or an application's own scheme. The link stays with its text through the `mote.ui` helpers, wrapping and redraws, and a label that wraps is one link on all its rows.
 
 Mote does not ask whether the terminal supports hyperlinks. One that does not ignores the sequence and shows the text alone. Links in a model's Markdown are still drawn as `label (url)`, so the reader sees where a label the model chose leads.
 

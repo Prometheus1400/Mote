@@ -73,6 +73,7 @@ use super::tool_presentation::{
 };
 use crate::contracts::{Call, CallActivity, Entry, Fault, NATIVE_OWNER, Outcome, Record, ViewWhen};
 use crate::extensions::host::Loaded;
+use crate::sanitize::sanitize_text;
 
 pub use crate::contracts::{
     ActionScope, RefreshRequest, ViewActionRegistration, ViewRegistration, ViewSnapshot,
@@ -1330,7 +1331,7 @@ fn failure_row(key: &ViewKey, fault: &Fault, width: usize) -> StyledLine {
         },
         None => reason,
     };
-    let text = super::styled::sanitize_text(&format!(" {key} failed to draw: {reason}"));
+    let text = sanitize_text(&format!(" {key} failed to draw: {reason}"));
     let text = super::styled::truncate_text(&text, width.max(1), true);
     StyledLine::new(vec![Span::new(text, Token::new(tokens::ERROR))])
 }

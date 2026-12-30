@@ -1,10 +1,10 @@
-//! When a failed model request is sent again, and how long the loop waits
-//! first. [`RetryPolicy::DEFAULT`] holds every number.
+//! When a failed model request is sent again, how long the loop waits first,
+//! and what failed. [`RetryPolicy::DEFAULT`] holds every number.
 
 use std::hash::{BuildHasher, Hasher};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::contracts::{ModelError, READ_TIMEOUT_CODE};
+use crate::contracts::{ModelError, READ_TIMEOUT_CODE, RetryWait};
 
 /// How transient model failures are retried (decision 0101).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -167,6 +167,51 @@ fn http_date(value: &str) -> Option<u64> {
     let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
     let days = year * 365 + year / 4 - year / 100 + year / 400 + day_of_year - 719_468;
     Some(days * 86_400 + hour * 3600 + minute * 60 + second)
+}
+
+/// What a transient failure was.
+#[derive(Clone, Copy)]
+pub(crate) enum Cause {
+    RateLimited,
+    Overloaded,
+    ServerError,
+    Unreachable,
+    Dropped,
+    Silent,
+    Other,
+}
+
+pub(crate) fn cause(error: &ModelError) -> Cause {
+    let code = error.code.as_deref().unwrap_or_default();
+    match (error.http_status, code) {
+        (Some(429), _) | (_, "rate_limit_error" | "rate_limit_exceeded") => Cause::RateLimited,
+        (Some(503 | 529), _) | (_, "overloaded_error" | "service_unavailable") => Cause::Overloaded,
+        (Some(500..=599), _) | (_, "server_error" | "internal_server_error" | "api_error") => {
+            Cause::ServerError
+        }
+        (None, READ_TIMEOUT_CODE) => Cause::Silent,
+        (None, "http_transient" | "transport_error") => Cause::Unreachable,
+        (None, "early_eof" | "web_stream_error") => Cause::Dropped,
+        _ => Cause::Other,
+    }
+}
+
+pub(crate) fn provider(error: &ModelError) -> &str {
+    error.provider.as_deref().unwrap_or("the provider")
+}
+
+/// Why a request is sent again: `openai overloaded`.
+pub fn retry_reason(wait: &RetryWait) -> String {
+    let name = provider(&wait.error);
+    match cause(&wait.error) {
+        Cause::RateLimited => format!("{name} rate limited"),
+        Cause::Overloaded => format!("{name} overloaded"),
+        Cause::ServerError => format!("{name} server error"),
+        Cause::Unreachable => format!("cannot reach {name}"),
+        Cause::Dropped => format!("lost the connection to {name}"),
+        Cause::Silent => format!("{name} stopped responding"),
+        Cause::Other => format!("{name} request failed"),
+    }
 }
 
 #[cfg(test)]

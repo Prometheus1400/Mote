@@ -55,7 +55,6 @@ use super::input::{
     EXTERNAL_EDITOR_KEY, InputEvent, PROMPT_SEARCH_KEY, PointerInput, PointerKind,
     TOGGLE_EXPANDED_KEYS, TOGGLE_THINKING_KEY,
 };
-use super::render::report::retry_reason;
 use super::session_port::{EffortDisplay, SessionAppearance};
 use super::shown::ShownAs;
 use super::styled::{Alignment, Span, StyledLine, Token};
@@ -70,6 +69,8 @@ use crate::contracts::{
     ViewData,
 };
 use crate::extensions::host::{AfterRequest, Loaded, UiComponent};
+use crate::retry::retry_reason;
+use crate::sanitize::sanitize_text;
 use serde_json::Value as JsonValue;
 
 /// Semantic tokens registered by the Phase 8A/8B contract. Style callbacks
@@ -568,11 +569,7 @@ fn status_item_spans(item: &StatusItem, display: &StatusDisplay) -> Vec<Span> {
     let Some(value) = status_field_text(item.field, display) else {
         return Vec::new();
     };
-    let text = format!(
-        "{}{}",
-        super::styled::sanitize_text(&item.label),
-        super::styled::sanitize_text(&value)
-    );
+    let text = format!("{}{}", sanitize_text(&item.label), sanitize_text(&value));
     vec![Span::new(text, Token::new(status_token(item, display)))]
 }
 
@@ -585,7 +582,7 @@ pub fn render_status_frame(
     width: usize,
 ) -> Vec<StyledLine> {
     let width = width.max(1);
-    let separator = super::styled::sanitize_text(&presentation.separator);
+    let separator = sanitize_text(&presentation.separator);
     let build_side = |items: &[StatusItem]| -> Vec<Span> {
         let mut spans = Vec::new();
         for item in items {

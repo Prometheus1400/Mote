@@ -19,7 +19,7 @@ mod arguments;
 mod group_context;
 
 use anyhow::Context as _;
-use arguments::{DisplayArguments, complete_arguments, display_arguments};
+use arguments::complete_arguments;
 use group_context::group_call_context;
 use std::collections::HashMap;
 
@@ -29,14 +29,16 @@ use super::spacing::{DEFAULT_GAP, is_unpainted_blank};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::call_arguments::{DisplayArguments, display_arguments};
 use crate::contracts::{
     AgentMessage, Call, Entry, Image, Outcome, Pos, Record, Reply, Status, ToolPreview,
 };
 use crate::extensions::host::{Loaded, ToolDisplay, UiComponent};
+use crate::sanitize::{strip_escape_sequences, truncate_inline};
 use crate::terminal::frontend::render::markdown::MarkdownStyle;
 use crate::terminal::frontend::render::{MessagePrefixes, render_record_styled_with_style};
 use crate::terminal::frontend::styled::{
-    Span, StyledLine, Token, pad_spans, strip_escape_sequences, tokens, wrap_styled_line,
+    Span, StyledLine, Token, pad_spans, tokens, wrap_styled_line,
 };
 use crate::terminal::frontend::ui_helpers::strip_ansi;
 use crate::terminal::frontend::views::parse_ui_lines;
@@ -1416,32 +1418,6 @@ fn bound_text(text: &str, max_bytes: usize) -> BoundedText {
         line_count,
         nonempty_line_count,
     }
-}
-
-/// The argument that says what a call is about, in one line, with a secret
-/// masked. `hint` names it when the tool declared one.
-pub(crate) fn identifying_argument(call: &Call, hint: Option<&str>) -> Option<String> {
-    const MAX_BYTES: usize = 200;
-    let parsed: Option<Value> = serde_json::from_str(&call.args).ok();
-    let arguments = parsed.as_ref().and_then(Value::as_object);
-    Some(display_arguments(arguments, hint, MAX_BYTES).primary).filter(|text| !text.is_empty())
-}
-
-fn truncate_inline(text: &str, max_bytes: usize) -> String {
-    let clean = crate::terminal::frontend::styled::sanitize_text(text);
-    if clean.len() <= max_bytes {
-        return clean;
-    }
-    if max_bytes == 0 {
-        return String::new();
-    }
-    let mut end = max_bytes.saturating_sub('…'.len_utf8());
-    while end > 0 && !clean.is_char_boundary(end) {
-        end -= 1;
-    }
-    let mut bounded = clean[..end].to_string();
-    bounded.push('…');
-    bounded
 }
 
 fn first_nonempty_line(text: &str) -> &str {

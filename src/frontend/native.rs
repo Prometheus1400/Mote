@@ -5,12 +5,13 @@
 use std::collections::HashMap;
 
 use crate::contracts::{AgentMessage, Call, MessageStatus, Outcome, PendingInput, PendingKind};
+use crate::sanitize::sanitize_text;
 use crate::terminal::frontend::composer::ComposerPresentation;
 use crate::terminal::frontend::render::{apply_message_prefix, message_body_width};
 use crate::terminal::frontend::spacing::DEFAULT_GAP;
 use crate::terminal::frontend::styled::{
-    Attributes, Padding, Span, StyledLine, Token, display_width, sanitize_text, tokens,
-    truncate_spans, truncate_text, wrap_styled_line,
+    Attributes, Padding, Span, StyledLine, Token, display_width, tokens, truncate_spans,
+    truncate_text, wrap_styled_line,
 };
 use crate::terminal::frontend::tool_presentation::{
     PresentationLimits, ToolChild, ToolInput, ToolKind, ToolPresentation, ToolState,

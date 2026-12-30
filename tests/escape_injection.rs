@@ -24,7 +24,7 @@ async fn the_hooks_of_a_look_cannot_be_used_to_control_the_terminal() {
 
 #[test]
 fn sanitizer_keeps_joiners_and_right_to_left_letters() {
-    use mote::terminal::frontend::styled::sanitize_text;
+    use mote::sanitize::sanitize_text;
     let text = "a\u{200d}b\u{0301} \u{05d0}\u{0627}";
     assert_eq!(sanitize_text(text), text);
 }
