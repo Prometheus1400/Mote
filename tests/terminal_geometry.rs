@@ -1246,6 +1246,105 @@ fn replay_empty_transcript_clears_history_then_clears_empty_live_frame() {
 }
 
 #[test]
+fn replay_keeps_live_frame_at_the_bottom_when_the_transcript_is_short() {
+    let writer = SharedWriter::default();
+    let mut term = Terminal::new(30, 8);
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 8, 30, 8).unwrap();
+    let rows = (0..6)
+        .map(|index| format!("OLD-{index:02}"))
+        .collect::<Vec<_>>();
+    sink.commit(&rows).unwrap();
+    sink.live(&["LIVE-A".to_string(), "LIVE-B".to_string()])
+        .unwrap();
+    pump(&mut term, &writer, &mut seen);
+    assert_eq!(term.main.text_rows()[7].trim(), "LIVE-B");
+
+    // A transient taller frame (such as an open menu) pushes the live frame
+    // off the bottom; the composer was still bottom-anchored before it.
+    sink.live(&[
+        "MENU-0".to_string(),
+        "MENU-1".to_string(),
+        "LIVE-A".to_string(),
+        "LIVE-B".to_string(),
+    ])
+    .unwrap();
+    pump(&mut term, &writer, &mut seen);
+    sink.live(&["LIVE-A".to_string(), "LIVE-B".to_string()])
+        .unwrap();
+    pump(&mut term, &writer, &mut seen);
+
+    let rebuilt = [StyledLine::plain("SHORT-A"), StyledLine::plain("SHORT-B")];
+    sink.replace_styled(&rebuilt).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    let screen = term.main.text_rows();
+    assert!(
+        screen[..4].iter().all(|row| row.trim().is_empty()),
+        "rows above the short replay are blank: {screen:?}"
+    );
+    assert_eq!(screen[4].trim(), "SHORT-A");
+    assert_eq!(screen[5].trim(), "SHORT-B");
+    assert_eq!(screen[6].trim(), "LIVE-A");
+    assert_eq!(screen[7].trim(), "LIVE-B");
+    assert!(term.scrollback.is_empty());
+
+    sink.replace_styled(&[]).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    let screen = term.main.text_rows();
+    assert!(
+        screen[..6].iter().all(|row| row.trim().is_empty()),
+        "an empty replay keeps the live frame at the bottom: {screen:?}"
+    );
+    assert_eq!(screen[6].trim(), "LIVE-A");
+    assert_eq!(screen[7].trim(), "LIVE-B");
+    assert!(term.scrollback.is_empty());
+}
+
+#[test]
+fn replacement_draws_the_final_live_frame_at_the_bottom() {
+    let writer = SharedWriter::default();
+    let mut term = Terminal::new(30, 8);
+    let mut seen = 0;
+    let mut sink = RatatuiSink::new_with_size(writer.clone(), 8, 30, 8).unwrap();
+    let tall = ["TALL-A", "TALL-B", "TALL-C", "TALL-D"]
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+    sink.commit(&[
+        "OLD-00".to_string(),
+        "OLD-01".to_string(),
+        "OLD-02".to_string(),
+        "OLD-03".to_string(),
+    ])
+    .unwrap();
+    sink.live(&tall).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    assert_eq!(term.main.text_rows()[7].trim(), "TALL-D");
+
+    let rebuilt = [StyledLine::plain("SHORT-A"), StyledLine::plain("SHORT-B")];
+    let live = [StyledLine::plain("LIVE-A"), StyledLine::plain("LIVE-B")];
+    let live_plain = ["LIVE-A".to_string(), "LIVE-B".to_string()];
+    sink.replace_styled_with_live(&rebuilt, &live).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    let screen = term.main.text_rows();
+    assert!(
+        screen[..4].iter().all(|row| row.trim().is_empty()),
+        "rows above the short replay are blank: {screen:?}"
+    );
+    assert_eq!(screen[4].trim(), "SHORT-A");
+    assert_eq!(screen[5].trim(), "SHORT-B");
+    assert_eq!(screen[6].trim(), "LIVE-A");
+    assert_eq!(screen[7].trim(), "LIVE-B");
+
+    // The loop's following live effect sees the same frame and draws nothing.
+    let before = writer.bytes().len();
+    sink.live(&live_plain).unwrap();
+    pump(&mut term, &writer, &mut seen);
+    assert_eq!(writer.bytes().len(), before);
+    assert_eq!(term.main.text_rows(), screen);
+}
+
+#[test]
 fn replay_write_failure_restores_terminal_modes_without_querying_cursor() {
     let written = SharedWriter::default();
     let (failing, fail_at) = FailOnceWriter::new(written.clone());

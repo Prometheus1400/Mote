@@ -138,6 +138,18 @@ pub trait OutputSink: Send {
     fn replace_styled(&mut self, _lines: &[StyledLine]) -> io::Result<()> {
         Ok(())
     }
+    /// Replace the retained inline transcript and draw the live frame that
+    /// will follow it, so the replacement can reserve the right rows for it.
+    /// Sinks that model the inline screen override this to draw both in one
+    /// operation; others record or emit them in order.
+    fn replace_styled_with_live(
+        &mut self,
+        lines: &[StyledLine],
+        live: &[StyledLine],
+    ) -> io::Result<()> {
+        self.replace_styled(lines)?;
+        self.live_styled(live)
+    }
     fn live_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
         self.live(&styled::to_plain_lines(lines))
     }
@@ -732,6 +744,10 @@ pub struct RatatuiSink<W: Write> {
     /// only render have none.
     modes: Option<TerminalModes>,
     prev_live: Option<LiveFrame>,
+    /// The live frame has reached the bottom of the screen (the transcript
+    /// fills the screen). A replay must not move the composer back up after
+    /// that, even if the rebuilt transcript or a transient frame is short.
+    filled_screen: bool,
     pointer_capture: bool,
     screen: Size,
     viewport: Rect,
@@ -935,6 +951,7 @@ impl<W: Write> RatatuiSink<W> {
             restored: false,
             modes: None,
             prev_live: None,
+            filled_screen: false,
             pointer_capture: false,
             screen,
             viewport,
@@ -1272,6 +1289,9 @@ impl<W: Write> RatatuiSink<W> {
             self.history_rows as usize + desired_height as usize <= screen_height as usize;
         if known_had_live.is_none() && target_fits {
             let area = Rect::new(0, self.history_rows, width, desired_height);
+            if area.y as usize + area.height as usize >= screen_height as usize {
+                self.filled_screen = true;
+            }
             if let Some(previous) = self.prev_live.as_ref()
                 && previous.cells.area == area
             {
@@ -1354,6 +1374,10 @@ impl<W: Write> RatatuiSink<W> {
             .history_rows
             .min(screen_height.saturating_sub(desired_height));
         let area = Rect::new(0, self.history_rows, width, desired_height);
+        let filled = area.y as usize + area.height as usize >= screen_height as usize;
+        if filled {
+            self.filled_screen = true;
+        }
         let next = self.render_rows(area, planned);
         self.prev_live = Some(next);
         self.backend.cursor = Some(Position {
@@ -1530,13 +1554,42 @@ impl<W: Write> RatatuiSink<W> {
         self.synchronized(|sink| sink.write_prepared_replay(rows, widths))
     }
 
+    /// Blank rows to write above a rebuilt transcript so the live frame
+    /// keeps its bottom position when the transcript is shorter than the
+    /// screen. A rebuild must never move the composer up once the screen
+    /// has filled: rows stay top-anchored only on a transcript that never
+    /// reached the bottom (startup and short sessions).
+    fn replay_bottom_pad(&self, rows: usize) -> u16 {
+        let screen_height = self.screen.height.max(1) as usize;
+        if !self.filled_screen || self.live_lines.is_empty() {
+            return 0;
+        }
+        let (planned, _) = self.live_planned();
+        let live_height = planned.len().max(1).min(screen_height);
+        screen_height
+            .saturating_sub(live_height)
+            .saturating_sub(rows)
+            .min(u16::MAX as usize) as u16
+    }
+
     fn write_prepared_replay(
         &mut self,
         rows: &[styled::TypedLine],
         widths: Vec<u16>,
     ) -> io::Result<()> {
+        let pad = self.replay_bottom_pad(rows.len()) as usize;
         self.backend.clear_for_replay(self.purge_scrollback)?;
         self.forget_caret();
+        // With an empty transcript, the live frame advances past the blank
+        // rows itself; with rows, the first row lands on the row below them.
+        let blanks = if rows.is_empty() {
+            pad.saturating_sub(1)
+        } else {
+            pad
+        };
+        for _ in 0..blanks {
+            self.write_bytes(b"\r\n")?;
+        }
         for (index, row) in rows.iter().enumerate() {
             if index > 0 {
                 self.write_bytes(b"\r\n")?;
@@ -1549,8 +1602,11 @@ impl<W: Write> RatatuiSink<W> {
         }
         let width = self.screen.width.max(1);
         let screen_height = self.screen.height.max(1);
-        self.committed_widths = widths;
-        self.history_rows = rows.len().min(screen_height as usize) as u16;
+        let mut committed_widths = Vec::with_capacity(pad + widths.len());
+        committed_widths.resize(pad, 0);
+        committed_widths.extend(widths);
+        self.committed_widths = committed_widths;
+        self.history_rows = (pad + rows.len()).min(screen_height as usize) as u16;
         self.pending_resize_push = 0;
         self.prev_live = None;
         self.last_live = None;
@@ -1692,6 +1748,15 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
         }
     }
 
+    fn replace_styled_with_live(
+        &mut self,
+        lines: &[StyledLine],
+        live: &[StyledLine],
+    ) -> io::Result<()> {
+        self.live_lines = live.to_vec();
+        self.replace_styled(lines)
+    }
+
     fn live(&mut self, lines: &[String]) -> io::Result<()> {
         self.live_styled(&styled::from_plain_lines(lines))
     }
@@ -1743,6 +1808,7 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
             sink.screen = new_size;
             sink.backend.size_override = Some(new_size);
             let had_live = sink.clear_old_live()?;
+            sink.filled_screen = false;
             sink.draw_live_action(Some(had_live))
         })
     }
@@ -1760,6 +1826,7 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
                 sink.history_rows = sink.history_rows.min(sink.screen.height.max(1) - 1);
             }
             sink.last_live = None;
+            sink.filled_screen = false;
             sink.live_lines.clear();
             Ok(())
         })?;
