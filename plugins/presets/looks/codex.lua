@@ -151,7 +151,7 @@ return function(mote)
 		},
 		usage = {
 			separator = " · ",
-			dashboard = { label = "usage:", max_rows = 2, separator = " · " },
+			tokens = { dim = "text.muted", accent = "text.muted" },
 		},
 	}
 end

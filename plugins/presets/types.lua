@@ -20,6 +20,7 @@
 ---@field ask? MoteAskLook
 ---@field dock? table
 ---@field subagents? table
+---@field usage? table
 ---@field processes? table
 
 ---@class MotePresetsOptions

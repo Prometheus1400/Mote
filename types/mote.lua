@@ -1778,35 +1778,35 @@ function mote.model.request(request) end
 function mote.model.list() end
 
 ---@class MoteHttpRequest
----@field connection string a connected connection (`chatgpt`, `api-key`, `anthropic`, `opencode-go`, or a name from `connections.json`) whose credential authenticates the call
----@field url string `https://…` on the connection's provider origin, or a root-relative path such as `/api/v1/key` on that origin
----@field method? "GET"|"POST" defaults to `"GET"`
----@field headers? table<string, string> extra headers; credential, cookie and framing headers are refused
----@field body? string request body, POST only
----@field timeout_ms? number 100–60000, defaults to 15000
----@field max_bytes? number largest response body to read, 1–4194304, defaults to 512000
+---@field connection string a connection name from `/login` or `connections.json` (`chatgpt`, `anthropic`, or a configured endpoint name such as `openrouter` or `deepseek`)
+---@field url string a root-relative path such as `/backend-api/wham/usage` on that connection's origin, or a full `https://…` URL on that origin; `chatgpt` allows only `/backend-api/wham/usage` on `https://chatgpt.com` and `anthropic` allows only `/api/oauth/usage` on `https://api.anthropic.com` (with an OAuth token)
 
 ---@class MoteHttpResponse
----@field status number HTTP status
----@field headers table<string, string> lowercase header names (`set-cookie` is omitted; repeated values are joined with `, `)
----@field body string the response body
+---@field status number HTTP status (including non-2xx statuses)
+---@field body string the response body (at most 512,000 bytes)
 
----`mote.http` — HTTP with a connection's own credential.
+---`mote.http` — read-only GET requests with a connection's own credential.
 ---
----Credentials stay in Rust: Mote injects them for `connection`, checks that
----the URL is on that connection's origin (or resolves a leading `/path`
----against it), and refuses redirects, cross-origin URLs and bodies past
----`max_bytes`. Only `GET` and `POST` are supported, and the request fails with
----an error on network failure, a timeout, or when no credential is stored.
+---Credentials stay in Rust. Mote reads the connection's stored key or OAuth
+---token, refuses cross-origin URLs and redirects, and reads at most 512 KB
+---with a 15-second timeout. When the session's active model uses `connection`
+---and has a chosen sign-in account, the request uses that same account.
+---Only `GET` is supported; extensions cannot set headers or a request body,
+---and response headers are not returned.
+---
+---`chatgpt` and `anthropic` (OAuth tokens only) check fixed usage endpoints.
+---A configured endpoint from `connections.json` may call its own origin's
+---usage or balance endpoint. `api-key` and `opencode-go` have no usage
+---endpoint to query and return `"unavailable"`.
 ---
 ---```lua
 ---mote.commands.register("key-spend", function()
----    local ok, reply = pcall(mote.http.request, {
+---    local reply, reason = mote.http.request({
 ---        connection = "openrouter",
 ---        url = "/api/v1/key",
 ---    })
----    if not ok then
----        mote.ui.notify(tostring(reply), { level = "error" })
+---    if not reply then
+---        mote.ui.notify("No usage reading: " .. tostring(reason), { level = "info" })
 ---        return
 ---    end
 ---    mote.ui.notify(("HTTP %d: %s"):format(reply.status, reply.body))
@@ -1815,10 +1815,15 @@ function mote.model.list() end
 ---@class MoteHttpApi
 mote.http = {}
 
----Make an authenticated GET or POST to `connection`'s provider origin. Yields
+---Make a read-only GET to `connection`'s allowed usage or balance URL. Yields
 ---until the request finishes; call it from a command, timer or event callback.
+---Returns the response, or `nil` and a reason: `"unavailable"` (no credential or
+---no usage endpoint for this connection), `"denied"` (the provider refused the
+---credential), or a sanitized transport error message. Raises on an invalid
+---URL or unknown option field, and fails with `Fault::Cancelled` when cancelled.
 ---@param request MoteHttpRequest
----@return MoteHttpResponse
+---@return MoteHttpResponse? response
+---@return string? reason
 function mote.http.request(request) end
 
 ---Session reasoning-effort view. `requested` is the confirmed choice

@@ -18,7 +18,7 @@ use tracing::Instrument;
 
 use mote::context_usage::WindowSource;
 use mote::contracts::{
-    CancelToken, ConnectionHttp, ConnectionHttpError, ConnectionHttpMethod, ConnectionHttpRequest,
+    CancelToken, ConnectionHttp, ConnectionHttpError, ConnectionHttpRequest,
     ConnectionHttpResponse, Fault, Model, ModelAddress, ModelError, ModelResolver, Pending, Reply,
     Request, ResultOf, Stop,
 };
@@ -1621,37 +1621,9 @@ fn guarded_chatgpt_source(
     })
 }
 
-const CONNECTION_HTTP_MIN_TIMEOUT: Duration = Duration::from_millis(100);
-const CONNECTION_HTTP_MAX_TIMEOUT: Duration = Duration::from_secs(60);
-const CONNECTION_HTTP_MAX_BYTES: usize = 4 * 1024 * 1024;
-const CONNECTION_HTTP_MAX_BODY_BYTES: usize = 64 * 1024;
-const CONNECTION_HTTP_MAX_HEADERS: usize = 64;
+const CONNECTION_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+const CONNECTION_HTTP_MAX_BYTES: usize = 512_000;
 const CONNECTION_HTTP_MAX_URL_BYTES: usize = 8192;
-
-/// Headers an extension may never supply: credentials, framing and routing
-/// fields belong to the host.
-fn connection_http_forbidden_header(name: &str) -> bool {
-    matches!(
-        name,
-        "authorization"
-            | "proxy-authorization"
-            | "cookie"
-            | "cookie2"
-            | "set-cookie"
-            | "set-cookie2"
-            | "host"
-            | "content-length"
-            | "transfer-encoding"
-            | "connection"
-            | "upgrade"
-            | "te"
-            | "trailer"
-            | "keep-alive"
-            | "expect"
-            | "x-api-key"
-            | "chatgpt-account-id"
-    )
-}
 
 fn connection_http_url(raw: &str, origins: &[String]) -> Result<reqwest::Url, ConnectionHttpError> {
     if raw.len() > CONNECTION_HTTP_MAX_URL_BYTES {
@@ -1690,58 +1662,6 @@ fn connection_http_url(raw: &str, origins: &[String]) -> Result<reqwest::Url, Co
 
 fn connection_http_origin(url: &reqwest::Url) -> String {
     url.origin().ascii_serialization()
-}
-
-fn validate_connection_http_headers(
-    headers: &[(String, String)],
-) -> Result<Vec<(String, String)>, ConnectionHttpError> {
-    if headers.len() > CONNECTION_HTTP_MAX_HEADERS {
-        return Err(ConnectionHttpError::Invalid(format!(
-            "no more than {CONNECTION_HTTP_MAX_HEADERS} headers are allowed"
-        )));
-    }
-    let mut checked = Vec::with_capacity(headers.len());
-    for (name, value) in headers {
-        let name = name.trim().to_ascii_lowercase();
-        if name.is_empty() || name.len() > 64 {
-            return Err(ConnectionHttpError::Invalid(
-                "a request header name is not valid".to_string(),
-            ));
-        }
-        if connection_http_forbidden_header(&name) {
-            return Err(ConnectionHttpError::Invalid(format!(
-                "the header `{name}` cannot be set by an extension"
-            )));
-        }
-        let parsed = reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
-            ConnectionHttpError::Invalid("a request header name is not valid".to_string())
-        })?;
-        if value.len() > 8192 || value.contains('\r') || value.contains('\n') {
-            return Err(ConnectionHttpError::Invalid(
-                "a request header value is not valid".to_string(),
-            ));
-        }
-        reqwest::header::HeaderValue::from_str(value).map_err(|_| {
-            ConnectionHttpError::Invalid("a request header value is not valid".to_string())
-        })?;
-        checked.push((parsed.as_str().to_string(), value.clone()));
-    }
-    Ok(checked)
-}
-
-fn connection_http_insert_header(
-    headers: &mut reqwest::header::HeaderMap,
-    name: &str,
-    value: &str,
-) -> Result<(), ConnectionHttpError> {
-    let name = reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
-        ConnectionHttpError::Invalid("a connection header name is not valid".to_string())
-    })?;
-    let value = reqwest::header::HeaderValue::from_str(value).map_err(|_| {
-        ConnectionHttpError::Invalid("a connection header value is not valid".to_string())
-    })?;
-    headers.insert(name, value);
-    Ok(())
 }
 
 /// The ChatGPT account ID lives in the OAuth access token, never in the
@@ -1805,13 +1725,11 @@ fn connection_http_origins(
     connection: &str,
 ) -> Result<Vec<String>, ConnectionHttpError> {
     match connection {
-        CHATGPT_CONNECTION_ID => Ok(vec![
-            "https://chatgpt.com".to_string(),
-            "https://api.openai.com".to_string(),
-        ]),
-        API_KEY_CONNECTION_ID => Ok(vec!["https://api.openai.com".to_string()]),
+        CHATGPT_CONNECTION_ID => Ok(vec!["https://chatgpt.com".to_string()]),
         ANTHROPIC_CONNECTION_ID => Ok(vec!["https://api.anthropic.com".to_string()]),
-        OPENCODE_GO_CONNECTION_ID => Ok(vec!["https://opencode.ai".to_string()]),
+        API_KEY_CONNECTION_ID | OPENCODE_GO_CONNECTION_ID => Err(ConnectionHttpError::Unavailable(
+            format!("connection `{connection}` has no read-only usage endpoint"),
+        )),
         _ => {
             let endpoint = state.endpoints.get(connection).ok_or_else(|| {
                 ConnectionHttpError::Unavailable(format!("no connection named `{connection}`"))
@@ -1822,25 +1740,31 @@ fn connection_http_origins(
     }
 }
 
+/// Built-in connections may only reach their documented usage endpoint.
+fn connection_http_builtin_path(connection: &str) -> Option<&'static str> {
+    match connection {
+        CHATGPT_CONNECTION_ID => Some("/backend-api/wham/usage"),
+        ANTHROPIC_CONNECTION_ID => Some("/api/oauth/usage"),
+        _ => None,
+    }
+}
+
 async fn connection_http_target(
     state: &Arc<RuntimeState>,
     connection: &str,
+    account: Option<String>,
     cancel: &CancelToken,
 ) -> Result<ConnectionHttpTarget, ConnectionHttpError> {
-    let key_auth = |connection: &str| -> Result<Vec<(String, String)>, ConnectionHttpError> {
-        let secret = state.stored_key(connection).map_err(connection_http_auth)?;
-        Ok(mote::providers::RequestAuth::Bearer
-            .header(&secret)
-            .into_iter()
-            .collect())
-    };
     match connection {
         CHATGPT_CONNECTION_ID => {
-            let source = mote::providers::auth::ChatGptCredentialSource::new(
+            let mut source = mote::providers::auth::ChatGptCredentialSource::new(
                 CHATGPT_CONNECTION_ID,
                 state.accounts.clone(),
                 state.refresher.clone(),
             );
+            if let Some(account_id) = account {
+                source = source.with_account(account_id);
+            }
             let credential = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Err(ConnectionHttpError::Cancelled),
@@ -1861,28 +1785,25 @@ async fn connection_http_target(
                 ],
             })
         }
-        API_KEY_CONNECTION_ID => Ok(ConnectionHttpTarget {
-            headers: Vec::new(),
-            auth: key_auth(connection)?,
-        }),
         ANTHROPIC_CONNECTION_ID => {
             let secret = state.stored_key(connection).map_err(connection_http_auth)?;
-            // Claude subscription tokens (`sk-ant-oat…`) authenticate with
-            // Bearer; platform API keys use x-api-key.
-            let auth = if secret.trim_start().starts_with("sk-ant-oat") {
-                mote::providers::RequestAuth::Bearer.header(&secret)
-            } else {
-                mote::providers::RequestAuth::Header("x-api-key".to_string()).header(&secret)
-            };
+            if !secret.trim_start().starts_with("sk-ant-oat") {
+                return Err(ConnectionHttpError::Unavailable(
+                    "Claude usage limits need an OAuth subscription token (`sk-ant-oat…`)"
+                        .to_string(),
+                ));
+            }
             Ok(ConnectionHttpTarget {
-                headers: Vec::new(),
-                auth: auth.into_iter().collect(),
+                headers: vec![
+                    ("anthropic-version".to_string(), "2023-06-01".to_string()),
+                    (
+                        "anthropic-beta".to_string(),
+                        "claude-code-20250219,oauth-2025-04-20".to_string(),
+                    ),
+                ],
+                auth: vec![("authorization".to_string(), format!("Bearer {secret}"))],
             })
         }
-        OPENCODE_GO_CONNECTION_ID => Ok(ConnectionHttpTarget {
-            headers: Vec::new(),
-            auth: key_auth(connection)?,
-        }),
         _ => {
             let endpoint = state.endpoints.get(connection).ok_or_else(|| {
                 ConnectionHttpError::Unavailable(format!("no connection named `{connection}`"))
@@ -1915,6 +1836,21 @@ async fn connection_http_target(
     }
 }
 
+fn connection_http_insert_header(
+    headers: &mut reqwest::header::HeaderMap,
+    name: &str,
+    value: &str,
+) -> Result<(), ConnectionHttpError> {
+    let name = reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
+        ConnectionHttpError::Invalid("a connection header name is not valid".to_string())
+    })?;
+    let value = reqwest::header::HeaderValue::from_str(value).map_err(|_| {
+        ConnectionHttpError::Invalid("a connection header value is not valid".to_string())
+    })?;
+    headers.insert(name, value);
+    Ok(())
+}
+
 async fn connection_http_request(
     state: &Arc<RuntimeState>,
     req: ConnectionHttpRequest,
@@ -1922,38 +1858,9 @@ async fn connection_http_request(
 ) -> Result<ConnectionHttpResponse, ConnectionHttpError> {
     let ConnectionHttpRequest {
         connection,
-        method,
         url: raw_url,
-        headers,
-        body,
-        timeout,
-        max_bytes,
+        account,
     } = req;
-    if timeout < CONNECTION_HTTP_MIN_TIMEOUT || timeout > CONNECTION_HTTP_MAX_TIMEOUT {
-        return Err(ConnectionHttpError::Invalid(format!(
-            "timeout must be between {} and {} ms",
-            CONNECTION_HTTP_MIN_TIMEOUT.as_millis(),
-            CONNECTION_HTTP_MAX_TIMEOUT.as_millis()
-        )));
-    }
-    if max_bytes == 0 || max_bytes > CONNECTION_HTTP_MAX_BYTES {
-        return Err(ConnectionHttpError::Invalid(format!(
-            "max_bytes must be between 1 and {CONNECTION_HTTP_MAX_BYTES}"
-        )));
-    }
-    if method == ConnectionHttpMethod::Get && body.is_some() {
-        return Err(ConnectionHttpError::Invalid(
-            "a GET request cannot have a body".to_string(),
-        ));
-    }
-    if body
-        .as_ref()
-        .is_some_and(|bytes| bytes.len() > CONNECTION_HTTP_MAX_BODY_BYTES)
-    {
-        return Err(ConnectionHttpError::Invalid(format!(
-            "the request body must not exceed {CONNECTION_HTTP_MAX_BODY_BYTES} bytes"
-        )));
-    }
     let origins = connection_http_origins(state, &connection)?;
     let url = connection_http_url(&raw_url, &origins)?;
     let origin = connection_http_origin(&url);
@@ -1962,65 +1869,45 @@ async fn connection_http_request(
             "connection `{connection}` cannot send a request to that address"
         )));
     }
+    if let Some(path) = connection_http_builtin_path(&connection)
+        && url.path() != path
+    {
+        return Err(ConnectionHttpError::Invalid(format!(
+            "connection `{connection}` only allows GET {path}"
+        )));
+    }
     let linked = CancelToken::linked([cancel, state.shutdown.clone()]);
     if linked.is_cancelled() {
         return Err(ConnectionHttpError::Cancelled);
     }
-    let target = connection_http_target(state, &connection, &linked).await?;
-    let mut request_headers = reqwest::header::HeaderMap::new();
-    for (name, value) in &target.headers {
-        connection_http_insert_header(&mut request_headers, name, value)?;
-    }
-    for (name, value) in validate_connection_http_headers(&headers)? {
-        connection_http_insert_header(&mut request_headers, &name, &value)?;
-    }
-    for (name, value) in &target.auth {
-        connection_http_insert_header(&mut request_headers, name, value)?;
-    }
     let client = state.http_client.clone();
+    let inner_cancel = linked.clone();
     let work = async move {
-        let method = match method {
-            ConnectionHttpMethod::Get => reqwest::Method::GET,
-            ConnectionHttpMethod::Post => reqwest::Method::POST,
-        };
-        let mut builder = client.request(method, url).headers(request_headers);
-        if let Some(body) = body {
-            builder = builder.body(body);
+        let target = connection_http_target(state, &connection, account, &inner_cancel).await?;
+        let mut request_headers = reqwest::header::HeaderMap::new();
+        for (name, value) in &target.headers {
+            connection_http_insert_header(&mut request_headers, name, value)?;
         }
-        let response = builder.send().await.map_err(connection_http_transport)?;
+        for (name, value) in &target.auth {
+            connection_http_insert_header(&mut request_headers, name, value)?;
+        }
+        let response = client
+            .get(url)
+            .headers(request_headers)
+            .send()
+            .await
+            .map_err(connection_http_transport)?;
         if response.status().is_redirection() {
             return Err(ConnectionHttpError::Transport(
                 "the provider tried to redirect the request; redirects are refused".to_string(),
             ));
         }
         let status = response.status().as_u16();
-        let mut by_name: std::collections::BTreeMap<String, String> =
-            std::collections::BTreeMap::new();
-        for (name, value) in response.headers() {
-            let name = name.as_str().to_ascii_lowercase();
-            if name == "set-cookie" || name == "set-cookie2" {
-                continue;
-            }
-            if !by_name.contains_key(&name) && by_name.len() >= CONNECTION_HTTP_MAX_HEADERS {
-                continue;
-            }
-            let Ok(value) = value.to_str() else {
-                continue;
-            };
-            by_name
-                .entry(name)
-                .and_modify(|existing| {
-                    existing.push_str(", ");
-                    existing.push_str(value);
-                })
-                .or_insert_with(|| value.to_string());
-        }
-        let response_headers: Vec<(String, String)> = by_name.into_iter().collect();
         let mut collected = Vec::new();
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(connection_http_transport)?;
-            if collected.len().saturating_add(chunk.len()) > max_bytes {
+            if collected.len().saturating_add(chunk.len()) > CONNECTION_HTTP_MAX_BYTES {
                 return Err(ConnectionHttpError::Transport(
                     "the response was larger than the allowed limit".to_string(),
                 ));
@@ -2029,15 +1916,13 @@ async fn connection_http_request(
         }
         Ok(ConnectionHttpResponse {
             status,
-            headers: response_headers,
             body: collected,
         })
     };
-    let timed = tokio::time::timeout(timeout, work);
     tokio::select! {
         biased;
         _ = linked.cancelled() => Err(ConnectionHttpError::Cancelled),
-        result = timed => match result {
+        result = tokio::time::timeout(CONNECTION_HTTP_TIMEOUT, work) => match result {
             Err(_) => Err(ConnectionHttpError::Transport("the request timed out".to_string())),
             Ok(outcome) => outcome,
         },
@@ -2336,5 +2221,145 @@ impl ProviderActions for Runtime {
 
     fn logout(&self, arguments: Vec<String>) -> Pending<'_, ResultOf<String>> {
         Box::pin(async move { self.logout_inner(arguments).await })
+    }
+}
+
+#[cfg(test)]
+mod connection_http_target_tests {
+    use super::*;
+    use base64::Engine as _;
+    use mote::providers::auth::{
+        AccountRecord, AccountSignOut, AuthFailure, FakeAccountSource, FakeTokenRefresher,
+        ModelDiscovery,
+    };
+    use mote::providers::openai::OpenAiDecoder;
+    use mote::providers::opencode_go::NoopGoDiscovery;
+    use mote::providers::transport::ReqwestTransport;
+
+    struct OfflineAuth;
+
+    impl AccountSource for OfflineAuth {
+        fn accounts<'a>(
+            &'a self,
+            _cancel: CancelToken,
+        ) -> Pending<'a, Result<Vec<AccountRecord>, AuthFailure>> {
+            Box::pin(std::future::ready(Ok(Vec::new())))
+        }
+    }
+    impl TokenRefresher for OfflineAuth {
+        fn access_token<'a>(
+            &'a self,
+            _id: &'a str,
+            _cancel: CancelToken,
+        ) -> Pending<'a, Result<String, AuthFailure>> {
+            Box::pin(std::future::ready(Err(AuthFailure::unavailable(
+                "offline", "offline",
+            ))))
+        }
+    }
+    impl ModelDiscovery for OfflineAuth {
+        fn models<'a>(
+            &'a self,
+            _id: &'a str,
+            _cancel: CancelToken,
+        ) -> Pending<'a, Result<Vec<String>, AuthFailure>> {
+            Box::pin(std::future::ready(Ok(Vec::new())))
+        }
+    }
+    impl AccountSignOut for OfflineAuth {
+        fn sign_out<'a>(
+            &'a self,
+            _id: &'a str,
+            _cancel: CancelToken,
+        ) -> Pending<'a, Result<(), AuthFailure>> {
+            Box::pin(std::future::ready(Ok(())))
+        }
+    }
+    impl BrowserLogin for OfflineAuth {
+        fn login<'a>(
+            &'a self,
+            _id: Option<&'a str>,
+            _cancel: CancelToken,
+        ) -> Pending<'a, Result<String, AuthFailure>> {
+            Box::pin(std::future::ready(Err(AuthFailure::unavailable(
+                "offline", "offline",
+            ))))
+        }
+    }
+
+    fn jwt(chatgpt_account_id: &str) -> String {
+        let payload = serde_json::json!({
+            "https://api.openai.com/auth": { "chatgpt_account_id": chatgpt_account_id }
+        });
+        format!(
+            "e30.{}.sig",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload.to_string())
+        )
+    }
+
+    #[tokio::test]
+    async fn chatgpt_target_uses_selected_local_account_and_anthropic_needs_oauth() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        let endpoints = Arc::new(Endpoints::load(&config).unwrap());
+        let accounts = Arc::new(FakeAccountSource::new(vec![
+            AccountRecord::signed_in("local-a"),
+            AccountRecord::signed_in("local-b"),
+        ]));
+        let refresher = Arc::new(
+            FakeTokenRefresher::new()
+                .with_token("local-a", jwt("chatgpt-org-a"))
+                .with_token("local-b", jwt("chatgpt-org-b")),
+        );
+        let offline = Arc::new(OfflineAuth);
+        let runtime = Runtime::open_paths(
+            config,
+            temp.path().join("data"),
+            temp.path().join("cache"),
+            "s1".to_string(),
+            true,
+            RuntimeDeps {
+                accounts,
+                discovery: offline.clone(),
+                sign_out: offline.clone(),
+                refresher,
+                env: Arc::new(|name| {
+                    (name == "ANTHROPIC_API_KEY").then(|| "sk-ant-api03-not-oauth".to_string())
+                }),
+                client: super::ClientDeps {
+                    transport: Arc::new(ReqwestTransport::new(endpoints.clone()).unwrap()),
+                    decoder: Arc::new(OpenAiDecoder::new()),
+                },
+                endpoints,
+                anthropic_http: Arc::new(|_| Err(anyhow::anyhow!("offline test"))),
+                browser: offline,
+                go_discovery: Arc::new(NoopGoDiscovery),
+            },
+        )
+        .unwrap();
+        let state = &runtime.state;
+        let cancel = CancelToken::new();
+
+        let target = connection_http_target(
+            state,
+            CHATGPT_CONNECTION_ID,
+            Some("local-b".to_string()),
+            &cancel,
+        )
+        .await
+        .unwrap();
+        let token = target
+            .auth
+            .iter()
+            .find(|(name, _)| name == "authorization")
+            .map(|(_, value)| value.trim_start_matches("Bearer ").to_string())
+            .unwrap();
+        assert_eq!(chatgpt_account_id(&token).as_deref(), Some("chatgpt-org-b"));
+
+        match connection_http_target(state, ANTHROPIC_CONNECTION_ID, None, &cancel).await {
+            Ok(_) => panic!("non-OAuth Anthropic key must be unavailable"),
+            Err(err) => assert!(matches!(err, ConnectionHttpError::Unavailable(_)), "{err}"),
+        }
     }
 }

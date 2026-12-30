@@ -59,7 +59,7 @@
     },
     "mote.usage": {
       "path": "plugins/usage",
-      "description": "Subscription limits and API balances from provider usage endpoints and probes, in the footer, dashboard or a widget"
+      "description": "Read-only subscription limits and balances in the footer and /usage, using provider usage endpoints without spending tokens"
     },
     "mote.vim": {
       "path": "plugins/vim",

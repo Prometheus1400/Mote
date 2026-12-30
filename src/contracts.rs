@@ -2217,43 +2217,26 @@ pub trait DirectModel: Send + Sync {
 }
 
 // ---------------------------------------------------------------------------
-// Authenticated HTTP for a configured connection. The host resolves and
-// injects credentials, binds the request to the connection's provider
-// origin, forbids redirects, and bounds time and response size. Callers
-// (extensions) supply only the path, method, safe headers and optional body.
+// Read-only authenticated GET for a configured connection. The host resolves
+// and injects credentials, binds the request to the connection's provider
+// origin (or exact usage endpoint), forbids redirects, and bounds time and
+// response size. Extensions supply only the connection and URL; account
+// selection is filled in by the session host.
 // ---------------------------------------------------------------------------
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConnectionHttpMethod {
-    Get,
-    Post,
-}
-
-impl ConnectionHttpMethod {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ConnectionHttpMethod::Get => "GET",
-            ConnectionHttpMethod::Post => "POST",
-        }
-    }
-}
 
 #[derive(Clone, Debug)]
 pub struct ConnectionHttpRequest {
     pub connection: String,
-    pub method: ConnectionHttpMethod,
     pub url: String,
-    pub headers: Vec<(String, String)>,
-    pub body: Option<Vec<u8>>,
-    pub timeout: Duration,
-    pub max_bytes: usize,
+    /// Local sign-in account selected for the session's active model on this
+    /// connection, filled in by the host so multi-account sign-ins bill the
+    /// account the user is talking to.
+    pub account: Option<String>,
 }
 
 #[derive(Clone, Debug)]
 pub struct ConnectionHttpResponse {
     pub status: u16,
-    /// Lowercase names, values joined by `, ` when a header repeats.
-    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
 

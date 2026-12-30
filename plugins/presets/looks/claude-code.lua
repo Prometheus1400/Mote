@@ -169,7 +169,6 @@ return function(mote)
 		},
 		usage = {
 			separator = " · ",
-			dashboard = { label = "limits:", max_rows = 2, separator = " · " },
 		},
 	}
 end

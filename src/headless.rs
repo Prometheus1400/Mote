@@ -44,9 +44,10 @@ use crate::context::{fn_appender, turn_appender};
 use crate::context_usage::WindowSource;
 use crate::contracts::{
     ActiveTurn, AgentMessage, Appender, ByteStore, CancelToken, CharEstimator, CommandHandler,
-    ConnectionHttp, ControlReply, DirectModel, DirectRequest, Entry, ExtensionEntry, Fault,
-    ForkRequest, InvokeOutcome, Limits, Model, ModelAddress, ModelResolver, Observe, OutcomeData,
-    Pending, PendingInput, PendingTurn, Pos, Preview, QueueChange, Request, ResultOf, Services,
+    ConnectionHttp, ConnectionHttpError, ConnectionHttpRequest, ConnectionHttpResponse,
+    ControlReply, DirectModel, DirectRequest, Entry, ExtensionEntry, Fault, ForkRequest,
+    InvokeOutcome, Limits, Model, ModelAddress, ModelResolver, Observe, OutcomeData, Pending,
+    PendingInput, PendingTurn, Pos, Preview, QueueChange, Request, ResultOf, Services,
     SessionBackend, SessionDescriptor, Status, StepEnd, Tools,
 };
 use crate::effort::{EffortChoice, EffortLevel};
@@ -735,6 +736,35 @@ pub struct HeadlessCore {
     retry: Mutex<RetryPolicy>,
 }
 
+/// Tags read-only connection HTTP calls with the local sign-in account of
+/// the session's active model when they target the same connection, so a
+/// multi-account sign-in queries the account the session is using.
+struct SessionConnectionHttp {
+    inner: Arc<dyn ConnectionHttp>,
+    weak: Weak<HeadlessCore>,
+}
+
+fn tag_connection_account(req: &mut ConnectionHttpRequest, active: Option<&ModelKey>) {
+    if req.account.is_none()
+        && let Some(key) = active
+        && key.connection == req.connection
+    {
+        req.account = key.account.clone();
+    }
+}
+
+impl ConnectionHttp for SessionConnectionHttp {
+    fn request(
+        &self,
+        mut req: ConnectionHttpRequest,
+        cancel: CancelToken,
+    ) -> Pending<'_, Result<ConnectionHttpResponse, ConnectionHttpError>> {
+        let active = self.weak.upgrade().and_then(|core| core.active_model_key());
+        tag_connection_account(&mut req, active.as_ref());
+        self.inner.request(req, cancel)
+    }
+}
+
 impl HeadlessCore {
     fn try_op(&self) -> ResultOf<tokio::sync::OwnedMutexGuard<()>> {
         Arc::clone(&self.op_lock)
@@ -750,7 +780,13 @@ impl HeadlessCore {
     }
 
     pub fn set_connection_http(&self, http: Arc<dyn ConnectionHttp>) {
-        *self.connection_http.lock().unwrap() = Some(http);
+        let wrapped = self.weak_self().map(|weak| {
+            Arc::new(SessionConnectionHttp {
+                inner: http.clone(),
+                weak,
+            }) as Arc<dyn ConnectionHttp>
+        });
+        *self.connection_http.lock().unwrap() = Some(wrapped.unwrap_or(http));
     }
 
     fn connection_http(&self) -> Option<Arc<dyn ConnectionHttp>> {
@@ -4382,5 +4418,30 @@ mod effort_cycle_tests {
             next_effort_level(EffortChoice::Level(XHigh), &[Off, High]),
             Off
         );
+    }
+}
+
+#[cfg(test)]
+mod connection_account_tests {
+    use super::*;
+
+    #[test]
+    fn tags_only_matching_connection() {
+        let mut req = ConnectionHttpRequest {
+            connection: "chatgpt".to_string(),
+            url: "https://chatgpt.com/backend-api/wham/usage".to_string(),
+            account: None,
+        };
+        let key = ModelKey::new("chatgpt", Some("local-acct".to_string()), "gpt-5");
+        tag_connection_account(&mut req, Some(&key));
+        assert_eq!(req.account.as_deref(), Some("local-acct"));
+
+        let mut other = ConnectionHttpRequest {
+            connection: "other".to_string(),
+            url: "https://example.com/usage".to_string(),
+            account: None,
+        };
+        tag_connection_account(&mut other, Some(&key));
+        assert_eq!(other.account, None);
     }
 }

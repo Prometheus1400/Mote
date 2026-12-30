@@ -293,16 +293,9 @@ impl ConnectionHttp for ScriptedHttp {
         req: ConnectionHttpRequest,
         _cancel: CancelToken,
     ) -> Pending<'_, Result<ConnectionHttpResponse, ConnectionHttpError>> {
-        let body = req
-            .body
-            .as_ref()
-            .map(|bytes| String::from_utf8_lossy(bytes).into_owned());
         self.requests.lock().unwrap().push(serde_json::json!({
             "connection": req.connection,
-            "method": req.method.as_str(),
             "url": req.url,
-            "headers": req.headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect::<std::collections::BTreeMap<_, _>>(),
-            "body": body,
         }));
         let mut replies = self.replies.lock().unwrap();
         let found = replies.iter().position(|reply| {
@@ -313,39 +306,24 @@ impl ConnectionHttp for ScriptedHttp {
         });
         let Some(index) = found else {
             return Box::pin(std::future::ready(Err(ConnectionHttpError::Unavailable(
-                format!(
-                    "no scripted HTTP reply for {} {}",
-                    req.method.as_str(),
-                    req.url
-                ),
+                "no scripted HTTP reply".to_string(),
             ))));
         };
         let reply = replies.remove(index).unwrap();
         Box::pin(std::future::ready(
             match reply.get("error").and_then(|e| e.as_str()) {
+                Some("unavailable") => {
+                    Err(ConnectionHttpError::Unavailable("unavailable".to_string()))
+                }
                 Some(message) => Err(ConnectionHttpError::Transport(message.to_string())),
                 None => {
                     let status = reply.get("status").and_then(|s| s.as_u64()).unwrap_or(200) as u16;
-                    let mut headers: Vec<(String, String)> = reply
-                        .get("headers")
-                        .and_then(|h| h.as_object())
-                        .into_iter()
-                        .flat_map(|map| map.iter())
-                        .filter_map(|(k, v)| {
-                            v.as_str().map(|v| (k.to_ascii_lowercase(), v.to_string()))
-                        })
-                        .collect();
-                    headers.sort();
                     let body = match reply.get("body") {
                         Some(serde_json::Value::String(text)) => text.as_bytes().to_vec(),
                         Some(value) => serde_json::to_vec(value).unwrap_or_default(),
                         None => b"{}".to_vec(),
                     };
-                    Ok(ConnectionHttpResponse {
-                        status,
-                        headers,
-                        body,
-                    })
+                    Ok(ConnectionHttpResponse { status, body })
                 }
             },
         ))

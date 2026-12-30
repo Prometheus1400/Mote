@@ -251,8 +251,7 @@ return function(mote)
 		usage = {
 			icon = "",
 			separator = " · ",
-			tokens = { dim = "text.muted", accent = "text.muted", success = "text.muted" },
-			dashboard = false,
+			tokens = { dim = "text.muted", accent = "text.muted", warning = "text.muted" },
 		},
 		ask = {
 			widget = {

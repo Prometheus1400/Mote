@@ -1,4 +1,4 @@
--- Usage providers, footer spans, dashboard rows, widget, command and options.
+-- Read-only checks, formatters, footer items, /usage report and preset styles.
 
 local function span_token(spans, text)
 	for _, span in ipairs(spans or {}) do
@@ -7,311 +7,288 @@ local function span_token(spans, text)
 	return nil
 end
 
-test("format and provider parsers handle durations, resets, thresholds and payloads", function()
+local function footer_text(spans)
+	local out = ""
+	for _, sp in ipairs(spans or {}) do
+		out = out .. sp.text
+	end
+	return out
+end
+
+local ALL_OFF = "openrouter = false, deepseek = false, moonshot = false, kimi = false"
+
+local function codex_reply(used1, used2)
+	return {
+		connection = "chatgpt",
+		url = "/wham/usage",
+		body = {
+			plan_type = "pro",
+			rate_limit = {
+				primary_window = {
+					used_percent = used1 or 17,
+					limit_window_seconds = 18000,
+					reset_after_seconds = 3600,
+				},
+				secondary_window = {
+					used_percent = used2 or 42,
+					limit_window_seconds = 604800,
+					reset_after_seconds = 14400,
+				},
+			},
+			credits = { has_credits = true, unlimited = false, balance = 12.5 },
+		},
+	}
+end
+
+test("format helpers apply durations, bars, thresholds and words", function()
 	local s = open({ plugins = "", inside = "mote.usage", http = {} })
 	local out = s:inside([[
 		local fmt = require("./format.lua")
-		local prov = require("./providers.lua")
 		local snap = {
-			checked_at = 100,
-			chatgpt = {
-				plan_type = "pro",
-				rate_limited = false,
-				primary_used_percent = 20,
-				primary_reset_after_seconds = 60,
-				secondary_used_percent = 85,
-				secondary_reset_after_seconds = 600,
+			providers = {
+				{ id = "a", label = "Codex", windows = {
+					{ label = "5-hour", used_percent = 17, reset_at = 100 + 3600 },
+					{ label = "Weekly", used_percent = 85, reset_at = 50 },
+					{ label = "Extra", used_percent = 100, reset_at = 100 + 86400 },
+				} },
 			},
-			moonshots = {}, minimax = {}, subscriptions = {},
 		}
+		local opts = {
+			icon = "⚡", separator = " │ ", bar_width = 10,
+			thresholds = { accent = 51, warning = 81, error = 100 },
+			tokens = { dim = "text.muted", accent = "accent", warning = "warning", error = "error" },
+			words = { no_data = "Nothing read" },
+		}
+		local lines = fmt.report_lines(snap, opts, 100)
 		return {
 			d = { fmt.format_duration(0), fmt.format_duration(45), fmt.format_duration(300), fmt.format_duration(3600), fmt.format_duration(172800) },
 			bar = fmt.progress_bar(50, 10),
-			expired = fmt.is_expired({ reset_at = 99 }, 100),
-			not_expired = fmt.is_expired({ reset_at = 101 }, 100),
-			reset = prov.parse_reset_at(1700000000000),
-			kimi = prov.parse_kimi_usage({
-				usage = { limit = "200", used = "50", resetTime = 1700000000 },
-				limits = {
-					{ window = { duration = 300, timeUnit = "TIME_UNIT_MINUTE" }, detail = { limit = 100, used = 25, resetTime = 1700001000 } },
-				},
-			}),
-			footer = fmt.footer_spans(snap),
-			empty = fmt.footer_spans({ checked_at = 0, moonshots = {}, minimax = {}, subscriptions = {} }),
+			spans = fmt.footer_spans(snap, opts, 100),
+			empty = fmt.footer_spans({ providers = {} }, opts, 100),
+			empty_report = table.concat(fmt.report_lines({ providers = {} }, opts, 100), "\n"),
+			report = table.concat(lines, "\n"),
+			money = fmt.format_money(3.5, "USD") .. "/" .. fmt.format_money(10, "CNY"),
 		}
 	]])
 	eq(out.d, { "now", "45s", "5m", "1h", "2d" })
 	eq(out.bar, "█████░░░░░")
-	eq({ out.expired, out.not_expired }, { true, false })
-	eq(out.reset, 1700000000)
-	eq(math.floor(out.kimi.rolling.used_percent), 25)
-	eq(math.floor(out.kimi.weekly.used_percent), 25)
-	has(out.footer[1].text, "⚡")
-	local footer_text = ""
-	for _, sp in ipairs(out.footer) do
-		footer_text = footer_text .. sp.text
-	end
-	has(footer_text, "Codex:20%/1m,85%/10m")
-	eq(span_token(out.footer, "85%"), "warning")
+	eq(out.spans[1].text, "⚡ ")
+	eq(out.spans[1].token, "text.muted")
 	eq(out.empty, {})
+	has(footer_text(out.spans), "Codex:17%/1h,85%/--,100%/1d")
+	eq(span_token(out.spans, "17%"), "text.muted")
+	eq(span_token(out.spans, "85%"), "warning")
+	eq(span_token(out.spans, "100%"), "error")
+	has(out.report, "⚡ Usage Limits")
+	has(out.report, "██░░░░░░░░  17%")
+	has(out.report, "resets in 1h")
+	eq(out.empty_report, "Nothing read")
+	eq(out.money, "$3.50/10.00 CNY")
+end)
 
-	local z = s:inside([[
+test("provider parsers decode JSON GET responses and omit unconfigured connections", function()
+	local s = open({ plugins = "", inside = "mote.usage", http = {} })
+	local out = s:inside([==[
 		local prov = require("./providers.lua")
-		return prov.parse_zai_usage({ data = { level = "max", limits = {
-			{ type = "TOKENS_LIMIT", percentage = 80, nextResetTime = 1700009000000 },
-			{ type = "TOKENS_LIMIT", percentage = 30, nextResetTime = 1700003000000 },
-		} } })
-	]])
-	eq(math.floor(z.rolling.used_percent), 30)
-	eq(math.floor(z.weekly.used_percent), 80)
+		local bodies = {
+			chatgpt = [[{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":25,"limit_window_seconds":18000,"reset_after_seconds":600},"secondary_window":{"used_percent":10,"limit_window_seconds":604800,"reset_after_seconds":1200}},"credits":{"unlimited":true}}]],
+			anthropic = [[{"five_hour":{"utilization":36,"resets_at":"2099-01-01T00:00:00Z"},"seven_day":{"utilization":3,"resets_at":"2099-01-07T00:00:00Z"}}]],
+			openrouter = [[{"data":{"limit":10,"limit_remaining":7.5,"limit_reset":"daily"}}]],
+			deepseek = [[{"is_available":true,"balance_infos":[{"currency":"USD","total_balance":"99.00"},{"currency":"CNY","total_balance":"12.50","granted_balance":"2.00","topped_up_balance":"10.50"}]}]],
+			moonshot = [[{"code":0,"status":true,"data":{"available_balance":"4.25","voucher_balance":"1.25","cash_balance":"3.00"}}]],
+			kimi = [[{"usage":{"limit":"200","used":"50","resetTime":"4092592800"},"limits":[{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},"detail":{"limit":"100","used":"20","resetTime":"4092592800"}}]}]],
+		}
+		local urls = {}
+		local snap = prov.collect({ providers = {} }, {
+			now = 1800000000,
+			decode = mote.json.decode,
+			http = function(spec)
+				table.insert(urls, spec.connection .. " " .. spec.url)
+				if spec.url == "/api/v1/credits" then
+					return { status = 200, body = [[{"data":{"total_credits":25,"total_usage":5}}]] }
+				end
+				return { status = 200, body = bodies[spec.connection] }
+			end,
+		})
+		local missing = prov.collect({ providers = {} }, {
+			now = 1800000000,
+			decode = mote.json.decode,
+			http = function() return nil, "unavailable" end,
+		})
+		return { providers = snap.providers, urls = urls, missing = missing.providers }
+	]==])
+	eq(#out.providers, 6)
+	eq(out.missing, {})
+	local by_id = {}
+	for _, p in ipairs(out.providers) do
+		by_id[p.id] = p
+	end
+	eq(by_id.chatgpt.plan, "plus")
+	eq(by_id.chatgpt.credits, "unlimited credits")
+	eq(math.floor(by_id.chatgpt.windows[1].used_percent), 25)
+	eq(math.floor(by_id.anthropic.windows[1].used_percent), 36)
+	has(by_id.anthropic.windows[1].label, "5-hour")
+	eq(math.floor(by_id.kimi.windows[1].used_percent), 20)
+	eq(math.floor(by_id.kimi.windows[2].used_percent), 25)
+	eq(by_id.openrouter.balance.amount, 20)
+	eq(math.floor(by_id.openrouter.windows[1].used_percent), 25)
+	eq(by_id.deepseek.balance.currency, "CNY")
+	eq(by_id.deepseek.balance.amount, 12.5)
+	eq(by_id.moonshot.balance.amount, 4.25)
+	-- Every URL requested is a usage or balance endpoint path, never inference.
+	for _, u in ipairs(out.urls) do
+		eq(u:find("/responses", 1, true), nil)
+		eq(u:find("/chat/completions", 1, true), nil)
+		eq(u:find("/messages", 1, true), nil)
+	end
 end)
 
-test("ChatGPT quota feeds the footer, dashboard, report and widget", function()
+test("plugin refresh fills footer and report, emits usage.changed and makes no inference calls", function()
 	local s = open({
-		plugins = "{ 'mote.line' }, 'mote.dashboard', { 'mote.usage', opts = { refresh_on_start = false, providers = { anthropic = false, ['opencode-go'] = false } } }",
+		plugins = "{ 'mote.line' }, { 'mote.usage', opts = { refresh_on_start = false, providers = { "
+			.. ALL_OFF
+			.. " } } }",
 		inside = "fixture.reader",
 		http = {
-			{
-				connection = "chatgpt",
-				url = "/wham/usage",
-				body = {
-					plan_type = "pro",
-					rate_limit = {
-						primary_window = { used_percent = 17, limit_window_seconds = 18000, reset_after_seconds = 3600 },
-						secondary_window = {
-							used_percent = 42,
-							limit_window_seconds = 604800,
-							reset_after_seconds = 14400,
-						},
-					},
-				},
-			},
-		},
-	})
-	s:command("usage")
-	local snap = s:inside([[ return mote.extensions.get("mote.usage", "get")() ]])
-	eq(snap.chatgpt.primary_used_percent, 17)
-	eq(snap.chatgpt.plan_type, "pro")
-
-	local rows, spans = s:draw(
-		"status",
-		{ width = 140, model = "gpt-5", provider = "openai", context_window = 1000, context_used = 100 }
-	)
-	eq(#rows, 1)
-	has(rows[1], "Codex:17%/1h,42%/4h")
-	eq(span_token(spans[1], "17%"), "text.muted")
-
-	local drows = s:draw("startup", { width = 120, height = 30, version = "1.0", cwd = "~/mote" })
-	local joined = table.concat(drows, "\n")
-	has(joined, "Codex:")
-	has(joined, "17%")
-
-	eq(s:view("limits", { width = 100 }), nil)
-	s:command("usage", "widget")
-	local wrows = s:view("limits", { width = 100 })
-	has(table.concat(wrows, "\n"), "Usage Limits")
-	has(table.concat(wrows, "\n"), "17%")
-	s:command("usage", "widget")
-	eq(s:view("limits", { width = 100 }), nil)
-
-	s:notices()
-	s:command("usage")
-	local notices = s:notices()
-	eq(#notices, 1)
-	has(notices[1][2], "Usage Limits")
-	has(notices[1][2], "Codex")
-end)
-
-test("Codex falls back to header probe and marks 429 limited", function()
-	local s = open({
-		plugins = "{ 'mote.line' }, 'mote.dashboard', { 'mote.usage', opts = { refresh_on_start = false, providers = { anthropic = false, ['opencode-go'] = false } } }",
-		inside = "fixture.reader",
-		http = {
-			{ connection = "chatgpt", url = "/wham/usage", status = 500, body = { message = "boom" } },
-			{
-				connection = "chatgpt",
-				url = "/codex/responses",
-				status = 429,
-				headers = { ["x-codex-plan-type"] = "plus", ["retry-after"] = "120" },
-				body = { error = { message = "rate limit", resets_at = os.time() + 120 } },
-			},
-		},
-	})
-	s:command("usage")
-	local snap = s:inside([[ return mote.extensions.get("mote.usage", "get")() ]])
-	eq(snap.chatgpt.rate_limited, true)
-	eq(snap.chatgpt.source, "probe")
-	local reqs = s:http_requests()
-	eq(#reqs, 2)
-	eq(reqs[2].method, "POST")
-	has(reqs[2].url, "/backend-api/codex/responses")
-	local rows = s:draw("status", { width = 120, model = "gpt-5", context_window = 1000, context_used = 0 })
-	has(rows[1], "limited")
-end)
-
-test("Anthropic OAuth usage is read from its endpoint", function()
-	local s = open({
-		plugins = "{ 'mote.line' }, { 'mote.usage', opts = { refresh_on_start = false, providers = { chatgpt = false, ['opencode-go'] = false } } }",
-		inside = "fixture.reader",
-		http = {
+			codex_reply(17, 85),
 			{
 				connection = "anthropic",
 				url = "/api/oauth/usage",
 				body = {
-					five_hour = { utilization = 36, resets_at = os.time() + 7200 },
-					seven_day = { utilization = 3, resets_at = os.time() + 3 * 86400 },
+					five_hour = { utilization = 36, resets_at = "2099-01-01T00:00:00Z" },
+					seven_day = { utilization = 3, resets_at = "2099-01-07T00:00:00Z" },
 				},
 			},
 		},
 	})
-	s:command("usage")
-	local snap = s:inside([[ return mote.extensions.get("mote.usage", "get")() ]])
-	eq(snap.anthropic.five_hour.used_percent, 36)
-	local rows = s:draw("status", { width = 120, model = "m", context_window = 100, context_used = 10 })
-	has(rows[1], "Claude:36%/2h,3%/3d")
-end)
 
-test("Anthropic API-key unified headers and OpenCode Go quota headers are parsed", function()
-	local s = open({
-		plugins = "{ 'mote.line' }, { 'mote.usage', opts = { refresh_on_start = false, providers = { chatgpt = false } } }",
-		inside = "fixture.reader",
-		http = {
-			{ connection = "anthropic", url = "oauth/usage", status = 401 },
-			{
-				connection = "anthropic",
-				url = "/v1/messages",
-				status = 200,
-				headers = {
-					["anthropic-ratelimit-unified-status"] = "allowed",
-					["anthropic-ratelimit-unified-5h-utilization"] = "0.55",
-					["anthropic-ratelimit-unified-7d-utilization"] = "0.25",
-					["anthropic-ratelimit-unified-5h-reset"] = tostring(os.time() + 1800),
-				},
-				body = {},
-			},
-			{
-				connection = "opencode-go",
-				url = "chat/completions",
-				status = 200,
-				headers = {
-					["x-opencode-go-model"] = "qwen3.5-plus",
-					["x-opencode-go-quota-rolling-used-percent"] = "20",
-					["x-opencode-go-quota-rolling-reset-after-seconds"] = "3600",
-					["x-opencode-go-quota-weekly-used-percent"] = "40",
-					["x-opencode-go-quota-weekly-reset-after-seconds"] = "7200",
-				},
-				body = {},
-			},
-		},
-	})
-	s:command("usage")
-	local snap = s:inside([[ return mote.extensions.get("mote.usage", "get")() ]])
-	eq(math.floor(snap.anthropic.five_hour.used_percent), 55)
-	eq(snap.anthropic.status, "available")
-	eq(math.floor(snap.go.rolling.used_percent), 20)
-	eq(math.floor(snap.go.weekly.used_percent), 40)
-	local rows, spans = s:draw("status", { width = 140, model = "m", context_window = 100, context_used = 10 })
-	has(rows[1], "Claude:55%/")
-	has(rows[1], "Go:20%r/1h,40%w/2h")
-	eq(span_token(spans[1], "55%"), "accent")
-end)
-
-test("opt-in subscription and balance providers run on configured connections", function()
-	local s = open({
-		plugins = "{ 'mote.usage', opts = { refresh_on_start = false, line = false, providers = { chatgpt = false, anthropic = false, ['opencode-go'] = false, ['kimi-coding'] = { connection = 'kimi' }, openrouter = { connection = 'openrouter' }, deepseek = { connection = 'deepseek' } } } }",
-		inside = "fixture.reader",
-		http = {
-			{
-				connection = "kimi",
-				url = "/coding/v1/usages",
-				body = { usage = { limit = 100, used = 40, resetTime = os.time() + 86400 } },
-			},
-			{
-				connection = "openrouter",
-				url = "/api/v1/key",
-				body = { data = { usage_daily = 1.5, limit = 10, limit_remaining = 8.5 } },
-			},
-			{
-				connection = "openrouter",
-				url = "/api/v1/credits",
-				body = { data = { total_credits = 25, total_usage = 5 } },
-			},
-			{
-				connection = "deepseek",
-				url = "/user/balance",
-				body = {
-					is_available = true,
-					balance_infos = {
-						{ currency = "USD", total_balance = "3.00", granted_balance = "0", topped_up_balance = "3.00" },
-						{
-							currency = "CNY",
-							total_balance = "12.34",
-							granted_balance = "2",
-							topped_up_balance = "10.34",
-						},
-					},
-				},
-			},
-		},
-	})
-	s:command("usage")
-	local snap = s:inside([[ return mote.extensions.get("mote.usage", "get")() ]])
-	eq(snap.subscriptions[1].provider, "kimi-coding")
-	eq(math.floor(snap.subscriptions[1].weekly.used_percent), 40)
-	eq(snap.openrouter.credit_remaining, 20)
-	eq(snap.deepseek.currency, "CNY")
-	eq(snap.deepseek.amount, 12.34)
-	s:command("usage")
-	local notice = s:notices()[1][2]
-	has(notice, "Kimi")
-	has(notice, "OpenRouter")
-	has(notice, "12.34")
-end)
-
-test("without a connection credential, default providers stay quiet and /usage still answers", function()
-	local s = open({
-		plugins = "'mote.line', 'mote.usage'",
-		inside = "fixture.reader",
-		http = {},
-	})
-	s:http_reply({ url = "/wham/usage", error = "no credential is stored for chatgpt" })
-	s:http_reply({ url = "/oauth/usage", error = "no credential is stored for anthropic" })
-	s:http_reply({ url = "chat/completions", error = "no credential is stored for opencode-go" })
-	s:command("usage")
-	local rows = s:draw("status", { width = 100, model = "m", context_window = 100, context_used = 10 })
-	has(rows[1], "m")
-	eq(rows[1]:find("⚡", 1, true), nil)
-end)
-
-test("looks and user options style the usage item and can hide it", function()
-	local s = open({
-		plugins = "{ 'mote.line' }, { 'mote.ui.presets', opts = { preset = 'codex' } }, { 'mote.usage', opts = { refresh_on_start = false, icon = '', separator = ' / ', providers = { anthropic = false, ['opencode-go'] = false } } }",
-		inside = "fixture.reader",
-		http = {
-			{
-				connection = "chatgpt",
-				url = "/wham/usage",
-				body = {
-					plan_type = "pro",
-					rate_limit = { primary_window = { used_percent = 20, reset_after_seconds = 600 } },
-				},
-			},
-		},
-	})
-	s:command("usage")
-	local rows = s:draw(
+	-- Before any reading the footer is unchanged.
+	local before = s:draw(
 		"status",
-		{ width = 140, model = "gpt-5", effort_effective = "medium", context_window = 1000, context_used = 250 }
+		{ width = 140, model = "gpt-5", provider = "openai", context_window = 1000, context_used = 100 }
 	)
-	has(rows[1], "20%/10m")
-	eq(rows[1]:find("⚡", 1, true), nil)
+	eq(before[1]:find("Codex", 1, true), nil)
 
-	local custom = open({
-		plugins = "{ 'mote.line', opts = { items = { ['mote.usage'] = false } } }, { 'mote.usage', opts = { refresh_on_start = false, providers = { chatgpt = false, anthropic = false, ['opencode-go'] = false } } }",
-		inside = "fixture.reader",
-		http = {},
-	})
-	custom:command("usage")
-	local r = custom:draw("status", { width = 100, model = "m", context_window = 100, context_used = 1 })
-	eq(r[1]:find("⚡", 1, true), nil)
+	-- Count usage.changed completions through settings (cross-callback safe).
+	s:inside(
+		[[ mote.on("usage.changed", function(ev) if not ev.loading then mote.settings.set("done", (mote.settings.get("done", 0) or 0) + 1) end end) ]]
+	)
+	s:command("usage", "refresh")
+
+	local snap = s:inside([[ return mote.extensions.get("mote.usage", "get")() ]])
+	eq(snap.checked_at > 0, true)
+	eq(#snap.providers, 2)
+	eq(snap.providers[1].id, "chatgpt")
+	eq(snap.providers[2].id, "anthropic")
+	eq(s:inside([[ return mote.settings.get("done", 0) ]]) >= 1, true)
+
+	local rows, spans = s:draw(
+		"status",
+		{ width = 160, model = "gpt-5", provider = "openai", context_window = 1000, context_used = 100 }
+	)
+	has(rows[1], "Codex:17%/1h,85%/4h")
+	has(rows[1], "Claude:36%/")
+	eq(span_token(spans[1], "17%"), "text.muted")
+	eq(span_token(spans[1], "85%"), "warning")
+	eq(span_token(spans[1], "36%"), "text.muted")
+
+	-- /usage without refresh reuses cached data and posts the report.
+	s:notices()
+	s:command("usage")
+	local notices = s:notices()
+	eq(#notices, 1)
+	has(notices[1][2], "⚡ Usage Limits")
+	has(notices[1][2], "Codex (pro)")
+	has(notices[1][2], "12.50 credits")
+	has(notices[1][2], "Claude")
+
+	local reqs = s:http_requests()
+	eq(#reqs, 2)
+	for _, r in ipairs(reqs) do
+		eq(r.method, nil) -- driver records {connection, url}; method is fixed GET in Rust
+		eq(r.url:find("/responses", 1, true), nil)
+		eq(r.url:find("/messages", 1, true), nil)
+	end
 end)
+
+test("unconfigured providers stay quiet and line=false or custom render overrides footer", function()
+	local s = open({
+		plugins = "{ 'mote.line' }, { 'mote.usage', opts = { refresh_on_start = false, line = false } }",
+		inside = "fixture.reader",
+		http = { { connection = "chatgpt", url = "/wham/usage", status = 401, body = {} } },
+	})
+	s:command("usage", "refresh")
+	local items = s:inside([[ return mote.extensions.get("mote.usage", "line_items")() ]])
+	eq(items, {})
+	local rows = s:draw("status", { width = 140 })
+	eq((rows[1] or ""):find("⚡", 1, true), nil)
+
+	-- Custom renderer takes over line_items spans.
+	local s2 = open({
+		plugins = [['mote.line', { 'mote.usage', opts = {
+			refresh_on_start = false,
+			line = true,
+			render = function(snap) return { { text = "custom:" .. #snap.providers, token = "text.muted" } } end,
+		} }]],
+		http = { codex_reply(10, 20) },
+	})
+	s2:command("usage", "refresh")
+	local r2 = s2:draw("status", { width = 140 })
+	has(r2[1], "custom:1")
+end)
+
+test("providers option remaps connection names and disables providers", function()
+	local s = open({
+		plugins = "{ 'mote.line' }, { 'mote.usage', opts = { refresh_on_start = false, providers = { chatgpt = false, anthropic = false, openrouter = 'my-openrouter', deepseek = false, moonshot = false, kimi = false } } }",
+		http = {
+			{
+				connection = "my-openrouter",
+				url = "/api/v1/key",
+				body = { data = { limit = 100, limit_remaining = 60, limit_reset = "monthly" } },
+			},
+			{
+				connection = "my-openrouter",
+				url = "/api/v1/credits",
+				body = { data = { total_credits = 50, total_usage = 12 } },
+			},
+		},
+	})
+	s:command("usage", "refresh")
+	local rows = s:draw("status", { width = 160 })
+	has(rows[1], "OpenRouter:40%/")
+	s:notices()
+	s:command("usage")
+	has(s:notices()[1][2], "Credit balance: $38.00")
+end)
+
+for _, case in ipairs({
+	{ look = "codex", icon = true, separator = " · ", accent_muted = true },
+	{ look = "claude-code", icon = true, separator = " · ", accent_muted = false },
+	{ look = "mote-minimal", icon = false, separator = " · ", accent_muted = true },
+}) do
+	test("preset look " .. case.look .. " restyles the usage footer", function()
+		local s = open({
+			plugins = ("{ 'mote.line', opts = { lines = { { left = { 'model', 'mote.usage', '*' }, right = {} } } } }, { 'mote.ui.presets', opts = { preset = '%s' } }, { 'mote.usage', opts = { refresh_on_start = false, providers = { anthropic = false, %s } } }"):format(
+				case.look,
+				ALL_OFF
+			),
+			http = { codex_reply(65, 42) },
+		})
+		s:command("usage", "refresh")
+		local rows, spans =
+			s:draw("status", { width = 160, model = "gpt-5", context_window = 1000, context_used = 100 })
+		local all = table.concat(rows, " ")
+		if case.icon then
+			has(all, "⚡")
+		else
+			eq(all:find("⚡", 1, true), nil)
+		end
+		eq(all:find(" │ ", 1, true), nil)
+		local tok = span_token(spans[1] or {}, "65%") or span_token(spans[2] or {}, "65%")
+		if case.accent_muted then
+			eq(tok, "text.muted")
+		else
+			eq(tok, "accent")
+		end
+	end)
+end

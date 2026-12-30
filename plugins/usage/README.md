@@ -1,117 +1,87 @@
 # mote.usage
 
-Subscription limits and API balances for the connections Mote is signed in to, ported from [pi-usage](https://github.com/mtrojnar/pi-usage) (MIT; see [`third_party/pi-usage`](../../third_party/pi-usage/README.md)). It shows a compact colored line in the footer, a short block on the startup dashboard and a full report with `/usage`, and can keep the full report above the composer.
+Shows subscription limits and API balances in the footer and on demand with `/usage`, using only **read-only GET requests** to provider usage/balance endpoints. Ported from [pi-usage](https://github.com/mtrojnar/pi-usage) (MIT; see [`third_party/pi-usage/`](../../third_party/pi-usage/)).
 
-```text
- ⚡ Codex:17%/4.9h,42%/3.8d · Claude:36%/2h,3%/6.1d
-```
+No check sends a model prompt, runs a probe or spends tokens. Credentials never enter Lua: Rust holds them and answers `mote.http.request` for allowlisted endpoints on the connection's own origin.
+
+## Install
 
 ```lua
-{ "Prometheus1400/Mote", plugins = { "mote.line", "mote.usage" } }
+{ "Prometheus1400/Mote", plugins = { "mote.usage" } }
 ```
 
-Add `"mote.usage"` to the `plugins` list of an existing `Prometheus1400/Mote` entry, or to `init.lua` with your other plugins. It needs `mote.line` for the footer item and `mote.dashboard` for the startup item; each works alone.
+The footer entry is drawn by `mote.line`, so enable `"mote.line"` too if it is not already in your plugin list (the `mote.ui.presets` looks `codex`, `claude-code` and `mote-minimal` all draw `mote.line` and style `mote.usage`).
 
-## How requests and credentials work
+For the built-in ChatGPT and Anthropic connections nothing else is needed:
 
-Lua never sees an API key or OAuth token. Every check calls [`mote.http.request`](../../docs/design/providers.md#provider-usage-and-account-requests), where Rust holds the secret for the named connection, binds it to that connection's origins, writes the authorization header itself and refuses redirects. Responses are capped (512 KiB by default) and requests time out after 15 seconds.
+- **`chatgpt`** (`/login` ChatGPT): reads `GET https://chatgpt.com/backend-api/wham/usage` (5-hour and weekly windows, plan name, credits).
+- **`anthropic`**: `GET https://api.anthropic.com/api/oauth/usage` works only with an Anthropic OAuth token (`sk-ant-oat…`). Mote's `/login anthropic` stores an API key, which has no OAuth usage endpoint — with an API key `mote.usage` quietly skips Claude. This is a Mote limit, not a plugin setting.
 
-Checks run in the background: once shortly after startup, every 30 minutes after that, again when a visible window's reset time has passed, and whenever you run `/usage` (or `/usage refresh`). Nothing is checked before the first result arrives, so the footer and startup dashboard look unchanged until then.
+Providers without a credential or not configured return `"unavailable"` from `mote.http.request` and are omitted from the footer without noise.
 
-## Providers and connections
+## Other providers
 
-Built-in Mote connections are checked by default; ones with no stored credential are skipped quietly.
+`openrouter`, `deepseek`, `moonshot` and `kimi` are enabled by default and look for a configured endpoint with that connection name in `connections.json` (set `providers.<id> = false` to turn one off, or give a different connection name). Their base URLs in `connections.json` can be the usual provider API roots:
 
-| Provider | How it is checked | Default connection |
-| --- | --- | --- |
-| ChatGPT / Codex | `GET /backend-api/wham/usage` with your ChatGPT sign-in, falling back to a minimal probe and its `x-codex-*` headers | `chatgpt` |
-| Anthropic / Claude | OAuth tokens (`sk-ant-oat…`) use `GET /api/oauth/usage`. API keys use a one-token probe reading `anthropic-ratelimit-unified-*` headers | `anthropic` |
-| OpenCode Go | One-token probe reading `x-opencode-go-*` quota headers (Go plan limits for rolling, weekly and monthly windows) | `opencode-go` |
+| Provider id | Example `base_url` | Endpoints read (relative to origin) | Shown |
+| --- | --- | --- | --- |
+| `openrouter` | `https://openrouter.ai/api/v1` | `/api/v1/key`, `/api/v1/credits` | key limit window, credit balance |
+| `deepseek` | `https://api.deepseek.com` | `/user/balance` | balance (CNY first, otherwise largest), granted/topped up |
+| `moonshot` | `https://api.moonshot.ai/v1` | `/v1/users/me/balance` | available balance (`currency` defaults to `"USD"`) |
+| `kimi` | `https://api.kimi.com/coding/v1` | `/coding/v1/usages` | rolling/weekly/monthly windows |
 
-Other providers are off by default. Turn one on under `opts.providers` and name the [Mote connection](../../docs/book/providers.md#your-own-endpoint) that holds its key. Add the endpoint to `~/.config/mote/connections.json` with its `base_url` and `key_env` (a `models` list is optional if you only want usage checks):
+For example in `connections.json` (put keys in with `/login openrouter` or `key_env`, never in this file):
 
 ```json
 {
   "openrouter": { "api": "openai-chat", "base_url": "https://openrouter.ai/api/v1", "key_env": "OPENROUTER_API_KEY" },
-  "deepseek": { "api": "openai-chat", "base_url": "https://api.deepseek.com/v1", "key_env": "DEEPSEEK_API_KEY" },
-  "zai": { "api": "openai-chat", "base_url": "https://api.z.ai/api/coding/paas/v4", "auth": { "header": "authorization" }, "key_env": "ZAI_API_KEY" }
+  "deepseek": { "api": "openai-chat", "base_url": "https://api.deepseek.com", "key_env": "DEEPSEEK_API_KEY" }
 }
 ```
 
-For providers such as Z.AI that take the raw key in `Authorization` without a `Bearer ` prefix, set `auth` to `{ "header": "authorization" }`. Restart Mote, then reference the name in `opts.providers`:
+For a Moonshot China endpoint set `providers = { moonshot = { currency = "CNY" } }`.
 
-```lua
-{ "mote.usage", opts = {
-    providers = {
-        openrouter = { connection = "openrouter" },
-        deepseek = { connection = "deepseek" },
-        ["kimi-coding"] = { connection = "kimi" },
-        zai = { connection = "zai" },
-    },
-} }
-```
+## Footer and `/usage`
 
-Supported opt-in keys in `opts.providers` and their default connection names (when `connection` is omitted):
+With `mote.line` loaded, `mote.usage` exports one line item, `mote.usage/limits`. Looks include `*` in their line rows, so it shows once data arrives; its absence before the first successful reading leaves the footer unchanged. Placement options belong to `mote.line` (for example `lines` and `items["mote.usage/limits"]`), or use `opts.line = false` to hide it.
 
-- `opencode` (OpenCode Zen), `kimi-coding` (Kimi Coding, usage endpoint then probe), `zai` and `zai-coding-cn` (quota API, raw or bearer key as configured on the endpoint, then probe).
-- `xiaomi-token-plan-ams`, `xiaomi-token-plan-cn`, `xiaomi-token-plan-sgp`, `qwen-token-plan`, `qwen-token-plan-cn`, `qwen-token-plan-individual` (model probes reading quota headers).
-- `openrouter` (key daily spend/limit and remaining credits), `deepseek` (account balance), `moonshotai` and `moonshotai-cn` (balance), `minimax` and `minimax-cn` (token plan limits or account balance), `copilot` (probe headers on a configured Copilot endpoint).
+Footer entries look like `⚡ Codex:17%/4.9h,42%/3.8d │ Claude:36%/2h` — each window is `used%/until-reset` (`--` once a reset time has passed). Colors follow rounded `used_percent`: below `thresholds.accent` (51) uses `tokens.dim`, `51–80` `tokens.accent`, `81–99` `tokens.warning`, and `>=100` `tokens.error`. An entry whose only report is an HTTP error stays out of the footer.
 
-
-## What it draws
-
-- **Footer** (`line_items`): one item named `mote.usage/limits`. Each provider's percentages are colored by use: muted up to 50%, `accent` from 51%, `warning` from 81%, `error` at 100%. A window whose reset time has passed shows `--` until the next refresh. Turn it off with `line = false`, or place it yourself in `mote.line` with `"mote.usage/limits"`.
-- **Startup** (`dashboard_items`): item `mote.usage/limits`, one compact row per provider up to `dashboard.max_rows`. Set `dashboard = false` to turn it off (the `mote-minimal` look does this).
-- **Widget**: with `widget = true` (or `widget = { area = "below-composer" }`), the full report stays above or below the composer and shows a checking line while refreshing. Run `/usage widget` to toggle it; the choice is saved in plugin settings.
+`/usage` refreshes when nothing has been read yet and posts the report; `/usage refresh` forces a fresh read and posts it. All report words are in `opts.words`.
 
 ## Options
 
-With a look from `mote.ui.presets`, the look's `usage` options come between the defaults and yours.
-
-```lua
-{ "mote.usage", opts = {
-    command = "usage",            -- false turns the command off
-    refresh_minutes = 30,         -- 0 disables timed refresh
-    refresh_on_start = true,
-    startup_delay_ms = 2000,
-    expired_debounce_seconds = 300,
-    ui_refresh_seconds = 60,      -- 0 stops countdown redraws
-    timeout_ms = 15000,
-    icon = "⚡",
-    separator = " │ ",            -- " · " in the presets looks
-    bar_width = 20,
-    thresholds = { accent = 51, warning = 81, error = 100 },
-    tokens = {
-        dim = "text.muted", muted = "text.muted", accent = "accent",
-        success = "success", warning = "warning", error = "error",
-    },
-    words = {},                   -- override report words such as title or checking
-    line = true,                  -- false hides the footer item
-    dashboard = { max_rows = 3, label = nil, icon = "", separator = " · " }, -- or false
-    widget = false,               -- true or { area = "below-composer" }
-    providers = {
-        chatgpt = {},
-        anthropic = {},           -- base_url / probe_model / oauth_usage = false
-        ["opencode-go"] = {},
-        -- openrouter = { connection = "openrouter" }, ...
-    },
-    subscriptions = {},           -- custom probe specs; see types.lua
-    render = {},                  -- { line?, dashboard?, widget? } replace default drawing
-} }
-```
-
-Each entry in `subscriptions` is a table `{ provider, label, short_label, connection, prefixes?, models = { { id, api, url }, ... }, usage_api? }` for a subscription whose headers carry `x-<prefix>-<window>-used-percent` and friends.
-
-## Commands, exports and events
-
-| What | Name | What it does |
+| Option | Default | Meaning |
 | --- | --- | --- |
-| Command | `/usage` | Refreshes if nothing has been checked yet, then shows the full report |
-| Command | `/usage refresh` | Checks every enabled provider and shows the report |
-| Command | `/usage widget` | Toggles the widget view and saves the choice |
-| Export | `get()` | Returns the cached `MoteUsageSnapshot` without fetching |
-| Export | `refresh()` | Runs a check and returns the new snapshot (`nil, err` on failure) |
-| Export | `set_widget(enabled)` | Sets and saves the widget state; returns the new state |
-| Event | `usage.changed` | Fired with `{ loading, checked_at, source? }` when a check starts or finishes |
+| `command` | `"usage"` | command name; `false` disables `/usage` |
+| `line` | `true` | offer `mote.usage/limits` to `mote.line` |
+| `icon` | `"⚡"` | footer prefix (`""` omits it) |
+| `separator` | `" │ "` | text between providers in the footer |
+| `bar_width` | `20` | progress bar width in the report |
+| `refresh_on_start` | `true` | read limits once after startup |
+| `startup_delay_ms` | `2000` | delay before that first check |
+| `refresh_minutes` | `30` | interval between automatic read-only checks (`0` disables) |
+| `ui_refresh_seconds` | `60` | footer countdown redraw interval (`0` disables); also rechecks windows whose reset time has passed |
+| `expired_debounce_seconds` | `300` | minimum time between expired-window rechecks |
+| `thresholds` | `{ accent = 51, warning = 81, error = 100 }` | rounded percent thresholds for footer colors |
+| `tokens` | `dim = "text.muted"`, `accent = "accent"`, `warning = "warning"`, `error = "error"` | semantic span tokens |
+| `providers` | all six providers `true` | per-provider `true`, `false`, connection name string, or `{ connection = "…", currency = "…" }` |
+| `words` | see below | override any word or phrase in the report |
+| `render` | `nil` | `fun(snapshot, opts, now)` returning footer spans instead of `format.footer_spans` |
 
-The types for options, snapshots, exports and the event payload are in [`types.lua`](types.lua).
+`words` keys: `title`, `no_data`, `resets_in`, `reset_passed`, `credit_balance`, `daily_spend`, `balance`, `granted`, `topped_up`, `voucher`, `cash`, `not_available` (report), plus `five_hour`, `weekly`, `monthly`, `key_limit`, `refused`, `unlimited_credits`, `credits` (provider labels and details).
+
+## Preset looks
+
+`mote.ui.presets` looks `codex`, `claude-code` and `mote-minimal` restyle `usage` options:
+
+- `codex` and `claude-code` separate footer entries with `" · "` instead of `" │ "`. `codex` also mutes normal/accent spans to `text.muted`, keeping warning and error colors for high usage.
+- `mote-minimal` drops the `⚡` icon and keeps footer spans muted until the error threshold.
+
+## Exports and events
+
+- `mote.extensions.get("mote.usage", "get")()` returns the cached snapshot (`{ checked_at, providers = { … } }`).
+- `mote.extensions.get("mote.usage", "refresh")()` runs a fresh check now and returns the new snapshot. It calls read-only GET endpoints only.
+- Event `usage.changed` fires with `{ loading = boolean, checked_at = number }` when a check starts and when it finishes.
+
+Option and snapshot shapes are annotated in [`types.lua`](types.lua).

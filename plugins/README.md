@@ -24,7 +24,7 @@ The [install example](#install) is a complete `init.lua`. In a plugin's README, 
 | `todo/` | `mote.todo` | What is left to do, kept by the model and shown above the composer. See [its README](todo/README.md) |
 | `tools/` | `mote.tools` | How tool calls and notices look in the transcript. See [its README](tools/README.md) |
 | `presets/` | `mote.ui.presets` | Complete looks. `/preset` lists and switches them. See [its README](presets/README.md) |
-| `usage/` | `mote.usage` | Subscription limits and API balances from providers, in the footer, on startup and in `/usage`. See [its README](usage/README.md) |
+| `usage/` | `mote.usage` | Read-only subscription limits and API balances in the footer and `/usage`, without spending tokens. See [its README](usage/README.md) |
 | `vim/` | `mote.vim` | Vim editing for the composer. See [its README](vim/README.md) |
 | `web-search/` | `mote.web-search` | The model searches the web. See [its README](web-search/README.md) |
 | `widgets/` | `mote.widgets` | The order, gaps and heights of what plugins show above the composer. See [its README](widgets/README.md) |

@@ -192,6 +192,7 @@ return {
 | To | Read |
 | --- | --- |
 | Run a program beside the conversation, or give the agent a message | [Processes](../design/extension-host.md#processes-and-messages-to-the-agent) |
+| Read a provider's usage or balance endpoint with its sign-in | [Provider usage and account requests](../design/providers.md#provider-usage-and-account-requests) |
 | Start another agent | [Sessions of a plugin](../design/extension-host.md#sessions-of-a-plugin) |
 | Add to the system prompt | [The system prompt](../design/context-and-session-store.md#the-system-prompt) |
 | Change the look, or let looks restyle your plugin | [Looks](../../plugins/presets/README.md), and [restyling a plugin](../../plugins/README.md#restyle-a-plugin-from-a-look) |
