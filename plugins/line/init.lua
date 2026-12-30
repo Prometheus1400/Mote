@@ -19,7 +19,7 @@ local DEFAULTS = {
 		model = { token = "text.secondary" },
 		effort = { token = "accent" },
 		thinking = { token = "message.thinking" },
-		context = {},
+		context = { hint = "/compact" },
 		queued = { token = "warning" },
 		phase = { token = "text.secondary" },
 		elapsed = { token = "accent" },
@@ -50,7 +50,7 @@ local BUILT_IN = {
 	thinking = function(ctx) return ctx.thinking_visible and "thinking visible" end,
 	phase = function(ctx) return ctx.active and text(ctx.phase) end,
 	queued = function(ctx) return (ctx.queued_count or 0) > 0 and ("%d queued"):format(ctx.queued_count) end,
-	context = function(ctx)
+	context = function(ctx, settings)
 		local window, used = math.tointeger(ctx.context_window) or 0, math.tointeger(ctx.context_used)
 		local shown, token
 		if window > 0 and used then
@@ -58,7 +58,8 @@ local BUILT_IN = {
 			shown = ("%d%% context"):format(percent)
 			if percent >= FILLING then token = "warning" end
 			if percent >= NEARLY_FULL then
-				shown, token = shown .. " · /compact", "error"
+				local hint = text(settings.hint)
+				shown, token = hint and shown .. " · " .. hint or shown, "error"
 			end
 		elseif text(ctx.context_unknown) then
 			shown = ctx.context_unknown == "compacted" and "context compacted" or "context unknown"
@@ -218,7 +219,8 @@ return {
 						failed("mote.line", content)
 					end
 				elseif BUILT_IN[name] then
-					add(name, BUILT_IN[name](ctx), opts.items[name])
+					local settings = opts.items[name]
+					add(name, BUILT_IN[name](ctx, restyle.merge(settings or {}, entry)), settings)
 				else
 					for _, item in ipairs(found) do
 						local rest = name == "*" and not placed[item.owner] and not placed[item.name]

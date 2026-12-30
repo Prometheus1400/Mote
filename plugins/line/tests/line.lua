@@ -111,6 +111,17 @@ test("what is not known is left out, and nothing at all takes no row", function(
 	eq(draw(start("{ lines = { { left = { 'queued', 'phase', 'elapsed', 'me.weak' } } } }"), 90), {})
 end)
 
+test("the hint of a nearly full context can be changed or left out", function()
+	local function shown(settings)
+		local s = start("{ lines = { { left = { 'context' } } }, items = { context = " .. settings .. " } }")
+		return draw(s, 90, { context_used = 190000 })[1]
+	end
+	has(shown("{ hint = '/handoff' }"), "95% context · /handoff")
+	local bare = shown("{ hint = false }")
+	has(bare, "95% context")
+	lacks(bare, "·")
+end)
+
 test("the context warns as it fills and says why it is not known", function()
 	local s = start("{ lines = { { left = { 'context' } } } }")
 	for _, case in ipairs({
