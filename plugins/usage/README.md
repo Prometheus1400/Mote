@@ -45,7 +45,7 @@ For a Moonshot China endpoint set `providers = { moonshot = { currency = "CNY" }
 
 With `mote.line` loaded, `mote.usage` exports one line item, `mote.usage/limits`. Looks include `*` in their line rows, so it shows once data arrives; its absence before the first successful reading leaves the footer unchanged. Placement options belong to `mote.line` (for example `lines` and `items["mote.usage/limits"]`), or use `opts.line = false` to hide it.
 
-Footer entries look like `⚡ Codex:17%/4.9h,42%/3.8d │ Claude:36%/2h` — each window is `used%/until-reset` (`--` once a reset time has passed). Colors follow rounded `used_percent`: below `thresholds.accent` (51) uses `tokens.dim`, `51–80` `tokens.accent`, `81–99` `tokens.warning`, and `>=100` `tokens.error`. An entry whose only report is an HTTP error stays out of the footer.
+Footer entries look like `⚡ Codex:17%/4.9h,42%/3.8d │ Claude:36%/2h` — each window is `used%/until-reset` (`--` once a reset time has passed). Colors follow rounded `used_percent`: below `thresholds.accent` (51) uses `tokens.dim`, `51–80` `tokens.accent`, `81–99` `tokens.warning`, and `>=100` `tokens.error`. Balance-only providers show `Label:<money>` in `tokens.dim` (or `tokens.warning` when the balance is unavailable). An entry whose only report is an HTTP error stays out of the footer.
 
 `/usage` refreshes when nothing has been read yet and posts the report; `/usage refresh` forces a fresh read and posts it. All report words are in `opts.words`.
 

@@ -104,28 +104,32 @@ end
 local function build_footer(snapshot, opts, now)
 	local dim = opts.tokens.dim
 	local spans = {}
-	local pieces = {}
 	for _, entry in ipairs(snapshot.providers or {}) do
-		if has_windows(entry) then table.insert(pieces, { kind = "windows", entry = entry }) end
+		if has_windows(entry) or entry.balance ~= nil then table.insert(spans, { entry = entry }) end
 	end
-	if #pieces == 0 then return {} end
-	if opts.icon and opts.icon ~= "" then table.insert(spans, { text = opts.icon .. " ", token = dim }) end
-	for i, piece in ipairs(pieces) do
-		if i > 1 then table.insert(spans, { text = opts.separator, token = dim }) end
+	if #spans == 0 then return {} end
+	local out = {}
+	if opts.icon and opts.icon ~= "" then table.insert(out, { text = opts.icon .. " ", token = dim }) end
+	for i, piece in ipairs(spans) do
+		if i > 1 then table.insert(out, { text = opts.separator, token = dim }) end
 		local entry = piece.entry
-		table.insert(spans, { text = sanitize(entry.label, 40) .. ":", token = dim })
-		local parts = {}
-		for _, w in ipairs(entry.windows) do
-			local reset = reset_text(w.reset_at, now)
-			local txt = string.format("%d%%/%s", math.floor(w.used_percent + 0.5), reset or "--")
-			table.insert(parts, { text = txt, token = color_for(w.used_percent, opts) })
-		end
-		for j, part in ipairs(parts) do
-			if j > 1 then table.insert(spans, { text = ",", token = dim }) end
-			table.insert(spans, part)
+		table.insert(out, { text = sanitize(entry.label, 40) .. ":", token = dim })
+		if has_windows(entry) then
+			for j, w in ipairs(entry.windows) do
+				if j > 1 then table.insert(out, { text = ",", token = dim }) end
+				local reset = reset_text(w.reset_at, now)
+				local txt = string.format("%d%%/%s", math.floor(w.used_percent + 0.5), reset or "--")
+				table.insert(out, { text = txt, token = color_for(w.used_percent, opts) })
+			end
+		else
+			local b = entry.balance
+			table.insert(out, {
+				text = format_money(b.amount, b.currency),
+				token = b.available == false and opts.tokens.warning or dim,
+			})
 		end
 	end
-	return spans
+	return out
 end
 
 local function report_lines(snapshot, opts, now)

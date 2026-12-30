@@ -239,7 +239,8 @@ end)
 
 test("providers option remaps connection names and disables providers", function()
 	local s = open({
-		plugins = "{ 'mote.line' }, { 'mote.usage', opts = { refresh_on_start = false, providers = { chatgpt = false, anthropic = false, openrouter = 'my-openrouter', deepseek = false, moonshot = false, kimi = false } } }",
+		plugins = "{ 'mote.line' }, { 'mote.usage', opts = { refresh_on_start = false, providers = { chatgpt = false, anthropic = false, openrouter = 'my-openrouter', moonshot = false, kimi = false } } }",
+		inside = "fixture.reader",
 		http = {
 			{
 				connection = "my-openrouter",
@@ -251,14 +252,22 @@ test("providers option remaps connection names and disables providers", function
 				url = "/api/v1/credits",
 				body = { data = { total_credits = 50, total_usage = 12 } },
 			},
+			{
+				connection = "deepseek",
+				url = "/user/balance",
+				body = { is_available = true, balance_infos = { { currency = "USD", total_balance = "3.25" } } },
+			},
 		},
 	})
 	s:command("usage", "refresh")
 	local rows = s:draw("status", { width = 160 })
 	has(rows[1], "OpenRouter:40%/")
+	has(rows[1], "DeepSeek:$3.25")
 	s:notices()
 	s:command("usage")
-	has(s:notices()[1][2], "Credit balance: $38.00")
+	local text = s:notices()[1][2]
+	has(text, "Credit balance: $38.00")
+	has(text, "Balance: $3.25")
 end)
 
 for _, case in ipairs({
