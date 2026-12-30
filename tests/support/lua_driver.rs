@@ -576,7 +576,7 @@ impl UserData for LuaSession {
         });
         // Queue a message for after the running turn.
         methods.add_async_method("followup", |_, this, text: String| async move {
-            let queued = this.session.headless.followup(text).await;
+            let queued = this.session.headless.followup(text.into()).await;
             queued.map(|_| ()).map_err(problem)
         });
         methods.add_async_method("interrupt", |_, this, turn: u64| async move {
@@ -646,7 +646,7 @@ impl UserData for LuaSession {
             let new = requests.iter().map(|request| {
                 let texts: Vec<String> = conversation(std::slice::from_ref(request))
                     .filter_map(|entry| match entry {
-                        Entry::User(text) => Some(text.clone()),
+                        Entry::User(text) => Some(text.text.clone()),
                         _ => None,
                     })
                     .collect();

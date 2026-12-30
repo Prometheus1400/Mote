@@ -74,3 +74,15 @@ test("each look words the chip its own way, and the user's options win", functio
 	t:paste(lines(11))
 	t:shows("(1)")
 end)
+
+test("the sent message shows the paste, or the chip if asked to", function()
+	for keep, shows in pairs({ [false] = "line 11", [true] = "[Pasted text #1, 11 lines]" }) do
+		local s, t = start(("{ keep_chip = %s }"):format(tostring(keep)))
+		t:paste(lines(11))
+		s:expect({ text = "ok" })
+		t:press("enter")
+		s:until_asked(1)
+		eq(s:asked()[1][1], lines(11), "the model reads it all")
+		t:printed(shows)
+	end
+end)

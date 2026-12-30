@@ -424,7 +424,7 @@ fn role_prefixes_are_applied_once_to_commits_live_and_suffix() {
         turn: 0,
         record: Record {
             pos: 1,
-            entry: Entry::User("hello".to_string()),
+            entry: Entry::User("hello".into()),
         },
     });
     let user = core.take_styled_commit().expect("user committed");
@@ -508,7 +508,7 @@ end)
                 turn: 0,
                 record: Record {
                     pos: 1,
-                    entry: Entry::User("hello".to_string()),
+                    entry: Entry::User("hello".into()),
                 },
             },
             LiveEvent::Preview {

@@ -17,7 +17,7 @@ use crate::contracts::{
     MAX_PAGE_ENTRIES, Next, Observe, OpenedSession, Outcome, Page, Pending, PendingInput,
     PendingKind, PendingTurn, Phase, Pos, Preview, PreviewSlot, PreviewState, QueueChange, QueueId,
     Record, ResultOf, RetryWait, SessionBackend, SessionId, Snapshot, Status, StepEnd, Store,
-    TurnId, Undelivered,
+    TurnId, Undelivered, UserText,
 };
 use crate::contracts::{
     EFFORT_KIND, EFFORT_OWNER, EFFORT_REQUESTED_KEY, EffortChange, EffortSelectionBoundary,
@@ -56,7 +56,7 @@ fn entry_kind(entry: &Entry) -> &'static str {
 
 enum Command {
     Submit {
-        text: String,
+        text: UserText,
         reply: oneshot::Sender<ResultOf<Submitted>>,
         turn_tx: mpsc::UnboundedSender<Command>,
     },
@@ -92,11 +92,11 @@ enum Command {
     },
     Steer {
         turn: TurnId,
-        text: String,
+        text: UserText,
         reply: oneshot::Sender<ResultOf<ControlReply>>,
     },
     FollowUp {
-        text: String,
+        text: UserText,
         reply: oneshot::Sender<ResultOf<ControlReply>>,
     },
     Cancel {
@@ -357,7 +357,7 @@ fn start_inner(
 }
 
 impl Session {
-    pub async fn submit(&self, text: String) -> ResultOf<(TurnId, Pos, Arc<dyn ActiveTurn>)> {
+    pub async fn submit(&self, text: UserText) -> ResultOf<(TurnId, Pos, Arc<dyn ActiveTurn>)> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd_tx
             .send(Command::Submit {
@@ -411,7 +411,7 @@ impl Session {
     /// user entry before that boundary's continuation. Returns
     /// [`ControlReply::Queued`]. An unmatched, stopping, or already
     /// finishing turn is [`Fault::StaleTurn`] and the caller keeps its input.
-    pub async fn steer(&self, turn: TurnId, text: String) -> ResultOf<ControlReply> {
+    pub async fn steer(&self, turn: TurnId, text: UserText) -> ResultOf<ControlReply> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd_tx
             .send(Command::Steer {
@@ -427,7 +427,7 @@ impl Session {
     /// they start, one at a time, after the current turn's completion
     /// is confirmed — and only while not paused. Returns
     /// [`ControlReply::QueuedForLater`].
-    pub async fn follow_up(&self, text: String) -> ResultOf<ControlReply> {
+    pub async fn follow_up(&self, text: UserText) -> ResultOf<ControlReply> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd_tx
             .send(Command::FollowUp {
@@ -467,7 +467,7 @@ impl Session {
 
     /// Alias for [`Session::follow_up`] matching the frontend port
     /// vocabulary.
-    pub async fn followup(&self, text: String) -> ResultOf<ControlReply> {
+    pub async fn followup(&self, text: UserText) -> ResultOf<ControlReply> {
         self.follow_up(text).await
     }
 
@@ -1355,7 +1355,7 @@ struct InboxState {
 /// A message the user wrote that waits to be sent.
 struct Queued {
     id: QueueId,
-    text: String,
+    text: UserText,
 }
 
 struct Subscriber {
@@ -1462,13 +1462,15 @@ impl InboxState {
             .map(|queued| PendingInput {
                 id: queued.id,
                 kind: PendingKind::Steering,
-                text: queued.text.clone(),
+                text: queued.text.text.clone(),
+                chips: queued.text.chips.clone(),
                 held: false,
             })
             .chain(self.follow_ups.iter().map(|queued| PendingInput {
                 id: queued.id,
                 kind: PendingKind::FollowUp,
-                text: queued.text.clone(),
+                text: queued.text.text.clone(),
+                chips: queued.text.chips.clone(),
                 held,
             }))
             .collect()
@@ -1480,7 +1482,7 @@ impl InboxState {
         self.broadcast_reliable(LiveEvent::PendingInput { pending_input });
     }
 
-    fn enqueue(&mut self, text: String) -> Queued {
+    fn enqueue(&mut self, text: UserText) -> Queued {
         let id = self.next_queue_id;
         self.next_queue_id += 1;
         Queued { id, text }
@@ -1529,7 +1531,8 @@ impl InboxState {
         let mut texts = Vec::new();
         match &change {
             QueueChange::Take { .. } => {
-                texts.extend(self.unqueue(ids).into_iter().map(|queued| queued.text));
+                let taken = self.unqueue(ids).into_iter();
+                texts.extend(taken.map(|queued| queued.text.text));
             }
             QueueChange::Steer { .. } => {
                 if self.active.is_none() || self.held.is_some() || self.cancelling {
@@ -1558,10 +1561,9 @@ impl InboxState {
             }
             QueueChange::Send { .. } => {
                 let sent = self.unqueue(ids);
-                let texts: Vec<_> = sent.iter().map(|queued| queued.text.as_str()).collect();
                 let first = Queued {
                     id: sent[0].id,
-                    text: texts.join("\n\n"),
+                    text: UserText::join(sent.iter().map(|queued| &queued.text)),
                 };
                 self.follow_ups.push_front(first);
                 self.follow_ups_paused = false;
@@ -1781,7 +1783,8 @@ impl InboxState {
     /// never both. The caller publishes the queue after the turn's
     /// terminal event, when the queue has changed.
     fn take_undelivered(&mut self) -> Option<Undelivered> {
-        let texts: Vec<String> = self.steering.drain(..).map(|queued| queued.text).collect();
+        let texts = self.steering.drain(..).map(|queued| queued.text.text);
+        let texts: Vec<String> = texts.collect();
         (!texts.is_empty()).then(|| Undelivered::new(texts))
     }
 
@@ -3152,6 +3155,7 @@ mod tests {
             id: 1,
             kind: PendingKind::Steering,
             text: text.to_string(),
+            chips: Vec::new(),
             held: false,
         }
     }
@@ -3161,6 +3165,7 @@ mod tests {
             id: 1,
             kind: PendingKind::FollowUp,
             text: text.to_string(),
+            chips: Vec::new(),
             held,
         }
     }
@@ -5050,7 +5055,7 @@ mod tests {
         event_rx: &mut mpsc::UnboundedReceiver<TurnEvent>,
         text: &str,
     ) -> (TurnId, Arc<dyn ActiveTurn>) {
-        let (turn_id, pos, turn) = session.submit(text.to_string()).await.unwrap();
+        let (turn_id, pos, turn) = session.submit(text.into()).await.unwrap();
         assert_eq!(pos, 1);
         assert_eq!(next_event(event_rx).await, (turn_id, Event::Accepted(1)));
         let request = next_append(store_rx).await;
@@ -5679,7 +5684,7 @@ mod tests {
             snapshot.ended_undelivered.map(|batch| batch.texts),
             Some(vec!["kept".to_string()])
         );
-        let (next_id, pos, _next) = session.submit("again".to_string()).await.unwrap();
+        let (next_id, pos, _next) = session.submit("again".into()).await.unwrap();
         assert_eq!(pos, 2);
         // The first turn's Interrupted event may still be queued: skip to ours.
         while next_event(&mut event_rx).await != (next_id, Event::Accepted(2)) {}
@@ -6088,7 +6093,7 @@ mod tests {
 
     async fn queue_all(session: &Session, texts: &[&str]) {
         for text in texts {
-            let queued = session.follow_up(text.to_string()).await;
+            let queued = session.follow_up((*text).into()).await;
             assert_eq!(queued, Ok(ControlReply::QueuedForLater));
         }
     }

@@ -101,6 +101,10 @@ deletion removes all of it. Ctrl+G opens what it stands for in an external
 editor. When a message returns to the composer or a draft is recalled, a chip
 made there comes back. Plugins see the whole text through an action's `draft`,
 while an editor plugin works with the chip as a position in the draft.
+
+A sent message reaches the model in full. In the transcript and the queue, an
+image stays a chip and a large paste is shown in full. The `keep_chip` option
+of either plugin changes that for the messages you send from then on.
 `mote.ui.register_paste` makes chips of your own.
 
 ### File mentions and images

@@ -16,7 +16,7 @@ use std::sync::Arc;
 use crate::commands::CommandDefinition;
 use crate::contracts::{
     CancelToken, ControlReply, EffortStatus, Fault, InvokeOutcome, LiveEvent, LiveReceiver, Page,
-    Pending, PendingInput, Pos, QueueChange, ResultOf, SessionId, Snapshot, TurnId,
+    Pending, PendingInput, Pos, QueueChange, ResultOf, SessionId, Snapshot, TurnId, UserText,
 };
 use crate::extensions::host::Loaded;
 use crate::prompt_history::SavedPrompt;
@@ -158,11 +158,11 @@ pub trait SessionPort: Send + Sync {
         draft: String,
     ) -> Pending<'_, ResultOf<Option<String>>>;
     /// Submit a literal prompt to an idle session.
-    fn prompt(&self, text: String) -> Pending<'_, ResultOf<ControlReply>>;
+    fn prompt(&self, text: UserText) -> Pending<'_, ResultOf<ControlReply>>;
     /// Queue a correction for the active turn's next step boundary.
-    fn steer(&self, turn: TurnId, text: String) -> Pending<'_, ResultOf<ControlReply>>;
+    fn steer(&self, turn: TurnId, text: UserText) -> Pending<'_, ResultOf<ControlReply>>;
     /// Queue a prompt to start its own turn after the current one.
-    fn followup(&self, text: String) -> Pending<'_, ResultOf<ControlReply>>;
+    fn followup(&self, text: UserText) -> Pending<'_, ResultOf<ControlReply>>;
     /// Save a `persist = true` notice with the open session, during a turn or
     /// between turns. The payload is described at
     /// [`crate::contracts::NOTICE_OWNER`]. The default has no session store,

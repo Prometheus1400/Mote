@@ -3,6 +3,7 @@
 //! re-entered after it exits, and a running turn loses nothing meanwhile.
 #![cfg(unix)]
 
+use mote::contracts::UserText;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -231,15 +232,15 @@ impl SessionPort for Port {
     ) -> Pending<'_, ResultOf<Option<String>>> {
         Box::pin(async { Ok(None) })
     }
-    fn prompt(&self, text: String) -> Pending<'_, ResultOf<ControlReply>> {
-        self.prompts.lock().unwrap().push(text);
+    fn prompt(&self, text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
+        self.prompts.lock().unwrap().push(text.text);
         Box::pin(async { Ok(ControlReply::Started(1)) })
     }
-    fn steer(&self, turn: TurnId, text: String) -> Pending<'_, ResultOf<ControlReply>> {
-        self.prompts.lock().unwrap().push(text);
+    fn steer(&self, turn: TurnId, text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
+        self.prompts.lock().unwrap().push(text.text);
         Box::pin(async move { Ok(ControlReply::Queued(turn)) })
     }
-    fn followup(&self, _text: String) -> Pending<'_, ResultOf<ControlReply>> {
+    fn followup(&self, _text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
         Box::pin(async { Ok(ControlReply::QueuedForLater) })
     }
     fn interrupt(&self, turn: TurnId) -> Pending<'_, ResultOf<ControlReply>> {

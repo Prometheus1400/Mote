@@ -18,8 +18,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::contracts::{
-    Fault, LiveEvent, MAX_PAGE_ENTRIES, PageData, Pos, QueueChange, ResultOf, SessionId, Snapshot,
-    TurnId, without_replay,
+    Chip, Fault, LiveEvent, MAX_PAGE_ENTRIES, PageData, Pos, QueueChange, ResultOf, SessionId,
+    Snapshot, TurnId, UserText, without_replay,
 };
 use crate::terminal::{Attached, LiveSource, SessionPort};
 
@@ -55,13 +55,19 @@ pub enum Action {
     },
     Prompt {
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        chips: Vec<Chip>,
     },
     Steer {
         turn: TurnId,
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        chips: Vec<Chip>,
     },
     FollowUp {
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        chips: Vec<Chip>,
     },
     Interrupt {
         turn: TurnId,
@@ -342,9 +348,11 @@ impl Server {
             Action::ChangeQueue { change } => {
                 return Ok(json!(port.change_queue(change).await?));
             }
-            Action::Prompt { text } => port.prompt(text).await?,
-            Action::Steer { turn, text } => port.steer(turn, text).await?,
-            Action::FollowUp { text } => port.followup(text).await?,
+            Action::Prompt { text, chips } => port.prompt(UserText::new(text, chips)).await?,
+            Action::Steer { turn, text, chips } => {
+                port.steer(turn, UserText::new(text, chips)).await?
+            }
+            Action::FollowUp { text, chips } => port.followup(UserText::new(text, chips)).await?,
             Action::Interrupt { turn } => port.interrupt(turn).await?,
         };
         Ok(json!(reply))
@@ -435,7 +443,8 @@ pub async fn serve(
             }
             Work::Prompt(text) => {
                 server.attach(None, |_| None).await?;
-                server.act(Action::Prompt { text }).await?;
+                let chips = Vec::new();
+                server.act(Action::Prompt { text, chips }).await?;
             }
         }
         server.settled().await
@@ -547,6 +556,7 @@ mod tests {
             id: 1,
             kind: PendingKind::FollowUp,
             text: "later".into(),
+            chips: Vec::new(),
             held: true,
         };
         let undelivered = Some(Undelivered::new(vec!["steer".into()]));

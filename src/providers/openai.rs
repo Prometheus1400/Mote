@@ -340,7 +340,7 @@ fn encode_input(
             }
             Message::Conversation(entry) => match entry {
                 Entry::User(text) => {
-                    items.push(json!({ "role": "user", "content": text }));
+                    items.push(json!({ "role": "user", "content": text.text }));
                 }
                 Entry::Message(message) => {
                     items.push(json!({ "role": "user", "content": message.for_model() }));
@@ -1797,7 +1797,7 @@ mod tests {
             connection: "conn-1".to_string(),
             input: vec![
                 Message::Instruction("be brief".to_string()),
-                Message::Conversation(Entry::User("read a.txt".to_string())),
+                Message::Conversation(Entry::User("read a.txt".into())),
                 Message::Conversation(Entry::Assistant(assistant)),
                 Message::Conversation(Entry::Tool(Outcome {
                     children: Vec::new(),
@@ -2762,7 +2762,7 @@ description: String::new(),
             ..ResolvedEffort::default()
         };
         req.input = vec![
-            Message::Conversation(Entry::User("read a.txt".to_string())),
+            Message::Conversation(Entry::User("read a.txt".into())),
             Message::Conversation(Entry::Assistant(reply)),
             Message::Conversation(Entry::Tool(Outcome {
                 children: Vec::new(),

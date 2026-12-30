@@ -144,7 +144,7 @@ return {
 			end
 			for i = first, first + limit - 1 do
 				local item, chosen = items[i], ctx.focused and i == index
-				local text = mote.ui.truncate_text(item.text:gsub("%s+", " "), opts.preview_columns)
+				local text = mote.ui.truncate_text(item.shown:gsub("%s+", " "), opts.preview_columns)
 				add({
 					{ text = opts.indent },
 					{

@@ -47,7 +47,7 @@ use crate::contracts::{
     ControlReply, DirectModel, DirectRequest, Entry, ExtensionEntry, Fault, ForkRequest,
     InvokeOutcome, Limits, Model, ModelAddress, ModelResolver, Observe, OutcomeData, Pending,
     PendingInput, PendingTurn, Pos, Preview, QueueChange, Request, ResultOf, Services,
-    SessionBackend, SessionDescriptor, Status, StepEnd, Tools,
+    SessionBackend, SessionDescriptor, Status, StepEnd, Tools, UserText,
 };
 use crate::effort::{EffortChoice, EffortLevel};
 use crate::extensions::host::{
@@ -91,7 +91,7 @@ pub async fn run_once(text: String, services: Services, observe: Observe) -> Res
 }
 
 async fn run_turn(session: &Session, text: String, services: &Services) -> ResultOf<()> {
-    let (_, through, turn) = session.submit(text).await?;
+    let (_, through, turn) = session.submit(text.into()).await?;
     let running = crate::agent_loop::run(
         turn,
         through,
@@ -2161,7 +2161,7 @@ impl HeadlessCore {
         // Refused before the prompt is accepted, so nothing is saved for it.
         self.require_model().await?;
         self.record_choices(&session).await?;
-        let (turn_id, through, handle) = session.submit(text).await?;
+        let (turn_id, through, handle) = session.submit(text.into()).await?;
         let pending = PendingTurn {
             turn: turn_id,
             through,
@@ -2484,7 +2484,7 @@ impl HeadlessCore {
     /// Port `prompt`: submit to the session (the acknowledgement is
     /// the accepted user entry) and spawn the driver. A busy
     /// session reports `Fault::Busy` without queueing anything.
-    async fn submit_and_drive(&self, text: String) -> ResultOf<ControlReply> {
+    async fn submit_and_drive(&self, text: UserText) -> ResultOf<ControlReply> {
         self.refuse_during_shell()?;
         let op = match self.try_op() {
             Ok(guard) => guard,
@@ -2524,7 +2524,7 @@ impl HeadlessCore {
     /// Port `followup`: queue in the session; when the session is
     /// idle nothing else would drive the queued turn, so kick the
     /// driver for the first accepted follow-up.
-    async fn port_follow_up(&self, text: String) -> ResultOf<ControlReply> {
+    async fn port_follow_up(&self, text: UserText) -> ResultOf<ControlReply> {
         self.refuse_during_shell()?;
         let session = self.open_session_arc()?;
         if !session.is_busy() {
@@ -3739,7 +3739,7 @@ async fn read_labels(
         .await?;
     // The first prompt, or else the first command the user ran.
     let prompt = page.records.iter().find_map(|record| match &record.entry {
-        Entry::User(text) => Some(text.clone()),
+        Entry::User(text) => Some(text.shown()),
         _ => None,
     });
     descriptor.preview = prompt.or_else(|| {
@@ -3942,7 +3942,7 @@ impl crate::terminal::SessionPort for PersistentHeadless {
         })
     }
 
-    fn prompt(&self, text: String) -> Pending<'_, ResultOf<ControlReply>> {
+    fn prompt(&self, text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
         let core = Arc::clone(&self.core);
         Box::pin(async move { core.submit_and_drive(text).await })
     }
@@ -3950,7 +3950,7 @@ impl crate::terminal::SessionPort for PersistentHeadless {
     fn steer(
         &self,
         turn: crate::contracts::TurnId,
-        text: String,
+        text: UserText,
     ) -> Pending<'_, ResultOf<ControlReply>> {
         let core = Arc::clone(&self.core);
         Box::pin(async move {
@@ -3959,7 +3959,7 @@ impl crate::terminal::SessionPort for PersistentHeadless {
         })
     }
 
-    fn followup(&self, text: String) -> Pending<'_, ResultOf<ControlReply>> {
+    fn followup(&self, text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
         let core = Arc::clone(&self.core);
         Box::pin(async move { core.port_follow_up(text).await })
     }

@@ -179,7 +179,7 @@ fn events_log() -> Arc<Mutex<Vec<(TurnId, Event)>>> {
 /// Flatten a conversation request into searchable strings.
 fn entry_text(entry: &Entry) -> String {
     match entry {
-        Entry::User(text) => text.clone(),
+        Entry::User(text) => text.text.clone(),
         Entry::Message(message) => message.for_model(),
         Entry::Assistant(reply) => {
             let mut text = reply.text.clone();
@@ -2340,9 +2340,12 @@ async fn a_notice_posted_during_a_turn_is_saved() {
             live_text(trace).contains("while")
         })
         .await;
-        within(SessionPort::followup(&*first, "and then".to_string()))
-            .await
-            .unwrap();
+        within(SessionPort::followup(
+            &*first,
+            "and then".to_string().into(),
+        ))
+        .await
+        .unwrap();
         std::fs::write(fx.work.join("go"), "").unwrap();
         within(running).await.unwrap().unwrap();
         wait_trace(&trace, "the follow-up's answer", |trace| {

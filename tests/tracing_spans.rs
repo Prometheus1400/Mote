@@ -653,7 +653,7 @@ async fn turn_model_tool_save_ancestry_and_persisted_completion_order() {
     let tools: Arc<dyn Tools> = checked_tools(FakeTools::new(&["echo"]));
     let prepare: Arc<dyn Prepare> = FakePrepare::new("conn-alpha", "model-alpha");
     let hooks = LoopHooks::new(prepare);
-    let (_, through, turn) = session.submit("prompt".to_string()).await.unwrap();
+    let (_, through, turn) = session.submit("prompt".to_string().into()).await.unwrap();
     let run = tokio::spawn(run_with(turn, through, model, tools, hooks));
 
     // The user prompt and assistant/tool records are accepted, but the store
@@ -891,7 +891,7 @@ async fn nested_tools_and_rejected_call_keep_parent_and_span_ancestry() {
     ]);
     let tools: Arc<dyn Tools> = router;
     let prepare: Arc<dyn Prepare> = FakePrepare::new("conn-nested", "model-nested");
-    let (_, through, turn) = session.submit("prompt".to_string()).await.unwrap();
+    let (_, through, turn) = session.submit("prompt".to_string().into()).await.unwrap();
     let result = run_with(turn, through, model, tools, LoopHooks::new(prepare)).await;
     assert_eq!(result, Ok(()));
     session.shutdown().await.unwrap();
@@ -962,7 +962,7 @@ async fn retry_wait_attempts_and_terminal_failure_categories() {
         max_server_delay: Duration::from_secs(60),
         jitter: 0.0,
     };
-    let (_, through, turn) = session.submit("prompt".to_string()).await.unwrap();
+    let (_, through, turn) = session.submit("prompt".to_string().into()).await.unwrap();
     let result = run_with(turn, through, model, tools, hooks).await;
     assert_eq!(result, Ok(()));
     session.shutdown().await.unwrap();
@@ -1004,7 +1004,7 @@ async fn permanent_model_failure_warns_with_turn_identity_and_no_raw_message() {
     )]);
     let tools: Arc<dyn Tools> = checked_tools(FakeTools::new(&[]));
     let prepare: Arc<dyn Prepare> = FakePrepare::new("conn-limit", "model-limit");
-    let (_, through, turn) = session.submit("prompt".to_string()).await.unwrap();
+    let (_, through, turn) = session.submit("prompt".to_string().into()).await.unwrap();
     let result = run_with(turn, through, model, tools, LoopHooks::new(prepare)).await;
     assert!(matches!(result, Err(Fault::Model(error)) if error.stop == Stop::Limit));
     let _ = session.shutdown().await;
@@ -1100,7 +1100,7 @@ async fn cancellation_records_unresolved_dispatched_and_skipped_cancelled() {
         ],
     ))]);
     let prepare: Arc<dyn Prepare> = FakePrepare::new("conn-cancel", "model-cancel");
-    let (turn_id, through, turn) = session.submit("prompt".to_string()).await.unwrap();
+    let (turn_id, through, turn) = session.submit("prompt".to_string().into()).await.unwrap();
     let run = tokio::spawn(run_with(
         turn,
         through,
@@ -1281,8 +1281,14 @@ async fn concurrent_sessions_keep_spans_and_saves_under_their_own_origin() {
     let tools: Arc<dyn Tools> = checked_tools(FakeTools::new(&["echo"]));
     let prepare_a: Arc<dyn Prepare> = FakePrepare::new("conn-a", "model-a");
     let prepare_b: Arc<dyn Prepare> = FakePrepare::new("conn-b", "model-b");
-    let (_, through_a, turn_a) = session_a.submit("prompt a".to_string()).await.unwrap();
-    let (_, through_b, turn_b) = session_b.submit("prompt b".to_string()).await.unwrap();
+    let (_, through_a, turn_a) = session_a
+        .submit("prompt a".to_string().into())
+        .await
+        .unwrap();
+    let (_, through_b, turn_b) = session_b
+        .submit("prompt b".to_string().into())
+        .await
+        .unwrap();
     let run_a = run_with(
         turn_a,
         through_a,
@@ -1364,7 +1370,7 @@ async fn save_failure_keeps_origin_context_and_never_logs_error_text() {
     let model = ScriptModel::new(vec![Script::Reply(reply("done", Vec::new()))]);
     let tools: Arc<dyn Tools> = checked_tools(FakeTools::new(&[]));
     let prepare: Arc<dyn Prepare> = FakePrepare::new("conn-fail", "model-fail");
-    let (_, through, turn) = session.submit("prompt".to_string()).await.unwrap();
+    let (_, through, turn) = session.submit("prompt".to_string().into()).await.unwrap();
     let result = run_with(turn, through, model, tools, LoopHooks::new(prepare)).await;
     assert!(matches!(result, Err(Fault::Save(_))));
     let _ = session.shutdown().await;

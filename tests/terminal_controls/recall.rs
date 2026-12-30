@@ -256,7 +256,7 @@ async fn seed(fx: &Fixture, store: &str, sessions: usize, records: usize) {
     let filler = "x".repeat(2048);
     let line = |session: usize, pos: usize| {
         let entry = if pos % 10 == 1 {
-            Entry::User(format!("prompt {session} {pos}"))
+            Entry::User(format!("prompt {session} {pos}").into())
         } else {
             Entry::Extension(ExtensionEntry {
                 owner: "bench".into(),

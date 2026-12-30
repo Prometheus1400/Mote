@@ -11,6 +11,7 @@
 //! Elements are kept for as long as the composer, because undo and an
 //! editor's registers can bring a character back at any time.
 
+use crate::contracts::{Chip, UserText};
 use anyhow::Context as _;
 use serde_json::Value;
 use std::sync::Arc;
@@ -30,6 +31,8 @@ struct Named {
     detail: Option<String>,
     /// How the chip is written, `[{label} #{n}, {detail}]` when `None`.
     format: Option<String>,
+    /// Whether the sent message is shown with the chip too.
+    keep_chip: bool,
 }
 
 impl Named {
@@ -116,7 +119,7 @@ fn piece(value: &Value) -> anyhow::Result<Piece> {
         .context("a piece is a text or an element")?;
     if let Some(name) = fields
         .keys()
-        .find(|name| !["label", "detail", "format", "text"].contains(&name.as_str()))
+        .find(|name| !["label", "detail", "format", "keep_chip", "text"].contains(&name.as_str()))
     {
         anyhow::bail!("an element has no field `{name}`");
     }
@@ -137,6 +140,11 @@ fn piece(value: &Value) -> anyhow::Result<Piece> {
             label,
             detail: string("detail")?.map(shown).filter(|text| !text.is_empty()),
             format: string("format")?.map(shown).filter(|text| !text.is_empty()),
+            keep_chip: match fields.get("keep_chip") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(keep)) => *keep,
+                Some(_) => anyhow::bail!("`keep_chip` is true or false"),
+            },
         },
     })
 }
@@ -228,6 +236,28 @@ impl Elements {
         out
     }
 
+    /// The draft as the message it sends: expanded, with a chip for each
+    /// element that stays one.
+    pub fn message(&self, draft: &str) -> UserText {
+        let labels = self.labels(draft);
+        let mut out = UserText::default();
+        for c in draft.chars() {
+            let Some(element) = self.get(c) else {
+                out.text.push(c);
+                continue;
+            };
+            if element.named.as_ref().is_some_and(|named| named.keep_chip) {
+                out.chips.push(Chip {
+                    at: out.text.len(),
+                    len: element.content.len(),
+                    label: labels.show(c.encode_utf8(&mut [0; 4])),
+                });
+            }
+            out.text.push_str(&element.content);
+        }
+        out
+    }
+
     /// The reverse of [`Elements::expand`], for text that comes back from the
     /// session or an external editor: a paste that `among` accepts and that
     /// is still there unchanged becomes its element again.
@@ -275,6 +305,7 @@ impl Elements {
                     label: "Pasted text".to_string(),
                     detail: None,
                     format: None,
+                    keep_chip: false,
                 });
                 let number = match numbers.iter_mut().find(|(known, _)| *known == named.label) {
                     Some((_, number)) => {
@@ -401,6 +432,20 @@ mod tests {
         collapse_paste(&mut composer, &paste);
         assert_eq!(composer.char_len(), 1);
         assert_eq!(composer.take_draft(), "a\nb\n".repeat(10));
+    }
+
+    #[test]
+    fn a_message_marks_the_elements_that_stay_chips() {
+        let kept = serde_json::json!({ "label": "Image", "text": "/a.png", "keep_chip": true });
+        let expanded = serde_json::json!({ "label": "Paste" });
+        let mut composer = Composer::new();
+        composer.paste_answered("path", &kept);
+        composer.paste_answered("a\nlog", &expanded);
+        let other = serde_json::json!({ "label": "Image", "text": "/b.png", "keep_chip": true });
+        composer.paste_answered("path", &other);
+        let message = composer.message();
+        assert_eq!(message.text, composer.expanded_draft());
+        assert_eq!(message.shown(), "[Image #1]a\nlog[Image #2]");
     }
 
     #[test]

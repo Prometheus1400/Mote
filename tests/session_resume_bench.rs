@@ -42,11 +42,9 @@ fn make_records(target_bytes: usize) -> Vec<Record> {
         } else {
             3
         }];
-        add(Entry::User(text(
-            select_size,
-            round,
-            "user asks to inspect the latest change",
-        )));
+        add(Entry::User(
+            text(select_size, round, "user asks to inspect the latest change").into(),
+        ));
         add(Entry::Assistant(Reply {
             thinking: String::new(),
             sources: Vec::new(),
@@ -96,11 +94,9 @@ fn make_records(target_bytes: usize) -> Vec<Record> {
                 payload: json!({"covered_through":records.len()+4,"summary":text(1024,round,"Earlier work: inspected files and completed the requested checks.")}),
             }));
         }
-        add(Entry::User(text(
-            1024,
-            round,
-            "Can you explain what changed?",
-        )));
+        add(Entry::User(
+            text(1024, round, "Can you explain what changed?").into(),
+        ));
         add(Entry::Assistant(Reply {
             thinking: String::new(),
             sources: Vec::new(),

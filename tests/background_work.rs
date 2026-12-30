@@ -114,7 +114,7 @@ impl Session {
         let messages = requests.last().into_iter().flat_map(|last| &last.input);
         messages
             .filter_map(|message| match message {
-                Message::Conversation(Entry::User(text)) => Some(text.clone()),
+                Message::Conversation(Entry::User(text)) => Some(text.text.clone()),
                 Message::Conversation(Entry::Message(message)) => Some(message.for_model()),
                 _ => None,
             })

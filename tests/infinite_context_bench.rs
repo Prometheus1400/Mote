@@ -106,7 +106,7 @@ async fn fixture(root: &std::path::Path, target: usize) -> (PathBuf, PathBuf, u6
         };
         let record = Record {
             pos,
-            entry: Entry::User(evidence),
+            entry: Entry::User(evidence.into()),
         };
         let mut line = serde_json::to_vec(&RecordData::from(&record)).unwrap();
         line.push(b'\n');

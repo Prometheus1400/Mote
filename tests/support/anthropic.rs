@@ -74,7 +74,7 @@ pub fn neutral_request() -> Request {
         connection: "anthropic-1".to_string(),
         input: vec![
             Message::Instruction("Be terse.".to_string()),
-            Message::Conversation(Entry::User("Weather in Paris?".to_string())),
+            Message::Conversation(Entry::User("Weather in Paris?".into())),
             Message::Conversation(Entry::Assistant(Reply {
                 thinking: String::new(),
                 sources: Vec::new(),
@@ -94,7 +94,7 @@ pub fn neutral_request() -> Request {
                 Status::Succeeded,
                 "sunny, 21C".to_string(),
             ))),
-            Message::Conversation(Entry::User("Thanks.".to_string())),
+            Message::Conversation(Entry::User("Thanks.".into())),
         ],
         tools: vec![lookup_tool()],
     }

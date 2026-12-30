@@ -5,6 +5,7 @@
 //! views, menus and ties), and CR/LF handling. No provider or network
 //! is involved.
 
+use mote::contracts::UserText;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -577,15 +578,15 @@ impl SessionPort for LoopPort {
         })
     }
 
-    fn prompt(&self, _text: String) -> Pending<'_, ResultOf<ControlReply>> {
+    fn prompt(&self, _text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
         Box::pin(async { Ok(ControlReply::Started(1)) })
     }
 
-    fn steer(&self, turn: TurnId, _text: String) -> Pending<'_, ResultOf<ControlReply>> {
+    fn steer(&self, turn: TurnId, _text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
         Box::pin(async move { Ok(ControlReply::Queued(turn)) })
     }
 
-    fn followup(&self, _text: String) -> Pending<'_, ResultOf<ControlReply>> {
+    fn followup(&self, _text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
         Box::pin(async { Ok(ControlReply::QueuedForLater) })
     }
 
@@ -763,7 +764,7 @@ async fn rebound_toggle_key_moves_expansion_and_the_default_keys_stop() {
         port.snapshot_through = 1;
         port.records = vec![Record {
             pos: 1,
-            entry: mote::contracts::Entry::User("hello".to_string()),
+            entry: mote::contracts::Entry::User("hello".into()),
         }];
         let typed = run_port(
             port,

@@ -86,7 +86,7 @@ fn request(model: &str, connection: &str, effort: ResolvedEffort) -> Request {
         connection: connection.to_string(),
         input: vec![
             Message::Instruction("be brief".to_string()),
-            Message::Conversation(Entry::User("hi".to_string())),
+            Message::Conversation(Entry::User("hi".into())),
         ],
         tools: Vec::new(),
     }

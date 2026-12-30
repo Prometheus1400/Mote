@@ -1,6 +1,7 @@
 //! Shared offline replay port: a scripted record list served by page, with
 //! a few fault modes. No store, provider or network is involved.
 
+use mote::contracts::UserText;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -43,7 +44,7 @@ pub enum PageMode {
 pub fn user(pos: Pos, text: impl Into<String>) -> Record {
     Record {
         pos,
-        entry: Entry::User(text.into()),
+        entry: Entry::User(text.into().into()),
     }
 }
 
@@ -187,7 +188,7 @@ impl SessionPort for ReplayPort {
 
     fn prompt(
         &self,
-        _text: String,
+        _text: UserText,
     ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
         panic!("replay must not submit prompts")
     }
@@ -195,14 +196,14 @@ impl SessionPort for ReplayPort {
     fn steer(
         &self,
         _turn: TurnId,
-        _text: String,
+        _text: UserText,
     ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
         panic!("replay must not steer")
     }
 
     fn followup(
         &self,
-        _text: String,
+        _text: UserText,
     ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
         panic!("replay must not queue follow-ups")
     }

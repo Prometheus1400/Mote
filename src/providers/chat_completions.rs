@@ -213,7 +213,7 @@ pub(super) fn encode_messages(
             }
             Message::Conversation(entry) => match entry {
                 Entry::User(text) => {
-                    messages.push(json!({ "role": "user", "content": text }));
+                    messages.push(json!({ "role": "user", "content": text.text }));
                 }
                 Entry::Message(message) => {
                     messages.push(json!({ "role": "user", "content": message.for_model() }));
@@ -1523,7 +1523,7 @@ mod tests {
                 model: "m".to_string(),
                 connection: "box".to_string(),
                 input: vec![
-                    Message::Conversation(Entry::User("go".to_string())),
+                    Message::Conversation(Entry::User("go".into())),
                     Message::Conversation(Entry::Assistant(first)),
                     Message::Conversation(Entry::Tool(Outcome::new(
                         "a",
@@ -1571,7 +1571,7 @@ mod tests {
         let input = [
             image_result("call_1"),
             Message::Conversation(Entry::Tool(plain)),
-            Message::Conversation(Entry::User("next".to_string())),
+            Message::Conversation(Entry::User("next".into())),
         ];
         let history = encode_messages(&input, &resolved(), false);
         assert_eq!(

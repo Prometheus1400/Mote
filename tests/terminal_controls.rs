@@ -581,7 +581,9 @@ async fn port_prompt_acknowledges_on_acceptance_and_drives_to_completion() {
 
     // The acknowledgement returns with the accepted turn while the
     // model attempt is still gated; the driver owns the turn.
-    let reply = within(hl.prompt("hello port".to_string())).await.unwrap();
+    let reply = within(hl.prompt("hello port".to_string().into()))
+        .await
+        .unwrap();
     let turn = match reply {
         ControlReply::Started(turn) => turn,
         other => panic!("expected Started, got {other:?}"),
@@ -605,7 +607,7 @@ async fn port_prompt_acknowledges_on_acceptance_and_drives_to_completion() {
     );
     // A busy prompt is rejected, not queued.
     assert!(matches!(
-        within(hl.prompt("while busy".to_string())).await,
+        within(hl.prompt("while busy".to_string().into())).await,
         Err(Fault::Busy)
     ));
 
@@ -640,21 +642,28 @@ async fn port_interrupt_pauses_followups_and_resume_drives_the_next() {
     let hl = fx.headless(model.clone(), None);
     within(hl.create("s1")).await.unwrap();
 
-    let turn = match within(hl.prompt("question one".to_string())).await.unwrap() {
+    let turn = match within(hl.prompt("question one".to_string().into()))
+        .await
+        .unwrap()
+    {
         ControlReply::Started(turn) => turn,
         other => panic!("expected Started, got {other:?}"),
     };
     assert_eq!(
-        within(hl.followup("queued A".to_string())).await.unwrap(),
+        within(hl.followup("queued A".to_string().into()))
+            .await
+            .unwrap(),
         ControlReply::QueuedForLater
     );
     assert_eq!(
-        within(hl.followup("queued B".to_string())).await.unwrap(),
+        within(hl.followup("queued B".to_string().into()))
+            .await
+            .unwrap(),
         ControlReply::QueuedForLater
     );
     // Steering an unknown turn is an honest error, not a silent drop.
     assert!(
-        within(hl.steer(turn + 10_000, "correction".to_string()))
+        within(hl.steer(turn + 10_000, "correction".to_string().into()))
             .await
             .is_err()
     );
@@ -713,11 +722,14 @@ async fn session_with_held_follow_up(
     within(hl.create("s1")).await.unwrap();
     turn_ok(&hl, "first question").await;
 
-    let turn = match within(hl.prompt("question".to_string())).await.unwrap() {
+    let turn = match within(hl.prompt("question".to_string().into()))
+        .await
+        .unwrap()
+    {
         ControlReply::Started(turn) => turn,
         other => panic!("expected Started, got {other:?}"),
     };
-    within(hl.followup("waiting words".to_string()))
+    within(hl.followup("waiting words".to_string().into()))
         .await
         .unwrap();
     // Stopped any earlier, the turn would leave its reply for the next one.
@@ -813,13 +825,17 @@ async fn port_failed_turn_holds_followups_until_resume() {
     within(hl.create("s1")).await.unwrap();
 
     assert!(matches!(
-        within(hl.prompt("question one".to_string())).await.unwrap(),
+        within(hl.prompt("question one".to_string().into()))
+            .await
+            .unwrap(),
         ControlReply::Started(_)
     ));
     // The failing attempt is gated, so the follow-up is queued while the
     // turn is still running.
     assert_eq!(
-        within(hl.followup("queued A".to_string())).await.unwrap(),
+        within(hl.followup("queued A".to_string().into()))
+            .await
+            .unwrap(),
         ControlReply::QueuedForLater
     );
     gate.release();
@@ -828,7 +844,9 @@ async fn port_failed_turn_holds_followups_until_resume() {
 
     // A later turn that completes must not start the held follow-up.
     assert!(matches!(
-        within(hl.prompt("question two".to_string())).await.unwrap(),
+        within(hl.prompt("question two".to_string().into()))
+            .await
+            .unwrap(),
         ControlReply::Started(_)
     ));
     wait_idle(&hl).await;
@@ -839,7 +857,9 @@ async fn port_failed_turn_holds_followups_until_resume() {
     );
 
     assert_eq!(
-        within(hl.followup("queued B".to_string())).await.unwrap(),
+        within(hl.followup("queued B".to_string().into()))
+            .await
+            .unwrap(),
         ControlReply::QueuedForLater
     );
     within(hl.resume_followups()).await.unwrap();
@@ -878,12 +898,12 @@ async fn port_undelivered_steering_returns_for_each_interrupt_across_session_swi
     within(hl.create("A")).await.unwrap();
     let mut core = TerminalCore::new(60, 12);
 
-    let first = match within(hl.prompt("one".to_string())).await.unwrap() {
+    let first = match within(hl.prompt("one".to_string().into())).await.unwrap() {
         ControlReply::Started(turn) => turn,
         other => panic!("expected Started, got {other:?}"),
     };
     assert_eq!(
-        within(hl.steer(first, "steer-A".to_string()))
+        within(hl.steer(first, "steer-A".to_string().into()))
             .await
             .unwrap(),
         ControlReply::Queued(first)
@@ -911,13 +931,13 @@ async fn port_undelivered_steering_returns_for_each_interrupt_across_session_swi
     let snapshot = within(hl.attach()).await.unwrap().snapshot;
     core.on_attached(snapshot);
 
-    let second = match within(hl.prompt("two".to_string())).await.unwrap() {
+    let second = match within(hl.prompt("two".to_string().into())).await.unwrap() {
         ControlReply::Started(turn) => turn,
         other => panic!("expected Started, got {other:?}"),
     };
     assert_eq!(second, first, "a reopened session numbers its turns again");
     assert_eq!(
-        within(hl.steer(second, "steer-A2".to_string()))
+        within(hl.steer(second, "steer-A2".to_string().into()))
             .await
             .unwrap(),
         ControlReply::Queued(second)
@@ -1019,7 +1039,7 @@ async fn headless_turn_drives_followup_queued_via_port_during_turn() {
     .await;
     assert!(hl.is_busy());
     assert_eq!(
-        within(hl.followup("second question".to_string()))
+        within(hl.followup("second question".to_string().into()))
             .await
             .unwrap(),
         ControlReply::QueuedForLater
@@ -1055,7 +1075,7 @@ async fn shutdown_cancels_gated_turn_and_starts_no_followup() {
     let hl = fx.headless(model.clone(), None);
     within(hl.create("s1")).await.unwrap();
 
-    let turn = match within(hl.prompt("gated question".to_string()))
+    let turn = match within(hl.prompt("gated question".to_string().into()))
         .await
         .unwrap()
     {
@@ -1071,7 +1091,7 @@ async fn shutdown_cancels_gated_turn_and_starts_no_followup() {
     .await;
     assert!(hl.is_busy(), "gated turn is active");
     assert_eq!(
-        within(hl.followup("queued later".to_string()))
+        within(hl.followup("queued later".to_string().into()))
             .await
             .unwrap(),
         ControlReply::QueuedForLater

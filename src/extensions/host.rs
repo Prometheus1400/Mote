@@ -5669,7 +5669,7 @@ mote.extensions.export("api_probe", {
     fn user_record(pos: Pos, text: &str) -> crate::contracts::Record {
         crate::contracts::Record {
             pos,
-            entry: Entry::User(text.to_string()),
+            entry: Entry::User(text.into()),
         }
     }
 

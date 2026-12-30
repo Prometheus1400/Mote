@@ -10,7 +10,7 @@ Shows an image file that you paste or drop on the terminal as a chip in the comp
 › what is wrong in [Image #1, login.png] and [Image #2, signup.png]?
 ```
 
-The chip is one character in the composer: the cursor steps over it, one deletion takes all of it, and undo brings it back. When you send, the model gets the full path, quoted if it has spaces, and opens the file with `read`. So the transcript shows the path, and Ctrl+G in the composer does too.
+The chip is one character in the composer: the cursor steps over it, one deletion takes all of it, and undo brings it back. When you send, the model gets the full path, quoted if it has spaces, and opens the file with `read`. The transcript and the queue keep the chip. With `keep_chip = false` they show the path, as Ctrl+G in the composer does.
 
 A paste becomes chips only when all of it names image files: PNG, JPEG, GIF or WebP files that exist, told by their content. Paths may be escaped or quoted as terminals do with dropped files, start with `~/` or `file://`, or be relative to the session's directory.
 
@@ -36,6 +36,7 @@ These are the defaults. Give only what you want to change.
 { "mote.image", opts = {
     label = "Image",   -- what the chip is called
     name = true,       -- show the file name in it
+    keep_chip = true,  -- show the chip in the sent message too
     render = nil,      -- function(file, default) draws it yourself
     preview = {        -- false: no pictures under tool calls
         columns = 60,  -- the widest a picture gets, in cells

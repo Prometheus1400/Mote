@@ -1054,7 +1054,7 @@ mod tests {
     }
 
     fn user(pos: Pos, text: &str) -> Record {
-        record(pos, Entry::User(text.to_string()))
+        record(pos, Entry::User(text.into()))
     }
 
     fn summary_record(pos: Pos, owner: &str, payload: JsonValue) -> Record {

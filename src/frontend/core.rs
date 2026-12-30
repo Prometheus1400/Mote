@@ -35,7 +35,7 @@ use crate::commands::{COMMAND_MCP, CommandDefinition, CommandTarget, command_tex
 use crate::contracts::{
     Call, ControlReply, Entry, Fault, InvokeOutcome, LiveEvent, Page, PendingInput, PendingKind,
     Phase, Pos, PreviewState, QueueId, Record, ResultOf, SessionId, Snapshot, ToolPreview, TurnId,
-    Undelivered,
+    Undelivered, UserText,
 };
 use crate::providers::catalog::management::ModelKey;
 use crate::terminal::frontend::clock::{Clock, SystemClock};
@@ -98,9 +98,9 @@ pub enum Effect {
     /// Stop showing another session in place of the open one.
     ShowMain,
     Page(PageToken),
-    Prompt(String),
-    Steer(TurnId, String),
-    FollowUp(String),
+    Prompt(UserText),
+    Steer(TurnId, UserText),
+    FollowUp(UserText),
     Interrupt(TurnId),
     /// Ask the model again for the unanswered end of history (`/retry`).
     RetryTurn,
@@ -2534,7 +2534,7 @@ impl TerminalCore {
             && let Some(index) = self
                 .pending_input
                 .iter()
-                .position(|item| &item.text == text)
+                .position(|item| item.text == text.text)
         {
             self.pending_input.remove(index);
         }
@@ -3716,22 +3716,23 @@ impl TerminalCore {
             return self.submit_command(command.trim(), &text);
         }
         // Literal prompt: never treated as a command.
+        let message = self.composer.message();
         let text = self.take_draft();
         self.submitted_text = Some(text.clone());
         self.record_prompt(&text);
         if followup {
-            return vec![Effect::FollowUp(text), self.live()];
+            return vec![Effect::FollowUp(message), self.live()];
         }
         match self.active_turn {
             // Enter during a turn steers it (the explicit choice the
             // frontend contract requires); `/followup` and
             // Alt+Enter queue for later instead.
             Some(turn) => {
-                vec![Effect::Steer(turn, text), self.live()]
+                vec![Effect::Steer(turn, message), self.live()]
             }
             None => {
                 self.prompt_sent = Some(self.clock.now());
-                vec![Effect::Prompt(text), self.live()]
+                vec![Effect::Prompt(message), self.live()]
             }
         }
     }
@@ -3828,9 +3829,10 @@ impl TerminalCore {
                 let rest = command_rest(original, &name).to_string();
                 match self.active_turn {
                     Some(turn) if !rest.is_empty() => {
+                        let message = self.composer.message().part(&rest);
                         self.take_draft();
-                        self.submitted_text = Some(rest.clone());
-                        vec![Effect::Steer(turn, rest), self.live()]
+                        self.submitted_text = Some(rest);
+                        vec![Effect::Steer(turn, message), self.live()]
                     }
                     _ => {
                         let usage = if rest.is_empty() {
@@ -3854,9 +3856,10 @@ impl TerminalCore {
                 {
                     return effects;
                 }
+                let message = self.composer.message().part(&rest);
                 self.take_draft();
-                self.submitted_text = Some(rest.clone());
-                vec![Effect::FollowUp(rest), self.live()]
+                self.submitted_text = Some(rest);
+                vec![Effect::FollowUp(message), self.live()]
             }
             "interrupt" => match self.active_turn {
                 Some(turn) => {
@@ -4775,7 +4778,7 @@ mod tests {
     fn user(pos: Pos, text: &str) -> Record {
         Record {
             pos,
-            entry: Entry::User(text.to_string()),
+            entry: Entry::User(text.into()),
         }
     }
 
@@ -5251,7 +5254,7 @@ mod tests {
             let _ = core.on_input(InputEvent::Char(c));
         }
         let effects = core.on_input(InputEvent::Enter);
-        assert!(effects.contains(&Effect::Prompt("hello".to_string())));
+        assert!(effects.contains(&Effect::Prompt("hello".into())));
         assert!(
             commits(&core.take_notice_effects()).is_empty(),
             "submission must not set a sending status"
@@ -5314,6 +5317,7 @@ mod tests {
             id: 1,
             kind: PendingKind::FollowUp,
             text: "run the tests".to_string(),
+            chips: Vec::new(),
             held: false,
         }]);
         assert!(commits(&effects).is_empty());
@@ -5412,6 +5416,7 @@ mod tests {
             id: 1,
             kind,
             text: text.to_string(),
+            chips: Vec::new(),
             held,
         }
     }
@@ -5451,7 +5456,7 @@ mod tests {
             let _ = core.on_input(InputEvent::Char(c));
         }
         let effects = core.on_input(InputEvent::Enter);
-        assert!(effects.contains(&Effect::Steer(7, "fix this".to_string())));
+        assert!(effects.contains(&Effect::Steer(7, "fix this".into())));
         for c in "next".chars() {
             let _ = core.on_input(InputEvent::Char(c));
         }
@@ -5615,6 +5620,23 @@ mod tests {
         core.composer_mut().paste_answered(text, &answer);
     }
 
+    #[test]
+    fn a_queued_command_keeps_the_chips_of_its_text() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        for c in "/followup see ".chars() {
+            let _ = core.on_input(InputEvent::Char(c));
+        }
+        let chip = serde_json::json!({ "label": "Image", "text": "/a.png", "keep_chip": true });
+        core.composer_mut().paste_answered("path", &chip);
+        let effects = core.on_input(InputEvent::Enter);
+        let Some(Effect::FollowUp(message)) = effects.first() else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(message.text, "see /a.png");
+        assert_eq!(message.shown(), "see [Image #1]");
+    }
+
     fn pasted_log() -> String {
         (1..=500).map(|line| format!("log line {line}\n")).collect()
     }
@@ -5635,7 +5657,7 @@ mod tests {
         );
         assert!(!rows.iter().any(|row| row.contains("log line")), "{rows:?}");
         let effects = core.on_input(InputEvent::Enter);
-        assert!(effects.contains(&Effect::Prompt(format!("why? {}", pasted_log()))));
+        assert!(effects.contains(&Effect::Prompt(format!("why? {}", pasted_log()).into())));
         assert_eq!(core.draft(), "");
     }
 
@@ -5658,7 +5680,10 @@ mod tests {
         let _ = core.on_attached(idle_snapshot(0));
         collapse_paste(&mut core, &pasted.clone());
         let effects = core.on_input(InputEvent::Enter);
-        assert!(effects.contains(&Effect::Prompt(pasted)), "{effects:?}");
+        assert!(
+            effects.contains(&Effect::Prompt(pasted.into())),
+            "{effects:?}"
+        );
 
         // With a `!` that is on screen, the paste is part of the command.
         let mut core = TerminalCore::new(60, 12);
@@ -5683,7 +5708,7 @@ mod tests {
         collapse_paste(&mut core, &command.clone());
         let effects = core.on_input(InputEvent::Enter);
         assert!(
-            effects.contains(&Effect::Prompt(command.clone())),
+            effects.contains(&Effect::Prompt(command.clone().into())),
             "{effects:?}"
         );
 
@@ -5694,7 +5719,10 @@ mod tests {
         let effects = core.on_input(InputEvent::Enter);
         // A command's text is trimmed, as when typed.
         let argument = pasted_log().trim_end().to_string();
-        assert!(effects.contains(&Effect::FollowUp(argument)), "{effects:?}");
+        assert!(
+            effects.contains(&Effect::FollowUp(argument.into())),
+            "{effects:?}"
+        );
     }
 
     /// `/remove-followup N` counts follow-ups only, as the queue numbers
@@ -5756,14 +5784,14 @@ mod tests {
         core.composer.load_draft("/steer alpha  beta\n  gamma  ", 0);
         let effects = core.on_input(InputEvent::Enter);
         assert!(
-            effects.contains(&Effect::Steer(9, "alpha  beta\n  gamma".to_string())),
+            effects.contains(&Effect::Steer(9, "alpha  beta\n  gamma".into())),
             "{effects:?}"
         );
         core.composer
             .load_draft("/followup  first  line\n\tsecond ", 0);
         let effects = core.on_input(InputEvent::Enter);
         assert!(
-            effects.contains(&Effect::FollowUp("first  line\n\tsecond".to_string())),
+            effects.contains(&Effect::FollowUp("first  line\n\tsecond".into())),
             "{effects:?}"
         );
     }
@@ -5776,7 +5804,7 @@ mod tests {
             let _ = core.on_input(InputEvent::Char(c));
         }
         let effects = core.on_input(InputEvent::Enter);
-        assert!(effects.contains(&Effect::Prompt("fix it".to_string())));
+        assert!(effects.contains(&Effect::Prompt("fix it".into())));
         assert_eq!(core.draft(), "");
         // Session rejects the turn: draft is retained.
         let effects = core.on_control_reply(Err(Fault::Busy));
@@ -5785,20 +5813,20 @@ mod tests {
         // Resubmit the restored text and accept it; now Enter steers,
         // Alt+Enter follows up, Ctrl-C stops.
         let effects = core.on_input(InputEvent::Enter);
-        assert!(effects.contains(&Effect::Prompt("fix it".to_string())));
+        assert!(effects.contains(&Effect::Prompt("fix it".into())));
         assert_eq!(core.draft(), "");
         let _ = core.on_control_reply(Ok(ControlReply::Started(11)));
         for c in "also this".chars() {
             let _ = core.on_input(InputEvent::Char(c));
         }
         let effects = core.on_input(InputEvent::Enter);
-        assert!(effects.contains(&Effect::Steer(11, "also this".to_string())));
+        assert!(effects.contains(&Effect::Steer(11, "also this".into())));
         let _ = core.on_control_reply(Ok(ControlReply::Queued(11)));
         for c in "later".chars() {
             let _ = core.on_input(InputEvent::Char(c));
         }
         let effects = core.on_input(InputEvent::FollowUpSubmit);
-        assert!(effects.contains(&Effect::FollowUp("later".to_string())));
+        assert!(effects.contains(&Effect::FollowUp("later".into())));
         let effects = core.on_input(InputEvent::InterruptKey);
         assert!(effects.contains(&Effect::Interrupt(11)));
         // Idle + empty draft: Ctrl-C quits; Escape does nothing and never quits.
@@ -5846,18 +5874,21 @@ mod tests {
                 id: 1,
                 kind: PendingKind::Steering,
                 text: "steer".to_string(),
+                chips: Vec::new(),
                 held: false,
             },
             PendingInput {
                 id: 1,
                 kind: PendingKind::FollowUp,
                 text: "first".to_string(),
+                chips: Vec::new(),
                 held: false,
             },
             PendingInput {
                 id: 1,
                 kind: PendingKind::FollowUp,
                 text: "second".to_string(),
+                chips: Vec::new(),
                 held: false,
             },
         ]);
@@ -5965,6 +5996,7 @@ mod tests {
                 id: 1,
                 kind: PendingKind::FollowUp,
                 text: "after this".to_string(),
+                chips: Vec::new(),
                 held: false,
             }],
         });
@@ -6190,12 +6222,14 @@ mod tests {
                     id: 1,
                     kind: PendingKind::Steering,
                     text: "steer this".to_string(),
+                    chips: Vec::new(),
                     held: false,
                 },
                 PendingInput {
                     id: 1,
                     kind: PendingKind::FollowUp,
                     text: "later".to_string(),
+                    chips: Vec::new(),
                     held: true,
                 },
             ],
@@ -7327,6 +7361,7 @@ mod tests {
             id: 1,
             kind: PendingKind::FollowUp,
             text: "later".into(),
+            chips: Vec::new(),
             held: false,
         }];
         core.on_live(LiveEvent::PendingInput {

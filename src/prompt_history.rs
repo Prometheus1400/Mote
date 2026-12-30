@@ -101,10 +101,10 @@ pub async fn saved_prompts(
             for record in page.records.into_iter().rev() {
                 if let Entry::User(text) = record.entry
                     && !text.trim().is_empty()
-                    && seen.insert(text.clone())
+                    && seen.insert(text.text.clone())
                 {
                     prompts.push(SavedPrompt {
-                        text,
+                        text: text.text,
                         session_used_at: session.updated_at,
                         directory: session.directory.clone(),
                     });

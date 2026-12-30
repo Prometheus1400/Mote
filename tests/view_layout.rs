@@ -494,6 +494,7 @@ impl Screen {
             id: id as u64 + 1,
             kind: PendingKind::FollowUp,
             text: text.to_string(),
+            chips: Vec::new(),
             held: false,
         };
         let waiting = texts.iter().enumerate().map(waiting).collect();

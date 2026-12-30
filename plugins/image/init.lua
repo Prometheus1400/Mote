@@ -11,6 +11,7 @@ local MAX_CHARS = 8192
 local DEFAULTS = {
 	label = "Image",
 	name = true,
+	keep_chip = true,
 	render = nil,
 	preview = {
 		columns = 60,
@@ -123,7 +124,12 @@ return {
 
 		local function element(path, options)
 			local name = path:match("[^/]*$")
-			local default = { label = options.label, detail = options.name and name or nil, text = quoted(path) }
+			local default = {
+				label = options.label,
+				detail = options.name and name or nil,
+				text = quoted(path),
+				keep_chip = options.keep_chip,
+			}
 			if not options.render then return default end
 			return options.render({ path = path, name = name }, default) or default.text
 		end

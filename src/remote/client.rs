@@ -22,7 +22,7 @@ use crate::contracts::{
     CancelToken, ControlReply, Entry, Fault, LiveEvent, MAX_PAGE_ENTRIES, Page, PageData, Pending,
     PendingInput, PendingKind, Pos, QueueChange, RecordData, ResultOf, Snapshot, TurnId,
 };
-use crate::contracts::{InvokeOutcome, SessionId};
+use crate::contracts::{InvokeOutcome, SessionId, UserText};
 use crate::extensions::process::{self, Exit, Hears, Process, Spec};
 use crate::terminal::frontend::render::fault_label;
 use crate::terminal::frontend::session_port::{
@@ -512,20 +512,23 @@ impl Client {
     }
 
     /// Start a turn. Refused while one runs.
-    pub async fn prompt(&self, text: String) -> ResultOf<ControlReply> {
-        self.call(Action::Prompt { text }).await
+    pub async fn prompt(&self, text: UserText) -> ResultOf<ControlReply> {
+        let UserText { text, chips } = text;
+        self.call(Action::Prompt { text, chips }).await
     }
 
     /// Queue a prompt for after the running turn, or start it now.
-    pub async fn follow_up(&self, text: String) -> ResultOf<ControlReply> {
-        self.call(Action::FollowUp { text }).await
+    pub async fn follow_up(&self, text: UserText) -> ResultOf<ControlReply> {
+        let UserText { text, chips } = text;
+        self.call(Action::FollowUp { text, chips }).await
     }
 
     /// Give the running turn a correction for its next step.
-    pub async fn steer(&self, text: String) -> ResultOf<ControlReply> {
+    pub async fn steer(&self, text: UserText) -> ResultOf<ControlReply> {
         let turn = self.shared.state.borrow().turn;
         let turn = turn.ok_or(Fault::StaleTurn)?;
-        self.call(Action::Steer { turn, text }).await
+        let UserText { text, chips } = text;
+        self.call(Action::Steer { turn, text, chips }).await
     }
 
     /// Stop the running turn. False if there was none left to stop.
@@ -676,15 +679,16 @@ impl SessionPort for Viewer {
         })
     }
 
-    fn prompt(&self, text: String) -> Pending<'_, ResultOf<ControlReply>> {
+    fn prompt(&self, text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
         Box::pin(self.0.prompt(text))
     }
 
-    fn steer(&self, turn: TurnId, text: String) -> Pending<'_, ResultOf<ControlReply>> {
-        Box::pin(self.0.call(Action::Steer { turn, text }))
+    fn steer(&self, turn: TurnId, text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
+        let UserText { text, chips } = text;
+        Box::pin(self.0.call(Action::Steer { turn, text, chips }))
     }
 
-    fn followup(&self, text: String) -> Pending<'_, ResultOf<ControlReply>> {
+    fn followup(&self, text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
         Box::pin(self.0.follow_up(text))
     }
 

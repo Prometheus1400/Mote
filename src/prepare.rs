@@ -59,11 +59,11 @@ async fn resolve_items(
             }
             // A shell command is conversation, so it takes a prefix.
             if let Some(run) = ShellRecord::from_entry(&entry) {
-                entry = Entry::User(run.model_text());
+                entry = Entry::User(run.model_text().into());
             }
             if let Some(prefix) = &prefix {
                 match &mut entry {
-                    Entry::User(text) => text.insert_str(0, prefix),
+                    Entry::User(text) => text.text.insert_str(0, prefix),
                     Entry::Message(message) => message.text.insert_str(0, prefix),
                     Entry::Assistant(reply) => reply.text.insert_str(0, prefix),
                     Entry::Tool(outcome) => outcome.content.insert_str(0, prefix),
@@ -1800,7 +1800,7 @@ return {
     async fn later_steps_read_only_new_records() {
         let inner = RangeView::new(
             (1..=4)
-                .map(|pos| record(pos, Entry::User(format!("entry {pos}"))))
+                .map(|pos| record(pos, Entry::User(format!("entry {pos}").into())))
                 .collect(),
         );
         let cache = Arc::new(Mutex::new(RecordCache::default()));

@@ -4,6 +4,7 @@
 //! Every run is offline with scripted ports and explicit temporary roots;
 //! no provider, model, ambient preference or environment capability is used.
 
+use mote::contracts::UserText;
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -1450,6 +1451,7 @@ fn picker_filters_selects_and_terminal_core_preserves_draft_and_active_turn() {
             id: 1,
             kind: mote::contracts::PendingKind::FollowUp,
             text: "queued".to_string(),
+            chips: Vec::new(),
             held: false,
         }],
         partial_reply: "partial".to_string(),
@@ -1621,7 +1623,7 @@ impl SessionPort for ScriptPort {
 
     fn prompt(
         &self,
-        _text: String,
+        _text: UserText,
     ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
         Box::pin(async move { Ok(mote::contracts::ControlReply::Started(1)) })
     }
@@ -1629,14 +1631,14 @@ impl SessionPort for ScriptPort {
     fn steer(
         &self,
         turn: mote::contracts::TurnId,
-        _text: String,
+        _text: UserText,
     ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
         Box::pin(async move { Ok(mote::contracts::ControlReply::Queued(turn)) })
     }
 
     fn followup(
         &self,
-        _text: String,
+        _text: UserText,
     ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
         Box::pin(async move { Ok(mote::contracts::ControlReply::QueuedForLater) })
     }
@@ -1704,7 +1706,7 @@ async fn slash_theme_previews_cancels_confirms_persists_and_keeps_committed_hist
         host: host_slot(Some(Arc::clone(&loaded))),
         records: vec![Record {
             pos: 1,
-            entry: Entry::User("committed history".to_string()),
+            entry: Entry::User("committed history".into()),
         }],
     };
     run_terminal_with_theme(

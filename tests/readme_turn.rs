@@ -224,7 +224,7 @@ async fn successful_turn(drop_preview: bool) {
     };
 
     let entries = [
-        Entry::User(PROMPT.to_owned()),
+        Entry::User(PROMPT.into()),
         Entry::Assistant(read_reply.clone()),
         Entry::Tool(read_outcome),
         Entry::Assistant(edit_reply.clone()),
@@ -462,7 +462,7 @@ async fn save_failure_while_response_held() {
         },
     );
 
-    let user_entry = Entry::User(PROMPT.to_owned());
+    let user_entry = Entry::User(PROMPT.into());
     let request1 = expected_request(&definitions, std::slice::from_ref(&user_entry));
     let store = Arc::new(ControlledStore::new(vec![record(1, user_entry)]));
 
@@ -511,10 +511,7 @@ async fn save_failure_while_response_held() {
     let check = model.check().unwrap_err();
     assert!(check.contains("dropped"), "{check}");
     assert_eq!(builder.preparations(), 1);
-    assert_eq!(
-        store.records(),
-        vec![record(1, Entry::User(PROMPT.to_owned()))]
-    );
+    assert_eq!(store.records(), vec![record(1, Entry::User(PROMPT.into()))]);
     assert_eq!(store.check(), Ok(()));
     assert_eq!(
         *events.lock().unwrap(),

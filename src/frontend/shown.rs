@@ -11,7 +11,7 @@ use std::time::Duration;
 use crate::commands::CommandDefinition;
 use crate::contracts::{
     CancelToken, ControlReply, EffortStatus, Fault, InvokeOutcome, Page, Pending, PendingInput,
-    Pos, QueueChange, ResultOf, SessionId, TurnId,
+    Pos, QueueChange, ResultOf, SessionId, TurnId, UserText,
 };
 use crate::extensions::host::Loaded;
 use crate::prompt_history::SavedPrompt;
@@ -197,17 +197,17 @@ impl<P: SessionPort + 'static> SessionPort for Stage<P> {
         Box::pin(async move { current.page(session, through, cursor, limit).await })
     }
 
-    fn prompt(&self, text: String) -> Pending<'_, ResultOf<ControlReply>> {
+    fn prompt(&self, text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
         let current = self.current();
         Box::pin(async move { current.prompt(text).await })
     }
 
-    fn steer(&self, turn: TurnId, text: String) -> Pending<'_, ResultOf<ControlReply>> {
+    fn steer(&self, turn: TurnId, text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
         let current = self.current();
         Box::pin(async move { current.steer(turn, text).await })
     }
 
-    fn followup(&self, text: String) -> Pending<'_, ResultOf<ControlReply>> {
+    fn followup(&self, text: UserText) -> Pending<'_, ResultOf<ControlReply>> {
         let current = self.current();
         Box::pin(async move { current.followup(text).await })
     }

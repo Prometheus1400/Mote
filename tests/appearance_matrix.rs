@@ -4,6 +4,7 @@
 //! and styling, and no provider, account, model, or shell side effects.
 
 use crate::caret;
+use mote::contracts::UserText;
 use std::{
     collections::{BTreeSet, VecDeque},
     io::{self, IsTerminal, Write},
@@ -64,7 +65,7 @@ struct Scenario {
 fn user(pos: Pos, text: &str) -> Record {
     Record {
         pos,
-        entry: Entry::User(text.to_string()),
+        entry: Entry::User(text.into()),
     }
 }
 
@@ -558,7 +559,7 @@ impl SessionPort for PreviewScriptPort {
 
     fn prompt(
         &self,
-        _text: String,
+        _text: UserText,
     ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
         Box::pin(async move { Ok(mote::contracts::ControlReply::Started(1)) })
     }
@@ -566,14 +567,14 @@ impl SessionPort for PreviewScriptPort {
     fn steer(
         &self,
         turn: mote::contracts::TurnId,
-        _text: String,
+        _text: UserText,
     ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
         Box::pin(async move { Ok(mote::contracts::ControlReply::Queued(turn)) })
     }
 
     fn followup(
         &self,
-        _text: String,
+        _text: UserText,
     ) -> mote::contracts::Pending<'_, ResultOf<mote::contracts::ControlReply>> {
         Box::pin(async move { Ok(mote::contracts::ControlReply::QueuedForLater) })
     }

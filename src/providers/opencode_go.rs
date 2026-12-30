@@ -992,7 +992,7 @@ mod tests {
                 Message::Instruction("sys one".to_string()),
                 Message::Instruction(String::new()),
                 Message::Instruction("sys two".to_string()),
-                Message::Conversation(Entry::User("hi".to_string())),
+                Message::Conversation(Entry::User("hi".into())),
                 Message::Conversation(Entry::Assistant(Reply {
                     thinking: String::new(),
                     sources: Vec::new(),
@@ -1173,7 +1173,7 @@ mod tests {
             effort: Default::default(),
             model: MODEL_ID.to_string(),
             connection: CONNECTION_ID.to_string(),
-            input: vec![Message::Conversation(Entry::User("ping".to_string()))],
+            input: vec![Message::Conversation(Entry::User("ping".into()))],
             tools: vec![],
         };
         let encoded = decoder
@@ -1861,7 +1861,7 @@ mod tests {
             effort: Default::default(),
             model: MODEL_ID.to_string(),
             connection: CONNECTION_ID.to_string(),
-            input: vec![Message::Conversation(Entry::User("hi".to_string()))],
+            input: vec![Message::Conversation(Entry::User("hi".into()))],
             tools: vec![],
         };
         let encoded = decoder.encode(&resolved, &req).expect("encode");
@@ -1936,7 +1936,7 @@ mod tests {
             effort: Default::default(),
             model: MODEL_ID.to_string(),
             connection: CONNECTION_ID.to_string(),
-            input: vec![Message::Conversation(Entry::User("hi".to_string()))],
+            input: vec![Message::Conversation(Entry::User("hi".into()))],
             tools: vec![],
         };
         let encoded = decoder.encode(&resolved, &req).expect("encode");
@@ -2023,7 +2023,7 @@ mod tests {
     }
 
     fn user(text: &str) -> Message {
-        Message::Conversation(Entry::User(text.to_string()))
+        Message::Conversation(Entry::User(text.into()))
     }
 
     fn encode_with(

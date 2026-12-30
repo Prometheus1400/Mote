@@ -1076,7 +1076,9 @@ async fn play(
         Scenario::QueuedFollowUp => {
             // No draft here: a typed one hides the hint of the queue.
             asked().await;
-            within(hl.followup("FOLLOWUP".to_string())).await.unwrap();
+            within(hl.followup("FOLLOWUP".to_string().into()))
+                .await
+                .unwrap();
             running.shows("FOLLOWUP").await;
             gate.notify_one();
         }

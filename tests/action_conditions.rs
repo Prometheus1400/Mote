@@ -79,6 +79,7 @@ async fn a_shortcut_matches_only_while_its_conditions_hold() {
         id: 1,
         kind: PendingKind::FollowUp,
         text: "later".into(),
+        chips: Vec::new(),
         held: false,
     }]);
     let shown = screen.press("ctrl+t").await;

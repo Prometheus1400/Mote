@@ -262,7 +262,7 @@ impl mlua::UserData for SessionHandle {
         methods.add_async_method("prompt", |_, this, text: String| async move {
             let client = this.client.clone();
             drop(this);
-            match client.prompt(text).await.map_err(refused)? {
+            match client.prompt(text.into()).await.map_err(refused)? {
                 ControlReply::Started(turn) => Ok(Some(turn)),
                 _ => Ok(None),
             }
@@ -270,13 +270,13 @@ impl mlua::UserData for SessionHandle {
         methods.add_async_method("follow_up", |_, this, text: String| async move {
             let client = this.client.clone();
             drop(this);
-            client.follow_up(text).await.map_err(refused)?;
+            client.follow_up(text.into()).await.map_err(refused)?;
             Ok(())
         });
         methods.add_async_method("steer", |_, this, text: String| async move {
             let client = this.client.clone();
             drop(this);
-            client.steer(text).await.map_err(refused)?;
+            client.steer(text.into()).await.map_err(refused)?;
             Ok(())
         });
         methods.add_async_method("interrupt", |_, this, ()| async move {
