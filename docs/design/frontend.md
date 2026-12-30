@@ -10,7 +10,7 @@ Mote draws inline, not on a separate screen. The bottom few rows are the **live 
 
 - Finished output is printed once, then belongs to the terminal.
 - The wheel scrolls the terminal. Mote captures the mouse only while a view has focus, because a terminal that reports clicks reports the wheel too and stops scrolling. So a click reaches a view only while a view has the keys, and a view needs a key that opens it.
-- Routine redraws touch only the live area, and never walk the transcript. A spinner costs the same after ten messages or ten thousand.
+- Routine redraws touch only the live area, and never walk the transcript. A spinner costs the same after ten messages or ten thousand. For an unchanged tool group, the frame takes both its styled rows and its plain text from the same cached rendering.
 - A resize, `/reload`, a session switch, a theme change, Ctrl+O and Ctrl+T [rebuild the transcript](../decisions/0081-rebuildable-terminal-output.md) from history. Resizes wait 75 ms to settle. The new output is prepared first. Then Mote clears the screen and scrollback and prints it again. This also removes shell output from before Mote started.
 
 A rebuild prints the newest 4,000 rows (1 MiB of source), or 8,000 rows (4 MiB) when expanded. `/history n` shows the newest `n` records up to 50,000 rows (32 MiB of source); `/history all` redraws the entire session without caps. Once the transcript has filled the screen, the live area stays at the bottom through a rebuild: a shorter rebuilt transcript is printed below blank rows so the composer never jumps up.
