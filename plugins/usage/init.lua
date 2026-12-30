@@ -47,7 +47,7 @@ local DEFAULTS = {
 		checking = "Checking usage limits. The report follows.",
 		stale = "Not refreshed",
 		refused = "sign-in refused",
-		denied = "Could not use the sign-in. Try /login.",
+		denied = "Could not use the sign-in",
 		unexpected = "unexpected response",
 	},
 }

@@ -1779,17 +1779,15 @@ async fn connection_http_target(
             }
             .map_err(connection_http_auth)?;
             let token = credential.secret();
-            let account_id = chatgpt_account_id(token).ok_or_else(|| {
-                ConnectionHttpError::Denied(
-                    "the ChatGPT sign-in has no account ID; sign in again with /login".to_string(),
-                )
-            })?;
+            // Not every sign-in's token names an account. The provider then
+            // decides from the token alone.
+            let mut auth = vec![("authorization".to_string(), format!("Bearer {token}"))];
+            if let Some(account_id) = chatgpt_account_id(token) {
+                auth.push(("chatgpt-account-id".to_string(), account_id));
+            }
             Ok(ConnectionHttpTarget {
                 headers: vec![user_agent()],
-                auth: vec![
-                    ("authorization".to_string(), format!("Bearer {token}")),
-                    ("chatgpt-account-id".to_string(), account_id),
-                ],
+                auth,
             })
         }
         OPENCODE_GO_CONNECTION_ID => {
@@ -2360,6 +2358,7 @@ mod connection_http_target_tests {
             .map(|(_, value)| value.trim_start_matches("Bearer ").to_string())
             .unwrap();
         assert_eq!(chatgpt_account_id(&token).as_deref(), Some("chatgpt-org-b"));
+        assert_eq!(chatgpt_account_id("not-a-jwt"), None);
 
         let target = connection_http_target(state, OPENCODE_GO_CONNECTION_ID, None, &cancel)
             .await

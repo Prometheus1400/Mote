@@ -135,16 +135,16 @@ test("a failed check says why, and only a signed-out provider is left out", func
 	local out = s:inside([==[
 		local providers = require("./providers.lua")
 		local words = setmetatable({}, { __index = function(_, key) return key end })
-		local function read(reply, reason)
+		local function read(reply, reason, detail)
 			return providers.collect({ "opencode-go" }, words, {
 				now = 0,
 				decode = mote.json.decode,
-				http = function() return reply, reason end,
+				http = function() return reply, reason, detail end,
 			}).providers[1]
 		end
 		return {
 			signed_out = read(nil, "unavailable") or "left out",
-			denied = read(nil, "denied"),
+			denied = read(nil, "denied", "several accounts are signed in"),
 			offline = read(nil, "could not reach the provider"),
 			down = read({ status = 503, body = "" }),
 			refused = read({ status = 401, body = "" }),
@@ -156,7 +156,7 @@ test("a failed check says why, and only a signed-out provider is left out", func
 		}
 	]==])
 	eq(out.signed_out, "left out")
-	eq(out.denied.error, "denied")
+	eq(out.denied.error, "denied: several accounts are signed in")
 	eq(out.offline.error, "could not reach the provider")
 	eq(out.offline.transient, true)
 	eq(out.down.error, "HTTP 503")

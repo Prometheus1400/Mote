@@ -138,10 +138,10 @@ local function check(id, words, deps)
 		return entry
 	end
 
-	local res, reason = deps.http({ connection = id, url = provider.url })
+	local res, reason, detail = deps.http({ connection = id, url = provider.url })
 	if not res then
 		if reason == "unavailable" then return nil end
-		if reason == "denied" then return failed(words.denied) end
+		if reason == "denied" then return failed(detail and words.denied .. ": " .. detail or words.denied) end
 		return failed(tostring(reason), true)
 	end
 	local data = decode(res.body)

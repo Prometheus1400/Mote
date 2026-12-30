@@ -1824,6 +1824,7 @@ mote.http = {}
 ---@param request MoteHttpRequest
 ---@return MoteHttpResponse? response
 ---@return string? reason
+---@return string? detail with `"denied"`, why the sign-in could not be used; safe to show
 function mote.http.request(request) end
 
 ---Session reasoning-effort view. `requested` is the confirmed choice

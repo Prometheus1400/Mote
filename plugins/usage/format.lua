@@ -114,7 +114,7 @@ function M.report_lines(snapshot, opts, now)
 		end
 		if entry.credits then table.insert(lines, "  " .. sanitize(entry.credits, 80)) end
 		if entry.error then
-			local message = sanitize(entry.error, 120)
+			local message = sanitize(entry.error, 200)
 			if #entry.windows > 0 then message = words.stale .. ": " .. message end
 			table.insert(lines, "  " .. message)
 		end

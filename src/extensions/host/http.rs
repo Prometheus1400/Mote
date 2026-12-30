@@ -78,9 +78,16 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                         let out = lua.create_table()?;
                         out.raw_set("status", response.status)?;
                         out.raw_set("body", lua.create_string(&response.body)?)?;
-                        Ok((Value::Table(out), Value::Nil))
+                        Ok((Value::Table(out), Value::Nil, Value::Nil))
                     }
                     Err(error) => {
+                        // Only a refused sign-in says more: the user has to act.
+                        let detail = match &error {
+                            ConnectionHttpError::Denied(message) => {
+                                Value::String(lua.create_string(message)?)
+                            }
+                            _ => Value::Nil,
+                        };
                         let reason = match &error {
                             ConnectionHttpError::Cancelled => {
                                 return Err(fault_err(Fault::Cancelled));
@@ -92,7 +99,11 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                             }
                             ConnectionHttpError::Transport(message) => message.clone(),
                         };
-                        Ok((Value::Nil, Value::String(lua.create_string(&reason)?)))
+                        Ok((
+                            Value::Nil,
+                            Value::String(lua.create_string(&reason)?),
+                            detail,
+                        ))
                     }
                 }
             }
