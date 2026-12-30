@@ -252,7 +252,12 @@ return {
 		local redraw = opts.widget
 			and widget(
 				mote,
-				function() return restyle.options(mote, "mote.subagents", DEFAULTS, given).widget end,
+				-- A look can restyle the list or turn it off.
+				function()
+					local style = restyle.options(mote, "mote.subagents", DEFAULTS, given).widget
+					-- A table of the user's over a look's `false` has no defaults under it.
+					return style and restyle.merge(DEFAULTS.widget, style)
+				end,
 				function()
 					local out = {}
 					for _, run in ipairs(runs) do

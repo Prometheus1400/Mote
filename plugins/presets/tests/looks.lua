@@ -633,3 +633,33 @@ for look, wanted in pairs({
 		t:shows(wanted)
 	end)
 end
+
+test("codex and claude-code keep what the footer says without a share of the window", function()
+	for _, look in ipairs({ "codex", "claude-code" }) do
+		local s = start(look)
+		for _, case in ipairs({
+			{ { context_used = false, context_unknown = "compacted" }, "context compacted" },
+			{ { context_used = false, context_unknown = "uncounted" }, "context unknown" },
+			{ { context_window = false }, "250 used" },
+			{ { context_used = 950 }, "5% context left · /compact" },
+		}) do
+			eq(footer(s, 100, case[1]), { " gpt-5 medium · /work/mote · " .. case[2] }, look)
+		end
+	end
+end)
+
+test("codex tells a warning from other notices", function()
+	local s = start("codex")
+	local function notice(level)
+		local rows, spans = s:draw(
+			"notice",
+			{ text = "careful", level = level },
+			{ width = 80, theme = "default-dark", replay = false, now_ms = 0 }
+		)
+		return table.concat(rows, "\n"), spans[1]
+	end
+	local shown, spans = notice("warning")
+	has(shown, "⚠ careful")
+	eq(spans[#spans].token, "warning")
+	has(notice("info"), "• careful")
+end)

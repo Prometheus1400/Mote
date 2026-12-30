@@ -30,12 +30,13 @@ To remove the presets altogether, delete the entry, or set `enabled = false`.
 `mote-minimal` puts a muted prompt on the plain terminal background, with a
 blank row above and below the input. Messages and pickers use the native look.
 With `mote.line`, the footer shows the model and effort, whether thinking is
-visible, and context when there is room.
+visible, context when there is room, and then what other plugins add to it.
 `mote.activity` shows a quiet working row with elapsed time and the interrupt key,
 a blank row below the transcript. When the turn ends it shows the time it took and
 the share of input read from cache, after `failed` or `stopped` if it did not
 finish. The dashboard, queue, to-do list and subagent list use fewer headings and
-rows. The dock shows a count until opened.
+rows. The dock shows a count until opened. Notices and the questions of
+`mote.ask` use the same marks, without a shaded frame.
 
 Install `mote.tools` to fold tool calls with this look.
 
@@ -58,7 +59,7 @@ Consecutive calls of the same kind group into one summary line: `read` calls und
 
 Other tools (such as MCP calls) draw on their own line and break up a group. Labels and counts stay muted and paths and commands stand out. A group takes its mark from its calls — failed if any failed, running if any is still running — and its detail is the file list for `explored`, summed `+a -r` for `edited`, or the first command (or the failing command and its error, in red) for `ran`.
 
-A single call adds nothing beyond its label and subject except a fact the mark cannot tell you: `+3 -1` on an edit, `not applied` on a cancelled edit, or the last error line in red on a failure (its exit status when it printed none). Press `ctrl+o` to unfold calls to Mote's native detail — full output, diffs and commands — and `ctrl+o` again to fold them.
+A tool that describes its calls can add a detail, such as the topics of a fold. Otherwise, a single call adds nothing beyond its label and subject except a fact the mark cannot tell you: `+3 -1` on an edit, `not applied` on a cancelled edit, or the last error line in red on a failure (its exit status when it printed none). Press `ctrl+o` to unfold calls to Mote's native detail — full output, diffs and commands — and `ctrl+o` again to fold them.
 
 ## Make your own
 
@@ -83,7 +84,7 @@ return function(mote)
 end
 ```
 
-It returns options for each plugin, under the plugin's full name, or without `mote.` for Mote's own. They are the ones in that plugin's README, and what you set in `init.lua` wins over them: `tools`, `line`, `widgets`, `queue`, `history`, `todo`, `ask`, `activity`, `dock`, `processes` and `subagents`.
+It returns options for each plugin, under the plugin's full name, or without `mote.` for Mote's own. They are the ones in that plugin's README, and what you set in `init.lua` wins over them: `tools`, `line`, `stash`, `widgets`, `queue`, `history`, `todo`, `ask`, `activity`, `dock`, `processes` and `subagents`.
 
 Names are lowercase letters, digits and hyphens, starting with a letter. `mote` is reserved for the native look, and a name that is already taken is an error. Another plugin can add a look with `mote.extensions.get("mote.ui.presets", "add")(name, look)`. If that is the one saved by `/preset`, it applies as soon as it is added.
 

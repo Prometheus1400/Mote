@@ -21,9 +21,16 @@ local DEFAULTS = {
 local function blank(text) return text == nil or not text:find("%S") end
 
 return {
-	setup = function(opts)
-		opts = restyle.merge(DEFAULTS, opts)
-		local style = opts.line
+	setup = function(given)
+		given = type(given) == "table" and given or {}
+		local opts = restyle.merge(DEFAULTS, given)
+		-- The footer item now: a look can restyle it or leave it out, and the
+		-- user's options win.
+		local function style()
+			local line = restyle.options(mote, "mote.stash", { line = DEFAULTS.line }, { line = given.line }).line
+			-- A table of the user's over a look's `false` has no defaults under it.
+			return line and restyle.merge(DEFAULTS.line, line)
+		end
 		-- `stashed` is known once it was read or set.
 		local stashed, known = nil, false
 		-- The newest change and the newest one that needs no more saving.
@@ -84,9 +91,11 @@ return {
 		end)
 
 		-- The footer is drawn without the history, so it shows what is known by then.
-		if style then mote.ui.after("load", 0, function()
-			if get() then mote.emit("line.changed", {}) end
-		end) end
+		if opts.line then
+			mote.ui.after("load", 0, function()
+				if get() then mote.emit("line.changed", {}) end
+			end)
+		end
 
 		if opts.key then
 			mote.ui.register_action(
@@ -121,9 +130,11 @@ return {
 		end
 
 		-- For whichever plugin draws the footer, such as mote.line.
-		if style then
+		if opts.line ~= false then
 			mote.extensions.export("line_items", function(ctx)
 				if not stashed then return {} end
+				local style = style()
+				if not style then return {} end
 				local tokens = style.tokens
 				local preview = mote.ui.truncate_text(stashed:gsub("%s+", " "):gsub("^ ", ""), style.preview_columns)
 				local item = {

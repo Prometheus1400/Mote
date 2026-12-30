@@ -109,7 +109,7 @@ test("each call folds to a short summary line that only shows error or edit fact
 		" • read src/session.rs",
 		" · $ cargo build",
 		" • search_issues repo:mote",
-		" • started dev server",
+		" • started dev server  npm run dev",
 		" • codemode await fanout()",
 	})
 	eq(token_of(spans[1], "•"), "tool.success")
@@ -343,4 +343,83 @@ test("minimal activity sums up a turn, apart from the transcript", function()
 	t:shows("failed")
 	s:eventually(function() has(activity(), "\n failed · ") end)
 	t:close()
+end)
+
+local function footer(s, width)
+	return s:draw("status", {
+		surface = "status",
+		width = width,
+		height = 1,
+		theme = "bundled.theme.default-dark",
+		active = false,
+		phase = "idle",
+		step = 0,
+		attempt = 1,
+		queued_count = 0,
+		model = "gpt-5",
+		effort = "medium",
+		context_window = 1000,
+		context_used = 250,
+	})
+end
+
+test("the footer has what other plugins add, and a narrow one cuts it first", function()
+	local s = open({
+		plugins = "'mote.line', { 'mote.ui.presets', opts = { preset = 'mote-minimal' } }",
+		entries = [[{ name = "me.files", setup = function()
+			mote.extensions.export("line_items", function() return { { id = "diff", text = "2 files behind main" } } end)
+		end },]],
+	})
+	eq(footer(s, 100), { " gpt-5 · medium · 25% context · 2 files behind main" })
+	local narrow = footer(s, 50)[1]
+	has(narrow, "gpt-5 · medium · 25% context · ")
+	lacks(narrow, "behind main")
+end)
+
+test("notices have the marks of the look", function()
+	local s = start()
+	for _, case in ipairs({
+		{ "info", "· hello", "text.muted" },
+		{ "warning", "• hello", "warning" },
+		{ "error", "× hello", "error" },
+	}) do
+		local rows, spans = s:draw(
+			"notice",
+			{ text = "hello", level = case[1] },
+			{ width = 80, theme = "default-dark", replay = false, now_ms = 0 }
+		)
+		has(table.concat(rows, "\n"), case[2])
+		eq(token_of(spans[1], "hello"), case[3], case[1])
+	end
+end)
+
+test("a question of the model is drawn without a frame", function()
+	local s = open({
+		plugins = "{ 'mote.ask', opts = { guard_ms = 0 } }, { 'mote.ui.presets', opts = { preset = 'mote-minimal' } }",
+	})
+	local t = s:terminal()
+	s:expect_call("ask", {
+		questions = {
+			{ question = "Which one?", name = "Pick", options = { { label = "This" }, { label = "That" } } },
+		},
+	})
+	s:expect_answers(1)
+	t:send("go")
+	t:shows({ "· Which one?", "› 1 This" })
+	for _, painted in ipairs(t:live().painted) do
+		eq(painted, false)
+	end
+	t:press("enter")
+	s:settled_after(2)
+	t:close()
+end)
+
+test("a tool that describes its calls keeps its detail on the line", function()
+	local s = start()
+	local rows, spans = draw(s, {
+		{ verb = "Folded", argument = "2 ranges", arguments = "parser, store", status = "success" },
+		{ kind = "mcp", label = "search_issues", argument = "repo:mote", arguments = "per_page=5", status = "success" },
+	})
+	eq(rows, { " • folded 2 ranges  parser, store", " • search_issues repo:mote" })
+	eq(token_of(spans[1], "parser, store"), "text.muted")
 end)

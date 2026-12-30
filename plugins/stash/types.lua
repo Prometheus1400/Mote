@@ -7,6 +7,10 @@
 ---@field tokens? table<"label"|"separator"|"preview", MoteSemanticToken>
 ---@field render? fun(text: string, ctx: MoteStatusContext, default: MoteLineItem): MoteLineContent draw it yourself
 
+---What a look can set. The keys and the command are the user's.
+---@class MoteStashLook
+---@field line? MoteStashLine|false
+
 ---@class MoteStashOptions
 ---@field key? string|false
 ---@field command? string|false its name

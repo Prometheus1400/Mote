@@ -14,7 +14,7 @@ local ACTIVITY_ROOM = 12
 local SPARE = { "calls", "effort", "model", "tokens", "name", "id" }
 
 ---@param mote Mote
----@param style fun(): table `opts.widget`, with what the look wants
+---@param style fun(): table|false `opts.widget`, with what the look wants
 ---@param live fun(): table[] the running agents, as `render` gets them
 return function(mote, style, live)
 	local VIEW = "agents"
@@ -80,6 +80,7 @@ return function(mote, style, live)
 		area = "above-composer",
 		render = function(outer)
 			opts = style()
+			if not opts then return nil end
 			tokens, words, separator = opts.tokens, opts.words, opts.separator
 			return restyle.in_margin(mote, opts.margin, outer, function(ctx)
 				local runs = live()

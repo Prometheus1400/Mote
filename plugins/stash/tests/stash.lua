@@ -105,3 +105,32 @@ test("a large paste is stashed in full and comes back collapsed", function()
 	t:press(KEY)
 	t:shows(label, "stash")
 end)
+
+test("a look can restyle the footer item or leave it out, and switching brings it back", function()
+	local line = "{ 'mote.line', opts = { lines = { { left = { '*' } } } } }"
+	local look = [[{ 'mote.ui.presets', opts = { looks = {
+		kept = function() return { stash = { line = { label = 'kept' } } } end,
+		bare = function() return { stash = { line = false } } end,
+	} } }]]
+	local function open_with(opts)
+		local s = open({ plugins = ("{ 'mote.stash', opts = %s }, %s, %s"):format(opts, line, look) })
+		return s:terminal()
+	end
+	local t = open_with("{}")
+	t:write("an idea")
+	t:press(KEY)
+	t:shows("stash · an idea")
+	t:send("/preset kept")
+	t:shows("kept · an idea")
+	t:send("/preset bare")
+	t:hides({ "kept · an idea", "stash · an idea" })
+	t:send("/preset mote")
+	t:shows("stash · an idea")
+
+	-- What the user set wins over a look that leaves it out.
+	t = open_with("{ line = { separator = ': ' } }")
+	t:send("/preset bare")
+	t:write("an idea")
+	t:press(KEY)
+	t:shows("stash: an idea")
+end)

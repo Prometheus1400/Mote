@@ -172,10 +172,13 @@ return {
 		-- ---------------------------------------------------------------
 
 		if opts.widget then
-			-- The options now: a look can offer some, and the user's win.
+			-- The options now: a look can offer some, and the user's win. A look
+			-- can also turn the list off.
 			local function style()
-				local widget = type(given) == "table" and given.widget or nil
-				return restyle.options(mote, "mote.todo", { widget = DEFAULTS.widget }, { widget = widget }).widget
+				local own = type(given) == "table" and given.widget or nil
+				local widget = restyle.options(mote, "mote.todo", { widget = DEFAULTS.widget }, { widget = own }).widget
+				-- A table of the user's over a look's `false` has no defaults under it.
+				return widget and restyle.merge(DEFAULTS.widget, widget)
 			end
 
 			-- The items for `room` rows, in order, and how many of the others are
@@ -280,7 +283,11 @@ return {
 			mote.ui.register_view({
 				id = VIEW,
 				area = "above-composer",
-				render = function(ctx) return restyle.in_margin(mote, style().margin, ctx, draw) end,
+				render = function(ctx)
+					local look = style()
+					if not look then return nil end
+					return restyle.in_margin(mote, look.margin, ctx, draw)
+				end,
 			})
 			-- A view is drawn without the history, so it shows what is known by then.
 			mote.ui.after("load", 0, function()
@@ -289,7 +296,9 @@ return {
 			end)
 			if opts.key then
 				mote.ui.register_action("toggle", function()
-					if collapsed == nil then collapsed = style().collapsed end
+					local look = style()
+					if not look then return end
+					if collapsed == nil then collapsed = look.collapsed end
 					collapsed = not collapsed
 					refresh()
 				end, { scope = "global", shortcut = opts.key })

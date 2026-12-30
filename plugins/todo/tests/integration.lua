@@ -108,3 +108,21 @@ for name, case in pairs({
 		t:shows(case[2])
 	end)
 end
+
+test("a look can turn the list off, and another brings it back", function()
+	local s = open({
+		plugins = [[{ 'mote.todo' }, { 'mote.ui.presets', opts = { looks = {
+			bare = function() return { todo = { widget = false } } end,
+		} } }]],
+	})
+	local t = s:terminal()
+	local text, status = s:call("todo", { add = { "Read it" } })
+	eq(status, "succeeded", text)
+	t:shows("○ Read it")
+	t:send("/preset bare")
+	t:hides("○ Read it")
+	t:press("ctrl+shift+t")
+	t:handled()
+	t:send("/preset mote")
+	t:shows("○ Read it")
+end)
