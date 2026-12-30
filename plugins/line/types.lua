@@ -20,6 +20,7 @@
 ---@field cut? "start"|"end" where to shorten it when the row is too narrow; `start` needs an item of one colour
 ---@field min_width? integer hide it while the terminal has fewer columns
 ---@field render? fun(default: { spans: MoteStyledSpan[] }, ctx: MoteStatusContext): MoteLineContent draw it yourself; called only while it has something to show
+---@field hint? string|false for `context`: what to do when it is nearly full, `/compact` by default
 
 ---A name with settings for this place only. `[1]` is what a plain entry would be.
 ---@class MoteLinePlaced : MoteLineItemSettings

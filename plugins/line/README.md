@@ -31,7 +31,7 @@ These are the defaults. Give only what you want to change; a list replaces the d
         model = { token = "text.secondary" },
         effort = { token = "accent" },
         thinking = { token = "message.thinking" },
-        context = {},           -- muted, then warning from 80% and error from 90%
+        context = { hint = "/compact" }, -- muted, then warning from 80% and error from 90%, with the hint; false for none
         queued = { token = "warning" },
         phase = { token = "text.secondary" },
         elapsed = { token = "accent" },
