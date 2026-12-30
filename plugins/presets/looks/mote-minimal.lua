@@ -1,7 +1,10 @@
--- mote-minimal: a compact Mote look, with tool calls folded to one-line summaries
--- and runs of reads, edits or commands grouped under explored/edited/ran.
--- Expanding the transcript (ctrl+o) brings back native detail. Copy this file
--- to make a look of your own; see ../../README.md.
+-- mote-minimal: a compact Mote look, with tool calls folded to one-line
+-- summaries, edits and writes keeping their diff below the line, and runs of
+-- reads or commands grouped under explored/ran. Expanding the transcript
+-- (ctrl+o) brings back native detail. Copy this file to make a look of your
+-- own; see ../../README.md.
+
+local DIFF_ROWS = 8
 
 local MARKS = {
 	running = { glyph = "·", token = "tool.running" },
@@ -119,11 +122,11 @@ return function(mote)
 		return fit_row(head, detail_spans, cols)
 	end
 
-	-- Runs of consecutive calls fold together: reads under `explored`, edits and
-	-- writes under `edited`, shell commands under `ran`. A run of one draws plain.
+	-- Runs of consecutive calls fold together: reads under `explored` and shell
+	-- commands under `ran`. A run of one draws plain. Edits and writes draw on
+	-- their own with their diff, so they are not grouped.
 	local function category(call)
 		if call.kind == "read" then return "explored" end
-		if call.kind == "edit" or call.kind == "write" then return "edited" end
 		if call.kind == "shell" then return "ran" end
 		return nil
 	end
@@ -157,13 +160,6 @@ return function(mote)
 				paths[#paths + 1] = clean(call.argument)
 			end
 			detail = table.concat(paths, ", ")
-		elseif name == "edited" then
-			local added, removed = 0, 0
-			for _, call in ipairs(run) do
-				added = added + (tonumber(call.added) or 0)
-				removed = removed + (tonumber(call.removed) or 0)
-			end
-			detail, token = ("+%d -%d"):format(added, removed), "text.muted"
 		else
 			local failed = nil
 			for _, call in ipairs(run) do
@@ -181,6 +177,45 @@ return function(mote)
 		local detail_spans = span(detail, token)
 		if detail_spans[1] then detail_spans[1].text = "  " .. detail_spans[1].text end
 		return fit_row(head, detail_spans, cols)
+	end
+
+	-- A finished edit or write keeps its diff under the summary line; for a
+	-- write, the diff is the added content. One leading blank column puts the
+	-- gutter under the call's mark, up to `DIFF_ROWS` rows show, and the rest
+	-- is counted. Added and removed rows set the line background so the band
+	-- runs across the full width.
+	local function diff_rows(call, cols)
+		if call.status ~= "success" then return {} end
+		local rows = type(call.diff) == "table" and call.diff or {}
+		if #rows == 0 or cols < 2 then return {} end
+		local total = tonumber(call.diff_rows) or (#rows + (tonumber(call.more) or 0))
+		local shown = {}
+		for index = 1, math.min(#rows, DIFF_ROWS) do
+			shown[index] = rows[index]
+		end
+		local omitted = math.max(0, total - #shown)
+		local out = {}
+		local formatted = mote.ui.format_diff_rows(shown, cols - 1, { final = omitted == 0, tab_width = 2 })
+		for index, spans in ipairs(formatted) do
+			local row = { { text = " ", token = "text.muted" } }
+			for _, item in ipairs(spans) do
+				row[#row + 1] = item
+			end
+			local sign = shown[index] and shown[index].sign
+			local background = sign == "+" and "diff.addedBackground" or sign == "-" and "diff.removedBackground" or nil
+			local line = { spans = row }
+			if background then line.background = background end
+			out[#out + 1] = line
+		end
+		if omitted > 0 then
+			local note = ("╰ … +%d more %s"):format(omitted, omitted == 1 and "line" or "lines")
+			local spans = {
+				{ text = " ", token = "text.muted" },
+				{ text = note, token = "text.muted" },
+			}
+			out[#out + 1] = { spans = mote.ui.truncate_spans(spans, cols, true) }
+		end
+		return out
 	end
 
 	return {
@@ -255,12 +290,21 @@ return function(mote)
 				end
 				for _, call in ipairs(ctx.calls or {}) do
 					local kind = category(call)
-					if kind ~= run_kind then flush() end
-					if kind then
+					if kind and kind == run_kind then
 						run[#run + 1] = call
-						run_kind = kind
 					else
-						rows[#rows + 1] = { spans = fold_call(call, cols) }
+						flush()
+						if kind then
+							run[#run + 1] = call
+							run_kind = kind
+						else
+							rows[#rows + 1] = { spans = fold_call(call, cols) }
+							if call.kind == "edit" or call.kind == "write" then
+								for _, row in ipairs(diff_rows(call, cols)) do
+									rows[#rows + 1] = row
+								end
+							end
+						end
 					end
 				end
 				flush()

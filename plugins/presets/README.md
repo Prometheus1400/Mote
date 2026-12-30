@@ -40,28 +40,34 @@ row below the transcript, and queued messages drop their heading and line up
 with the tool and working rows. The dock shows a count until opened. Notices
 and the questions of `mote.ask` use the same marks, without a shaded frame.
 
-Install `mote.tools` to fold tool calls with this look.
+Install `mote.tools` to draw tool calls with this look.
 
-Calls fold into quiet lines with a status mark (`·` running, `•` done, `×` failed). A single call draws on its own line:
+Calls fold into quiet lines with a status mark (`·` running, `•` done, `×` failed). A single call draws on its own line, and a finished edit or write keeps its diff beneath it, up to 8 rows (for a write, the lines it added):
 
 ```text
  • read src/session.rs
- • edit src/agent.rs  +3 -1
+ • edit src/agent.rs  +1 -1
+ │ 1 - let retries = 1;
+ ╰ 1 + let retries = 3;
+ • write notes/plan.md
+ │ 1 + # Plan
+ ╰ 2 + - ship it
  × $ cargo clippy  error: 1 error found
 ```
 
-Consecutive calls of the same kind group into one summary line: `read` calls under `explored`, `edit` and `write` calls under `edited` and `shell` calls under `ran`:
+When a diff is longer, it stops after eight rows and `╰ … +N more lines` counts the rest. A failed or cancelled edit or write shows no diff.
+
+Consecutive `read` calls group into one summary line under `explored` and consecutive `shell` calls under `ran`. Edits, writes and other tools (such as MCP calls) draw on their own lines and break up a group:
 
 ```text
  • explored 3 files  src/lib.rs, Cargo.toml, README.md
- • edited 2 files  +16 -3
  • ran 2 commands  cargo test
  × ran 2 commands  git switch main: fatal: invalid reference: main
 ```
 
-Other tools (such as MCP calls) draw on their own line and break up a group. Labels and counts stay muted and paths and commands stand out. A group takes its mark from its calls — failed if any failed, running if any is still running — and its detail is the file list for `explored`, summed `+a -r` for `edited`, or the first command (or the failing command and its error, in red) for `ran`.
+Labels and counts stay muted and paths and commands stand out. A group takes its mark from its calls — failed if any failed, running if any is still running — and its detail is the file list for `explored`, or the first command (or the failing command and its error, in red) for `ran`.
 
-A tool that describes its calls can add a detail, such as the topics of a fold. Otherwise, a single call adds nothing beyond its label and subject except a fact the mark cannot tell you: `+3 -1` on an edit, `not applied` on a cancelled edit, or the last error line in red on a failure (its exit status when it printed none). Press `ctrl+o` to unfold calls to Mote's native detail — full output, diffs and commands — and `ctrl+o` again to fold them.
+A tool that describes its calls can add a detail, such as the topics of a fold. Otherwise, a single call adds nothing beyond its label and subject except a fact the mark cannot tell you: `+3 -1` on an edit, `not applied` on a cancelled edit, or the last error line in red on a failure (its exit status when it printed none). Press `ctrl+o` to unfold calls to Mote's native detail — full output, complete diffs and commands — and `ctrl+o` again to fold them.
 
 ## Make your own
 
