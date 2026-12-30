@@ -464,6 +464,10 @@ local function build(mote)
 		return result
 	end
 
+	-- Fails where `list_sessions` would: the directory cannot be read. No file
+	-- is opened. A damaged session is left to the listing, which skips it.
+	local function ready() mote.store.io.list("") end
+
 	---@return BundledJsonlDescriptor[]
 	local function list_sessions()
 		---@type BundledJsonlListEntry[]
@@ -707,6 +711,7 @@ local function build(mote)
 	return {
 		setup = function(_opts)
 			mote.store.register({
+				ready = ready,
 				list = list_sessions,
 				create = create_session,
 				open = open_session,

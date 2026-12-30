@@ -3,7 +3,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mote::contracts::{
-    AgentMessage, Entry, ExtensionEntry, ForkRequest, Record, Reply, SessionBackend,
+    AgentMessage, Entry, ExtensionEntry, Fault, ForkRequest, Lineage, Record, Reply,
+    SessionBackend, SessionDescriptor,
 };
 use mote::extensions::host::{self, ROLE_SESSION_STORE};
 use mote::store::{BUNDLED_OWNER, FileByteStore, LuaSessionBackend, bundled};
@@ -250,10 +251,115 @@ async fn process(temp: &Path, backend_name: &str) -> Process {
     let loaded = host::load(Some(&init), bundled()).await.unwrap();
     assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
     let io = Arc::new(FileByteStore::new(&temp.join("store")).unwrap());
-    let backend = LuaSessionBackend::new(loaded.host.clone(), BUNDLED_OWNER).with_store_io(io);
+    let backend = LuaSessionBackend::new(loaded.host.clone(), BUNDLED_OWNER)
+        .with_ready(loaded.store_implements(BUNDLED_OWNER, "ready"))
+        .with_store_io(io);
     Process {
         _loaded: loaded,
         backend,
+    }
+}
+
+/// A session as a launch opens it: the store has not heard of it.
+fn new_session(id: &str) -> SessionDescriptor {
+    SessionDescriptor {
+        id: id.into(),
+        directory: "/work/project".into(),
+        ..SessionDescriptor::default()
+    }
+}
+
+/// `ready` spares a launch the listing, so no one looks for the ID of a new
+/// session: the store's `create` and `fork` have to refuse a taken one when the
+/// first record arrives.
+#[tokio::test]
+async fn a_taken_id_is_refused_at_the_first_record() {
+    for backend_name in ["sqlite", "jsonl"] {
+        let temp = TempDir::new().unwrap();
+        let first = process(temp.path(), backend_name).await;
+        let answer = Record {
+            pos: 2,
+            entry: Entry::Assistant(Reply {
+                text: "answer".into(),
+                thinking: String::new(),
+                sources: vec![],
+                calls: vec![],
+                usage: None,
+                effort: None,
+                replay: None,
+                metadata: None,
+            }),
+        };
+        for id in ["parent", "taken"] {
+            first
+                .backend
+                .create(id, Path::new("/work/project"))
+                .await
+                .unwrap();
+            first.backend.append(user(1, "kept")).await.unwrap();
+            first.backend.append(answer.clone()).await.unwrap();
+        }
+
+        let new = new_session("taken");
+        let rewound = SessionDescriptor {
+            lineage: Lineage {
+                parent: Some("parent".into()),
+                forked_through: Some(2),
+            },
+            confirmed: 2,
+            ..new.clone()
+        };
+        for (session, pos) in [(new, 1), (rewound, 3)] {
+            let second = process(temp.path(), backend_name).await;
+            second.backend.open_unsaved(session).await.unwrap();
+            let refused = second.backend.append(user(pos, "other")).await;
+            let refused = format!("{:?}", refused.unwrap_err());
+            assert!(refused.contains("exists"), "{backend_name}: {refused}");
+            assert!(refused.contains("taken"), "{backend_name}: {refused}");
+        }
+
+        let fresh = process(temp.path(), backend_name).await;
+        let opened = fresh.backend.open("taken").await.unwrap();
+        assert_eq!(opened.descriptor.confirmed, 2, "{backend_name}");
+        assert_eq!(opened.descriptor.lineage.parent, None, "{backend_name}");
+        assert_eq!(
+            fresh.backend.read("taken", 1, 9).await.unwrap().records,
+            [user(1, "kept"), answer],
+            "{backend_name}"
+        );
+    }
+}
+
+/// A JSONL store whose directory cannot be read fails at launch. The directory
+/// is taken away rather than locked, since permissions do not stop root.
+#[tokio::test]
+async fn an_unreadable_jsonl_directory_is_reported_at_launch() {
+    let temp = TempDir::new().unwrap();
+    let mote = process(temp.path(), "jsonl").await;
+    std::fs::remove_dir(temp.path().join("store")).unwrap();
+    std::fs::write(temp.path().join("store"), "not a directory").unwrap();
+    let refused = mote.backend.open_unsaved(new_session("s1")).await;
+    let refused = refused.unwrap_err();
+    assert!(
+        matches!(&refused, Fault::Extension { owner, message }
+            if owner == BUNDLED_OWNER && message.contains("store root")),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn both_stores_say_whether_they_can_be_used() {
+    for backend_name in ["sqlite", "jsonl"] {
+        let init = format!("return {{{{name='bundled.store',opts={{backend='{backend_name}'}}}}}}");
+        let temp = TempDir::new().unwrap();
+        std::fs::write(temp.path().join("init.lua"), init).unwrap();
+        let loaded = host::load(Some(&temp.path().join("init.lua")), bundled())
+            .await
+            .unwrap();
+        assert!(
+            loaded.store_implements(BUNDLED_OWNER, "ready"),
+            "{backend_name}"
+        );
     }
 }
 
@@ -407,6 +513,14 @@ async fn unusable_database_is_reported_and_left_untouched() {
         std::fs::write(&path, &contents).unwrap();
         let mote = process(temp.path(), "sqlite").await;
         for error in [
+            // What a launch asks of the store.
+            format!(
+                "{:?}",
+                mote.backend
+                    .open_unsaved(new_session("s0"))
+                    .await
+                    .unwrap_err()
+            ),
             format!("{:?}", mote.backend.list().await.unwrap_err()),
             format!(
                 "{:?}",

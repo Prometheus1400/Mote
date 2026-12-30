@@ -214,6 +214,12 @@ function M.create(mote, opts)
 	---@type string?
 	local current = nil
 
+	-- Asked at launch, so that a database that cannot be used fails there and
+	-- not at the first prompt. It names the columns and reads no row.
+	local function ready()
+		query("SELECT id, directory, parent, forked_through, confirmed FROM mote_sessions LIMIT 0", {}, function() end)
+	end
+
 	---@return MoteSessionDescriptor[]
 	local function list_sessions()
 		local out = mote.json.array()
@@ -383,6 +389,7 @@ function M.create(mote, opts)
 
 	---@type MoteStoreSpec
 	local spec = {
+		ready = ready,
 		list = list_sessions,
 		create = create_session,
 		open = open_session,
