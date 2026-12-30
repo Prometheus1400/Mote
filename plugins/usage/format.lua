@@ -262,7 +262,7 @@ local function window_lines(ctx, windows, label_width, suffix, now)
 				remaining = string.format(" / %.0f%% left", w.remaining_percent)
 			end
 			local reset = expired and " stale" or reset_phrase(w.reset_at, w.reset_after_seconds, now)
-			local bar = M.progress_bar(expired and 0 or w.used_percent, ctx.bar_width)
+			local bar = M.progress_bar(expired and 0 or w.used_percent, ctx.bar_width) .. " "
 			local color = expired and "dim" or usage_token(w.used_percent)
 			local line = { ctx.fmt("dim", "  " .. pad(w.label, label_width) .. " ") }
 			ctx.push(line, ctx.fmt(color, bar))
