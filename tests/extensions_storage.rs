@@ -696,6 +696,12 @@ const SPLITTING_MANAGER: &str = r#"return { setup = function()
             local newest = { kind = "history", first = prompt, last = prompt }
             if asked == "make up a call" then return { calls("n1"), newest } end
             if asked == "make up a result" then return { result("n2"), newest } end
+            if asked == "share an ID" then
+                local shared = calls("n5")
+                local group = shared.message.entry.reply.calls
+                group[2] = group[1]
+                return { shared, result("n5"), result("n5"), newest }
+            end
             if asked == "answer twice" then return { calls("n3"), result("n3"), result("n3"), newest } end
             local drop = asked == "drop the results" or (asked == "overflow" and ctx.overflow)
             local items = {}
@@ -790,6 +796,11 @@ async fn a_selection_that_splits_a_call_from_its_result_is_refused() {
         .collect();
     assert_eq!(results, [("n4", "made up"), ("c1", "shortened")]);
     model.check_exhausted();
+    refused(
+        "share an ID",
+        r#"two tool calls of one reply in the request have the ID "n5""#,
+    )
+    .await;
     within(hl.shutdown()).await;
 }
 

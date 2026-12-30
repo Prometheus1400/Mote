@@ -120,8 +120,8 @@ fn push_within_budget(
     Ok(())
 }
 
-/// Where model input splits a tool call from its result. A provider refuses
-/// such a request without saying who made it.
+/// Where the calls and results of model input do not pair up. A provider
+/// refuses such a request without saying who made it.
 #[derive(Debug, PartialEq, thiserror::Error)]
 enum SplitCall {
     #[error("tool call {0:?} has no result in the request")]
@@ -130,11 +130,13 @@ enum SplitCall {
     Orphan(String),
     #[error("the request has two results for tool call {0:?}")]
     Duplicate(String),
+    #[error("two tool calls of one reply in the request have the ID {0:?}")]
+    SharedId(String),
 }
 
 /// Each call of a reply takes one result before the next user, agent or
-/// assistant message. IDs are matched within that one reply, because a later
-/// one may use them again. Instructions and extension entries split nothing:
+/// assistant message. IDs are unique within that one reply, and a later one may
+/// use them again. Instructions and extension entries split nothing:
 /// adapters join instructions into the system prompt and send no extension
 /// entry.
 fn check_call_pairs(input: &[Message]) -> Result<(), SplitCall> {
@@ -162,7 +164,12 @@ fn check_call_pairs(input: &[Message]) -> Result<(), SplitCall> {
                     Entry::Assistant(reply) => &reply.calls,
                     _ => &[],
                 };
-                unanswered.extend(calls.iter().map(|call| call.id.as_str()));
+                for call in calls {
+                    if unanswered.contains(&call.id.as_str()) {
+                        return Err(SplitCall::SharedId(call.id.clone()));
+                    }
+                    unanswered.push(&call.id);
+                }
             }
             Entry::Extension(_) => {}
         }
@@ -996,8 +1003,6 @@ mod tests {
             vec![calls(&["a", "b"]), result("b"), result("a"), asked("more")],
             // A later reply may use an ID again.
             vec![calls(&["a"]), result("a"), calls(&["a"]), result("a")],
-            // Two calls of one reply that share an ID take two results.
-            vec![calls(&["a", "a"]), result("a"), result("a")],
         ] {
             assert_eq!(check_call_pairs(&input), Ok(()), "{input:?}");
         }
@@ -1025,8 +1030,16 @@ mod tests {
         }
         let at_the_end = [calls(&["a", "b"]), result("a")];
         assert_eq!(check_call_pairs(&at_the_end), unanswered("b"));
-        let one_of_two = [calls(&["a", "a"]), result("a")];
-        assert_eq!(check_call_pairs(&one_of_two), unanswered("a"));
+    }
+
+    #[test]
+    fn an_id_shared_by_two_calls_of_one_reply_is_named() {
+        let shared = Err(SplitCall::SharedId("a".into()));
+        for results in 0..=2 {
+            let mut input = vec![calls(&["a", "b", "a"])];
+            input.extend((0..results).map(|_| result("a")));
+            assert_eq!(check_call_pairs(&input), shared, "{results} results");
+        }
     }
 
     #[test]
