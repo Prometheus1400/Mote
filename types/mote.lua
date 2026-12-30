@@ -2726,7 +2726,7 @@ function mote.promise() end
 ---@field persist boolean
 
 ---@class MoteNoticeContext
----@field width integer
+---@field width integer  columns for your rows; the transcript gutter is beside them
 ---@field theme string
 ---@field replay boolean  true when the notice is redrawn during a replay
 ---@field now_ms integer  monotonic milliseconds from the frontend clock; compare with a value stored earlier, never with wall time
