@@ -59,6 +59,7 @@ for _, case in ipairs({
 	{ "mote", "\n ▌ /probe-one    the first\n   /probe-three  the third", "▌ apple" },
 	{ "codex", "\n\n  /probe-one    the first\n  /probe-three  the third", "› apple" },
 	{ "claude-code", "─\n  /probe-one    the first\n  /probe-three  the third", "❯ apple" },
+	{ "mote-minimal", "\n › /probe-one    the first\n   /probe-three  the third", "› apple" },
 }) do
 	local look, menu, picked = table.unpack(case)
 	test("suggestions and pickers follow " .. look, function()

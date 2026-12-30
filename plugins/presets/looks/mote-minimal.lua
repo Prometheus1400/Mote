@@ -73,8 +73,10 @@ return function(mote)
 		prompt = "›",
 		border = false,
 		padding = { top = 1, right = 1, bottom = 1, left = 1 },
+		menu_selected = "›",
 		tokens = { prompt = "text.muted" },
 	})
+	mote.ui.register_picker({ markers = { selected = "›" } })
 
 	local function width(spans) return mote.ui.spans_width(spans) end
 

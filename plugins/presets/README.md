@@ -28,7 +28,8 @@ To remove the presets altogether, delete the entry, or set `enabled = false`.
 ## mote-minimal
 
 `mote-minimal` puts a muted prompt on the plain terminal background, with a
-blank row above and below the input. Messages and pickers use the native look.
+blank row above and below the input. Messages use the native look, and
+suggestions and pickers use a `›` marker instead of the native bar.
 With `mote.line`, the footer shows the model and effort, whether thinking is
 visible, context when there is room, and then what other plugins add to it.
 `mote.activity` shows a quiet working row with elapsed time and the interrupt key.
