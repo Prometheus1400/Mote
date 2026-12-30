@@ -653,6 +653,164 @@ fn a_key_command_is_run_for_each_request_and_only_then() {
     }
 }
 
+const BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
+
+/// Signed thinking, as Anthropic and its gateways stream it, then an answer.
+/// The first event carries what the binding beta adds.
+fn signed_reply() -> String {
+    events(&[
+        json!({"type": "message_start", "message": {"id": "m1", "type": "message", "role": "assistant", "model": "m", "content": [], "usage": {"input_tokens": 3, "output_tokens": 1}, "input_transformations": [{"type": "thinking_dropped", "path": "messages.1.content.0", "reason": "prefix_binding_mismatch"}]}}),
+        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": "", "signature": ""}}),
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "signed"}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}}),
+        json!({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "messages answer"}}),
+        json!({"type": "content_block_stop", "index": 1}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}),
+        json!({"type": "message_stop"}),
+    ])
+}
+
+fn run_turn(root: &Path, args: &[&str]) {
+    let output = mote(root, &[&["--headless"], args].concat());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("messages answer"),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+}
+
+#[test]
+fn a_session_resumed_after_its_prompt_and_tools_change_keeps_its_thinking() {
+    let root = TempDir::new().unwrap();
+    let (origin, requests) = serve_in_order(vec![signed_reply(), signed_reply()]);
+    write_connections(
+        root.path(),
+        &json!({"box": {"api": "anthropic-messages", "base_url": origin, "auth": "none",
+            "betas_in_body": true,
+            "models": [{"id": "claude-opus-5-6", "preserved_thinking": true}]}})
+        .to_string(),
+    );
+    let next = || requests.recv_timeout(Duration::from_secs(10)).unwrap();
+    let box_model = ["--connection", "box", "--model", "claude-opus-5-6"];
+
+    run_turn(
+        root.path(),
+        &[&box_model[..], &["--prompt", "first"]].concat(),
+    );
+    let before = next();
+
+    std::fs::create_dir_all(root.path().join("work")).unwrap();
+    std::fs::write(root.path().join("work/AGENTS.md"), "A new rule.").unwrap();
+    std::fs::write(root.path().join("config/mote/init.lua"), ASK_TOOL).unwrap();
+    run_turn(
+        root.path(),
+        &[&box_model[..], &["--continue", "--prompt", "second"]].concat(),
+    );
+    let after = next();
+
+    assert_ne!(before.body["system"], after.body["system"]);
+    assert_ne!(before.body["tools"], after.body["tools"]);
+    assert_eq!(
+        after.body["messages"][1]["content"][0],
+        json!({"type": "thinking", "thinking": "", "signature": "signed"})
+    );
+    assert_eq!(
+        after.body["thinking"]["block_binding"],
+        json!({"prefix_mismatch_behavior": "drop_block"})
+    );
+    assert_eq!(after.body["anthropic_beta"], json!([BINDING_BETA]));
+}
+
+#[test]
+fn an_endpoint_is_asked_to_drop_thinking_only_as_the_file_says() {
+    let bound = |mut thinking: Value| {
+        thinking["block_binding"] = json!({"prefix_mismatch_behavior": "drop_block"});
+        thinking
+    };
+    let adaptive = json!({"type": "adaptive"});
+    let summarized = json!({"type": "adaptive", "display": "summarized"});
+    // What the entry and the model add, the effort, then what is sent:
+    // `thinking`, the header and the body's `anthropic_beta`.
+    let cases = [
+        (
+            json!({}),
+            true,
+            "default",
+            bound(adaptive.clone()),
+            Some(BINDING_BETA.to_string()),
+            Value::Null,
+        ),
+        (
+            json!({"headers": {"Anthropic-Beta": "other-beta"}}),
+            true,
+            "default",
+            bound(adaptive.clone()),
+            Some(format!("other-beta,{BINDING_BETA}")),
+            Value::Null,
+        ),
+        (
+            json!({"betas_in_body": true}),
+            true,
+            "low",
+            bound(summarized),
+            None,
+            json!([BINDING_BETA]),
+        ),
+        (
+            json!({"betas_in_body": true}),
+            true,
+            "off",
+            json!({"type": "disabled"}),
+            None,
+            Value::Null,
+        ),
+        // The name alone says nothing about what the server takes.
+        (
+            json!({"betas_in_body": true}),
+            false,
+            "default",
+            Value::Null,
+            None,
+            Value::Null,
+        ),
+    ];
+    std::thread::scope(|scope| {
+        for (entry, preserved, effort, thinking, header, listed) in cases {
+            scope.spawn(move || {
+                let label = format!("{entry} preserved={preserved} effort={effort}");
+                let root = TempDir::new().unwrap();
+                let (origin, requests) = serve(anthropic_reply());
+                let mut entry = entry;
+                entry["api"] = json!("anthropic-messages");
+                entry["base_url"] = json!(origin);
+                entry["auth"] = json!("none");
+                entry["models"] = json!([{"id": "claude-opus-5-6",
+                    "preserved_thinking": preserved, "efforts": ["off", "low"]}]);
+                write_connections(root.path(), &json!({"box": entry}).to_string());
+                run_turn(
+                    root.path(),
+                    &[
+                        "--connection",
+                        "box",
+                        "--model",
+                        "claude-opus-5-6",
+                        "--effort",
+                        effort,
+                        "--prompt",
+                        "hello",
+                    ],
+                );
+                let seen = requests.recv_timeout(Duration::from_secs(10)).unwrap();
+                assert_eq!(seen.body["thinking"], thinking, "{label}");
+                assert_eq!(seen.header("anthropic-beta"), header.as_deref(), "{label}");
+                assert_eq!(seen.body["anthropic_beta"], listed, "{label}");
+            });
+        }
+    });
+}
+
 #[cfg(unix)]
 #[test]
 fn a_failing_key_command_stops_the_request_and_shows_no_output() {

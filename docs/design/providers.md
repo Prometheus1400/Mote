@@ -35,8 +35,19 @@ A **connection** is an account or key for one provider. A **route** is a connect
 - **Budget.** `context_window` and `max_output_tokens` set the [request budget](session-runtime-and-agent-loop.md). Without them, the [defaults](#context-windows) apply. `genai` asks Anthropic-compatible servers for up to 64,000 output tokens for a model it does not know, so set `max_output_tokens` when the server refuses that.
 - **Silence.** A read may stall for ten minutes, against one minute for a built-in provider: a local model can take that long to read a prompt. Cancelling still works at once.
 - **Effort.** Only the user knows what these models take, so a model has the levels its `efforts` lists and no others. Without the list, and for an unlisted model, only the provider's default is available. The OpenAI formats send the level in their own field, with `off` as `none`. Anthropic-compatible servers get adaptive thinking and `output_config.effort`, or disabled thinking for `off`. Mote sets these fields itself, because `genai` chooses them by model name, which says nothing about another server's models. Token budgets are not offered.
+- **Preserved thinking.** An endpoint model with `preserved_thinking` gets [`drop_block`](#thinking-bound-to-its-conversation), with the beta in the `anthropic-beta` header, added to any the entry lists, or in the body with `betas_in_body`. Both are off by default: a model's name says nothing about what a server takes, and a gateway in front of Bedrock can drop the header. OpenCode Go's Claude models get neither until a live check shows that Go takes them.
 
 Compatible servers differ from the documented format. [`chat_completions.rs`](../../src/providers/chat_completions.rs) holds the shared Chat Completions code, with a strict dialect for Go's DeepSeek models and a compatible one for other Go chat models and configured endpoints. The compatible one accepts a missing `[DONE]`, choice index or tool-call index, `stop` after a tool call, and running usage totals. It still needs an explicit finish reason, and releases no tool call from a reply that was cut off. Chat Completions reasoning goes back to the server under the field name it arrived in. An unsigned Anthropic-compatible thinking block is not replayable.
+
+## Thinking bound to its conversation
+
+Claude's [preserved thinking](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking) checks each replayed thinking block against the system prompt, tools and messages sent before it. Mote builds those anew from the current configuration, so a resumed or compacted session can fail the check, and then every retry fails too.
+
+For a model with the check, the adapter sends `thinking.block_binding.prefix_mismatch_behavior: "drop_block"` under `thinking-binding-controls-2026-08-01`. The server leaves out what no longer fits, and Mote's history keeps it. A request without a `thinking` field gets `{"type": "adaptive"}` to hold the setting, which is what these models do anyway. Disabled thinking takes no setting. The built-in route knows the models by their exact ID; a [configured endpoint](#configured-endpoints) says so in its entry.
+
+The other choices lost. Removing thinking from the store loses reasoning that may be valid again, and retrying the same request cannot succeed. Effort is not part of the check, so per-message effort would protect only the prompt cache. Keeping the system prompt, tools and history append-only would keep the reasoning instead of dropping it, but it changes how a session is built, and is not done.
+
+Checked against Anthropic's documentation on 2026-12-30 and with scripted servers. **Not checked against a live service or gateway.**
 
 ## OpenCode Go
 

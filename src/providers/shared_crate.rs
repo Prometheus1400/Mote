@@ -91,6 +91,10 @@ pub const ANTHROPIC_PROVIDER: &str = "anthropic";
 /// one to Anthropic itself.
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
+/// Lets a request say what to do with thinking that no longer fits the
+/// conversation.
+const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
+
 // ---------------------------------------------------------------------------
 // Request conversion.
 // ---------------------------------------------------------------------------
@@ -174,6 +178,9 @@ fn genai_request(
     if let Some(body) = effort.extra_body {
         options = options.with_extra_body(body);
     }
+    if let Some(beta) = effort.beta_header {
+        options = options.with_extra_headers(("anthropic-beta", beta));
+    }
     Ok((chat_req, options))
 }
 
@@ -188,6 +195,21 @@ const LEGACY_BUDGET_MODELS: [&str; 4] = [
     "claude-opus-4-5-20251101",
     "claude-sonnet-4-5",
     "claude-sonnet-4-5-20250929",
+];
+
+/// Exact Anthropic models that check each thinking block against what was sent
+/// before it, and refuse a conversation whose system prompt, tools or history
+/// changed since. See [`drop_mismatched_thinking`].
+const PRESERVED_THINKING_MODELS: [&str; 9] = [
+    "claude-fable-5-1",
+    "claude-fable-5-2",
+    "claude-haiku-5-5",
+    "claude-mythos-5-1",
+    "claude-mythos-5-2",
+    "claude-opus-5-5",
+    "claude-opus-5-6",
+    "claude-sonnet-5-5",
+    "claude-sonnet-5-6",
 ];
 
 /// Searches one request may do.
@@ -205,6 +227,30 @@ struct AnthropicEffort {
     max_tokens: Option<u32>,
     /// Fields put into the request body as they are.
     extra_body: Option<serde_json::Value>,
+    /// The `anthropic-beta` value those fields need, when it goes in a header.
+    beta_header: Option<&'static str>,
+}
+
+/// Ask the API to leave out thinking that no longer fits the conversation
+/// instead of refusing the request. The stored history keeps it. Thinking that
+/// is off takes no such field, and neither does a model without the check.
+///
+/// `block_binding` sits in `thinking`, so a request that had none asks for
+/// adaptive thinking, which these models do anyway.
+fn drop_mismatched_thinking(sent: &mut AnthropicEffort, beta_in_body: bool) {
+    let body = sent.extra_body.get_or_insert_with(|| json!({}));
+    if body["thinking"]["type"] == "disabled" {
+        return;
+    }
+    if body["thinking"].is_null() {
+        body["thinking"] = json!({"type": "adaptive"});
+    }
+    body["thinking"]["block_binding"] = json!({"prefix_mismatch_behavior": "drop_block"});
+    if beta_in_body {
+        body["anthropic_beta"] = json!([THINKING_BINDING_BETA]);
+    } else {
+        sent.beta_header = Some(THINKING_BINDING_BETA);
+    }
 }
 
 /// Effort for a configured endpoint. genai picks the thinking fields by model
@@ -228,6 +274,7 @@ fn endpoint_effort(effort: &ResolvedEffort) -> Result<AnthropicEffort, ModelErro
         reasoning: None,
         max_tokens: None,
         extra_body,
+        beta_header: None,
     })
 }
 
@@ -245,6 +292,9 @@ fn endpoint_effort(effort: &ResolvedEffort) -> Result<AnthropicEffort, ModelErro
 ///   `thinking: {type: enabled, budget_tokens: n}`.
 ///
 /// Anything else fails before dispatch.
+///
+/// A model with preserved thinking also gets [`drop_mismatched_thinking`].
+/// None of them lists effort levels here yet, so only `Omitted` needs it.
 fn anthropic_effort(model: &str, effort: &ResolvedEffort) -> Result<AnthropicEffort, ModelError> {
     let output_ceiling = if effort.output_reserve > 0 {
         Some(
@@ -310,11 +360,16 @@ fn anthropic_effort(model: &str, effort: &ResolvedEffort) -> Result<AnthropicEff
     } else {
         None
     };
-    Ok(AnthropicEffort {
+    let mut sent = AnthropicEffort {
         reasoning,
         max_tokens,
         extra_body: None,
-    })
+        beta_header: None,
+    };
+    if sent.reasoning.is_none() && PRESERVED_THINKING_MODELS.contains(&model) {
+        drop_mismatched_thinking(&mut sent, false);
+    }
+    Ok(sent)
 }
 
 fn unsupported_effort(message: &str) -> ModelError {
@@ -1594,7 +1649,7 @@ impl AnthropicGenaiModel {
     }
 
     /// Where and how this attempt authenticates.
-    fn auth(&self, secret: String) -> AuthData {
+    fn auth(&self, secret: String, beta: Option<&str>) -> AuthData {
         let Some(endpoint) = &self.custom else {
             return AuthData::from_single(secret);
         };
@@ -1613,6 +1668,18 @@ impl AnthropicGenaiModel {
                     .any(|(own, _)| own.eq_ignore_ascii_case(name))
             });
             headers.extend(current);
+        }
+        // genai's own extra headers are lost to the override. The user may
+        // list other betas, which stay.
+        if let Some(beta) = beta {
+            match headers
+                .iter_mut()
+                .find(|(name, _)| name == "anthropic-beta")
+            {
+                Some((_, listed)) if listed.split(',').any(|known| known.trim() == beta) => {}
+                Some((_, listed)) => *listed = format!("{listed},{beta}"),
+                None => headers.push(("anthropic-beta".to_string(), beta.to_string())),
+            }
         }
         headers.extend(endpoint.auth().header(&secret));
         AuthData::RequestOverride {
@@ -1676,6 +1743,7 @@ struct PreparedAttempt {
     secret: String,
     chat_request: ChatRequest,
     options: ChatOptions,
+    beta_header: Option<&'static str>,
 }
 
 impl std::fmt::Debug for PreparedAttempt {
@@ -1770,12 +1838,18 @@ impl AnthropicGenaiModel {
         }
 
         let effort = match &self.custom {
-            Some(_) => endpoint_effort(&req.effort),
+            Some(endpoint) => endpoint_effort(&req.effort).map(|mut sent| {
+                if endpoint.preserved_thinking(&resolved.model_id) {
+                    drop_mismatched_thinking(&mut sent, endpoint.betas_in_body());
+                }
+                sent
+            }),
             None => anthropic_effort(&resolved.model_id, &req.effort),
-        };
-        let (chat_request, mut options) = effort
-            .and_then(|effort| genai_request(resolved, req, effort))
-            .map_err(|e| stamp(e, resolved))?;
+        }
+        .map_err(|e| stamp(e, resolved))?;
+        let beta_header = effort.beta_header;
+        let (chat_request, mut options) =
+            genai_request(resolved, req, effort).map_err(|e| stamp(e, resolved))?;
         if let Some(tokens) = self
             .custom
             .as_ref()
@@ -1787,6 +1861,7 @@ impl AnthropicGenaiModel {
             secret: credential.secret().to_string(),
             chat_request,
             options,
+            beta_header,
         })
     }
 }
@@ -1827,7 +1902,7 @@ impl AnthropicGenaiModel {
             .with_adapter_kind(AdapterKind::Anthropic)
             .append_provider_config(
                 AdapterKind::Anthropic,
-                ProviderConfig::from_auth(self.auth(prepared.secret)),
+                ProviderConfig::from_auth(self.auth(prepared.secret, prepared.beta_header)),
             );
         #[cfg(test)]
         let builder = match self.endpoint.clone() {
@@ -3080,7 +3155,8 @@ mod tests {
         }));
         for session in ["first-session", "resumed-session"] {
             *current.lock().unwrap() = session.to_string();
-            let AuthData::RequestOverride { url, headers } = model.auth("fixture-key".to_string())
+            let AuthData::RequestOverride { url, headers } =
+                model.auth("fixture-key".to_string(), None)
             else {
                 panic!("Go Messages must override the Anthropic endpoint");
             };
@@ -3229,8 +3305,13 @@ mod tests {
         }
     }
 
-    /// Read one HTTP request (headers, then `Content-Length` body).
     fn read_request_body(stream: &mut TcpStream) -> String {
+        read_request(stream).1
+    }
+
+    /// Read one HTTP request: its headers in lowercase, then its
+    /// `Content-Length` body.
+    fn read_request(stream: &mut TcpStream) -> (String, String) {
         let mut buf: Vec<u8> = Vec::new();
         let mut chunk = [0u8; 4096];
         let header_end = loop {
@@ -3252,12 +3333,15 @@ mod tests {
             assert!(read > 0, "client closed before sending the body");
             buf.extend_from_slice(&chunk[..read]);
         }
-        String::from_utf8(buf[header_end..header_end + length].to_vec()).expect("utf-8 body")
+        let body = String::from_utf8(buf[header_end..header_end + length].to_vec());
+        (headers, body.expect("utf-8 body"))
     }
 
     struct FixtureServer {
         base_url: String,
         bodies: Arc<Mutex<Vec<Value>>>,
+        /// Each request's `anthropic-beta` header.
+        betas: Arc<Mutex<Vec<Option<String>>>>,
     }
 
     /// Serves one scripted SSE response per incoming request, in order,
@@ -3271,12 +3355,19 @@ mod tests {
         let address = listener.local_addr().expect("local address");
         let bodies = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&bodies);
+        let betas = Arc::new(Mutex::new(Vec::new()));
+        let recorded_betas = Arc::clone(&betas);
         std::thread::spawn(move || {
             for response in responses {
                 let Ok((mut stream, _)) = listener.accept() else {
                     return;
                 };
-                let body = read_request_body(&mut stream);
+                let (head, body) = read_request(&mut stream);
+                recorded_betas.lock().unwrap().push(
+                    head.lines()
+                        .find_map(|line| line.strip_prefix("anthropic-beta:"))
+                        .map(|value| value.trim().to_string()),
+                );
                 recorded
                     .lock()
                     .unwrap()
@@ -3291,6 +3382,7 @@ mod tests {
         FixtureServer {
             base_url: format!("http://{address}/v1/"),
             bodies,
+            betas,
         }
     }
 
@@ -3728,6 +3820,90 @@ mod tests {
                 ],
             })
         );
+    }
+
+    /// Saved thinking is bound to the system prompt and tools it was made
+    /// under. Both change here, so the request must ask for what no longer
+    /// fits to be dropped, and still send the history as it was.
+    #[tokio::test]
+    async fn saved_thinking_is_resent_with_drop_block_after_the_prompt_and_tools_change() {
+        let server = fixture_server(vec![tool_turn_sse(), answer_sse("Sunny.")]);
+        let adapter = live("claude-opus-5-6", &server.base_url);
+        let request = |system: &str, tools: Vec<Definition>, input: Vec<Message>| {
+            let mut all = vec![Message::Instruction(system.into())];
+            all.extend(input);
+            let mut request = turn_request("claude-opus-5-6", ResolvedEffort::default(), all);
+            request.tools = tools;
+            request
+        };
+        let asked = user("Weather in Paris?");
+        let first = run_attempt(
+            &adapter,
+            request("Be terse.", vec![lookup_tool()], vec![asked.clone()]),
+        )
+        .await
+        .expect("tool turn completes");
+        let saved = first.replay.clone().expect("thinking material retained");
+
+        let outcome = Outcome::new(
+            first.calls[0].id.clone(),
+            Status::Succeeded,
+            "sunny".to_string(),
+        );
+        let mut renamed = lookup_tool();
+        renamed.description.push_str(" Changed since.");
+        let input = vec![
+            asked,
+            Message::Conversation(Entry::Assistant(first)),
+            Message::Conversation(Entry::Tool(outcome)),
+        ];
+        run_attempt(&adapter, request("Be thorough.", vec![renamed], input))
+            .await
+            .expect("continuation completes");
+
+        let bodies = server.bodies.lock().unwrap().clone();
+        assert_ne!(bodies[0]["system"], bodies[1]["system"]);
+        assert_ne!(bodies[0]["tools"], bodies[1]["tools"]);
+        let content = &bodies[1]["messages"][1]["content"];
+        assert_eq!(content[0], saved.payload[0]);
+        assert_eq!(content[1], saved.payload[1]);
+        let thinking = json!({
+            "type": "adaptive",
+            "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+        });
+        for body in &bodies {
+            assert_eq!(body["thinking"], thinking);
+            assert!(body.get("anthropic_beta").is_none());
+        }
+        assert_eq!(
+            *server.betas.lock().unwrap(),
+            vec![Some(THINKING_BINDING_BETA.to_string()); 2]
+        );
+    }
+
+    #[test]
+    fn only_a_model_with_preserved_thinking_that_is_on_takes_block_binding() {
+        let sent = |model: &str, effort: ResolvedEffort| {
+            let request = turn_request(model, effort, vec![user("Hi")]);
+            let (_, options) = to_genai_chat_request(&route(model), &request).unwrap();
+            (options.extra_body, options.extra_headers.is_some())
+        };
+        for model in PRESERVED_THINKING_MODELS {
+            let (body, header) = sent(model, ResolvedEffort::default());
+            let behavior =
+                &body.expect(model)["thinking"]["block_binding"]["prefix_mismatch_behavior"];
+            assert_eq!(behavior, "drop_block", "{model}");
+            assert!(header, "{model}");
+        }
+        for model in [SONNET, OPUS_4_5, "claude-opus-5", "claude-sonnet-5"] {
+            let (body, header) = sent(model, ResolvedEffort::default());
+            assert_eq!((body, header), (None, false), "{model}");
+        }
+        let off = ResolvedEffort {
+            native: NativeEffort::Boolean(false),
+            ..ResolvedEffort::default()
+        };
+        assert_eq!(sent("claude-opus-5-6", off), (None, false));
     }
 
     #[tokio::test]

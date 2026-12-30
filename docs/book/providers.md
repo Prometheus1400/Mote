@@ -77,7 +77,8 @@ does not have to be listed.
 | `key_env` | Environment variable that holds the key. You can use `/login NAME` instead. Do not put keys in this file |
 | `key_command` | [A command that prints the key](#keys-from-a-command), for one that expires or that another tool holds |
 | `headers` | Extra headers to send with each request |
-| `models` | Models to show in `/models`. Set `context_window` to what the server really allows: without it, Mote assumes 100,000 tokens and cannot say how full the context is, only how many tokens it holds. `max_output_tokens` caps each reply. Set `images` to `true` if the model can see images. List [`efforts`](#effort-on-your-own-endpoint) if it takes a reasoning effort |
+| `models` | Models to show in `/models`. Set `context_window` to what the server really allows: without it, Mote assumes 100,000 tokens and cannot say how full the context is, only how many tokens it holds. `max_output_tokens` caps each reply. Set `images` to `true` if the model can see images. List [`efforts`](#effort-on-your-own-endpoint) if it takes a reasoning effort, and set `preserved_thinking` for [Claude's newer models](#claude-thinking-in-a-changed-conversation) |
+| `betas_in_body` | `anthropic-messages` only. Set it to `true` for a gateway that drops the `anthropic-beta` header, as one in front of Amazon Bedrock may. Mote then names its betas in the body's `anthropic_beta` |
 
 Mote reads this file once at startup and never writes it. An invalid file
 stops the launch and names the connection and the problem. The entry name is
@@ -123,6 +124,40 @@ and `anthropic-messages` has no `minimal`. List only what the server accepts:
 Mote does not check, and a level it refuses fails the request. An
 Anthropic-compatible server that takes only a thinking token budget is not
 supported, so leave `efforts` out for it.
+
+### Claude thinking in a changed conversation
+
+Claude Fable 5.1, Opus 5.5, Sonnet 5.5, Haiku 5.5 and later models tie their
+saved thinking to the system prompt, tools and messages that came before it.
+When one of those changes, as when you resume a session after you edit
+`AGENTS.md`, add a plugin or update Mote, the server can refuse every further
+request with HTTP 400: `The block is bound to a different conversation`.
+
+Mote asks the server to leave the thinking that no longer fits out of the
+request instead. Your saved session keeps it. Claude answers without that
+reasoning, and the request can cost more, because the prompt cache is lost from
+the first block left out.
+
+The built-in `anthropic` connection always does this. For your own endpoint,
+say which models need it:
+
+```json
+{
+  "gateway": {
+    "api": "anthropic-messages",
+    "base_url": "https://llm.example.com/anthropic",
+    "key_env": "WORK_LLM_KEY",
+    "betas_in_body": true,
+    "models": [{ "id": "claude-opus-5-6", "preserved_thinking": true }]
+  }
+}
+```
+
+Mote then sends `thinking.block_binding.prefix_mismatch_behavior: "drop_block"`
+with the beta `thinking-binding-controls-2026-08-01`. Set it only if the server
+takes both, because other servers refuse a field they do not know. Leave
+`betas_in_body` out unless the gateway loses the header. With effort `off`,
+there is no thinking to set this on.
 
 ### Keys from a command
 
