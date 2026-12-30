@@ -844,6 +844,12 @@ struct Halt<'a> {
     cause: Cause<'a>,
 }
 
+impl<'a> Halt<'a> {
+    fn new(unrun: usize, cause: Cause<'a>) -> Box<Self> {
+        Box::new(Halt { unrun, cause })
+    }
+}
+
 enum Cause<'a> {
     /// The turn was cancelled. Holds the call before `unrun` if it gave no
     /// answer within [`CANCEL_GRACE`].
@@ -873,23 +879,15 @@ async fn run_calls<'a>(
     step_span: &tracing::Span,
     reply: Pos,
     calls: &[Call],
-) -> Result<(), Halt<'a>> {
-    let cancelled = |unrun| Halt {
-        unrun,
-        cause: Cause::Cancelled(None),
-    };
+) -> Result<(), Box<Halt<'a>>> {
+    let cancelled = |unrun| Halt::new(unrun, Cause::Cancelled(None));
     if let Some(hook) = &hooks.after_assistant {
         let heard = step_span
             .in_scope(|| hook(reply))
             .instrument(step_span.clone());
         match race_cancel(heard, cancel).await {
             Raced::Cancelled => return Err(cancelled(0)),
-            Raced::Done(Err(fault)) => {
-                return Err(Halt {
-                    unrun: 0,
-                    cause: Cause::Fault(fault),
-                });
-            }
+            Raced::Done(Err(fault)) => return Err(Halt::new(0, Cause::Fault(fault))),
             Raced::Done(Ok(())) => {}
         }
     }
@@ -905,12 +903,7 @@ async fn run_calls<'a>(
         {
             Ok(()) => {}
             Err(Fault::Cancelled) => return Err(cancelled(index)),
-            Err(fault) => {
-                return Err(Halt {
-                    unrun: index,
-                    cause: Cause::Refused(fault),
-                });
-            }
+            Err(fault) => return Err(Halt::new(index, Cause::Refused(fault))),
         }
         if cancel.is_cancelled() {
             return Err(cancelled(index));
@@ -938,18 +931,12 @@ async fn run_calls<'a>(
                             elapsed_ms: started.elapsed().as_millis() as u64,
                             _running: dispatched,
                         };
-                        return Err(Halt {
-                            unrun: next,
-                            cause: Cause::Cancelled(Some(unanswered)),
-                        });
+                        return Err(Halt::new(next, Cause::Cancelled(Some(unanswered))));
                     }
                 }
             }
         };
-        let faulted = |fault| Halt {
-            unrun: next,
-            cause: Cause::Fault(fault),
-        };
+        let faulted = |fault| Halt::new(next, Cause::Fault(fault));
         let recorded = turn.record(Entry::Tool(outcome)).await.map_err(faulted)?;
         // An answer given in the grace is recorded, and no hook hears of it.
         if in_grace {
@@ -977,9 +964,9 @@ async fn settle(
     cancel: &CancelToken,
     trace: &mut StepTrace,
     calls: &[Call],
-    halt: Halt<'_>,
+    halt: Box<Halt<'_>>,
 ) -> ResultOf<()> {
-    let Halt { unrun, cause } = halt;
+    let Halt { unrun, cause } = *halt;
     if let Cause::Cancelled(Some(unanswered)) = &cause {
         let call = &calls[unrun - 1];
         trace_unresolved_call(&trace.span, trace.step, call, unanswered.elapsed_ms);
@@ -1466,7 +1453,7 @@ mod tests {
             Arc::new(EmptyView)
         }
 
-        fn record(&self, entry: Entry) -> Pending<'_, ResultOf<Pos>> {
+        fn record(&self, entry: Entry) -> Pending<'_, ResultOf<Record>> {
             let failure = self.record_plan.lock().unwrap().pop_front().or_else(|| {
                 let next = *self.next_pos.lock().unwrap();
                 let planned = self.record_fault_at.lock().unwrap();
