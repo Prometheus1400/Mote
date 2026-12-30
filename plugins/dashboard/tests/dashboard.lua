@@ -14,7 +14,7 @@ local function starts(opts, more)
 	return s:terminal(), s
 end
 
-test("it lines up the facts, takes items of other plugins, and goes away", function()
+test("it lines up the facts, takes items of other plugins, and stays", function()
 	local t, s = starts()
 	t:shows({
 		"Mote ",
@@ -27,7 +27,7 @@ test("it lines up the facts, takes items of other plugins, and goes away", funct
 	})
 	s:expect_answers(1)
 	t:send("hello")
-	t:hides("latest news")
+	t:printed("latest news  it works")
 	t:printed("ok")
 end)
 

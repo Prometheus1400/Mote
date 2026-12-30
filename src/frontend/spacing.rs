@@ -42,6 +42,8 @@ pub enum BlockKind {
     Extension,
     /// A command the user ran with `!`.
     Shell,
+    /// What a new session showed before anything else.
+    Startup,
 }
 
 /// Parse a `mote.ui.register_transcript` value. Both fields are optional

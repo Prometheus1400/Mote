@@ -3061,9 +3061,12 @@ function mote.ui.register_composer(registration) end
 ---@return nil
 function mote.ui.register_status(registration) end
 
----Draw the startup dashboard shown in a fresh, empty interactive session.
----The handler gets a `MoteStartupContext` with cached facts and dimensions and
----returns UI lines. Replaces the previous startup surface.
+---Draw the startup dashboard of a fresh interactive session. It is live above
+---the composer while the session is empty, then moves into scrollback, above
+---the first thing the session shows. The handler gets a `MoteStartupContext`
+---with cached facts and dimensions and returns UI lines. It is called again
+---when they change, for the next rebuild of the screen. Replaces the previous
+---startup surface.
 ---@param registration MoteStartupRegistration
 ---@return nil
 function mote.ui.register_startup(registration) end

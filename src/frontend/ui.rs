@@ -64,6 +64,7 @@ use super::views::{
     ViewPlacement, parse_ui_lines,
 };
 use crate::context_usage::{FILLING_PERCENT, NEARLY_FULL_PERCENT, percent, short_count};
+use crate::contracts::SessionId;
 use crate::contracts::{
     ActionState, CallActivity, Fault, PendingInput, PendingKind, Record, ViewActionRegistration,
     ViewData,
@@ -702,6 +703,7 @@ struct UiStatusKey {
 
 #[derive(Clone, PartialEq, Eq)]
 struct UiStartupKey {
+    session: Option<SessionId>,
     revision: u64,
     theme: String,
     width: usize,
@@ -879,7 +881,6 @@ pub struct UiBridge {
     ui_status_key: Option<UiStatusKey>,
     status_output: Option<CachedStatusOutput>,
     ui_startup_key: Option<UiStartupKey>,
-    startup_rows: Vec<StyledLine>,
     startup_was_active: bool,
     draft_was_empty: bool,
     last_ui_diagnostic: Option<String>,
@@ -931,7 +932,6 @@ impl UiBridge {
             ui_status_key: None,
             status_output: None,
             ui_startup_key: None,
-            startup_rows: Vec::new(),
             startup_was_active: false,
             draft_was_empty: true,
             last_ui_diagnostic: None,
@@ -1109,7 +1109,6 @@ impl UiBridge {
         self.status_forced = false;
         self.status_output = None;
         self.ui_startup_key = None;
-        self.startup_rows.clear();
         self.shown_rows = None;
         self.placements = None;
         self.startup_was_active = false;
@@ -1146,7 +1145,6 @@ impl UiBridge {
         self.ui_status_key = None;
         self.status_output = None;
         self.ui_startup_key = None;
-        self.startup_rows.clear();
         self.shown_rows = None;
         self.placements = None;
         self.last_ui_diagnostic = None;
@@ -1415,9 +1413,7 @@ impl UiBridge {
             draft_epoch: core.composer().draft_epoch(),
             elapsed_millis: elapsed_millis.unwrap_or(0),
         };
-        let startup_warning = self
-            .refresh_ui_startup(&loaded, startup_active, core.width(), core.height())
-            .await;
+        let startup_warning = self.refresh_ui_startup(&loaded, core).await;
         self.startup_was_active = startup_active;
         let shown_warning = self.refresh_ui_shown(&loaded, core).await;
         let style_warning = self.refresh_ui_status(&loaded, snapshot).await;
@@ -1608,28 +1604,29 @@ impl UiBridge {
         self.note_ui_error(loaded, owner.as_deref(), format!("{:#}", problem?))
     }
 
-    /// Invoke the public `startup` hook only while the core reports a fresh,
-    /// empty, undismissed startup session. Display-only facts are supplied
-    /// from the port's cached appearance; missing facts stay absent.
+    /// Invoke the public `startup` hook while the view is live, and after it
+    /// is in scrollback, so that a redraw has it at the new width and theme.
+    /// Display-only facts are supplied from the port's cached appearance;
+    /// missing facts stay absent.
     async fn refresh_ui_startup(
         &mut self,
         loaded: &Loaded,
-        startup_active: bool,
-        width: usize,
-        height: usize,
+        core: &mut TerminalCore,
     ) -> Option<String> {
-        if !startup_active {
-            self.startup_rows.clear();
+        // Otherwise the core keeps what it has, to write to scrollback.
+        if !core.startup_active() && !core.startup_written() {
             self.ui_startup_key = None;
             return None;
         }
+        let (width, height) = (core.width(), core.height());
         let component = loaded.ui_component("startup");
         let Some(component) = component else {
-            self.startup_rows.clear();
+            core.set_startup_rows(Vec::new());
             self.ui_startup_key = None;
             return None;
         };
         let key = UiStartupKey {
+            session: core.session_id(),
             revision: loaded.ui_revision(),
             theme: self.theme.clone(),
             width,
@@ -1656,11 +1653,11 @@ impl UiBridge {
             .invoke_ui_component(&component, vec![arg], None)
             .await;
         self.ui_startup_key = Some(key);
-        self.startup_rows.clear();
-        match result {
+        let mut rows = Vec::new();
+        let warning = match result {
             Ok(value) => match parse_ui_lines(&value) {
                 Ok(lines) => {
-                    self.startup_rows = lines
+                    rows = lines
                         .into_iter()
                         .map(|line| clip_footer_line(line, width))
                         .collect();
@@ -1676,7 +1673,9 @@ impl UiBridge {
                 let message = format!("ui.startup callback failed: {fault:?}");
                 self.note_ui_error(loaded, owner.as_deref(), message)
             }
-        }
+        };
+        core.set_startup_rows(rows);
+        warning
     }
 
     /// Invoke the independent `status` UI hook with structured read-only
@@ -1804,7 +1803,7 @@ impl UiBridge {
     /// the frame splice, so they are correct even between view
     /// refreshes.
     fn sync_above_rows(&mut self, core: &mut TerminalCore) {
-        let mut rows = self.startup_rows.clone();
+        let mut rows = core.live_startup_rows();
         let tool_rows = self.views.tool_live_rows_styled();
         core.set_above_composer_tool_rows(tool_rows.len());
         rows.extend(tool_rows);

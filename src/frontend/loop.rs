@@ -629,6 +629,8 @@ async fn draw_live<S: OutputSink>(
     commits: &mut Vec<Vec<StyledLine>>,
 ) -> Result<(), Fault> {
     let mut frame = resolve_live_frame(bridge, core, sink, pointer_capture).await?;
+    // A view that ended with nothing else to print.
+    commits.extend(core.take_startup());
     let committed = commits.iter().map(Vec::len).sum();
     core.hold_composer(committed, bridge.footer_rows().len(), &mut frame);
     if commits.is_empty() {

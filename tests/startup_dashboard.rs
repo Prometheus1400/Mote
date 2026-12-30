@@ -1,6 +1,6 @@
 //! Strictly offline startup dashboard lifecycle coverage: bundled and
-//! replaceable `mote.ui.register_startup`, fresh-vs-resumed eligibility, dismissal and
-//! latch behavior, width/height safety, and full composer band padding.
+//! replaceable `mote.ui.register_startup`, fresh-vs-resumed eligibility, the move
+//! into scrollback, width/height safety, and full composer band padding.
 
 use crate::caret;
 use crate::jsonl;
@@ -130,13 +130,14 @@ struct Terminal {
     trace: Arc<Mutex<Vec<TraceEntry>>>,
     typed: Arc<Mutex<Vec<TypedTraceEntry>>>,
     input: SharedQueueInput,
+    clock: Arc<ManualClock>,
     handle: tokio::task::JoinHandle<ResultOf<()>>,
 }
 
 impl Terminal {
     fn start(headless: Arc<PersistentHeadless>, width: u16, height: u16) -> Terminal {
         let manual = Arc::new(ManualClock::new());
-        let clock: Arc<dyn Clock> = manual;
+        let clock: Arc<dyn Clock> = manual.clone();
         let sink = CaptureSink::new(clock.clone());
         let trace = sink.trace_handle();
         let typed = sink.typed_trace_handle();
@@ -154,6 +155,7 @@ impl Terminal {
             trace,
             typed,
             input,
+            clock: manual,
             handle,
         }
     }
@@ -344,7 +346,7 @@ fn fresh_snapshot() -> Snapshot {
 }
 
 #[tokio::test]
-async fn a_fresh_startup_is_ephemeral_adaptive_and_keeps_the_composer_band() {
+async fn a_fresh_startup_adapts_and_moves_into_scrollback_with_the_first_prompt() {
     let fx = Fixture::new();
     let model = QueueModel::new();
     model.reply("STARTUP_PROMPT_ANSWER", vec![]);
@@ -567,6 +569,24 @@ async fn a_fresh_startup_is_ephemeral_adaptive_and_keeps_the_composer_band() {
             .all(|row| !row.contains("choose model") && !row.contains("cwd ")),
         "submitted prompt dismisses the dashboard: {settled_rows:?}"
     );
+    let committed: Vec<String> = trace
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry.kind == WriteKind::Committed)
+        .flat_map(|entry| entry.lines.clone())
+        .collect();
+    let hints: Vec<usize> = (0..committed.len())
+        .filter(|at| committed[*at].contains("choose model"))
+        .collect();
+    let prompt = committed
+        .iter()
+        .position(|line| line.contains("draft in progress"))
+        .expect("the prompt is committed");
+    assert!(
+        hints.len() == 1 && hints[0] < prompt && committed[prompt - 1].trim().is_empty(),
+        "the dashboard is committed once, a gap above the first prompt: {committed:?}"
+    );
     assert_eq!(
         records(&fx.store_root, "s1.jsonl").len(),
         2,
@@ -576,7 +596,7 @@ async fn a_fresh_startup_is_ephemeral_adaptive_and_keeps_the_composer_band() {
         records(&fx.store_root, "s1.jsonl")
             .iter()
             .all(|record| !record.to_string().contains("choose model")),
-        "ephemeral startup never enters history"
+        "the startup view never enters history"
     );
     let (start, rows) = band_metrics(&settled);
     assert_eq!(
@@ -587,19 +607,31 @@ async fn a_fresh_startup_is_ephemeral_adaptive_and_keeps_the_composer_band() {
         start >= 1 && is_unpainted_blank(&settled[start - 1]),
         "normal transcript-to-composer gap is preserved: {settled_rows:?}"
     );
-    assert!(
-        trace
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|entry| entry.kind == WriteKind::Committed)
-            .all(|entry| entry
-                .lines
-                .iter()
-                .all(|line| !line.contains("choose model"))),
-        "the initial dashboard never leaks into committed trace output"
-    );
-
+    // A redraw at another width draws it again, above the history.
+    terminal.input.push(InputEvent::Resize {
+        width: 24,
+        height: 24,
+    });
+    let trace_wait = Arc::clone(&trace);
+    let clock = Arc::clone(&terminal.clock);
+    within(async move {
+        loop {
+            clock.advance(Duration::from_millis(100));
+            let replaced = trace_wait.lock().unwrap().iter().any(|entry| {
+                let at = |text: &str| entry.lines.iter().position(|line| line.contains(text));
+                entry.kind == WriteKind::Replaced
+                    && at("/help commands")
+                        .zip(at("STARTUP_PROMPT_ANSWER"))
+                        .is_some_and(|(hint, answer)| hint < answer)
+                    && at("/model choose model").is_some()
+            });
+            if replaced {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     terminal.finish().await;
     within(hl.shutdown()).await;
 }
