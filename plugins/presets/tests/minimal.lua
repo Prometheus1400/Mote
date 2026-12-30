@@ -118,6 +118,8 @@ test("each call folds to a short summary line, with an edit's diff below it", fu
 	eq(token_of(spans[1], "•"), "tool.success")
 	eq(token_of(spans[1], "$"), "text.muted")
 	eq(token_of(spans[1], "cargo test"), "text.primary")
+	eq(spans[3].background, "diff.removedBackground")
+	eq(spans[4].background, "diff.addedBackground")
 	eq(token_of(spans[5], "×"), "tool.error")
 	eq(token_of(spans[5], "error: 1 error"), "tool.error")
 	eq(token_of(spans[8], "·"), "tool.running")
@@ -166,6 +168,8 @@ test("successful writes show their content and long diffs are cut with a count",
 	eq(rows[12], " │ 1 + # done")
 	eq(rows[13], " ╰ 2 + - checked")
 	eq(token_of(spans[2], "+"), "diff.added")
+	eq(spans[2].background, "diff.addedBackground")
+	eq(spans[10].background, nil)
 end)
 
 test("consecutive reads and shell calls fold into groups while edits and writes stay apart", function()
