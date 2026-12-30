@@ -696,6 +696,7 @@ struct UiStatusKey {
     attempt: u64,
     appearance: SessionAppearance,
     queued_count: usize,
+    draft_epoch: u64,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -719,6 +720,7 @@ struct StyleStatusSnapshot {
     attempt: u64,
     appearance: SessionAppearance,
     queued_count: usize,
+    draft_epoch: u64,
     elapsed_millis: u64,
 }
 
@@ -1398,6 +1400,7 @@ impl UiBridge {
             attempt: core.attempt(),
             appearance: self.appearance.clone(),
             queued_count: core.pending_input().len(),
+            draft_epoch: core.composer().draft_epoch(),
             elapsed_millis: elapsed_millis.unwrap_or(0),
         };
         let startup_warning = self
@@ -1705,6 +1708,7 @@ impl UiBridge {
             attempt: snapshot.attempt,
             appearance: snapshot.appearance.clone(),
             queued_count: snapshot.queued_count,
+            draft_epoch: snapshot.draft_epoch,
         };
         let mut warning = None;
         if self.ui_status_key.as_ref() != Some(&key) || self.status_output.is_none() {
@@ -1728,6 +1732,7 @@ impl UiBridge {
                 "provider": snapshot.appearance.provider,
                 "model": snapshot.appearance.model,
                 "queued_count": snapshot.queued_count,
+                "draft_epoch": snapshot.draft_epoch,
                 "effort": snapshot.appearance.effort.badge,
                 "effort_requested": snapshot.appearance.effort.requested,
                 "effort_effective": snapshot.appearance.effort.effective,

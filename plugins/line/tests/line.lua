@@ -194,6 +194,19 @@ test("an item that fails is named and the rest stays", function()
 	eq((draw(s, 90, { phase = "bad" })), { "gpt-5 · 2 behind · +3 -1", "me.weak: no network", "mote.line: oops" })
 end)
 
+test("it tells plugins that it shows their line items", function()
+	local s = open({
+		entries = [[{ name = "me.sees", setup = function()
+			mote.extensions.export("line_items", function()
+				local shown = #mote.extensions.providers("shows_line_items") > 0
+				return { { id = "seen", text = shown and "shown" or "hidden" } }
+			end)
+		end },]],
+		plugins = "{ 'mote.line', opts = { lines = { { left = { '*' } } } } }",
+	})
+	eq((draw(s, 90)), { "shown" })
+end)
+
 test("the footer is drawn again as the time of a turn passes", function()
 	local s = open({ plugins = "{ 'mote.line', opts = { lines = { { left = { 'elapsed' } } } } }" })
 	local t = s:terminal_with_clock()

@@ -277,6 +277,8 @@ return {
 		end
 
 		mote.ui.register_status(draw)
+		-- So that a plugin with items knows that somebody shows them.
+		mote.extensions.export("shows_line_items", function() return true end)
 		-- A misspelled fact shows nothing, so say so. The name of a plugin that
 		-- is not there is fine.
 		mote.ui.after("check", 0, function()

@@ -1,5 +1,6 @@
 ---@meta
--- Options, exports and events of mote.line, and the items it shows.
+-- Options, exports and events of mote.line, and the items it shows. It exports
+-- `shows_line_items`, so that a plugin with items knows that somebody shows them.
 
 ---What an item can be: a text, one span, or several.
 ---@alias MoteLineContent string|MoteStyledSpan|{ spans: MoteStyledSpan[] }|nil|false
@@ -47,4 +48,6 @@
 ---@class MoteLineExports
 ---@field line_items? fun(ctx: MoteStatusContext): MoteLineItem[] called when the footer is drawn
 
----Send the event `line.changed` after your items change, to redraw at once.
+---Send the event `line.changed` after your items change, to redraw at once. To
+---avoid putting the same status in two places, check
+---`#mote.extensions.providers("shows_line_items") == 0` before drawing your own.
