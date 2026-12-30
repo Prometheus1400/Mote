@@ -30,9 +30,10 @@ To remove the presets altogether, delete the entry, or set `enabled = false`.
 `mote-minimal` puts a muted prompt on the plain terminal background, with a
 blank row above and below the input. Messages use the native look, and
 suggestions and pickers use a `›` marker instead of the native bar.
+With `mote.dashboard`, a new session shows the particle mark in two rows of braille beside the name and the hints.
 With `mote.line`, the footer shows the model and effort, whether thinking is
 visible, context when there is room, and then what other plugins add to it.
-`mote.activity` shows a quiet working row with elapsed time and the interrupt key.
+`mote.activity` shows a quiet working row with elapsed time and the interrupt key, behind a square that grows through the mark's three sizes.
 When the turn ends it shows the time it took and the share of input read from
 cache, after `failed` or `stopped` if it did not finish. The dashboard, queue,
 to-do list and subagent list use fewer headings and rows: widgets sit one blank

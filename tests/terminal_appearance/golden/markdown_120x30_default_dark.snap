@@ -9,7 +9,7 @@ row 02:
 row 03: (blank)
 row 04:
   [fg=#cdd6f4 bg=default attrs=-] " "
-  [fg=#cba6f7 bg=default attrs=bold] "# Appearance"
+  [fg=#d0eaa5 bg=default attrs=bold] "# Appearance"
 row 05: (blank)
 row 06:
   [fg=#cdd6f4 bg=default attrs=-] " A "

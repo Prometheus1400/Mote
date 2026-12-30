@@ -12,6 +12,8 @@ A small Rust core. The rest is yours to change, in Lua.
 
 [Install](#install) · [Manual](https://prometheus1400.github.io/Mote/) · [Plugins](plugins/README.md) · [Write an extension](docs/book/writing-extensions.md)
 
+<img src="assets/mote-start-screen.png" width="380" alt="Mote's start screen: the particle mark beside the version, directory, branch and model">
+
 </div>
 
 The core is Rust. Almost everything you might want to change is Lua: tools,

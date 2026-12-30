@@ -224,10 +224,13 @@ return function(mote)
 		paste = { label = "paste", format = "[{label} #{n} · {detail}]" },
 		activity = {
 			working = {
-				frames = { "·" },
+				-- The three sizes of Mote's particle mark, in the column of the
+				-- calls' marks.
+				frames = { "·", "▪", "■", "▪" },
+				interval_ms = 180,
 				parts = { "attempt", "elapsed" },
 				hint = "to interrupt",
-				tokens = { icon = "text.muted" },
+				tokens = { icon = "accent" },
 			},
 			summary = { parts = { "status", "elapsed", "cache" } },
 		},
@@ -241,7 +244,10 @@ return function(mote)
 			},
 		},
 		dashboard = {
-			rows = { "title", "hints", "*" },
+			rows = { "logo", "title", "hints", "*" },
+			-- The particle mark in braille, two rows like the text beside it.
+			logo = { "  ⠸⠿", "⡀⠛  " },
+			logo_beside = 2,
 			mark = "",
 			version = false,
 			frame = false,

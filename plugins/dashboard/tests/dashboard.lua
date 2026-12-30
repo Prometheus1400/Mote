@@ -39,7 +39,7 @@ test("the user chooses the rows and the words", function()
 		items = { cwd = false, ["me.news/latest"] = { label = "News", render = function(row) return { text = row.spans[1].text:upper() } end } },
 		frame = { border = { "+", "-", "+", "|", "+", "+" } },
 	}]])
-	t:shows({ "| ( o )", "| Workshop", "| a row of mine", "| News  IT WORKS", "| /todo what is left", "+--" }, "cwd")
+	t:shows({ "| ( o )   Workshop", "| a row of mine", "| News  IT WORKS", "| /todo what is left", "+--" }, "cwd")
 	t:hides("sign in")
 end)
 
@@ -66,7 +66,7 @@ test("a plugin that fails is named, and the rest is there", function()
 	s:terminal():shows({ "Mote ", "me.bad: no news" })
 end)
 
-test("it shows the facts and a hint that fits", function()
+test("it puts the mark beside the facts where they fit, and above them where not", function()
 	local s = open({ plugins = "'mote.dashboard'" })
 	local function rows(width, model)
 		return (
@@ -81,16 +81,34 @@ test("it shows the facts and a hint that fits", function()
 		)
 	end
 	eq(rows(40, "scripted"), {
-		"Mote 1.2",
-		"cwd    ~/mote",
-		"model  scripted · fixture",
+		"     ███   Mote 1.2",
+		"     ▀▀▀   cwd    ~/mote",
+		"  ██       model  scripted · fixture",
+		"▄       ",
+		"",
 		"/model choose model   /help commands",
 	})
 	local narrow = rows(24, "scripted")
-	eq({ narrow[4], narrow[5] }, { "/model choose model", "/help commands" })
+	eq({ narrow[4], narrow[5], narrow[6] }, { "▄       ", "Mote 1.2", "cwd    ~/mote" })
+	eq({ narrow[9], narrow[10] }, { "/model choose model", "/help commands" })
 	for _, row in ipairs(narrow) do
 		assert(utf8.len(row) <= 24, row)
 	end
-	local without = rows(24)
-	eq({ without[3], without[4], without[5] }, { "model  none connected", "/login connect a model", "/help commands" })
+	local without = rows(40)
+	eq(
+		{ without[3], without[6], without[7] },
+		{ "  ██       model  none connected", "/login connect a model   /help commands", nil }
+	)
+end)
+
+test("the mark can stay above, and a long path beside it is cut", function()
+	local function rows(opts, cwd)
+		local s = open({ plugins = ("{ 'mote.dashboard', opts = %s }"):format(opts) })
+		return (s:draw("startup", { width = 40, height = 24, cwd = cwd, model = "m" }))
+	end
+	local above = rows("{ logo_beside = false }", "/a")
+	eq({ above[4], above[5], above[6] }, { "▄       ", "Mote", "cwd    /a" })
+	local long = rows("{}", "/srv/projects/a-long-name/of/a/folder")
+	eq(long[1], "     ███   Mote")
+	eq(long[2], "     ▀▀▀   cwd    …long-name/of/a/folder")
 end)
