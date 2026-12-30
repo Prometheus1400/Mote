@@ -36,7 +36,8 @@
 ---What a look can offer for `mote.dashboard`, and what you can set.
 ---@class MoteDashboardOptions
 ---@field rows? MoteDashboardEntry[] from the top; what has nothing to show takes no space
----@field logo? string[] rows of your own above the title
+---@field logo? string[] the rows of the `logo` entry; `{}` for none
+---@field logo_beside? integer|false blank columns between the logo and the rows after it, up to a blank one, which it stands left of when they fit; `false` puts it above them
 ---@field mark? string before the title
 ---@field title? string
 ---@field version? string|false format of the version after the title

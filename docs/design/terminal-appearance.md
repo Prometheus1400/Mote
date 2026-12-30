@@ -6,12 +6,20 @@ A **preset**, or look, is one Lua file that makes UI calls and returns options f
 
 Moving through `/theme` previews a palette on live surfaces only. Confirming one [rebuilds the transcript](frontend.md#scrollback-and-the-live-area) in the new colors.
 
+## The particle mark
+
+The accent of `default-dark` and `default-light` is the colour of the [particle mark](../../assets/README.md), so the composer prompt, headings and whatever a look draws in `accent` take it. The other palettes keep their own accents, and the mark follows them. A token of its own would have kept the mark green in every palette, but would clash with most of them.
+
+In a terminal the mark is half blocks, whose halves are square, or braille where two rows must do. [`mote.dashboard`](../../plugins/dashboard/README.md) draws it on a new session and [`mote.activity`](../../plugins/activity/README.md) builds it while a turn runs. Both are plugin options, so a look can replace them; `codex` and `claude-code` do. A Mote without those plugins shows no mark.
+
 ## The mote-minimal preset
 
 [`mote-minimal`](../../plugins/presets/looks/mote-minimal.lua) uses the native message and thinking styles. Its composer uses
 the plain terminal background with a muted prompt and one blank row above and
 below the input, and its suggestions and pickers mark the selected row with
 `›` instead of the native bar.
+The dashboard puts the particle mark, in two rows of braille, beside the name and hints.
+The working row turns through `·`, `▪` and `■`, the three sizes of the mark, in the accent colour.
 The look passes compact defaults to the dashboard, footer, activity, queue,
 dock, to-do and subagent plugins. With `mote.widgets`, the widget stack sits
 one blank row below the transcript. The queue drops its heading, and its
@@ -20,8 +28,8 @@ model, effort and thinking visibility, with context from 48 columns. The
 activity row keeps the
 interrupt hint and elapsed time, and the summary keeps a failure or
 interruption status, elapsed time and the cached share of input. Both keep the
-default blank row above them: without it the working row, which has the mark and
-indent of a running call, reads as one more tool line.
+default blank row above them: without it the working row, which has the indent
+of a running call, reads as one more tool line.
 
 The look supplies a `render` function to `mote.tools`. While collapsed, `render` walks `ctx.calls` in order and groups consecutive `read` calls under `explored` and consecutive `shell` calls under `ran`. Edits, writes and any other call (MCP, Code Mode, described calls, and runs of length one) draw on their own row; edits and writes keep their diff below that row.
 

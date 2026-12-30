@@ -99,6 +99,7 @@ return function(mote)
 		activity = {
 			working = {
 				frames = SPINNER,
+				interval_ms = 100,
 				label = "Working",
 				suffix = "…",
 				around = { " (", ")" },
@@ -116,6 +117,8 @@ return function(mote)
 		},
 		dashboard = {
 			rows = { "logo", "title", "", "hints", "", "cwd", "branch", "model", "*" },
+			logo = {},
+			logo_beside = false,
 			mark = "✻ ",
 			title = "Welcome to Mote",
 			version = false,

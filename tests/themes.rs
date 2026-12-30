@@ -147,7 +147,7 @@ async fn bundled_themes_cover_every_semantic_token_and_terminal_theme_uses_ansi(
         ColorCapability::TrueColor,
         tokens::ACCENT,
     );
-    assert_eq!(dark.foreground, Color::Rgb(0xcb, 0xa6, 0xf7));
+    assert_eq!(dark.foreground, Color::Rgb(0xd0, 0xea, 0xa5));
 
     let light = resolve_style(
         definitions.clone(),
@@ -799,7 +799,7 @@ async fn default_themes_use_pi_like_markdown_and_restrained_syntax_colors() {
         (
             "default-dark",
             [
-                ("markdown.heading", "#cba6f7"),
+                ("markdown.heading", "#d0eaa5"),
                 ("markdown.link", "#89b4fa"),
                 ("markdown.code", "#cdd6f4"),
                 ("markdown.inlineCode", "#fab387"),
@@ -814,7 +814,7 @@ async fn default_themes_use_pi_like_markdown_and_restrained_syntax_colors() {
         (
             "default-light",
             [
-                ("markdown.heading", "#9a6700"),
+                ("markdown.heading", "#4d6b1f"),
                 ("markdown.link", "#0969da"),
                 ("markdown.code", "#1f2328"),
                 ("markdown.inlineCode", "#8250df"),
@@ -2175,7 +2175,7 @@ async fn host_reload_detects_a_fresh_generation_and_resets_preview_to_default_pa
     wait_for_palettes(&palettes, |entries| {
         entries
             .iter()
-            .any(|style| style.foreground == Color::Rgb(0x09, 0x69, 0xda))
+            .any(|style| style.foreground == Color::Rgb(0x4d, 0x6b, 0x1f))
     })
     .await;
 
@@ -2239,7 +2239,7 @@ async fn real_sink_emits_truecolor_basic_ansi_and_no_color_for_the_active_theme(
     .await;
     assert!(dark.contains("PROBE theme=default-dark"), "{dark:?}");
     assert!(
-        dark.contains("38;2;203;166;247"),
+        dark.contains("38;2;208;234;165"),
         "truecolor accent reaches backend: {dark:?}"
     );
 

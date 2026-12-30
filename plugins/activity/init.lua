@@ -12,8 +12,9 @@ local DEFAULTS = {
 	separator = " · ",
 	gap = 1,
 	working = {
-		frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" },
-		interval_ms = 100,
+		-- Mote's particle mark, built from the small end and let go from it.
+		frames = { "⡀ ", "⡠ ", "⡠⠛", "⡠⠛", "⠠⠛", " ⠛" },
+		interval_ms = 140,
 		label = "working",
 		suffix = "",
 		bold = false,

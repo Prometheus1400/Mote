@@ -3,13 +3,15 @@
 One row above the composer. While a turn runs it shows what Mote is doing. When the turn ends it shows what it took:
 
 ```text
-⠹ read, shell · 12s · 1.2K out
+⡠⠛ read, shell · 12s · 1.2K out
 48K in · 1.2K out · cache 80% · 41s · 3m ago
 ```
 
 ```lua
 { "Prometheus1400/Mote", plugins = { "mote.activity" } }
 ```
+
+The six default frames build Mote's [particle mark](../../assets/README.md) from its small end and let it go from there.
 
 The looks of [`mote.ui.presets`](../presets/README.md) have no working row of their own, only options for this one.
 
@@ -23,8 +25,8 @@ These are the defaults. Give only what you want to change; a list replaces the d
     gap = 1,                                   -- blank rows between the text and the row
     margin = nil,                              -- blank columns, as in mote.widgets
     working = {
-        frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" },  -- one frame stops the animation
-        interval_ms = 100,
+        frames = { "⡀ ", "⡠ ", "⡠⠛", "⡠⠛", "⠠⠛", " ⠛" },  -- one frame stops the animation
+        interval_ms = 140,
         label = "working",                     -- when no tool runs
         suffix = "",
         bold = false,
@@ -46,7 +48,7 @@ These are the defaults. Give only what you want to change; a list replaces the d
 - `working.call = true` shows the running call instead of the tool names: its icon, from a [Nerd Font](https://www.nerdfonts.com), then the command, path or other argument that identifies it, its own time from one second on, and `+2` when two more wait. The last call stays, with a red icon if it failed, until the next reply. Give a table to change `icons` and `tokens`, by tool name.
 
   ```text
-  ⠹ 12s · 1.2K out ·  cargo test --lib · 3s · +1
+  ⡠⠛ 12s · 1.2K out ·  cargo test --lib · 3s · +1
   ```
 - Both rows have the same place, right above what is next, so the composer stays put when a turn ends.
 - The parts are `status` (only when stopped or failed), `step`, `attempt` (only on a retry), `retry` (why and how long Mote waits before it sends a failed request again; Mote shows this itself as `mote/retry`, so it is off by default; to have it only here, hide that with [`mote.widgets`](../widgets/README.md)), `tools`, `input`, `output`, `cache`, `elapsed` and `age` (after a minute). A part with nothing to say is left out, and a summary that does not fit drops the tokens first and the time last.

@@ -103,6 +103,8 @@ return function(mote)
 		},
 		dashboard = {
 			rows = { "logo", "title", "", "model", "cwd", "*" },
+			logo = {},
+			logo_beside = false,
 			mark = ">_ ",
 			version = " (v%s)",
 			labels = { model = "model:", cwd = "directory:" },

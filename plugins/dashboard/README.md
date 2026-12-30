@@ -7,12 +7,15 @@ What a new session shows above the composer until you send the first message, wi
 ```
 
 ```text
-Mote 0.3.0
-cwd     ~/Projects/Mote
-branch  main
-model   gpt-5 · openai
+     ███   Mote 0.4.1
+     ▀▀▀   cwd     ~/Projects/Mote
+  ██       branch  main
+▄          model   gpt-5 · openai
+
 /model choose model   /help commands
 ```
+
+The squares are Mote's [particle mark](../../assets/README.md), in half blocks.
 
 A [look](../presets/README.md) can make it its own. This is `codex`; `claude-code` has a box too, and other words:
 
@@ -33,8 +36,9 @@ These are the defaults. Give only what you want to change; a list replaces the d
 
 ```lua
 { "mote.dashboard", opts = {
-    rows = { "logo", "title", "cwd", "branch", "model", "*", "hints" },
-    logo = nil,                    -- rows of your own, such as { "( o )", "/| |\\" }
+    rows = { "logo", "title", "cwd", "branch", "model", "*", "", "hints" },
+    logo = { "     ███", "     ▀▀▀", "  ██    ", "▄       " },  -- or rows of your own; {} for none
+    logo_beside = 3,               -- blank columns beside the logo; false puts it above
     mark = "", title = "Mote", version = " %s",
     no_model = "none connected",
     labels = { cwd = "cwd", branch = "branch", model = "model" },
@@ -58,6 +62,8 @@ These are the defaults. Give only what you want to change; a list replaces the d
 ```
 
 An entry of `rows` is one of the names above, `""` for a blank row, a function that returns a row, a plugin, one item of a plugin (`you.news/latest`), or `"*"` for the items of plugins that no entry names.
+
+The logo stands left of the rows that follow it, up to a `""`. Where they do not fit there, or with `logo_beside = false`, it stands above them.
 
 `render(default, ctx)` draws it all yourself. `ctx` has `width`, `height`, `version`, `cwd`, `branch`, `provider` and `model`.
 

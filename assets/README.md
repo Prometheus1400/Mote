@@ -14,3 +14,5 @@ Three squares on one 45° line, with equal gaps between their corners.
 | `#14160F` | The background of the site's dark theme and of its favicon |
 
 The site's favicons, in [`docs/book/theme/`](../docs/book/theme), are the mark on a rounded tile.
+
+`mote-start-screen.png` is the README's picture of a new session with `mote.dashboard`. Its block characters are drawn to fill their cells, as a terminal draws them.

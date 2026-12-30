@@ -5,8 +5,10 @@
 local restyle = require("bundled.look")
 
 local DEFAULTS = {
-	rows = { "logo", "title", "cwd", "branch", "model", "*", "hints" },
-	logo = nil,
+	rows = { "logo", "title", "cwd", "branch", "model", "*", "", "hints" },
+	-- The particle mark in half blocks, which are square.
+	logo = { "     ███", "     ▀▀▀", "  ██    ", "▄       " },
+	logo_beside = 3,
 	mark = "",
 	title = "Mote",
 	version = " %s",
@@ -39,6 +41,9 @@ local DEFAULTS = {
 	},
 	render = nil,
 }
+
+-- Columns a path needs beside the logo to say anything.
+local PATH_ROOM = 16
 
 -- A fact on one row, or nil without one.
 local function fact(value)
@@ -81,6 +86,8 @@ return {
 			local tokens, frame = opts.tokens, opts.frame
 			local border = frame and (frame.border or { "╭", "─", "╮", "│", "╰", "╯" })
 			local width = math.max(1, ctx.width - (frame and 4 or 0))
+			-- What the entry being added has: less beside the logo.
+			local space = width
 
 			-- An item is a list of rows. One with a `label` lines up with the
 			-- other items that have one.
@@ -132,7 +139,7 @@ return {
 					table.move(spans, 1, #spans, #one + 1, one)
 				end
 				if #each == 0 then return nil end
-				return { rows = (opts.stacked or mote.ui.spans_width(one) > width) and each or { one } }
+				return { rows = (opts.stacked or mote.ui.spans_width(one) > space) and each or { one } }
 			end
 
 			-- What other plugins offer, in the order of their names.
@@ -157,7 +164,8 @@ return {
 				if settings == false or not block then return end
 				settings = settings or {}
 				local label = settings.label or opts.labels[name] or block.label
-				blocks[#blocks + 1] = { rows = block.rows, path = block.path, label = label, settings = settings }
+				blocks[#blocks + 1] =
+					{ rows = block.rows, path = block.path, label = label, settings = settings, logo = name == "logo" }
 			end
 			local function add_offered(wanted)
 				for _, one in ipairs(offered) do
@@ -174,13 +182,25 @@ return {
 					end
 				end
 			end
+			local function widest(rows)
+				local most = 0
+				for _, spans in ipairs(rows) do
+					most = math.max(most, mote.ui.spans_width(spans))
+				end
+				return most
+			end
 			for _, entry in ipairs(opts.rows) do
 				if entry == "" then
-					blocks[#blocks + 1] = { rows = { {} }, settings = {} }
+					space = width
+					blocks[#blocks + 1] = { rows = { {} }, settings = {}, blank = true }
 				elseif type(entry) == "function" then
 					add("", { rows = { spans_of(entry(ctx), tokens.value) } })
 				elseif builtin[entry] then
-					add(entry, builtin[entry]())
+					local block = builtin[entry]()
+					add(entry, block)
+					if entry == "logo" and opts.logo_beside and #block.rows > 0 then
+						space = math.max(1, width - widest(block.rows) - opts.logo_beside)
+					end
 				else
 					add_offered(entry)
 				end
@@ -193,10 +213,34 @@ return {
 			for _, block in ipairs(blocks) do
 				label_width = math.max(label_width, mote.ui.display_width(block.label or ""))
 			end
-			for _, block in ipairs(blocks) do
+
+			-- The logo goes left of the rows after it, up to a blank one, when
+			-- they fit there. A path is cut to fit, so it needs only some room.
+			local beside
+			for index, block in ipairs(blocks) do
+				if block.logo and opts.logo_beside and #block.rows > 0 then
+					local logo_width = widest(block.rows)
+					local room = width - logo_width - opts.logo_beside
+					local last = index
+					while blocks[last + 1] and not blocks[last + 1].blank and not blocks[last + 1].logo do
+						last = last + 1
+					end
+					local fits = last > index
+					for next = index + 1, last do
+						local one = blocks[next]
+						local lead = one.label and label_width + opts.gap or 0
+						fits = fits and lead + (one.path and PATH_ROOM or widest(one.rows)) <= room
+					end
+					if fits then beside = { first = index, last = last, width = logo_width, room = room } end
+					break
+				end
+			end
+
+			-- The rows of a block, styled, labelled and cut to `room`.
+			local function draw_block(block, room, into)
 				if block.path then
 					local first = block.rows[1][1]
-					first.text = path(first.text, math.max(1, width - label_width - opts.gap))
+					first.text = path(first.text, math.max(1, room - label_width - opts.gap))
 				end
 				for index, spans in ipairs(block.rows) do
 					local token, render = block.settings.token, block.settings.render
@@ -209,7 +253,33 @@ return {
 						local pad = (" "):rep(label_width - mote.ui.display_width(label) + opts.gap)
 						table.insert(spans, 1, { text = label .. pad, token = tokens.label })
 					end
-					rows[#rows + 1] = mote.ui.truncate_spans(spans, width, true)
+					into[#into + 1] = mote.ui.truncate_spans(spans, room, true)
+				end
+				return into
+			end
+
+			local index = 1
+			while index <= #blocks do
+				if beside and index == beside.first then
+					local mark = draw_block(blocks[index], width, {})
+					local text = {}
+					for next = index + 1, beside.last do
+						draw_block(blocks[next], beside.room, text)
+					end
+					for row = 1, math.max(#mark, #text) do
+						local spans = {}
+						table.move(mark[row] or {}, 1, #(mark[row] or {}), 1, spans)
+						if text[row] then
+							local pad = beside.width + opts.logo_beside - mote.ui.spans_width(spans)
+							spans[#spans + 1] = { text = (" "):rep(pad) }
+							table.move(text[row], 1, #text[row], #spans + 1, spans)
+						end
+						rows[#rows + 1] = spans
+					end
+					index = beside.last + 1
+				else
+					draw_block(blocks[index], width, rows)
+					index = index + 1
 				end
 			end
 
