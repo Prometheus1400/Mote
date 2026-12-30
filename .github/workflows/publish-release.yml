@@ -1,6 +1,12 @@
 name: Publish release
 
+# A passing release candidate publishes itself. A manual dispatch publishes or
+# resumes a candidate by run ID.
 on:
+  workflow_run:
+    workflows: [Release candidate]
+    types: [completed]
+    branches: [main, 'release/**']
   workflow_dispatch:
     inputs:
       candidate:
@@ -21,13 +27,48 @@ defaults:
     shell: bash
 
 jobs:
+  resolve:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      candidate: ${{ steps.find.outputs.id }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EVENT: ${{ github.event_name }}
+      RUN: ${{ github.event.workflow_run.id }}
+      INPUT: ${{ inputs.candidate }}
+    steps:
+      - name: Find the validated candidate
+        id: find
+        run: |
+          if [ "$EVENT" = workflow_run ]; then
+            if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/artifacts" \
+                --jq '.artifacts[].name' | grep -qx release-candidate; then
+              echo "Run $RUN has no release candidate; nothing to publish."
+              exit 0
+            fi
+            candidate=$RUN
+          else
+            candidate=$INPUT
+          fi
+          [[ "$candidate" =~ ^[0-9]+$ ]]
+          echo "id=$candidate" >> "$GITHUB_OUTPUT"
+
   publish:
-    if: github.ref == 'refs/heads/main'
+    needs: resolve
+    if: needs.resolve.outputs.candidate != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       GH_TOKEN: ${{ github.token }}
-      CANDIDATE: ${{ inputs.candidate }}
+      CANDIDATE: ${{ needs.resolve.outputs.candidate }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,14 +88,14 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.candidate }}
+          run-id: ${{ needs.resolve.outputs.candidate }}
           pattern: 'archive-*'
           path: dist
           merge-multiple: true
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ inputs.candidate }}
+          run-id: ${{ needs.resolve.outputs.candidate }}
           name: release-candidate
           path: candidate
       - name: Publish the checked archives

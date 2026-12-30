@@ -284,7 +284,8 @@ jobs:
           .github/release/notes.sh "$VERSION" > candidate/notes.md
           (cd dist && sha256sum -- *) > candidate/assets.sha256
           printf '%s\n' "Validated v$VERSION at $GITHUB_SHA." \
-            "To publish, run: gh workflow run publish-release.yml -f candidate=$GITHUB_RUN_ID" \
+            "Publish release starts automatically from this run." \
+            "To publish or resume it by hand, run: gh workflow run publish-release.yml -f candidate=$GITHUB_RUN_ID" \
             >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
