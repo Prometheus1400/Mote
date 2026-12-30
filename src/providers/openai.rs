@@ -2529,7 +2529,7 @@ description: String::new(),
             "event: response.completed\n",
             "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"model\":\"gpt-fake\",\"output\":[]}}\n\n",
         );
-        let reply = completed(run_stream(&stream, ConnectionKind::ChatGptSubscription));
+        let reply = completed(run_stream(stream, ConnectionKind::ChatGptSubscription));
         assert_eq!(reply.text, "Yes.");
         assert_eq!(reply.sources.len(), 1);
         assert_eq!(reply.sources[0].url, "https://a");
