@@ -14,6 +14,9 @@
 //!   `OutcomeData`: `{id, status, content}` with `status` one of
 //!   `succeeded`, `rejected`, `failed`, `cancelled`, `unresolved`.
 //!   Tool outcomes resolve the promise; they never reject it.
+//! - A tool that only scripts can call is not declared to the model,
+//!   so the description says which there are and the script looks
+//!   them up with `search` and `describe` ([`discovery`]).
 //! - Calling a tool spawns the child at call time (admission is
 //!   the spawn), even without `await`. When the script returns or
 //!   throws, admission closes,
@@ -27,8 +30,8 @@
 //!   the shared cancellation token. Child reports flow through the
 //!   router's report sink independently of the JS promise.
 //! - No host capabilities are ambient: a fresh runtime exposes only
-//!   `tools` and `output` over the standard JS intrinsics (no
-//!   `fetch`, `process`, filesystem, or module loading).
+//!   `tools`, `search`, `describe` and `output` over the standard JS
+//!   intrinsics (no `fetch`, `process`, filesystem, or module loading).
 //! - Cancellation is the shared parent token: it interrupts even a
 //!   synchronous JS busy loop via the runtime interrupt handler and
 //!   is forwarded to every child. The engine imposes no grace
@@ -50,22 +53,27 @@
 
 use anyhow::Context as _;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rquickjs::function::Opt;
 use rquickjs::{
-    CatchResultExt, CaughtError, Ctx, Function, Object, Promise, Type, Value as JsValue,
+    CatchResultExt, CaughtError, Ctx, Exception, Function, Object, Promise, Type, Value as JsValue,
 };
 use serde_json::{Value, json};
 use tracing::Instrument;
 
 use crate::contracts::{
-    Availability, Call, CancelToken, Definition, Fault, Outcome, OutcomeData, Pending, ResultOf,
-    Status, ToolContext, ToolScope, Tools,
+    Availability, Call, CancelToken, Definition, Fault, Namespace, Outcome, OutcomeData, Pending,
+    ResultOf, Status, ToolContext, ToolScope, Tools,
 };
+use crate::tools::discovery;
 
 pub const CODEMODE_TOOL_NAME: &str = "codemode";
+
+/// Results of `search` unless it says `limit`.
+const SEARCH_LIMIT: usize = 8;
 
 /// Heap cap for each script runtime.
 const MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
@@ -151,7 +159,8 @@ impl CodeModeEngine for QuickJsEngine {
             };
             let defs = tools.definitions_scoped(&inside).await;
             parent.cancel.check()?;
-            run_script(tools, parent, inside, defs, code).await
+            let namespaces = tools.namespaces();
+            run_script(tools, parent, inside, (defs, namespaces), code).await
         })
     }
 }
@@ -252,14 +261,12 @@ async fn run_script(
     tools: Arc<dyn Tools>,
     parent: ToolContext,
     inside: ToolContext,
-    defs: Vec<Definition>,
+    (defs, namespaces): (Vec<Definition>, Vec<Namespace>),
     code: String,
 ) -> ResultOf<String> {
     let token = parent.cancel.clone();
     let stop_token = CancelToken::new();
     let _stop_on_drop = StopOnDrop(stop_token.clone());
-    let def_names: Vec<String> = defs.into_iter().map(|def| def.name).collect();
-
     // The entire JS world — rquickjs runtime, script driver and
     // child tasks — lives on one blocking thread under a private
     // current-thread runtime created for this call. JS busy loops
@@ -286,7 +293,10 @@ async fn run_script(
             run_on_blocking_thread(
                 tools,
                 inside,
-                def_names,
+                Catalog {
+                    tools: defs,
+                    namespaces,
+                },
                 code,
                 blocking_token,
                 blocking_stop,
@@ -406,7 +416,7 @@ impl<'js> ToolBinding<'js> {
 async fn run_on_blocking_thread(
     tools: Arc<dyn Tools>,
     inside: ToolContext,
-    def_names: Vec<String>,
+    catalog: Catalog,
     code: String,
     token: CancelToken,
     stop_token: CancelToken,
@@ -470,7 +480,9 @@ async fn run_on_blocking_thread(
                     return ScriptOutcome::Failed(format!("tools object unavailable: {err}"));
                 }
             };
-            for name in def_names {
+            let catalog = Rc::new(catalog);
+            for def in &catalog.tools {
+                let name = def.name.clone();
                 let binding_name = name.clone();
                 // The context arrives as an injected callback
                 // parameter per call (see `ToolBinding::admit`) —
@@ -501,6 +513,20 @@ async fn run_on_blocking_thread(
             let globals = ctx.globals();
             if let Err(err) = globals.set("tools", tools_obj) {
                 return ScriptOutcome::Failed(format!("tools global unavailable: {err}"));
+            }
+            let described = Rc::clone(&catalog);
+            let describe = move |ctx, name| describe_call(&described, ctx, name);
+            if let Err(err) = Function::new(ctx.clone(), describe)
+                .and_then(|describe| globals.set("describe", describe))
+            {
+                return ScriptOutcome::Failed(format!("describe global unavailable: {err}"));
+            }
+            let searched = Rc::clone(&catalog);
+            let search = move |ctx, query, options| search_call(&searched, ctx, query, options);
+            if let Err(err) = Function::new(ctx.clone(), search)
+                .and_then(|search| globals.set("search", search))
+            {
+                return ScriptOutcome::Failed(format!("search global unavailable: {err}"));
             }
             let outputs_call = Arc::clone(&outputs_root);
             let record_output = move |ctx, args| {
@@ -646,7 +672,9 @@ async fn run_on_blocking_thread(
     context
         .with(|ctx| {
             let globals = ctx.globals();
-            let _ = globals.set("tools", JsValue::new_undefined(ctx.clone()));
+            for name in ["tools", "describe", "search"] {
+                let _ = globals.set(name, JsValue::new_undefined(ctx.clone()));
+            }
             let _ = globals.set("output", JsValue::new_undefined(ctx.clone()));
             ctx.run_gc();
         })
@@ -712,6 +740,66 @@ fn record_output_value<'js>(
     {
         outputs.lock().unwrap().push(text);
     }
+}
+
+/// What one script can call.
+struct Catalog {
+    tools: Vec<Definition>,
+    namespaces: Vec<Namespace>,
+}
+
+/// `describe(name)`: a tool or a namespace, or `undefined`.
+fn describe_call<'js>(
+    catalog: &Catalog,
+    ctx: Ctx<'js>,
+    name: String,
+) -> Result<JsValue<'js>, rquickjs::Error> {
+    match discovery::describe(&catalog.tools, &catalog.namespaces, &name) {
+        Some(described) => ctx.json_parse(described.to_string()),
+        None => Ok(JsValue::new_undefined(ctx)),
+    }
+}
+
+/// `search(query, {namespace?, limit?})`.
+fn search_call<'js>(
+    catalog: &Catalog,
+    ctx: Ctx<'js>,
+    query: String,
+    options: Opt<JsValue<'js>>,
+) -> Result<JsValue<'js>, rquickjs::Error> {
+    let throw =
+        |ctx: &Ctx<'js>, error: anyhow::Error| Exception::throw_message(ctx, &format!("{error:#}"));
+    let options = match &options.0 {
+        Some(value) => stringify_value(&ctx, value).map_err(|error| throw(&ctx, error))?,
+        None => "null".to_string(),
+    };
+    let found = search_options(&options).and_then(|(namespace, limit)| {
+        discovery::search(
+            &catalog.tools,
+            &catalog.namespaces,
+            &query,
+            namespace.as_deref(),
+            limit,
+        )
+    });
+    match found {
+        Ok(found) => ctx.json_parse(found.to_string()),
+        Err(error) => Err(throw(&ctx, error)),
+    }
+}
+
+/// The second argument of `search`, as JSON.
+fn search_options(options: &str) -> anyhow::Result<(Option<String>, usize)> {
+    #[derive(Default, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Options {
+        namespace: Option<String>,
+        limit: Option<usize>,
+    }
+    let options: Option<Options> = serde_json::from_str(options)
+        .context("search() takes `{namespace?, limit?}` after the query")?;
+    let options = options.unwrap_or_default();
+    Ok((options.namespace, options.limit.unwrap_or(SEARCH_LIMIT)))
 }
 
 fn js_string(value: &JsValue<'_>) -> Option<String> {
@@ -881,6 +969,25 @@ mod tests {
             name: CODEMODE_TOOL_NAME.to_string(),
             args: json!({ "code": code }).to_string(),
         }
+    }
+
+    #[tokio::test]
+    async fn scripts_look_up_the_tools_they_can_call() {
+        let (tools, dispatched) = fake_tools(immediate_handler());
+        let outcome = run_codemode(
+            tools,
+            CancelToken::new(),
+            "let refused; try { search('read', {namespace: 'none'}) } catch (e) { refused = e.message }
+             return [describe('read').name, typeof describe('codemode'),
+                     search('write', {limit: 1})[0].name, refused];",
+        )
+        .await;
+        assert_eq!(outcome.status, Status::Succeeded, "{}", outcome.content);
+        assert_eq!(
+            outcome.content,
+            r#"["read","undefined","write","there is no namespace \"none\""]"#
+        );
+        assert!(dispatched.lock().unwrap().is_empty());
     }
 
     async fn run_codemode(tools: Arc<dyn Tools>, token: CancelToken, code: &str) -> Outcome {

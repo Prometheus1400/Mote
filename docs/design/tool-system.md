@@ -59,6 +59,26 @@ An image reaches the model as [a file it reads](../decisions/0111-images-are-rea
 
 Every request lists the tools that are available, each with its name, `description` and argument schema. The description says what the tool does and when to use it, so advice about one tool belongs there and not in the [system prompt](context-and-session-store.md#building-a-request): it comes and goes with the tool. A plugin gives it to `mote.tools.register`, and an MCP server sends its own. A field that `mote.tools.register` does not know is an error, because advice in a misspelled one would never reach the model.
 
+### Tools that only scripts can call
+
+Every schema in a request costs context, and a few MCP servers can bring hundreds. So an MCP server's tools are [not declared by default](#exposure). The description of `codemode` says which tools exist only for scripts, and a script looks them up:
+
+```text
+Namespaces (the tool `read` of `docs` is named `docs__read`):
+- github (41 tools): Issues and pull requests.
+- linear (23 tools): The team's tickets.
+```
+
+| In a script | Gives |
+| --- | --- |
+| `search(query, {namespace?, limit?})` | The best matches, 8 unless `limit` says more or less, each with its name and description. The first two have their argument schema |
+| `describe(name)` of a tool | Its name, description and argument schema |
+| `describe(name)` of a namespace | What the server is for, its instructions, and its tools with a line each. A large namespace gives names alone |
+
+A namespace costs one line however many tools it has. Its summary is the entry's `description`, else the first line of the instructions the server sends that is not a heading. Script-only tools of other sources, such as one registered with `code_mode_only` or hidden from direct calls by a filter, are listed by name with the first line of their description. In each list a summary has at most 250 characters, and all of them together about 4,096, so they shrink as entries are added. Names are always listed. A plugin's own `codemode` writes its own description, and gets every tool declared.
+
+The list is part of the tool and not of the system prompt, for the same reason as other advice about a tool: it comes and goes with the tool, and a replaced prompt builder cannot lose it. Listing every tool's name was tried first and grows with each tool. [Search ranks](../../src/tools/discovery.rs) names over mentions in descriptions, as [Pi's does](../../third_party/pi/README.md).
+
 ## Controlling tools
 
 - **Checks** (`mote.tools.register_check`) run before each call. Any one can block it. This is where approval prompts belong. `mote.agent.register_check` is a different thing: it reads the reply that would end a turn, and can send the agent back to work.
@@ -108,6 +128,17 @@ The files hold the `mcpServers` object that other MCP clients use:
 A local server can set `cwd`, which starts at the session's directory. `"enabled": false` keeps an entry without starting it. `${NAME}` and `${NAME:-default}` are replaced from the environment in commands, arguments, `cwd`, URLs and the values of `env` and `headers`. Server names hold letters, digits, `-` and `_`. Fields Mote does not know are ignored, so that entries can be copied from other clients. The older SSE transport is not supported.
 
 A server from a `.mcp.json` starts only once the user has [approved it](../decisions/0118-mcp-config-files.md). A changed entry needs approval again. The terminal's bare `/mcp` opens a [picker](frontend.md#browsing-mcp-servers) that reads the hub's current state. An approval from the picker checks that the declaration still matches the one shown. Headless `--invoke mcp` prints the report. Both clients use the same approve, enable, disable, reconnect, login and logout operations. Approvals and these choices are saved in `mcp-choices.json` in the data directory, so Mote never rewrites a `mcp.json`. Disabling a `--mcp` server lasts until Mote exits. `/reload` reads the files again and tries failed servers.
+
+### Exposure
+
+An entry's `exposure` says how the model reaches the server's tools:
+
+| `exposure` | Declared to the model | Callable |
+| --- | --- | --- |
+| `codemode` (default) | No. `codemode` [names the server](#tools-that-only-scripts-can-call) | From scripts, and by name from anywhere a tool can be called |
+| `direct` | Yes, like a built-in tool | The same |
+
+Exposure decides what a request declares, not what may run, so a plugin's `mote.tools.call` and a tool check see no difference. Where a step offers no `codemode`, as for a [subagent](../../plugins/subagents/README.md) limited to some tools, the server's tools are declared instead, because nothing else could reach them. `description` says what the server is for. Any other value of `exposure` skips the server, so that a setting from another client is not silently ignored.
 
 ### Signing in
 

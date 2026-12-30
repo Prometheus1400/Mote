@@ -269,6 +269,32 @@ adds a local server without a file.
 A server's tool `edit` is named `github__edit` after its server, so it cannot
 replace Mote's own.
 
+### How the model finds MCP tools
+
+The model is not sent every MCP tool with each request, which would fill its
+context. It is told which servers there are and how many tools each has. In a
+`codemode` script it then searches them, reads the arguments of the one it wants
+and calls it. You do not have to do anything for this.
+
+A line about each server helps the model choose. Mote takes it from the
+server, when the server says what it is for, or from your `description`:
+
+```json
+{
+  "mcpServers": {
+    "github": {
+      "url": "https://example.com/mcp",
+      "description": "Issues and pull requests of our repositories"
+    },
+    "files": { "command": "server", "exposure": "direct" }
+  }
+}
+```
+
+`"exposure": "direct"` sends a server's tools with every request, as the
+built-in ones are. Use it for a small server whose tools you want used often.
+The default is `"codemode"`.
+
 The terminal opens without waiting for your servers. A prompt you send before
 they are connected waits for them, so the model gets all their tools, and
 Escape cancels that wait. A headless run waits for them before it starts. A

@@ -1761,7 +1761,8 @@ function mote.tools.register_detail(name, callback) end
 ---@return MoteDefinition[]
 function mote.tools.definitions() end
 
----Whether the model is offered this tool now.
+---Whether the model is offered this tool now. False for a tool that it reaches
+---only through Code Mode, as MCP tools are by default.
 ---@param name string
 ---@return boolean
 function mote.tools.offered(name) end

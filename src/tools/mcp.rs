@@ -118,10 +118,24 @@ pub enum McpTransport {
     LocalDuplex,
 }
 
+/// How the model reaches a server's tools.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Exposure {
+    /// Through `codemode` scripts, which look them up. They are not declared
+    /// to the model, except where `codemode` is not offered.
+    #[default]
+    CodeMode,
+    /// Declared to the model, like the built-in tools.
+    Direct,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct McpServerConfig {
     pub name: String,
     pub transport: McpTransport,
+    pub exposure: Exposure,
+    /// What the server is for, in the user's words.
+    pub description: Option<String>,
 }
 
 /// A server-qualified MCP tool identity, kept separate from its
@@ -268,6 +282,11 @@ pub trait McpClient: Send + Sync {
         &'a self,
         server: &'a McpServerConfig,
     ) -> Pending<'a, ResultOf<Vec<DiscoveredTool>>>;
+
+    /// What a connected server says about using it, if anything.
+    fn instructions<'a>(&'a self, _server: &'a McpServerConfig) -> Pending<'a, Option<String>> {
+        Box::pin(async { None })
+    }
 
     fn invoke<'a>(
         &'a self,
@@ -847,6 +866,14 @@ impl McpClient for NativeMcpClient {
         Box::pin(self.discover_inner(server))
     }
 
+    fn instructions<'a>(&'a self, server: &'a McpServerConfig) -> Pending<'a, Option<String>> {
+        Box::pin(async move {
+            let peer = self.peer_for(server).await.ok()?;
+            let instructions = peer.peer_info()?.instructions.clone()?;
+            Some(instructions).filter(|text| !text.trim().is_empty())
+        })
+    }
+
     fn invoke<'a>(
         &'a self,
         server: &'a McpServerConfig,
@@ -1079,6 +1106,8 @@ mod tests {
         McpServerConfig {
             name: name.to_string(),
             transport: McpTransport::LocalDuplex,
+            exposure: Default::default(),
+            description: None,
         }
     }
 
@@ -1281,6 +1310,8 @@ mod tests {
                     env: Default::default(),
                     cwd: None,
                 },
+                exposure: Default::default(),
+                description: None,
             };
             let error = client.discover(&server).await.unwrap_err();
             assert_invalid(&error, "ambiguous");
@@ -1733,6 +1764,8 @@ mod tests {
                 env: Default::default(),
                 cwd: None,
             },
+            exposure: Default::default(),
+            description: None,
         };
         let error = client.discover(&server).await.unwrap_err();
         assert_invalid(&error, "failed to start");
@@ -1757,6 +1790,8 @@ mod tests {
                 env: Default::default(),
                 cwd: None,
             },
+            exposure: Default::default(),
+            description: None,
         };
 
         let discovered = client.discover(&server).await.unwrap();
@@ -1815,6 +1850,8 @@ mod tests {
                 env: Default::default(),
                 cwd: None,
             },
+            exposure: Default::default(),
+            description: None,
         };
         let reference = McpToolRef::new("github", "get_issue");
         let cancel = CancelToken::new();

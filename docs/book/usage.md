@@ -331,7 +331,8 @@ call tells the model what went wrong. A blocked call is rejected with its
 reason. Plugins can register checks before tool calls, whether the call comes
 from the model, Code Mode or another tool.
 
-MCP servers add their own tools. [Connect MCP servers](configuration.md#connect-mcp-servers)
+MCP servers add their own tools, which the model finds and calls from
+`codemode` scripts. [Connect MCP servers](configuration.md#connect-mcp-servers)
 says how.
 
 ## Troubleshooting

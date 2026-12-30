@@ -682,16 +682,20 @@ async fn mcp_options(
     let server_config = McpServerConfig {
         name: "srv".to_string(),
         transport: McpTransport::LocalDuplex,
+        exposure: Default::default(),
+        description: None,
     };
     // Discovery is the embedder's job (the CLI does its own); the
     // test mimics it exactly once, before building options.
     let tools = client.discover(&server_config).await.unwrap();
     assert_eq!(tools.len(), 2);
+    let instructions = client.instructions(&server_config).await;
     let options = ToolOptions {
         mcp_servers: vec![McpServerEntry {
             config: server_config,
             client: Arc::new(client),
             tools,
+            instructions,
         }]
         .into(),
         ..ToolOptions::default()
@@ -808,6 +812,87 @@ end }"#,
     assert_eq!(outcome_of(&records, "c2")["content"], json!("undefined"));
     assert_eq!(children_of(&records, "c2"), json!([]));
     assert_eq!(handle.call_count(), 0, "filtered calls reached the server");
+    model.check_exhausted();
+    fake_task.abort();
+}
+
+// ---------------------------------------------------------------------------
+// 8. MCP tools are not declared to the model. `codemode` names the
+//    server, and scripts search, describe and call its tools.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn mcp_tools_are_found_and_called_from_scripts() {
+    let fx = Fixture::new();
+    let (options, handle, fake_task) = within(mcp_options(fake::FakeMcpServerConfig {
+        instructions: Some("# Tracker\n\nThe issues of the project.".to_string()),
+        ..fake::FakeMcpServerConfig::default()
+    }))
+    .await;
+    let model = QueueModel::new();
+    let script = |id: &str, code: &str| vec![call(id, "codemode", json!({ "code": code }))];
+    model.reply(
+        "",
+        script(
+            "c1",
+            "return search('look up an issue', {namespace: 'srv'});",
+        ),
+    );
+    model.reply(
+        "",
+        script(
+            "c2",
+            "const server = describe('srv');
+             return [server.instructions, describe('srv__get_issue').schema.required];",
+        ),
+    );
+    model.reply(
+        "",
+        script("c3", "return (await tools.srv__get_issue({id: 7})).status;"),
+    );
+    model.reply("done", vec![]);
+
+    let hl = fx.headless(model.clone(), None, options);
+    within(hl.create("s1")).await.unwrap();
+    turn_ok(&hl, "find an issue tool").await;
+    within(hl.shutdown()).await;
+
+    let request = model.requests().remove(0);
+    assert!(
+        request
+            .tools
+            .iter()
+            .all(|tool| !tool.name.starts_with("srv__"))
+    );
+    let codemode = request
+        .tools
+        .iter()
+        .find(|tool| tool.name == "codemode")
+        .expect("codemode offered");
+    assert!(
+        codemode
+            .description
+            .contains("\n- srv (2 tools): The issues of the project."),
+        "{}",
+        codemode.description
+    );
+
+    let records = session_records(&fx.store_root, "s1.jsonl");
+    let text = |id: &str| {
+        outcome_of(&records, id)["content"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let found: Value = serde_json::from_str(&text("c1")).unwrap();
+    assert_eq!(found[0]["name"], json!("srv__get_issue"));
+    assert_eq!(found[0]["schema"]["required"], json!(["id"]));
+    assert_eq!(
+        serde_json::from_str::<Value>(&text("c2")).unwrap(),
+        json!(["# Tracker\n\nThe issues of the project.", ["id"]])
+    );
+    assert_eq!(text("c3"), "succeeded");
+    assert_eq!(handle.calls()[0]["arguments"]["id"], json!(7));
     model.check_exhausted();
     fake_task.abort();
 }
