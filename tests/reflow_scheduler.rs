@@ -1575,3 +1575,101 @@ async fn a_result_that_arrives_during_the_first_replay_joins_its_call() {
         assert_eq!(shown, ordinary, "{arrival:?}");
     }
 }
+
+/// A reply with text and a call that streams output, both accepted while the
+/// first page is read. The call has one row, below the text.
+#[tokio::test]
+async fn a_call_accepted_during_the_first_replay_is_printed_once() {
+    const TURN: TurnId = 7;
+    let call = Call {
+        id: "c1".into(),
+        name: "probe".into(),
+        args: r#"{"path":"some/file"}"#.into(),
+    };
+    let state = PortState::new("s1", vec![record(1, "look for it")]);
+    *state.running.lock().unwrap() = Some((TURN, Vec::new()));
+    state.set_page_open(false);
+    let port = FakePort {
+        state: Arc::clone(&state),
+        host: Some(load_theme_host().await),
+    };
+    let clock = Arc::new(ManualClock::new());
+    let sink = CaptureSink::new(clock.clone());
+    let trace_handle = sink.trace_handle();
+    let (sender, input) = InputSender::new();
+    let run = tokio::spawn(run_terminal(
+        Arc::new(port),
+        input,
+        sink,
+        clock.clone(),
+        config(80, 24),
+    ));
+    wait_until("initial page requested", || state.requests().len() == 1).await;
+    let taken = || state.live_events.lock().unwrap().is_empty();
+
+    let mut asking = assistant(2, "BEFORE");
+    if let Entry::Assistant(reply) = &mut asking.entry {
+        reply.calls.push(call.clone());
+    }
+    let activity = |outcome: Option<Outcome>| LiveEvent::Call {
+        turn: TURN,
+        step: 1,
+        attempt: 1,
+        call: CallActivity {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            parent: None,
+            state: match outcome {
+                Some(_) => CallState::Settled,
+                None => CallState::Provisional,
+            },
+            preview: outcome.is_none().then(|| "partial".to_string()),
+            outcome,
+        },
+    };
+    let accepted = |record: Record| LiveEvent::Accepted { turn: TURN, record };
+    state.push_live(accepted(asking));
+    state.push_live(activity(None));
+    wait_until("events taken", taken).await;
+    handled(&sender, &trace_handle).await;
+    state.set_page_open(true);
+    wait_until("history committed", || {
+        committed_count(&trace(&trace_handle)) >= 1
+    })
+    .await;
+    handled(&sender, &trace_handle).await;
+
+    let outcome = Outcome::new("c1", Status::Succeeded, "FOUND-IT");
+    state.push_live(activity(Some(outcome.clone())));
+    state.push_live(accepted(Record {
+        pos: 3,
+        entry: Entry::Tool(outcome),
+    }));
+    state.push_live(accepted(assistant(4, "ANSWER")));
+    state.push_live(LiveEvent::Completed {
+        turn: TURN,
+        through: 4,
+    });
+    wait_until("events taken", taken).await;
+    handled(&sender, &trace_handle).await;
+    wait_until("the answer", || {
+        transcript(&trace_handle)
+            .iter()
+            .any(|row| row.contains("ANSWER"))
+    })
+    .await;
+    let shown = transcript(&trace_handle);
+    let at = |needle: &str| -> Vec<usize> {
+        let rows = shown.iter().enumerate();
+        rows.filter(|(_, row)| row.contains(needle))
+            .map(|(at, _)| at)
+            .collect()
+    };
+    let (text, calls) = (at("BEFORE"), at("probe"));
+    assert!(at("some/file").len() == 1, "{shown:#?}");
+    assert_eq!((text.len(), calls.len()), (1, 1), "{shown:#?}");
+    assert!(text[0] < calls[0], "{shown:#?}");
+
+    sender.close();
+    within(run).await.expect("loop task joins").unwrap();
+}

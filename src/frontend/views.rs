@@ -61,7 +61,7 @@ use super::composer::{
 };
 use super::link::Link;
 use super::native;
-use super::render::{render_call, wrap_line};
+use super::render::wrap_line;
 use super::spacing::DEFAULT_GAP;
 use super::styled::{
     Alignment, Attributes, Padding, Span, StyledLine, Token, tokens, wrap_styled_line,
@@ -438,61 +438,6 @@ pub enum ActionOutcome {
 // Live tool groups (decision 0020)
 // ---------------------------------------------------------------------
 
-/// One inspectable call inside a [`ToolGroup`].
-#[derive(Clone, Debug, PartialEq)]
-pub struct ToolCallSnapshot {
-    pub call: CallActivity,
-    /// Child activities (`parent == call.id`) plus compact outcome
-    /// children not represented as activities.
-    pub children: Vec<CallActivity>,
-    pub child_records: Vec<crate::contracts::ChildCallRecord>,
-    /// Recorded call arguments paired with the recorded/live outcome by ID.
-    pub presentation: ToolPresentation,
-}
-
-/// One live or closed group of adjacent top-level calls.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ToolGroup {
-    pub calls: Vec<ToolCallSnapshot>,
-    pub closed: bool,
-}
-
-impl ToolGroup {
-    /// Wrapped plain lines for this group at `width`, in the native look.
-    pub fn rows(&self, width: usize) -> Vec<String> {
-        self.styled_rows(width)
-            .iter()
-            .map(StyledLine::plain_text)
-            .collect()
-    }
-
-    /// Structured counterpart of [`Self::rows`]: the native group look.
-    pub fn styled_rows(&self, width: usize) -> Vec<StyledLine> {
-        self.styled_rows_with_gap(width, DEFAULT_GAP)
-    }
-
-    /// Structured rows with the configured gap inside the group.
-    pub fn styled_rows_with_gap(&self, width: usize, gap: usize) -> Vec<StyledLine> {
-        self.styled_rows_in_mode(width, gap, false)
-    }
-
-    /// Native rows in the transcript's current mode (Ctrl+O).
-    pub fn styled_rows_in_mode(&self, width: usize, gap: usize, expanded: bool) -> Vec<StyledLine> {
-        let presentations: Vec<ToolPresentation> = self
-            .calls
-            .iter()
-            .map(|entry| entry.presentation.clone())
-            .collect();
-        native::render_tool_group_with_gap(
-            &presentations,
-            &HashMap::new(),
-            width.max(1),
-            expanded,
-            gap,
-        )
-    }
-}
-
 struct OpenGroup {
     /// Every activity in arrival order, children included.
     calls: Vec<CallActivity>,
@@ -508,6 +453,9 @@ struct OpenGroup {
     elapsed_ms: HashMap<String, u64>,
     #[cfg(test)]
     snapshot_calls: std::cell::Cell<usize>,
+    /// Lets a test see that a closed group is gone.
+    #[cfg(test)]
+    alive: Arc<()>,
 }
 
 impl OpenGroup {
@@ -521,6 +469,8 @@ impl OpenGroup {
             elapsed_ms: HashMap::new(),
             #[cfg(test)]
             snapshot_calls: std::cell::Cell::new(0),
+            #[cfg(test)]
+            alive: Arc::new(()),
         }
     }
 
@@ -609,9 +559,7 @@ impl OpenGroup {
         Some(carried)
     }
 
-    /// `committed` names calls whose rows an earlier close already printed;
-    /// a reply naming them again must not print them a second time.
-    fn feed_record(&mut self, record: &Record, now: Option<Instant>, committed: &[String]) -> bool {
+    fn feed_record(&mut self, record: &Record, now: Option<Instant>) -> bool {
         match &record.entry {
             Entry::Assistant(reply) => {
                 if reply.calls.is_empty() {
@@ -624,7 +572,7 @@ impl OpenGroup {
                     // it runs, so it gets its row now (waiting, no outcome).
                     // Its outcome later fills this row in place.
                     let known = self.calls.iter().any(|known| known.id == call.id);
-                    if !known && !committed.contains(&call.id) {
+                    if !known {
                         self.calls.push(CallActivity {
                             id: call.id.clone(),
                             name: call.name.clone(),
@@ -705,13 +653,15 @@ impl OpenGroup {
         presentation
     }
 
-    fn snapshot(&self, closed: bool) -> ToolGroup {
+    /// The top-level calls in order, each with its children, as a look draws
+    /// them.
+    fn presentations(&self) -> Vec<ToolPresentation> {
         #[cfg(test)]
         self.snapshot_calls
             .set(self.snapshot_calls.get().saturating_add(1));
-        let top: Vec<&CallActivity> = self.calls.iter().filter(|c| c.parent.is_none()).collect();
-        let calls = top
+        self.calls
             .iter()
+            .filter(|call| call.parent.is_none())
             .map(|call| {
                 let children: Vec<CallActivity> = self
                     .calls
@@ -719,29 +669,28 @@ impl OpenGroup {
                     .filter(|c| c.parent.as_deref() == Some(call.id.as_str()))
                     .cloned()
                     .collect();
-                let child_records = call
-                    .outcome
-                    .as_ref()
-                    .map(|outcome| outcome.children.clone())
-                    .unwrap_or_default();
-                ToolCallSnapshot {
-                    call: (*call).clone(),
-                    presentation: self.presentation_for(call, &children),
-                    children,
-                    child_records,
-                }
+                self.presentation_for(call, &children)
             })
-            .collect();
-        ToolGroup { calls, closed }
+            .collect()
     }
 
+    /// Wrapped plain rows at `width`, in the native look.
     fn rows(&self, width: usize) -> Vec<String> {
-        self.snapshot(false).rows(width)
+        self.styled_rows(width, DEFAULT_GAP, false)
+            .iter()
+            .map(StyledLine::plain_text)
+            .collect()
     }
 
+    /// Native rows in the transcript's current mode (Ctrl+O).
     fn styled_rows(&self, width: usize, gap: usize, expanded: bool) -> Vec<StyledLine> {
-        self.snapshot(false)
-            .styled_rows_in_mode(width, gap, expanded)
+        native::render_tool_group_with_gap(
+            &self.presentations(),
+            &HashMap::new(),
+            width.max(1),
+            expanded,
+            gap,
+        )
     }
 
     async fn render_styled(
@@ -753,15 +702,11 @@ impl OpenGroup {
         expanded: bool,
     ) -> Vec<StyledLine> {
         let width = width.max(1);
-        let snapshot = self.snapshot(false);
+        let presentations = self.presentations();
+        let calls: Vec<&ToolPresentation> = presentations.iter().collect();
         let mut rows = self
-            .render_block(&snapshot, loaded, cache, width, gap, expanded)
+            .render_block(&calls, loaded, cache, width, gap, expanded)
             .await;
-        let calls: Vec<&ToolPresentation> = snapshot
-            .calls
-            .iter()
-            .map(|entry| &entry.presentation)
-            .collect();
         rows.extend(tool_image_rows(loaded, &calls, width, expanded).await);
         rows
     }
@@ -769,7 +714,7 @@ impl OpenGroup {
     /// The calls themselves, as the look draws them.
     async fn render_block(
         &self,
-        snapshot: &ToolGroup,
+        calls: &[&ToolPresentation],
         loaded: &Loaded,
         cache: &mut ToolStyleCache,
         width: usize,
@@ -779,19 +724,17 @@ impl OpenGroup {
         // Expanded calls with a registered detail renderer show that
         // renderer's full detail, as replayed rows do.
         if expanded
-            && snapshot.calls.iter().any(|entry| {
-                !loaded
-                    .tool_detail_components(&entry.presentation.name)
-                    .is_empty()
-            })
+            && calls
+                .iter()
+                .any(|call| !loaded.tool_detail_components(&call.name).is_empty())
         {
             let mut rows = Vec::new();
-            for entry in &snapshot.calls {
+            for call in calls {
                 rows.extend(
                     cache
                         .render_tool_mode(
                             loaded,
-                            &entry.presentation,
+                            call,
                             ToolDetailLevel::Full,
                             width,
                             &PresentationLimits::default(),
@@ -802,20 +745,14 @@ impl OpenGroup {
             }
             return rows;
         }
-        let calls: Vec<&ToolPresentation> = snapshot
-            .calls
-            .iter()
-            .map(|entry| &entry.presentation)
-            .collect();
-        let drawn =
-            render_timed_tool_group(loaded, &calls, width, &self.elapsed_ms, expanded).await;
+        let drawn = render_timed_tool_group(loaded, calls, width, &self.elapsed_ms, expanded).await;
         if let GroupRows::Drawn(lines) = drawn {
             return lines;
         }
         if matches!(drawn, GroupRows::Native) || !tools_hook_registered(loaded) {
-            let mut presentations = Vec::with_capacity(snapshot.calls.len());
-            for entry in &snapshot.calls {
-                presentations.push(present(loaded, &entry.presentation, expanded).await);
+            let mut presentations = Vec::with_capacity(calls.len());
+            for call in calls {
+                presentations.push(present(loaded, call, expanded).await);
             }
             return native::render_tool_group_with_gap(
                 &presentations,
@@ -826,24 +763,18 @@ impl OpenGroup {
             );
         }
         let mut out = Vec::new();
-        if snapshot.calls.len() > 1 {
+        if calls.len() > 1 {
             let header = StyledLine::new(vec![Span::new(
-                format!("⚙ {} tool calls", snapshot.calls.len()),
+                format!("⚙ {} tool calls", calls.len()),
                 Token::new(tokens::ACCENT),
             )]);
             out.extend(wrap_styled_line(&header, width));
         }
         let limits = PresentationLimits::default();
-        for entry in &snapshot.calls {
+        for call in calls {
             out.extend(
                 cache
-                    .render_tool(
-                        loaded,
-                        &entry.presentation,
-                        ToolDetailLevel::Summary,
-                        width,
-                        &limits,
-                    )
+                    .render_tool(loaded, call, ToolDetailLevel::Summary, width, &limits)
                     .await,
             );
         }
@@ -856,13 +787,13 @@ impl OpenGroup {
 /// assistant text, a user or agent message, a separately presented
 /// call, or turn end does — and the close returns the summary rows to
 /// commit **once**, in order, before what closed it (decisions
-/// 0020/0047).
+/// 0020/0047). Only the open group is held: a closed one is dropped, with
+/// the arguments and outcomes of its calls.
 #[derive(Default)]
 pub struct ToolGroupTracker {
     width: usize,
     gap: usize,
     open: Option<OpenGroup>,
-    closed: Vec<OpenGroup>,
     style_cache: ToolStyleCache,
     cached_open: Option<Vec<StyledLine>>,
     clock: Option<Arc<dyn Clock>>,
@@ -876,7 +807,6 @@ impl ToolGroupTracker {
             width: width.max(1),
             gap: DEFAULT_GAP,
             open: None,
-            closed: Vec::new(),
             style_cache: ToolStyleCache::default(),
             cached_open: None,
             clock: None,
@@ -969,38 +899,24 @@ impl ToolGroupTracker {
     /// Recorded data is stored as-is for presentation and never
     /// dispatched or rewritten.
     pub fn feed_record(&mut self, record: &Record) -> bool {
-        let now = self.clock.as_ref().map(|clock| clock.now());
-        match &record.entry {
+        let open = match &record.entry {
             Entry::Assistant(reply) if !reply.calls.is_empty() => {
-                let committed: Vec<String> = reply
-                    .calls
-                    .iter()
-                    .filter(|call| {
-                        self.closed
-                            .iter()
-                            .any(|group| group.calls.iter().any(|known| known.id == call.id))
-                    })
-                    .map(|call| call.id.clone())
-                    .collect();
-                let open = self.open.get_or_insert_with(OpenGroup::new);
-                let changed = open.feed_record(record, now, &committed);
-                if changed {
-                    self.cached_open = None;
-                }
-                changed
+                self.open.get_or_insert_with(OpenGroup::new)
             }
-            Entry::Tool(_) => {
-                let Some(open) = self.open.as_mut() else {
-                    return false;
-                };
-                let changed = open.feed_record(record, now, &[]);
-                if changed {
-                    self.cached_open = None;
-                }
-                changed
+            Entry::Tool(_) => match self.open.as_mut() {
+                Some(open) => open,
+                None => return false,
+            },
+            Entry::User(_) | Entry::Message(_) | Entry::Assistant(_) | Entry::Extension(_) => {
+                return false;
             }
-            Entry::User(_) | Entry::Message(_) | Entry::Assistant(_) | Entry::Extension(_) => false,
+        };
+        let now = self.clock.as_ref().map(|clock| clock.now());
+        let changed = open.feed_record(record, now);
+        if changed {
+            self.cached_open = None;
         }
+        changed
     }
 
     /// Re-render the open group's styled rows from cached UI hook headers and
@@ -1096,10 +1012,11 @@ impl ToolGroupTracker {
     }
 
     fn close_open(&mut self) -> Vec<String> {
+        self.cached_open = None;
         match self.open.take() {
             Some(group) if !group.calls.is_empty() => {
                 let rows = group.rows(self.width);
-                self.closed.push(group);
+                self.release(group);
                 rows
             }
             _ => Vec::new(),
@@ -1112,7 +1029,7 @@ impl ToolGroupTracker {
             Some(group) if !group.calls.is_empty() => {
                 let rows = cached
                     .unwrap_or_else(|| group.styled_rows(self.width, self.gap, self.expanded));
-                self.closed.push(group);
+                self.release(group);
                 rows
             }
             _ => Vec::new(),
@@ -1136,10 +1053,14 @@ impl ToolGroupTracker {
                 self.expanded,
             )
             .await;
-        let call_ids = group.calls.iter().map(|call| call.id.clone());
-        self.style_cache.discard_calls(call_ids);
-        self.closed.push(group);
+        self.release(group);
         rows
+    }
+
+    /// Drop a group whose rows are returned, and the headers cached for it.
+    fn release(&mut self, group: OpenGroup) {
+        self.style_cache
+            .discard_calls(group.calls.iter().map(|call| call.id.as_str()));
     }
 
     pub fn live_rows(&self) -> Vec<String> {
@@ -1157,42 +1078,6 @@ impl ToolGroupTracker {
             .as_ref()
             .map(|group| group.styled_rows(self.width, self.gap, self.expanded))
             .unwrap_or_default()
-    }
-
-    /// All groups (closed first, then the open one) with inspectable
-    /// calls and children.
-    pub fn groups(&self) -> Vec<ToolGroup> {
-        let mut groups: Vec<ToolGroup> = self
-            .closed
-            .iter()
-            .map(|group| group.snapshot(true))
-            .collect();
-        if let Some(open) = &self.open {
-            groups.push(open.snapshot(false));
-        }
-        groups
-    }
-
-    pub fn call_rows(&self, width: usize, call_id: &str) -> Option<Vec<String>> {
-        for group in self.groups() {
-            for entry in &group.calls {
-                if entry.call.id == call_id {
-                    let mut rows = wrap_line(&render_call(&entry.call), width.max(1));
-                    for child in &entry.children {
-                        rows.extend(wrap_line(
-                            &format!("  {}", render_call(child)),
-                            width.max(1),
-                        ));
-                    }
-                    return Some(rows);
-                }
-                if entry.children.iter().any(|child| child.id == call_id) {
-                    let child = entry.children.iter().find(|c| c.id == call_id).unwrap();
-                    return Some(wrap_line(&render_call(child), width.max(1)));
-                }
-            }
-        }
-        None
     }
 }
 
@@ -2680,10 +2565,6 @@ impl ViewManager {
     pub fn tool_live_rows_styled(&self) -> Vec<crate::terminal::frontend::styled::StyledLine> {
         self.tools.live_rows_styled()
     }
-
-    pub fn tool_groups(&self) -> Vec<ToolGroup> {
-        self.tools.groups()
-    }
 }
 
 // Keep the host's refresh DTO reachable from this module's docs.
@@ -3339,28 +3220,18 @@ mod tests {
 
         // Blank assistant preview does not close.
         assert!(manager.on_assistant_text("  \n").is_empty());
-        assert_eq!(manager.tool_groups().len(), 1);
+        assert_eq!(manager.tool_live_rows(), live);
 
         // Visible text closes before the text: returned rows are the
         // single committed summary, live group is gone.
         let committed = manager.on_assistant_text("Here is the explanation.");
         assert!(committed[0].contains(" • read"), "{committed:?}");
         assert!(committed.iter().any(|r| r.contains("read")));
-        assert!(manager.tool_live_rows().is_empty());
-        let groups = manager.tool_groups();
-        assert_eq!(groups.len(), 1);
-        assert!(groups[0].closed);
-        assert_eq!(groups[0].calls.len(), 2);
-        assert_eq!(groups[0].calls[1].children.len(), 1);
-        assert_eq!(groups[0].calls[1].children[0].id, "k1");
         assert!(
-            manager
-                .tool_tracker()
-                .call_rows(80, "k1")
-                .unwrap()
-                .iter()
-                .any(|r| r.contains("grep"))
+            committed.iter().any(|r| r.contains("grep")),
+            "{committed:?}"
         );
+        assert!(manager.tool_live_rows().is_empty());
 
         // Later calls cannot join the committed group.
         assert!(
@@ -3368,7 +3239,8 @@ mod tests {
                 .on_tool_call(call("c3", "bash", CallState::Provisional))
                 .is_empty()
         );
-        assert_eq!(manager.tool_groups().len(), 2);
+        let live = manager.tool_live_rows();
+        assert_eq!(live.len(), 1, "{live:?}");
         let committed = manager.on_turn_end();
         assert!(
             committed.iter().any(|r| r.contains("bash")),
@@ -3721,12 +3593,6 @@ mod tests {
             pos: 2,
             entry: Entry::Tool(Outcome::new("skipped-1", Status::Cancelled, "skipped")),
         }));
-        let group = tracker.groups().pop().expect("materialized group");
-        assert_eq!(group.calls.len(), 1);
-        let activity = &group.calls[0].call;
-        assert_eq!(activity.parent, None);
-        assert_eq!(activity.state, CallState::Settled);
-        assert_eq!(activity.outcome.as_ref().unwrap().status, Status::Cancelled);
         let rows = tracker.live_rows();
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert!(rows[0].contains("cancelled"), "{rows:?}");
@@ -3746,15 +3612,14 @@ mod tests {
             pos: 2,
             entry: Entry::Tool(Outcome::new("skipped-1", Status::Succeeded, "done")),
         }));
-        let group = tracker.groups().pop().expect("existing group");
-        assert_eq!(group.calls.len(), 1, "existing activity is not duplicated");
         assert_eq!(
             tracker
-                .live_rows()
+                .on_turn_end()
                 .iter()
                 .filter(|row| row.contains("read"))
                 .count(),
-            1
+            1,
+            "existing activity is not duplicated"
         );
 
         let mut tracker = ToolGroupTracker::new(80);
@@ -3762,7 +3627,7 @@ mod tests {
             pos: 1,
             entry: Entry::Tool(Outcome::new("ghost", Status::Succeeded, "orphan")),
         }));
-        assert!(tracker.groups().is_empty());
+        assert!(tracker.on_turn_end().is_empty());
     }
 
     #[tokio::test]
@@ -3954,5 +3819,81 @@ mod tests {
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert!(rows[0].contains("•••"), "{rows:?}");
         assert!(!rows[0].contains("SECRETVALUE123"), "{rows:?}");
+    }
+
+    /// Nothing of a group stays once its rows are returned, or a long session
+    /// would keep everything its tools ever returned.
+    #[tokio::test]
+    async fn a_closed_group_is_dropped_with_all_it_held() {
+        const HEADERS: &str = r#"return { setup = function()
+            mote.ui.register_tools(function(ctx)
+                return { spans = { { text = ctx.name, token = "tool.name" } } }
+            end)
+        end }"#;
+        let loaded = load(None, vec![("test.headers".into(), HEADERS.into())])
+            .await
+            .unwrap();
+        let mut tracker = ToolGroupTracker::new(80);
+        let body = "line\n".repeat(4096);
+        for step in 0..1000 {
+            let id = format!("call_{step}");
+            assert!(tracker.feed_record(&accepted(vec![named_call(
+                &id,
+                "read",
+                json!({"path": "a.rs"}),
+            )])));
+            assert!(tracker.feed_record(&Record {
+                pos: 2,
+                entry: Entry::Tool(Outcome::new(&id, Status::Succeeded, body.clone())),
+            }));
+            tracker.refresh_style(&loaded).await;
+            assert_eq!(tracker.style_cache.cached_headers(), 1);
+            let group = Arc::downgrade(&tracker.open.as_ref().expect("open group").alive);
+            // Each way of closing, in turn.
+            match step % 3 {
+                0 => assert!(!tracker.on_turn_end().is_empty()),
+                1 => assert!(!tracker.on_turn_end_styled().is_empty()),
+                _ => assert!(!tracker.on_turn_end_styled_loaded(&loaded).await.is_empty()),
+            }
+            assert!(group.upgrade().is_none(), "step {step}: group still held");
+            assert!(
+                tracker.cached_open.is_none(),
+                "step {step}: rows still held"
+            );
+            assert_eq!(tracker.style_cache.cached_headers(), 0, "step {step}");
+        }
+    }
+
+    /// Call IDs are unique within one reply only, so a later step may use one
+    /// again.
+    #[test]
+    fn a_call_id_used_again_gets_its_own_waiting_row() {
+        let mut tracker = ToolGroupTracker::new(80);
+        let read = |path: &str| accepted(vec![named_call("call_1", "read", json!({"path": path}))]);
+        let done = Record {
+            pos: 2,
+            entry: Entry::Tool(Outcome::new("call_1", Status::Succeeded, "body")),
+        };
+        assert!(tracker.feed_record(&read("one.rs")));
+        assert!(tracker.feed_record(&done));
+        let first = tracker.on_assistant_text("Now the other.");
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert!(first[0].contains("one.rs"), "{first:?}");
+
+        assert!(tracker.feed_record(&read("two.rs")));
+        let rows = tracker.live_rows();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(
+            rows[0].starts_with(" · ") && rows[0].contains("two.rs"),
+            "{rows:?}"
+        );
+        assert!(tracker.feed_record(&done));
+        let second = tracker.on_turn_end();
+        assert_eq!(second.len(), 1, "{second:?}");
+        assert!(
+            second[0].starts_with(" • ") && second[0].contains("two.rs"),
+            "{second:?}"
+        );
+        assert!(tracker.on_turn_end().is_empty(), "printed twice");
     }
 }

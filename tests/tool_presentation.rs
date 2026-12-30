@@ -1202,7 +1202,8 @@ async fn tools_hook_headers_cache_until_call_context_changes_or_host_switches() 
         "two:1 read running",
         "switching to a fresh host with the same generation invokes its callback"
     );
-    assert_eq!(cross_host.groups()[0].calls[0].call.id, "host-call");
+    let printed = cross_host.on_turn_end();
+    assert_eq!(printed, [" · read host.rs"]);
 }
 
 #[tokio::test]
@@ -1279,7 +1280,7 @@ async fn switching_to_a_host_without_ui_hooks_clears_cached_styled_headers() {
     let plain_rows = tracker.drain_live_rows_styled(&plain).await;
     assert_eq!(plain_rows[0].plain_text(), " · read src/a.rs");
     assert!(!plain_rows[0].plain_text().contains('⠹'));
-    assert_eq!(tracker.groups()[0].calls[0].call.id, "plain-1");
+    assert_eq!(tracker.on_turn_end(), [" · read src/a.rs"]);
 }
 
 #[tokio::test]

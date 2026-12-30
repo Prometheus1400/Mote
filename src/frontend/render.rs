@@ -768,11 +768,6 @@ pub fn render_call_rows(call: &CallActivity) -> Vec<StyledLine> {
     super::native::call_header_rows(&activity_presentation(call), usize::MAX)
 }
 
-/// One-line rendering of a call for the live area, in the native look.
-pub fn render_call(call: &CallActivity) -> String {
-    render_call_styled(call).plain_text()
-}
-
 /// Short human label for a fault, used in status and markers.
 pub fn fault_label(fault: &Fault) -> String {
     match fault {
@@ -999,7 +994,7 @@ mod tests {
             preview: None,
             outcome: Some(outcome),
         };
-        assert_eq!(render_call(&call), " • review");
+        assert_eq!(render_call_styled(&call).plain_text(), " • review");
         assert_eq!(
             render_call_rows(&call)
                 .iter()

@@ -16,6 +16,7 @@
 //!   the tick branch is disabled in `select!`. The injected clock is
 //!   available to the sink/tests for timestamps.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -323,6 +324,28 @@ async fn close_group_for_reply(
     bridge
         .on_assistant_text_styled_loaded(loaded, boundary)
         .await
+}
+
+/// Split the running calls into those the tracker can have at once and those
+/// of a reply that is still held. The latter wait until the reply is fed to the
+/// tracker: its text closes the group before it, which would print them early.
+fn split_held_calls(
+    calls: Vec<CallActivity>,
+    held: &[Record],
+) -> (Vec<CallActivity>, Vec<CallActivity>) {
+    let named: HashSet<&str> = held
+        .iter()
+        .filter_map(|record| match &record.entry {
+            Entry::Assistant(reply) => Some(&reply.calls),
+            _ => None,
+        })
+        .flatten()
+        .map(|call| call.id.as_str())
+        .collect();
+    // A nested call goes where its parent goes.
+    calls
+        .into_iter()
+        .partition(|call| !named.contains(call.parent.as_ref().unwrap_or(&call.id).as_str()))
 }
 
 /// Calls from history that still run, as the record the tracker pairs their
@@ -2262,8 +2285,9 @@ where
                             };
                             let effects = core.adopt_replayed_transcript(&replay.boundary);
                             pending_effects.extend(effects);
-                            let open_calls = core.open_calls();
-                            if core.paging_done() && !open_calls.is_empty() {
+                            let (open_calls, held_calls) =
+                                split_held_calls(core.open_calls(), &held);
+                            if core.paging_done() {
                                 bridge.seed_tool_calls(&open_calls);
                             }
                             // The replay leaves out the calls that still ran,
@@ -2293,6 +2317,9 @@ where
                                     pending_effects.extend(
                                         core.on_live(LiveEvent::Accepted { turn: 0, record }),
                                     );
+                                }
+                                if core.paging_done() {
+                                    bridge.seed_tool_calls(&held_calls);
                                 }
                                 if caught_up && core.active_turn().is_none() {
                                     let closing = bridge.on_turn_end_styled_loaded(&loaded).await;
@@ -3369,9 +3396,36 @@ mod tests {
             preview: None,
             outcome: None,
         };
+        let reply = |pos: u64, text: &str, calls: Vec<Call>| LiveEvent::Accepted {
+            turn: 1,
+            record: Record {
+                pos,
+                entry: Entry::Assistant(crate::contracts::Reply {
+                    thinking: String::new(),
+                    sources: Vec::new(),
+                    effort: None,
+                    replay: None,
+                    usage: None,
+                    metadata: None,
+                    text: text.to_string(),
+                    calls,
+                }),
+            },
+        };
+        let asked = |id: &str, name: &str, args: &str| Call {
+            id: id.to_string(),
+            name: name.to_string(),
+            args: args.to_string(),
+        };
+        // The session accepts a reply before any of its calls runs.
         let port = Arc::new(fake_port(
             &state,
             vec![
+                reply(
+                    1,
+                    "",
+                    vec![asked("c1", "read", "f.rs"), asked("c2", "grep", "x")],
+                ),
                 LiveEvent::Call {
                     turn: 1,
                     step: 1,
@@ -3386,41 +3440,14 @@ mod tests {
                 },
                 LiveEvent::Preview {
                     turn: 1,
-                    step: 1,
+                    step: 2,
                     attempt: 1,
                     preview: crate::contracts::Preview::Text("answer".to_string()).into(),
                 },
-                LiveEvent::Accepted {
-                    turn: 1,
-                    record: Record {
-                        pos: 1,
-                        entry: Entry::Assistant(crate::contracts::Reply {
-                            thinking: String::new(),
-                            sources: Vec::new(),
-                            effort: None,
-                            replay: None,
-
-                            usage: None,
-                            metadata: None,
-                            text: "answer".to_string(),
-                            calls: vec![
-                                Call {
-                                    id: "c1".to_string(),
-                                    name: "read".to_string(),
-                                    args: "f.rs".to_string(),
-                                },
-                                Call {
-                                    id: "c2".to_string(),
-                                    name: "grep".to_string(),
-                                    args: "x".to_string(),
-                                },
-                            ],
-                        }),
-                    },
-                },
+                reply(2, "answer", Vec::new()),
                 LiveEvent::Completed {
                     turn: 1,
-                    through: 1,
+                    through: 2,
                 },
             ],
         ));
