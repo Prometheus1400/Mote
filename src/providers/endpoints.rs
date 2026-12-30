@@ -133,6 +133,11 @@ pub struct EndpointModel {
     /// Whether the model can be sent images.
     #[serde(default)]
     pub images: bool,
+    /// Whether the model checks replayed thinking against the conversation,
+    /// and the server takes the setting that drops what fails.
+    /// `anthropic-messages` only.
+    #[serde(default)]
+    pub preserved_thinking: bool,
     /// Effort levels the model can be asked for, lowest first. Without them it
     /// runs at the server's own effort.
     pub efforts: Option<SupportedEfforts>,
@@ -183,6 +188,7 @@ impl Endpoint {
             auth,
             key_env: Some("OPENCODE_GO_API_KEY".to_string()),
             key_command: None,
+            betas_in_body: false,
             headers: vec![
                 ("user-agent".to_string(), USER_AGENT.to_string()),
                 (SESSION_HEADER.to_string(), session_id.to_string()),
@@ -192,6 +198,7 @@ impl Endpoint {
                 context_window: spec.context_window,
                 max_output_tokens: max_output,
                 images: spec.images,
+                preserved_thinking: false,
                 efforts: spec.effort.support.levels().cloned(),
             }],
         }))
@@ -208,6 +215,8 @@ struct EndpointSpec {
     key_command: Option<Vec<String>>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
+    #[serde(default)]
+    betas_in_body: bool,
     #[serde(default)]
     models: Vec<EndpointModel>,
 }
@@ -236,6 +245,7 @@ pub struct Endpoint {
     key_env: Option<String>,
     key_command: Option<Vec<String>>,
     headers: Vec<(String, String)>,
+    betas_in_body: bool,
     models: Vec<EndpointModel>,
 }
 
@@ -289,6 +299,17 @@ impl Endpoint {
                 model.id
             );
         }
+        if spec.api != EndpointApi::AnthropicMessages {
+            if spec.betas_in_body {
+                anyhow::bail!("betas_in_body is only for anthropic-messages");
+            }
+            if let Some(model) = spec.models.iter().find(|model| model.preserved_thinking) {
+                anyhow::bail!(
+                    "model `{}` sets preserved_thinking, which is only for anthropic-messages",
+                    model.id
+                );
+            }
+        }
         Ok(Endpoint {
             name: name.to_string(),
             api: spec.api,
@@ -297,6 +318,7 @@ impl Endpoint {
             key_env: spec.key_env,
             key_command: spec.key_command,
             headers,
+            betas_in_body: spec.betas_in_body,
             models: spec.models,
         })
     }
@@ -340,6 +362,17 @@ impl Endpoint {
     /// Extra headers for each request, including the user agent.
     pub fn headers(&self) -> &[(String, String)] {
         &self.headers
+    }
+
+    /// Whether the server takes `anthropic_beta` in the body, and not the
+    /// `anthropic-beta` header.
+    pub fn betas_in_body(&self) -> bool {
+        self.betas_in_body
+    }
+
+    pub fn preserved_thinking(&self, model: &str) -> bool {
+        self.model(model)
+            .is_some_and(|model| model.preserved_thinking)
     }
 
     pub fn models(&self) -> &[EndpointModel] {
@@ -480,6 +513,7 @@ fn built_in_sizes(name: &str, spec: BuiltInSpec) -> anyhow::Result<Vec<(ModelKey
             context_window: Some(model.context_window),
             max_output_tokens: None,
             images: true,
+            preserved_thinking: false,
             efforts: None,
         })
         .collect();
@@ -841,6 +875,14 @@ mod tests {
             (
                 r#"{"api": "openai-chat", "base_url": "http://x", "models": [{"id": "a", "context_window": 10, "max_output_tokens": 10}]}"#,
                 "below context_window",
+            ),
+            (
+                r#"{"api": "openai-chat", "base_url": "http://x", "betas_in_body": true}"#,
+                "only for anthropic-messages",
+            ),
+            (
+                r#"{"api": "openai-responses", "base_url": "http://x", "models": [{"id": "a", "preserved_thinking": true}]}"#,
+                "`a` sets preserved_thinking",
             ),
         ] {
             let error = format!("{:#}", one(entry).unwrap_err());
