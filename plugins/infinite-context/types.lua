@@ -1,0 +1,27 @@
+---@meta
+-- Exports and events of mote.infinite-context.
+
+---How much of the conversation folds stand for. All sizes are estimates of
+---messages, without the system prompt and tools. With `unavailable`, the other
+---fields are missing. The figures are those of the last request, fold or
+---compaction.
+---@class MoteInfiniteContextStatus
+---@field folds? integer top-level folds
+---@field original_tokens? integer what the folded messages took
+---@field summary_tokens? integer what their summaries take
+---@field unfolded_tokens? integer messages that are not folded
+---@field coverage? number `original / (original + unfolded)`, from 0 to 1. New messages lower it
+---@field reduction? number how much smaller the summaries are than their originals, from 0 to 1; absent without a fold
+---@field backlog_tokens? integer finished work that could be folded now
+---@field cut_messages? integer messages shortened to fit the window, apart from folds
+---@field reminder? "suggested"|"paused" a suggestion to fold is unanswered, or suggestions are paused
+---@field window_tokens? integer the model's window; absent when its size is unknown
+---@field used_tokens? integer what the last request took of it
+---@field cache_hit_rate? number the share of input tokens so far that the provider read from its cache, from 0 to 1; absent without such a report
+---@field unavailable? string why there are no figures
+
+---Exports: `mote.extensions.get("mote.infinite-context", "status")`
+---@class MoteInfiniteContextExports
+---@field status fun(): MoteInfiniteContextStatus
+
+---Sent as `infinite-context.changed`, with the `MoteInfiniteContextStatus`.
