@@ -3,9 +3,9 @@
 //! <https://www.superlogical.com/rex/docs/build/program-status>
 //!
 //! Mote keeps one record, for the session on screen. A report replaces it and
-//! holds fixed words only. [`StatusTracker`] says where things stand, and an
+//! holds fixed words only. `StatusTracker` says where things stand, and an
 //! [`OutputSink`](super::writer::OutputSink) writes what changed with a
-//! [`StatusWriter`].
+//! `StatusWriter`.
 
 use std::io::{self, Write};
 use std::sync::Arc;
