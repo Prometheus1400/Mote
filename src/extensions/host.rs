@@ -68,6 +68,7 @@ mod failure;
 pub(crate) use failure::callback_error;
 pub use failure::without_traceback;
 mod files;
+mod http;
 pub mod prompt;
 mod store;
 mod tools;
@@ -3614,6 +3615,7 @@ fn make_mote_table(
         mote.raw_set("process", process_table)?;
     }
     failure::install(lua, &mote)?;
+    http::install(lua, &mote, ctx)?;
     sessions::install(lua, &mote, ctx)?;
     queue::install(lua, &mote, ctx)?;
     promise::install(lua, &mote, ctx)?;

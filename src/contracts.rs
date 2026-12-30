@@ -2217,6 +2217,74 @@ pub trait DirectModel: Send + Sync {
 }
 
 // ---------------------------------------------------------------------------
+// Authenticated HTTP for a configured connection. The host resolves and
+// injects credentials, binds the request to the connection's provider
+// origin, forbids redirects, and bounds time and response size. Callers
+// (extensions) supply only the path, method, safe headers and optional body.
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionHttpMethod {
+    Get,
+    Post,
+}
+
+impl ConnectionHttpMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ConnectionHttpMethod::Get => "GET",
+            ConnectionHttpMethod::Post => "POST",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ConnectionHttpRequest {
+    pub connection: String,
+    pub method: ConnectionHttpMethod,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Vec<u8>>,
+    pub timeout: Duration,
+    pub max_bytes: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConnectionHttpResponse {
+    pub status: u16,
+    /// Lowercase names, values joined by `, ` when a header repeats.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// A failed connection request. Messages are safe to show and never carry
+/// credentials, request headers or response bodies.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ConnectionHttpError {
+    /// The request itself was refused by policy before any network I/O.
+    #[error("{0}")]
+    Invalid(String),
+    /// The connection is unknown or has no credential now.
+    #[error("{0}")]
+    Unavailable(String),
+    /// The credential was refused or could not be refreshed.
+    #[error("{0}")]
+    Denied(String),
+    #[error("the request was cancelled")]
+    Cancelled,
+    #[error("{0}")]
+    Transport(String),
+}
+
+pub trait ConnectionHttp: Send + Sync {
+    fn request(
+        &self,
+        req: ConnectionHttpRequest,
+        cancel: CancelToken,
+    ) -> Pending<'_, Result<ConnectionHttpResponse, ConnectionHttpError>>;
+}
+
+// ---------------------------------------------------------------------------
 // Context preparation.
 // ---------------------------------------------------------------------------
 

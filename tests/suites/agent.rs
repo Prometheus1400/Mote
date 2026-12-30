@@ -53,6 +53,8 @@ mod wait;
 mod background_work;
 #[path = "../bench_fixtures.rs"]
 mod bench_fixtures;
+#[path = "../connection_http.rs"]
+mod connection_http;
 #[path = "../context_overflow.rs"]
 mod context_overflow;
 #[path = "../context_usage.rs"]

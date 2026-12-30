@@ -40,6 +40,7 @@ The API is grouped by what a function is about, not by who may call it:
 | `mote.context`, `mote.store` | The [roles](#conflicts) that choose what the model sees and keep the session |
 | `mote.ui` | Views, keys, the editor, themes, and what a look puts in place of Mote's own parts |
 | `mote.extensions` | Exports |
+| `mote.http` | Origin-bound requests with a connection's own credential, which stays in Rust |
 
 `mote.on`, `mote.emit` and `mote.promise` belong to no single one and stay at the root. The table does not say when a function may be called. A tool's default detail is `mote.tools.register_detail`. A look replaces it with `mote.ui.register_tool_detail`.
 

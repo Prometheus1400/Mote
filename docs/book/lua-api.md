@@ -69,6 +69,7 @@ end)
 | `mote.prompt` | Add to the system prompt, or build it yourself |
 | `mote.agent` | Send the agent a message, check a finished turn, or rewrite replies |
 | `mote.model` | Ask a model something outside the conversation |
+| `mote.http` | Make an origin-bound request with a connection's own sign-in |
 | `mote.effort` | Read and set the reasoning effort |
 
 **Change what is on screen**

@@ -149,5 +149,9 @@ return function(mote)
 			lines = { { left = { "model", "thinking", "cwd", "context", "*" } } },
 			items = { model = { token = "text.primary", render = model }, context = { render = context } },
 		},
+		usage = {
+			separator = " · ",
+			dashboard = { label = "usage:", max_rows = 2, separator = " · " },
+		},
 	}
 end

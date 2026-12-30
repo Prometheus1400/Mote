@@ -15,9 +15,10 @@ use mlua::{
     Variadic,
 };
 use mote::contracts::{
-    Call, CallActivity, CallState, ChildCallRecord, Entry, InvokeOutcome, Limits, Message,
-    ModelError, Outcome, Preview, ProviderMetadata, Record, Reply, Request, Source, Status, Stop,
-    ToolPreview,
+    Call, CallActivity, CallState, CancelToken, ChildCallRecord, ConnectionHttp,
+    ConnectionHttpError, ConnectionHttpRequest, ConnectionHttpResponse, Entry, InvokeOutcome,
+    Limits, Message, ModelError, Outcome, Pending, Preview, ProviderMetadata, Record, Reply,
+    Request, Source, Status, Stop, ToolPreview,
 };
 use mote::extensions::host::{Diagnostic, Loaded};
 use mote::retry::RetryPolicy;
@@ -149,6 +150,11 @@ struct Options {
     /// the real program with a scripted model on loopback, of connection `box`
     /// with the models `m` and `small`.
     loopback: Option<Loopback>,
+    /// Scripted replies for `mote.http.request`, in order or filtered by
+    /// `connection` and `url` (a substring). Supplying this (even `[]`) keeps
+    /// requests off the network.
+    #[serde(default)]
+    http: Option<Vec<serde_json::Value>>,
 }
 
 #[derive(Deserialize)]
@@ -257,9 +263,99 @@ impl UserData for LuaGate {
     }
 }
 
+/// Scripted connection HTTP for tests: answers from a queue and records
+/// every request, never touching the network.
+struct ScriptedHttp {
+    replies: Mutex<std::collections::VecDeque<serde_json::Value>>,
+    requests: Mutex<Vec<serde_json::Value>>,
+}
+
+impl ScriptedHttp {
+    fn new(initial: Vec<serde_json::Value>) -> Arc<Self> {
+        Arc::new(Self {
+            replies: Mutex::new(initial.into()),
+            requests: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn push(&self, reply: serde_json::Value) {
+        self.replies.lock().unwrap().push_back(reply);
+    }
+
+    fn recorded(&self) -> Vec<serde_json::Value> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl ConnectionHttp for ScriptedHttp {
+    fn request(
+        &self,
+        req: ConnectionHttpRequest,
+        _cancel: CancelToken,
+    ) -> Pending<'_, Result<ConnectionHttpResponse, ConnectionHttpError>> {
+        let body = req
+            .body
+            .as_ref()
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned());
+        self.requests.lock().unwrap().push(serde_json::json!({
+            "connection": req.connection,
+            "method": req.method.as_str(),
+            "url": req.url,
+            "headers": req.headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect::<std::collections::BTreeMap<_, _>>(),
+            "body": body,
+        }));
+        let mut replies = self.replies.lock().unwrap();
+        let found = replies.iter().position(|reply| {
+            let connection = reply.get("connection").and_then(|c| c.as_str());
+            let url = reply.get("url").and_then(|u| u.as_str());
+            connection.is_none_or(|c| c == req.connection)
+                && url.is_none_or(|part| req.url.contains(part))
+        });
+        let Some(index) = found else {
+            return Box::pin(std::future::ready(Err(ConnectionHttpError::Unavailable(
+                format!(
+                    "no scripted HTTP reply for {} {}",
+                    req.method.as_str(),
+                    req.url
+                ),
+            ))));
+        };
+        let reply = replies.remove(index).unwrap();
+        Box::pin(std::future::ready(
+            match reply.get("error").and_then(|e| e.as_str()) {
+                Some(message) => Err(ConnectionHttpError::Transport(message.to_string())),
+                None => {
+                    let status = reply.get("status").and_then(|s| s.as_u64()).unwrap_or(200) as u16;
+                    let mut headers: Vec<(String, String)> = reply
+                        .get("headers")
+                        .and_then(|h| h.as_object())
+                        .into_iter()
+                        .flat_map(|map| map.iter())
+                        .filter_map(|(k, v)| {
+                            v.as_str().map(|v| (k.to_ascii_lowercase(), v.to_string()))
+                        })
+                        .collect();
+                    headers.sort();
+                    let body = match reply.get("body") {
+                        Some(serde_json::Value::String(text)) => text.as_bytes().to_vec(),
+                        Some(value) => serde_json::to_vec(value).unwrap_or_default(),
+                        None => b"{}".to_vec(),
+                    };
+                    Ok(ConnectionHttpResponse {
+                        status,
+                        headers,
+                        body,
+                    })
+                }
+            },
+        ))
+    }
+}
+
 struct LuaSession {
     session: Session,
     endpoint: Option<Arc<Endpoint>>,
+    http: Option<Arc<ScriptedHttp>>,
     /// Diagnostics the test said would come.
     expected: Vec<String>,
     /// Those of the hosts that a reload, a switch or a restart has replaced.
@@ -306,14 +402,19 @@ impl LuaSession {
                 framing: given.framing,
             },
         );
+        let http = options.http.map(ScriptedHttp::new);
+        let scripted_http = http.clone();
         let session = caught(Session::open_limited(
             limits,
             store,
             &options.init,
             [&entries, &options.plugins, &options.after],
-            move |root, headless| {
+            move |root, mut headless| {
                 for (name, text) in files {
                     write(&root.join("work").join(name), &text);
+                }
+                if let Some(http) = &scripted_http {
+                    headless = headless.with_connection_http(http.clone());
                 }
                 match &served {
                     Some(endpoint) => {
@@ -328,6 +429,7 @@ impl LuaSession {
         Ok(LuaSession {
             session,
             endpoint,
+            http,
             expected: Vec::new(),
             reported: Mutex::default(),
         })
@@ -776,6 +878,24 @@ impl UserData for LuaSession {
         methods.add_async_method_mut("restart", |_, mut this, id: Option<String>| async move {
             this.keep_reports();
             caught(this.session.restart(id.as_deref().unwrap_or("s1"))).await
+        });
+        // Scripted `mote.http.request` replies and recorded requests.
+        methods.add_method("http_reply", |lua, this, reply: Value| {
+            let Some(http) = &this.http else {
+                return Err(Error::runtime("open it with `http`"));
+            };
+            let value: serde_json::Value = match reply {
+                Value::String(text) => serde_json::from_str(&text.to_str()?).map_err(problem)?,
+                other => lua.from_value(other).map_err(problem)?,
+            };
+            http.push(value);
+            Ok(())
+        });
+        methods.add_method("http_requests", |lua, this, ()| {
+            let Some(http) = &this.http else {
+                return Err(Error::runtime("open it with `http`"));
+            };
+            lua.to_value(&http.recorded())
         });
         methods.add_method("write_file", |_, this, (name, text): (String, String)| {
             write(&this.session.work().join(name), &text);

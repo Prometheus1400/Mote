@@ -87,6 +87,8 @@ pub struct HostServices {
     pub appender: Option<Arc<dyn crate::contracts::Appender>>,
     pub tools: Option<Arc<dyn Tools>>,
     pub direct_model: Option<Arc<dyn DirectModel>>,
+    /// Authenticated HTTP bound to a connection's provider (`mote.http`).
+    pub connection_http: Option<Arc<dyn crate::contracts::ConnectionHttp>>,
     /// Session- and generation-scoped effort controls (`mote.effort`).
     pub effort: Option<Arc<dyn crate::contracts::EffortControl>>,
     pub estimator: Arc<dyn TokenEstimator>,
@@ -111,6 +113,7 @@ impl HostServices {
             appender: None,
             tools: None,
             direct_model: None,
+            connection_http: None,
             effort: None,
             estimator,
             store_io: None,

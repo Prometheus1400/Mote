@@ -44,9 +44,9 @@ use crate::context::{fn_appender, turn_appender};
 use crate::context_usage::WindowSource;
 use crate::contracts::{
     ActiveTurn, AgentMessage, Appender, ByteStore, CancelToken, CharEstimator, CommandHandler,
-    ControlReply, DirectModel, DirectRequest, Entry, ExtensionEntry, Fault, ForkRequest,
-    InvokeOutcome, Limits, Model, ModelAddress, ModelResolver, Observe, OutcomeData, Pending,
-    PendingInput, PendingTurn, Pos, Preview, QueueChange, Request, ResultOf, Services,
+    ConnectionHttp, ControlReply, DirectModel, DirectRequest, Entry, ExtensionEntry, Fault,
+    ForkRequest, InvokeOutcome, Limits, Model, ModelAddress, ModelResolver, Observe, OutcomeData,
+    Pending, PendingInput, PendingTurn, Pos, Preview, QueueChange, Request, ResultOf, Services,
     SessionBackend, SessionDescriptor, Status, StepEnd, Tools,
 };
 use crate::effort::{EffortChoice, EffortLevel};
@@ -593,6 +593,7 @@ impl PersistentHeadless {
             turn_diagnostics: Arc::new(Mutex::new(Vec::new())),
             weak_self: Mutex::new(None),
             provider_actions: Mutex::new(None),
+            connection_http: Mutex::new(None),
             launch_model: Mutex::new(None),
             branch_cache: Mutex::new(None),
             retry: Mutex::new(RetryPolicy::DEFAULT),
@@ -617,6 +618,13 @@ impl PersistentHeadless {
     /// with the caller's settings/auth implementation.
     pub fn with_provider_actions(self, actions: Arc<dyn ProviderActions>) -> PersistentHeadless {
         self.core.set_provider_actions(actions);
+        self
+    }
+
+    /// Install authenticated HTTP bound to the user's provider connections
+    /// (`mote.http`). Must be called before plugins use it.
+    pub fn with_connection_http(self, http: Arc<dyn ConnectionHttp>) -> PersistentHeadless {
+        self.core.set_connection_http(http);
         self
     }
 
@@ -708,6 +716,7 @@ pub struct HeadlessCore {
     mcp: Mutex<Option<Arc<McpHub>>>,
     state: Mutex<State>,
     provider_actions: Mutex<Option<Arc<dyn ProviderActions>>>,
+    connection_http: Mutex<Option<Arc<dyn ConnectionHttp>>>,
     launch_model: Mutex<Option<ModelKey>>,
     op_lock: Arc<tokio::sync::Mutex<()>>,
     /// A `!` command is running (see `headless::shell`).
@@ -738,6 +747,14 @@ impl HeadlessCore {
     /// provider commands report a clear fault until wired.
     pub fn set_provider_actions(&self, actions: Arc<dyn ProviderActions>) {
         *self.provider_actions.lock().unwrap() = Some(actions);
+    }
+
+    pub fn set_connection_http(&self, http: Arc<dyn ConnectionHttp>) {
+        *self.connection_http.lock().unwrap() = Some(http);
+    }
+
+    fn connection_http(&self) -> Option<Arc<dyn ConnectionHttp>> {
+        self.connection_http.lock().unwrap().clone()
     }
 
     /// Replace how failed model requests are retried, from the next turn.
@@ -808,6 +825,7 @@ impl HeadlessCore {
                     state.byte_store.clone(),
                 )
             };
+            let connection_http = core.connection_http();
             let Some((generation, cancel)) = stamp else {
                 return fallback();
             };
@@ -823,6 +841,7 @@ impl HeadlessCore {
             }
             services.tools = tools.map(|tools| Arc::new(tools) as Arc<dyn Tools>);
             services.direct_model = direct_model;
+            services.connection_http = connection_http;
             services.store_io = byte_store.map(|store| store as Arc<dyn ByteStore>);
             let session_id = core.session_id();
             services.effort = session_id.map(|id| core.effort_control(id, generation));
@@ -2069,6 +2088,7 @@ impl HeadlessCore {
         checks: Vec<CheckRef>,
         tools: CheckedTools,
         direct_model: Option<Arc<dyn DirectModel>>,
+        connection_http: Option<Arc<dyn ConnectionHttp>>,
         report: ReportFailure,
     ) -> Option<crate::agent_loop::CompletionHook> {
         if checks.is_empty() {
@@ -2079,6 +2099,7 @@ impl HeadlessCore {
             let checks = checks.clone();
             let tools = tools.clone();
             let direct_model = direct_model.clone();
+            let connection_http = connection_http.clone();
             let report = Arc::clone(&report);
             Box::pin(async move {
                 let generation = loaded.host.generation();
@@ -2089,6 +2110,7 @@ impl HeadlessCore {
                 services.appender = Some(turn_appender(Arc::clone(&turn)));
                 services.tools = Some(Arc::new(tools) as Arc<dyn Tools>);
                 services.direct_model = direct_model;
+                services.connection_http = connection_http;
                 let mut outcomes = Vec::new();
                 for check in &checks {
                     let req = InvokeRequest::new(
@@ -2192,6 +2214,7 @@ impl HeadlessCore {
         let session = Arc::clone(session);
         let tools = tools.clone();
         let direct_model = self.state.lock().unwrap().direct_model.clone();
+        let connection_http = self.connection_http();
         tools.set_history(Some(session.live_view()));
         let turn_appender_arc = turn_appender(Arc::clone(&turn));
         tools.set_appender(Some(Arc::clone(&turn_appender_arc)));
@@ -2229,12 +2252,14 @@ impl HeadlessCore {
         let listener_loaded = Arc::clone(&loaded);
         let listener_tools = tools.clone();
         let listener_direct = direct_model.clone();
+        let listener_http = connection_http.clone();
         let listener_turn = Arc::clone(&turn);
         let listener_report = Arc::clone(&report);
         let after_outcome: crate::agent_loop::OutcomeHook = Arc::new(move |call, outcome, pos| {
             let listener_loaded = Arc::clone(&listener_loaded);
             let listener_tools = listener_tools.clone();
             let listener_direct = listener_direct.clone();
+            let listener_http = listener_http.clone();
             let listener_turn = Arc::clone(&listener_turn);
             let listener_report = Arc::clone(&listener_report);
             let session = Arc::clone(&listener_session);
@@ -2259,6 +2284,7 @@ impl HeadlessCore {
                 services.appender = Some(turn_appender(listener_turn));
                 services.tools = Some(Arc::new(listener_tools) as Arc<dyn Tools>);
                 services.direct_model = listener_direct;
+                services.connection_http = listener_http;
                 let status = match outcome.status {
                     Status::Succeeded => "succeeded",
                     Status::Rejected => "rejected",
@@ -2308,6 +2334,7 @@ impl HeadlessCore {
             checks,
             tools.clone(),
             direct_model,
+            connection_http,
             Arc::clone(&report),
         );
         let hooks = LoopHooks {

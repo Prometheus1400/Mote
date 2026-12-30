@@ -1777,6 +1777,50 @@ function mote.model.request(request) end
 ---@return MoteUsableModel[]
 function mote.model.list() end
 
+---@class MoteHttpRequest
+---@field connection string a connected connection (`chatgpt`, `api-key`, `anthropic`, `opencode-go`, or a name from `connections.json`) whose credential authenticates the call
+---@field url string `https://…` on the connection's provider origin, or a root-relative path such as `/api/v1/key` on that origin
+---@field method? "GET"|"POST" defaults to `"GET"`
+---@field headers? table<string, string> extra headers; credential, cookie and framing headers are refused
+---@field body? string request body, POST only
+---@field timeout_ms? number 100–60000, defaults to 15000
+---@field max_bytes? number largest response body to read, 1–4194304, defaults to 512000
+
+---@class MoteHttpResponse
+---@field status number HTTP status
+---@field headers table<string, string> lowercase header names (`set-cookie` is omitted; repeated values are joined with `, `)
+---@field body string the response body
+
+---`mote.http` — HTTP with a connection's own credential.
+---
+---Credentials stay in Rust: Mote injects them for `connection`, checks that
+---the URL is on that connection's origin (or resolves a leading `/path`
+---against it), and refuses redirects, cross-origin URLs and bodies past
+---`max_bytes`. Only `GET` and `POST` are supported, and the request fails with
+---an error on network failure, a timeout, or when no credential is stored.
+---
+---```lua
+---mote.commands.register("key-spend", function()
+---    local ok, reply = pcall(mote.http.request, {
+---        connection = "openrouter",
+---        url = "/api/v1/key",
+---    })
+---    if not ok then
+---        mote.ui.notify(tostring(reply), { level = "error" })
+---        return
+---    end
+---    mote.ui.notify(("HTTP %d: %s"):format(reply.status, reply.body))
+---end)
+---```
+---@class MoteHttpApi
+mote.http = {}
+
+---Make an authenticated GET or POST to `connection`'s provider origin. Yields
+---until the request finishes; call it from a command, timer or event callback.
+---@param request MoteHttpRequest
+---@return MoteHttpResponse
+function mote.http.request(request) end
+
 ---Session reasoning-effort view. `requested` is the confirmed choice
 ---(`default` or a level). `effective` is the level the next request resolves
 ---to; it is nil for the provider default. `pending` is an unconfirmed save,

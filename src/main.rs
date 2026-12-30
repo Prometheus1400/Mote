@@ -1271,6 +1271,7 @@ async fn run() -> anyhow::Result<()> {
         options,
     )
     .with_provider_actions(runtime.clone())
+    .with_connection_http(runtime.clone())
     .with_mcp(hub)
     .with_settings_root(paths.config.clone())
     .with_plugin_paths(paths.plugins(cli.init.as_deref()));

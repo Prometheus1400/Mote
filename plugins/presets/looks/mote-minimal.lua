@@ -247,6 +247,13 @@ return function(mote)
 			tokens = { title = "text.primary", command = "text.primary" },
 		},
 		stash = { line = { tokens = { label = "text.muted" } } },
+		-- Footer only, quiet and after context so a narrow terminal cuts it first.
+		usage = {
+			icon = "",
+			separator = " · ",
+			tokens = { dim = "text.muted", accent = "text.muted", success = "text.muted" },
+			dashboard = false,
+		},
 		ask = {
 			widget = {
 				mark = "· ",

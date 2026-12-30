@@ -57,6 +57,10 @@
       "path": "plugins/presets",
       "description": "Complete looks, switched with /preset"
     },
+    "mote.usage": {
+      "path": "plugins/usage",
+      "description": "Subscription limits and API balances from provider usage endpoints and probes, in the footer, dashboard or a widget"
+    },
     "mote.vim": {
       "path": "plugins/vim",
       "description": "Vim editing for the composer"

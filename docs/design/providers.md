@@ -36,6 +36,14 @@ A **connection** is an account or key for one provider. A **route** is a connect
 - **Silence.** A read may stall for ten minutes, against one minute for a built-in provider: a local model can take that long to read a prompt. Cancelling still works at once.
 - **Effort.** Only the user knows what these models take, so a model has the levels its `efforts` lists and no others. Without the list, and for an unlisted model, only the provider's default is available. The OpenAI formats send the level in their own field, with `off` as `none`. Anthropic-compatible servers get adaptive thinking and `output_config.effort`, or disabled thinking for `off`. Mote sets these fields itself, because `genai` chooses them by model name, which says nothing about another server's models. Token budgets are not offered.
 
+### Provider usage and account requests
+
+`mote.http.request` lets an extension ask a provider's usage, quota or balance endpoints without the credential ever reaching Lua. It is not a general fetch: the host resolves the named connection's credential in Rust, restricts the URL to that connection's origins and refuses redirects.
+
+- **Origins.** A configured connection may call only the origin of its `connections.json` `base_url`; a root-relative `url` such as `"/api/v1/key"` resolves against that origin. The built-in connections have fixed origins: `chatgpt` allows `https://chatgpt.com` and `https://api.openai.com`, `api-key` `https://api.openai.com`, `anthropic` `https://api.anthropic.com` and `opencode-go` `https://opencode.ai`.
+- **Credentials and headers.** Rust sets the connection's own auth (`Bearer` or its configured header) and ignores caller headers named `authorization`, `x-api-key`, `cookie`, `host` or `content-length`. For ChatGPT OAuth tokens it also sends the `ChatGPT-Account-Id` claim from the token's JWT. A root-relative or cross-origin URL outside the allowlist, and any 3xx redirect response, fail the call.
+- **Bounds.** `timeout_ms` defaults to 15,000 (100 to 60,000) and `max_bytes` to 512,000 (at most 4 MiB). `Set-Cookie` response headers are dropped.
+
 Compatible servers differ from the documented format. [`chat_completions.rs`](../../src/providers/chat_completions.rs) holds the shared Chat Completions code, with a strict dialect for Go's DeepSeek models and a compatible one for other Go chat models and configured endpoints. The compatible one accepts a missing `[DONE]`, choice index or tool-call index, `stop` after a tool call, and running usage totals. It still needs an explicit finish reason, and releases no tool call from a reply that was cut off. Chat Completions reasoning goes back to the server under the field name it arrived in. An unsigned Anthropic-compatible thinking block is not replayable.
 
 ## OpenCode Go

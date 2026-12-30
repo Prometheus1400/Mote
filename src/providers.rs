@@ -304,7 +304,8 @@ impl Credential {
         }
     }
 
-    pub(crate) fn secret(&self) -> &str {
+    /// The secret itself. Never log it.
+    pub fn secret(&self) -> &str {
         &self.secret
     }
 
@@ -481,7 +482,7 @@ pub enum RequestAuth {
 
 impl RequestAuth {
     /// The header that carries `secret`, if any.
-    pub(crate) fn header(&self, secret: &str) -> Option<(String, String)> {
+    pub fn header(&self, secret: &str) -> Option<(String, String)> {
         match self {
             RequestAuth::Bearer => Some(("authorization".to_string(), format!("Bearer {secret}"))),
             RequestAuth::Header(name) => Some((name.clone(), secret.to_string())),
