@@ -52,7 +52,8 @@ def mentions(files, timeout):
 
 def window(manager, tokens=100000):
     return test("bench", "infinite_context_window_bench::window_latency",
-                [f"window {manager} {tokens} tokens: {one}" for one in ("first request", "later requests")],
+                [f"window {manager} {tokens} tokens: {one}" for one in
+                 ("first request", "later requests", "first preparation", "later preparations")],
                 300, MOTE_MANAGER=manager, MOTE_WINDOW_TOKENS=str(tokens))
 
 
@@ -80,6 +81,27 @@ def terminal(mib, backends, timeout):
                   expect, timeout)
 
 
+def launch(counts):
+    expect = [f"launch {backend} with {count} saved sessions: {one}" for backend in ("sqlite", "jsonl")
+              for count in counts for one in ("prompt", "typed text")]
+    return driver("launch with saved sessions", "06-session-resume/interactive/run.py",
+                  ["--binary", "{binary}", "--saved", *map(str, counts), "--backends", "sqlite", "jsonl", "--repeat", "5"],
+                  expect, 600)
+
+
+def stream(kib):
+    """A long streamed reply, which the model sends as fast as the screen takes it, or on a clock."""
+    paragraph = "one paragraph, in step" if kib <= 100 else "one paragraph, last 100 deltas"
+    whole = ["prose, in step", "code block, in step", "prose, steady", "prose, steady, slow filter"]
+    whole += [paragraph] if kib <= 100 else []
+    expect = [f"stream {kib} KiB, {mode}: {one}" for mode in whole for one in ("total", "total per delta")]
+    expect += [f"stream {kib} KiB, {mode}: a delta at the end"
+               for mode in ("prose, in step", "code block, in step", paragraph)]
+    expect += [f"stream {kib} KiB, {mode}: behind at the end" for mode in ("prose, steady", "prose, steady, slow filter")]
+    return test("bench", "stream_preview_bench::stream_preview_cost", expect, 900,
+                MOTE_STREAM_KIB=str(kib), MOTE_STREAM_REPEAT="1")
+
+
 def startup():
     routes = ["scripted-empty", "scripted-warm", "chatgpt-empty", "chatgpt-warm", "go-empty", "go-warm"]
     what = ["spawn_to_first_prompt", "spawn_to_sentinel_echo", "sentinel_echo_latency"]
@@ -100,6 +122,9 @@ NIGHTLY = PR + [
     terminal(10, ["sqlite", "jsonl"], 600),
     terminal(100, ["sqlite", "jsonl"], 1200),
     startup(),
+    launch([0, 1000, 10000]),
+    stream(10),
+    stream(100),
     test("bench", "notice_replay_bench::notice_replay_cost",
          [f"replay of 512 notices: {name}" for name in ("native", "trivial notifier", "codex notifier")], 300),
     test("ui", "transcript_expansion::bench_toggle_to_finished_replay",
@@ -112,8 +137,8 @@ NIGHTLY = PR + [
     test("ui", "looks::look_switch_cost", ["look switch after 120 turns"], 600),
     test("bench", "tool_row_bench::cost_of_a_redraw", ["redraw of 10 calls: "], 600),
 ]
-# Needs about 10 GiB of disk under TMPDIR, and time.
-STRESS = [infinite_context(1000, 5400), storage(1000, 7200), terminal(1000, ["sqlite"], 5400)]
+# Needs about 10 GiB of disk under TMPDIR, 6 GiB of memory, and time.
+STRESS = [infinite_context(1000, 5400), storage(1000, 7200), terminal(1000, ["sqlite"], 5400), stream(1000)]
 TIERS = {"pr": PR, "nightly": NIGHTLY, "stress": STRESS}
 
 

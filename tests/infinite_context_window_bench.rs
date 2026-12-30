@@ -1,5 +1,6 @@
 //! Offline probe: time from a finished reply to the next request, with a large
-//! unfolded context. MOTE_WINDOW_TOKENS sets its size; MOTE_MANAGER is
+//! unfolded context, and the part of it that prepares the request, which is
+//! where `context.select` runs. MOTE_WINDOW_TOKENS sets its size; MOTE_MANAGER is
 //! `infinite-context` or `default`. See experiments/06-session-resume/infinite-context.md.
 
 use mote::headless::PreparedRoute;
@@ -7,8 +8,11 @@ use std::{
     io::Write,
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
+
+use tracing_subscriber::layer::{Context, SubscriberExt};
+use tracing_subscriber::{Layer, Registry, registry::LookupSpan};
 
 use mote::{
     contracts::{
@@ -19,7 +23,7 @@ use mote::{
 };
 use tempfile::TempDir;
 
-use crate::measure::millis;
+use crate::measure::{millis, times};
 use crate::seeded_store::seed;
 
 const STEPS: usize = 12;
@@ -93,6 +97,35 @@ impl ModelResolver for Resolver {
             model: "bench-script".into(),
             connection: "offline".into(),
         })
+    }
+}
+
+/// The time from the start of each step's preparation to its finished request,
+/// from the trace events that Mote logs.
+struct Preparations(Arc<Mutex<Vec<Duration>>>);
+
+impl<S> Layer<S> for Preparations
+where
+    S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+{
+    fn on_new_span(
+        &self,
+        _: &tracing::span::Attributes<'_>,
+        id: &tracing::span::Id,
+        context: Context<'_, S>,
+    ) {
+        let span = context.span(id).expect("a new span");
+        if span.name() == "prepare" {
+            span.extensions_mut().insert(Instant::now());
+        }
+    }
+
+    fn on_event(&self, event: &tracing::Event<'_>, context: Context<'_, S>) {
+        if event.metadata().name() == "prepare.finished" {
+            let span = context.event_span(event).expect("inside its span");
+            let started = *span.extensions().get::<Instant>().expect("timed");
+            self.0.lock().unwrap().push(started.elapsed());
+        }
     }
 }
 
@@ -201,6 +234,11 @@ async fn window_latency() {
         observe: Arc::new(|_, _| {}),
     });
     client.resume("bench").await.expect("resume");
+    let preparations = Arc::new(Mutex::new(Vec::new()));
+    // The test's runtime has one thread, so this sees the whole turn.
+    let _traced = tracing::subscriber::set_default(
+        Registry::default().with(Preparations(Arc::clone(&preparations))),
+    );
     *model.last_reply.lock().unwrap() = Some(Instant::now());
     client.turn("continue".into()).await.expect("turn");
     let gaps = model.gaps_us.lock().unwrap().clone();
@@ -210,6 +248,10 @@ async fn window_latency() {
     let name = format!("window {manager} {tokens} tokens");
     millis(&format!("{name}: first request"), &gaps[..1]);
     millis(&format!("{name}: later requests"), &gaps[1..]);
+    let preparations = preparations.lock().unwrap().clone();
+    assert_eq!(preparations.len(), STEPS, "one preparation for each step");
+    times(&format!("{name}: first preparation"), &preparations[..1]);
+    times(&format!("{name}: later preparations"), &preparations[1..]);
     {
         let last = model.previous.lock().unwrap();
         println!(
