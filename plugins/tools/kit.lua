@@ -384,17 +384,18 @@ return function(mote)
 			if sign == "+" then background = "diff.addedBackground" end
 			if sign == "-" then background = "diff.removedBackground" end
 			local emphasis = sign == "+" and "diff.addedEmphasis" or "diff.removedEmphasis"
-			local spans = {
-				kit.span(indent .. right_align(number_text(row.number), digits) .. " ", "text.muted", nil, background),
-				kit.span(sign .. " ", signs and signs[sign] or "text.muted", nil, background),
-			}
+			local spans = {}
+			if indent ~= "" then spans[#spans + 1] = kit.span(indent, "text.muted") end
+			spans[#spans + 1] =
+				kit.span(right_align(number_text(row.number), digits) .. " ", "text.muted", nil, background)
+			spans[#spans + 1] = kit.span(sign .. " ", signs and signs[sign] or "text.muted", nil, background)
 			for _, part in ipairs(row.spans or {}) do
 				if type(part) == "table" then
 					spans[#spans + 1] =
 						kit.span(part.text, part.token or "text.primary", nil, part.changed and emphasis or background)
 				end
 			end
-			out[#out + 1] = kit.line(kit.fit(spans, width), background and { background = background } or nil)
+			out[#out + 1] = kit.line(kit.fit(spans, width))
 		end
 		local omitted = math.max(0, math.floor(total) - #shown)
 		if omitted > 0 then

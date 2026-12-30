@@ -97,7 +97,12 @@ inside(
 	} }
 	local lines = kit.diff_lines(call, 40, "  ")
 	eq(texts(lines), { "   9 - old", "  10 + new", "  … +10 lines" })
-	eq({ lines[1].background, lines[2].background }, { "diff.removedBackground", "diff.addedBackground" })
+	eq({ lines[1].background, lines[2].background }, { nil, nil })
+	eq(lines[1].spans[1].text, "  ")
+	eq(lines[1].spans[1].background, nil)
+	eq(lines[1].spans[2].text, " 9 - ")
+	eq(lines[1].spans[2].background, "diff.removedBackground")
+	eq(lines[2].spans[2].background, "diff.addedBackground")
 	eq(lines[1].spans[#lines[1].spans].background, "diff.removedEmphasis")
 	eq(lines[2].spans[#lines[2].spans].token, "syntax.keyword")
 	eq(texts(kit.diff_lines(call, 40, "", 1)), { "9 - old", "… +11 lines" })

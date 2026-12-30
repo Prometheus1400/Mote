@@ -112,8 +112,16 @@ test("an edit is a block in the summary, and keeps its detail in the full view",
 	local header = find(full, "▸ edit src/lib.rs")
 	has(full[header], "+1 -1")
 	eq(all[header].background, nil)
-	eq(all[row_of(full, "1 - old")].background, "diff.removedBackground")
-	eq(all[row_of(full, "1 + new")].background, "diff.addedBackground")
+	local removed_full = all[row_of(full, "1 - old")]
+	eq(removed_full.background, nil)
+	for _, part in ipairs(removed_full) do
+		eq(part.background, "diff.removedBackground")
+	end
+	local added_full = all[row_of(full, "1 + new")]
+	eq(added_full.background, nil)
+	for _, part in ipairs(added_full) do
+		eq(part.background, "diff.addedBackground")
+	end
 	eq(all[find(full, "Replaced 1 occurrence")].background, nil)
 end)
 

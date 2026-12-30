@@ -1498,19 +1498,23 @@ pub fn diff_styled_lines(rows: &[DiffRow], width: usize) -> Vec<StyledLine> {
         let number = row.new_line.or(row.old_line).unwrap_or(0);
         let first_prefix = format!("{number:>number_width$} {} ", row.sign);
         let continuation = " ".repeat(gutter_width);
-        let mut body = StyledLine::new(vec![Span::new(row.text.clone(), row.text_token.clone())]);
-        body.background = row.background_token.clone();
+        let styled = |text: String| {
+            let mut span = Span::new(text, row.text_token.clone());
+            span.background = row.background_token.clone();
+            span
+        };
+        // The background belongs to the diff's spans, not the line, so any
+        // indent added before the first column stays plain.
+        let body = StyledLine::new(vec![styled(row.text.clone())]);
         for (index, chunk) in wrap_styled_line(&body, body_width).into_iter().enumerate() {
             let prefix = if index == 0 {
                 first_prefix.clone()
             } else {
                 continuation.clone()
             };
-            let mut spans = vec![Span::new(prefix, row.text_token.clone())];
+            let mut spans = vec![styled(prefix)];
             spans.extend(chunk.spans);
-            let mut line = StyledLine::new(spans);
-            line.background = row.background_token.clone();
-            out.push(line);
+            out.push(StyledLine::new(spans));
         }
     }
     out

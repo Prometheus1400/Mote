@@ -1441,18 +1441,24 @@ async fn expanded_history_keeps_full_recorded_details_children_and_orphan_outcom
         .iter()
         .find(|line| line.plain_text() == "1 - old")
         .expect("history keeps structured diff rows");
-    assert_eq!(
-        removed.background.as_ref().unwrap().as_str(),
-        tokens::DIFF_REMOVED_BACKGROUND
-    );
+    assert_eq!(removed.background, None);
+    for span in &removed.spans {
+        assert_eq!(
+            span.background.as_ref().unwrap().as_str(),
+            tokens::DIFF_REMOVED_BACKGROUND
+        );
+    }
     let added = rows
         .iter()
         .find(|line| line.plain_text() == "1 + new")
         .expect("history keeps structured additions");
-    assert_eq!(
-        added.background.as_ref().unwrap().as_str(),
-        tokens::DIFF_ADDED_BACKGROUND
-    );
+    assert_eq!(added.background, None);
+    for span in &added.spans {
+        assert_eq!(
+            span.background.as_ref().unwrap().as_str(),
+            tokens::DIFF_ADDED_BACKGROUND
+        );
+    }
     let child = rows
         .iter()
         .find(|line| line.plain_text() == "   × grep shell-child  failed")
