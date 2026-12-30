@@ -301,9 +301,11 @@ pub struct TranscriptReplay {
     pub stats: ReplayStats,
 }
 
-/// Starting row candidate for retained replay, pending measurements.
+/// Rendered display-row budget for a collapsed replay.
 pub const TRANSCRIPT_ROW_BUDGET: usize = 4000;
-/// Bounded source bytes retained for one replay pass.
+/// Source-byte budget for the committed preview and oversized prose text in a
+/// collapsed replay. Raw tool outcomes and extension payloads are never cut by
+/// it; rendered rows bound the window and segments release raw records.
 pub const TRANSCRIPT_SOURCE_BYTE_BUDGET: usize = 1024 * 1024;
 /// Bounded display-only replay notices (count and UTF-8 bytes).
 pub(super) const REPLAY_NOTICE_LIMIT: usize = 512;
@@ -311,22 +313,23 @@ pub(super) const REPLAY_NOTICE_BYTE_BUDGET: usize = 64 * 1024;
 pub(super) const TRANSCRIPT_STREAM_BYTE_BUDGET: usize = 32 * 1024;
 /// While thinking is shown, the unaccepted step occupies only the live area.
 const LIVE_THINKING_TAIL_BYTES: usize = 32 * 1024;
-/// Expanded replays (Ctrl+O) keep a larger, still bounded, window.
+/// Expanded replays (Ctrl+O) keep a larger, still bounded, row window.
 pub const EXPANDED_ROW_BUDGET: usize = 8000;
 pub const EXPANDED_SOURCE_BYTE_BUDGET: usize = 4 * 1024 * 1024;
-/// `/history n` raises the row and source caps; `/history all` removes them.
+/// `/history n` selects the newest `n` records up to a safety row cap and a
+/// prose text fit cap; `/history all` removes row and record caps.
 pub const HISTORY_ROW_CAP: usize = 50_000;
 pub const HISTORY_SOURCE_BYTE_CAP: usize = 32 * 1024 * 1024;
 
 /// How much older history a replay reads beyond the default window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HistoryDepth {
-    /// The newest part of the session within the mode's budget.
+    /// The newest part of the session within the mode's row budget.
     #[default]
     Newest,
     /// The newest `n` records (`/history n`).
     Records(usize),
-    /// The entire session, without row, source or record caps (`/history all`).
+    /// The entire session, without row or record caps (`/history all`).
     All,
 }
 
@@ -338,11 +341,14 @@ pub struct ReplayView {
     pub history: HistoryDepth,
 }
 
-/// Row, byte and record caps for one replay pass.
+/// Row, per-record source and record caps for one replay pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ReplayBudget {
+    /// Display rows kept in the final rebuilt window.
     pub rows: usize,
+    /// Committed preview suffix budget and prose text fit budget.
     pub source_bytes: usize,
+    /// History records selected (`usize::MAX` unless `/history n`).
     pub records: usize,
 }
 
@@ -373,15 +379,25 @@ impl ReplayView {
     }
 }
 
-/// Counters returned with every [`TranscriptReplay`] for 9B/9E
-/// instrumentation and offline tests.
+/// Counters returned with every [`TranscriptReplay`] for instrumentation
+/// and offline tests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReplayStats {
     pub pages_read: usize,
+    /// Records returned by page reads (cumulative read work, including raw
+    /// outcomes released after their segment rendered).
     pub records_read: usize,
+    /// History records rendered into the candidate replay window.
     pub retained_records: usize,
+    /// Source bytes of rendered history records plus preview and stream source.
     pub retained_source_bytes: usize,
+    /// Peak raw source bytes held in the unrendered working set at once (plus
+    /// preview and stream source). Completed segments release raw records.
     pub peak_retained_bytes: usize,
+    /// Peak raw source bytes of the single bottom segment held open while
+    /// fetching toward its left semantic boundary. One indivisible tool group
+    /// can exceed normal batch bounds; closed groups above it are released.
+    pub peak_open_segment_bytes: usize,
     pub rendered_rows: usize,
     pub elapsed_nanos: u64,
     pub truncated: bool,

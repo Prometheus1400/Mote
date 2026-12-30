@@ -2549,12 +2549,6 @@ impl ToolHistorySummaryState {
         self.preserve_headers = true;
     }
 
-    /// Reset only the page-local pending call list before redrawing a
-    /// cumulative replay window.
-    pub(crate) fn clear_pending_calls(&mut self) {
-        self.pending_calls.clear();
-    }
-
     async fn render_call_summary(
         &mut self,
         loaded: &Loaded,
@@ -2763,6 +2757,7 @@ impl ToolHistorySummaryState {
         markdown_style: &MarkdownStyle,
         prefixes: &MessagePrefixes,
         breaks: &[Pos],
+        end_until: Option<Pos>,
     ) -> GroupedPage {
         let width = width.max(1);
         let limits = PresentationLimits::default();
@@ -2924,7 +2919,7 @@ impl ToolHistorySummaryState {
                 &pos_index,
                 floor,
                 records.len().saturating_sub(1),
-                None,
+                end_until,
                 width,
                 &limits,
             )
@@ -2941,9 +2936,17 @@ impl ToolHistorySummaryState {
         markdown_style: &MarkdownStyle,
         prefixes: &MessagePrefixes,
     ) -> Vec<ToolHistoryRecordRows> {
-        self.render_page_styled_with_breaks(loaded, records, width, markdown_style, prefixes, &[])
-            .await
-            .rows
+        self.render_page_styled_with_breaks(
+            loaded,
+            records,
+            width,
+            markdown_style,
+            prefixes,
+            &[],
+            None,
+        )
+        .await
+        .rows
     }
 
     /// Take calls that have not received a recorded outcome yet. Active
@@ -3050,6 +3053,7 @@ mod tests {
                 &MarkdownStyle::default(),
                 &MessagePrefixes::default(),
                 &[2],
+                None,
             )
             .await;
         let blocks = page.rows;

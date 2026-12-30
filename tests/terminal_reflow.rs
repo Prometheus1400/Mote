@@ -90,6 +90,15 @@ impl Fixture {
     }
 
     fn headless(&self, model: Arc<QueueModel>, init: Option<PathBuf>) -> Arc<PersistentHeadless> {
+        self.headless_with_window(model, init, 100_000)
+    }
+
+    fn headless_with_window(
+        &self,
+        model: Arc<QueueModel>,
+        init: Option<PathBuf>,
+        window: usize,
+    ) -> Arc<PersistentHeadless> {
         let events: Arc<Mutex<Vec<(TurnId, Event)>>> = Arc::new(Mutex::new(Vec::new()));
         let observe = {
             let events = Arc::clone(&events);
@@ -107,7 +116,7 @@ impl Fixture {
                 model: model as Arc<dyn Model>,
                 resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,
                 limits: Limits {
-                    window: 100_000,
+                    window,
                     reserve: 1_000,
                     framing: 100,
                 },
@@ -646,6 +655,59 @@ async fn bounded_replay_reports_older_history_and_keeps_the_newest_rows() {
         "replay itself never calls the model"
     );
     model.check_exhausted();
+    within(term.finish()).await.unwrap();
+    within(hl.shutdown()).await;
+}
+
+#[tokio::test]
+async fn resize_rebuild_keeps_rows_despite_large_hidden_tool_outputs() {
+    let fx = Fixture::new();
+    // 300 reads of a ~36 KiB file record >10 MiB of raw tool output whose
+    // collapsed summary fits well inside the 4,000-row rebuild budget.
+    let big = "x".repeat(36 * 1024) + "\n";
+    std::fs::write(fx.work.join("big.txt"), big).unwrap();
+    let model = QueueModel::new();
+    let calls: Vec<Call> = (0..300)
+        .map(|index| scripted_call(&format!("read-{index}"), "read", json!({"path": "big.txt"})))
+        .collect();
+    model.reply("", calls);
+    model.reply("FINAL-DONE-MARKER", vec![]);
+    let hl = fx.headless_with_window(Arc::clone(&model), None, 10_000_000);
+    within(hl.create("s1")).await.unwrap();
+    turn_ok(&hl, "READ-MANY-PROMPT").await;
+    model.check_exhausted();
+    let raw_store_bytes = session_bytes(&fx.store_root, "s1.jsonl").len();
+    assert!(raw_store_bytes > 10 * 1024 * 1024, "raw={raw_store_bytes}");
+
+    let term = RunningTerminal::start(&hl, loop_config(80, 24), None);
+    wait_for(|| any_committed_contains(&term.trace, "FINAL-DONE-MARKER")).await;
+    let before_replaces = replaced_count(&term.trace);
+    term.input.push(InputEvent::Resize {
+        width: 79,
+        height: 24,
+    });
+    wait_for(|| resize_seen(&term.trace, 79, 24)).await;
+    term.advance(Duration::from_millis(80));
+    wait_for(|| replaced_count(&term.trace) > before_replaces).await;
+    let replacement = latest_replaced(&term.trace);
+    assert!(
+        replacement
+            .iter()
+            .any(|line| line.contains("READ-MANY-PROMPT")),
+        "oldest prompt survives rebuild: {} rows",
+        replacement.len()
+    );
+    assert!(
+        replacement
+            .iter()
+            .any(|line| line.contains("FINAL-DONE-MARKER"))
+    );
+    assert!(
+        !replacement.iter().any(|line| line.contains(EARLIER_NOTICE)),
+        "all rows fit the row budget despite >10 MiB of raw outcomes"
+    );
+    assert!(replacement.len() <= TRANSCRIPT_ROW_BUDGET);
+
     within(term.finish()).await.unwrap();
     within(hl.shutdown()).await;
 }
