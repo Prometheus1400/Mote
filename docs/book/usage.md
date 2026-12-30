@@ -255,8 +255,10 @@ so far is kept. Calls are never replayed after a crash or cancellation.
 A script, or another tool that calls tools, that fails or is stopped also tells
 the model which of those calls ran. A stopped one is unresolved if the outcome
 of one of them is unknown.
-A turn reports completion only after the store saves its final record. If the
-save fails, Mote reports it and exits; changes to files remain.
+Mote saves a reply before it runs the tools the reply asks for, so a resumed
+session shows what was asked even if Mote died during a call. A turn reports
+completion only after the store saves its final record. If a save fails, Mote
+reports it and exits; changes to files remain.
 
 ### Rewind and fork
 

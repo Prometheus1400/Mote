@@ -304,14 +304,21 @@ async fn ctrl_o_mid_call_keeps_one_running_row_and_expands_the_result() {
 async fn escape_mid_call_shows_the_call_unresolved_once() {
     let fixture = Fixture::new();
     let hl = fixture.open(None).await;
-    fixture
-        .model
-        .reply("", vec![shell("s1", &waits_for("STOPPED", "never"))]);
+    let command = format!("touch started; {}", waits_for("STOPPED", "never"));
+    fixture.model.reply("", vec![shell("s1", &command)]);
     let terminal = Terminal::start(&hl);
     let running = turn(&hl, "stop it");
     terminal
         .wait("the running row", |s| s.contains("· $ "))
         .await;
+    // The row comes with the reply, the command only once that is saved.
+    let started = fixture.path("work/started");
+    within(async {
+        while !started.exists() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     terminal.input.push(InputEvent::Escape);
     let _ = within(running).await.expect("turn task panicked");
     let after = terminal
