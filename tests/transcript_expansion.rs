@@ -481,7 +481,7 @@ async fn hidden_thinking_does_not_spend_the_history_source_budget() {
     core.toggle_thinking();
     let visible = core.prepare_replay(port, None).await.unwrap();
     assert!(visible.stats.truncated);
-    assert!(visible.stats.retained_source_bytes <= TRANSCRIPT_SOURCE_BYTE_BUDGET);
+    assert!(visible.stats.retained_source_bytes > hidden.stats.retained_source_bytes);
     let text = joined(&visible.rows);
     assert!(
         text.contains("long thinking row") && text.contains("newest answer"),
@@ -584,4 +584,510 @@ async fn hidden_extension_record_does_not_split_a_tool_group() {
         replayed_rows(baseline, 2).await,
         "the outcome still pairs with its call across the hidden record"
     );
+}
+
+fn saved_notice(pos: Pos, text: &str, above_group: bool) -> Record {
+    Record {
+        pos,
+        entry: Entry::Extension(mote::contracts::ExtensionEntry {
+            owner: mote::contracts::NOTICE_OWNER.to_string(),
+            kind: mote::contracts::NOTICE_KIND.to_string(),
+            payload: serde_json::json!({
+                "text": text, "level": "info", "owner": "fixture", "above_group": above_group,
+            }),
+        }),
+    }
+}
+
+fn compact_group_plugin() -> &'static str {
+    r#"return { setup = function()
+        mote.ui.register_tool_group(function(ctx)
+            local rows = {}
+            for _, call in ipairs(ctx.calls) do
+                rows[#rows+1] = "MARK:" .. call.argument
+            end
+            return rows
+        end)
+    end }"#
+}
+
+fn read_group_records(
+    groups: usize,
+    calls_per_group: usize,
+    output_bytes: usize,
+) -> (Vec<Record>, usize) {
+    let mut records = Vec::new();
+    let mut pos: Pos = 0;
+    for group in 0..groups {
+        pos += 1;
+        records.push(user(pos, format!("prompt {group}")));
+        let calls: Vec<Call> = (0..calls_per_group)
+            .map(|index| Call {
+                id: format!("call-{group}-{index}"),
+                name: "read".to_string(),
+                args: format!(r#"{{"path":"path-{group}-{index}"}}"#),
+            })
+            .collect();
+        let call_ids: Vec<String> = calls.iter().map(|call| call.id.clone()).collect();
+        pos += 1;
+        records.push(assistant(pos, "", calls));
+        for (index, id) in call_ids.iter().enumerate() {
+            pos += 1;
+            let filler = format!("raw-output-{group}-{index}:");
+            let repeat = (output_bytes.saturating_sub(filler.len())) / 4;
+            let mut content = filler;
+            content.push_str(&"x".repeat(repeat * 4));
+            records.push(tool(pos, id, Status::Succeeded, &content));
+        }
+    }
+    (records, pos as usize)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn collapsed_large_hidden_outputs_keep_rows_and_release_raw_batches() {
+    let (records, count) = read_group_records(40, 25, 32 * 1024);
+    let host = lua_host(compact_group_plugin()).await;
+    let (all_port, _) = ReplayPort::new(records.clone());
+    let (port, _) = ReplayPort::new(records);
+    let mut core = TerminalCore::new(60, 24);
+    core.on_attached_replaying(snapshot(count as Pos));
+    let replay = core
+        .prepare_replay(port, Some(host.clone()))
+        .await
+        .expect("collapsed replay");
+    let body = joined(&replay.rows);
+    assert!(!replay.stats.truncated, "stats={:?}", replay.stats);
+    assert!(replay.rows.len() < TRANSCRIPT_ROW_BUDGET);
+    assert_eq!(body.matches("MARK:").count(), 1_000, "every read kept");
+    assert!(!body.contains("raw-output-"), "raw outcomes stay hidden");
+    assert!(body.contains("path-0-0") && body.contains("path-39-24"));
+    assert!(replay.stats.retained_source_bytes > 30 * 1024 * 1024);
+    assert!(
+        replay.stats.peak_retained_bytes < 8 * 1024 * 1024
+            && replay.stats.peak_retained_bytes * 4 < replay.stats.retained_source_bytes,
+        "peak raw working set should stay bounded while releasing raw batches: {:#?}",
+        replay.stats
+    );
+
+    let mut all_core = TerminalCore::new(60, 24);
+    all_core.on_attached_replaying(snapshot(count as Pos));
+    all_core.set_history_depth(HistoryDepth::All);
+    let all = all_core
+        .prepare_replay(all_port, Some(host))
+        .await
+        .expect("unlimited replay");
+    assert_eq!(joined(&all.rows), body);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn collapsed_large_hidden_outputs_stop_at_row_budget_without_loading_all() {
+    let (records, count) = read_group_records(240, 25, 16 * 1024);
+    let total_records = records.len();
+    let host = lua_host(compact_group_plugin()).await;
+    let (port, pages) = ReplayPort::new(records);
+    let mut core = TerminalCore::new(60, 24);
+    core.on_attached_replaying(snapshot(count as Pos));
+    let replay = core
+        .prepare_replay(port, Some(host))
+        .await
+        .expect("bounded replay");
+    let body = joined(&replay.rows);
+    assert!(replay.stats.truncated, "stats={:?}", replay.stats);
+    assert_eq!(replay.rows.len(), TRANSCRIPT_ROW_BUDGET);
+    assert!(body.contains("older messages hidden"));
+    assert!(body.contains("path-239-24"), "newest call kept");
+    assert!(
+        !body.contains("path-0-0"),
+        "oldest call dropped by row budget"
+    );
+    assert!(replay.stats.records_read < total_records);
+    assert_eq!(
+        replay.stats.pages_read,
+        pages.load(std::sync::atomic::Ordering::SeqCst)
+    );
+    assert!(
+        replay.stats.peak_retained_bytes < 8 * 1024 * 1024,
+        "peak={} should stay far below the raw tail size",
+        replay.stats.peak_retained_bytes
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn tool_group_spanning_multiple_pages_draws_once_with_custom_look() {
+    // 600 consecutive assistant(one read) + outcome pairs form ONE tool group
+    // with no User boundary between them (1,202 records across 19 pages).
+    let count = 600usize;
+    fn push_at(records: &mut Vec<Record>, pos: &mut Pos, entry: Entry) {
+        *pos += 1;
+        records.push(Record { pos: *pos, entry });
+    }
+    let mut records = Vec::new();
+    let mut pos: Pos = 0;
+    push_at(
+        &mut records,
+        &mut pos,
+        Entry::User("group start".to_string()),
+    );
+    for index in 0..count {
+        let call = Call {
+            id: format!("c{index}"),
+            name: "read".to_string(),
+            args: format!(r#"{{"path":"f{index:04}"}}"#),
+        };
+        push_at(
+            &mut records,
+            &mut pos,
+            Entry::Assistant(mote::contracts::Reply {
+                thinking: String::new(),
+                sources: Vec::new(),
+                effort: None,
+                replay: None,
+                usage: None,
+                metadata: None,
+                text: String::new(),
+                calls: vec![call],
+            }),
+        );
+        push_at(
+            &mut records,
+            &mut pos,
+            Entry::Tool(mote::contracts::Outcome::new(
+                format!("c{index}"),
+                Status::Succeeded,
+                format!("out-{index}"),
+            )),
+        );
+    }
+    push_at(&mut records, &mut pos, Entry::User("group end".to_string()));
+    let last = pos;
+    let host = lua_host(
+        r#"return { setup = function()
+            mote.ui.register_tool_group(function(ctx)
+                local paths = {}
+                for _, call in ipairs(ctx.calls) do paths[#paths+1] = call.argument end
+                return { "ONEGROUP(" .. #ctx.calls .. "):" .. table.concat(paths, ",") }
+            end)
+        end }"#,
+    )
+    .await;
+    let (port, _) = ReplayPort::new(records);
+    let mut core = TerminalCore::new(10_000, 24);
+    core.on_attached_replaying(snapshot(last));
+    let replay = core
+        .prepare_replay(port, Some(host))
+        .await
+        .expect("cross-page group replay");
+    let body = joined(&replay.rows);
+    assert_eq!(
+        body.matches("ONEGROUP(").count(),
+        1,
+        "the 600-call group must reach the custom look once: {body}"
+    );
+    let expected_paths: Vec<String> = (0..count).map(|i| format!("f{i:04}")).collect();
+    assert!(
+        body.contains(&format!("ONEGROUP({count}):{}", expected_paths.join(","))),
+        "all 600 calls and outcomes stay in one group: {body}"
+    );
+    assert!(
+        !body.contains("orphan") && !replay.stats.truncated,
+        "{body}"
+    );
+    let start = body.find("group start").unwrap();
+    let group = body.find("ONEGROUP(").unwrap();
+    let end = body.find("group end").unwrap();
+    assert!(start < group && group < end);
+    assert!(replay.stats.peak_open_segment_bytes > 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn raw_working_set_stays_bounded_between_closed_groups_without_users() {
+    // 120 groups of 8 pairs separated by text-only assistant boundaries (no
+    // Users), each outcome 64 KiB: ~60 MiB of raw outcomes in total.
+    let compact = r#"return { setup = function()
+        mote.ui.register_tool_group(function(ctx)
+            return { "GRP(" .. #ctx.calls .. ")" }
+        end)
+    end }"#;
+    let host = lua_host(compact).await;
+    let mut records = Vec::new();
+    let mut pos: Pos = 0;
+    for group in 0..120 {
+        for call_index in 0..8 {
+            let id = format!("g{group}-c{call_index}");
+            pos += 1;
+            records.push(assistant(
+                pos,
+                "",
+                vec![Call {
+                    id: id.clone(),
+                    name: "read".to_string(),
+                    args: format!(r#"{{"path":"{id}"}}"#),
+                }],
+            ));
+            pos += 1;
+            let content = format!("group-{group}-out-{call_index}:") + &"q".repeat(64 * 1024);
+            records.push(tool(pos, &id, Status::Succeeded, &content));
+        }
+        pos += 1;
+        records.push(assistant(
+            pos,
+            format!("boundary prose {group}"),
+            Vec::new(),
+        ));
+    }
+    let last = pos;
+    let total_source_bytes: usize = records
+        .iter()
+        .map(|record| match &record.entry {
+            Entry::Tool(outcome) => outcome.content.len(),
+            _ => 0,
+        })
+        .sum();
+    let (port, _) = ReplayPort::new(records);
+    let mut core = TerminalCore::new(80, 24);
+    core.on_attached_replaying(snapshot(last));
+    let replay = core
+        .prepare_replay(port, Some(host))
+        .await
+        .expect("closed groups replay");
+    let body = joined(&replay.rows);
+    assert_eq!(
+        body.matches("GRP(").count(),
+        120,
+        "120 intact groups: {body}"
+    );
+    assert_eq!(body.matches("GRP(8)").count(), 120);
+    assert!(!replay.stats.truncated, "stats={:?}", replay.stats);
+    assert!(replay.stats.retained_source_bytes > total_source_bytes);
+    assert!(
+        replay.stats.peak_open_segment_bytes < 16 * 1024 * 1024
+            && replay.stats.peak_retained_bytes < 16 * 1024 * 1024,
+        "closed groups must release raw between group boundaries: {:#?}",
+        replay.stats
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn raw_working_set_stays_bounded_when_boundary_prose_carries_next_calls() {
+    // Audit variant: boundary prose sits on each group's first call-bearing
+    // assistant rather than a separate prose-only record. Each prose+calls
+    // assistant flushes the previous group and starts the next one.
+    let compact = r#"return { setup = function()
+        mote.ui.register_tool_group(function(ctx)
+            return { "GRP(" .. #ctx.calls .. ")" }
+        end)
+    end }"#;
+    let host = lua_host(compact).await;
+    let mut records = Vec::new();
+    let mut pos: Pos = 0;
+    for group in 0..120 {
+        for call_index in 0..8 {
+            let id = format!("g{group}-c{call_index}");
+            pos += 1;
+            let text = if call_index == 0 {
+                format!("boundary prose {group}")
+            } else {
+                String::new()
+            };
+            records.push(assistant(
+                pos,
+                text,
+                vec![Call {
+                    id: id.clone(),
+                    name: "read".to_string(),
+                    args: format!(r#"{{"path":"{id}"}}"#),
+                }],
+            ));
+            pos += 1;
+            let content = format!("group-{group}-out-{call_index}:") + &"q".repeat(64 * 1024);
+            records.push(tool(pos, &id, Status::Succeeded, &content));
+        }
+    }
+    let last = pos;
+    let total_source_bytes: usize = records
+        .iter()
+        .map(|record| match &record.entry {
+            Entry::Tool(outcome) => outcome.content.len(),
+            _ => 0,
+        })
+        .sum();
+    let (port, _) = ReplayPort::new(records);
+    let mut core = TerminalCore::new(80, 24);
+    core.on_attached_replaying(snapshot(last));
+    let replay = core
+        .prepare_replay(port, Some(host))
+        .await
+        .expect("mixed boundary groups replay");
+    let body = joined(&replay.rows);
+    assert_eq!(body.matches("GRP(").count(), 120, "120 intact groups");
+    assert_eq!(body.matches("GRP(8)").count(), 120);
+    assert!(!replay.stats.truncated, "stats={:?}", replay.stats);
+    assert!(replay.stats.retained_source_bytes > total_source_bytes);
+    assert!(
+        replay.stats.peak_open_segment_bytes < 16 * 1024 * 1024
+            && replay.stats.peak_retained_bytes < 16 * 1024 * 1024,
+        "closed groups must release raw before prose+calls boundaries: {:#?}",
+        replay.stats
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn oversized_hidden_outcomes_do_not_fake_older_history_notice() {
+    let big = "t".repeat(3 * 1024 * 1024);
+    let records = vec![
+        user(1, "OLDEST-USER-PROMPT"),
+        assistant(2, "", vec![read_call("big-1")]),
+        tool(3, "big-1", Status::Succeeded, &big),
+        user(4, "NEWEST-USER-PROMPT"),
+    ];
+    let (port, _) = ReplayPort::new(records);
+    let replay = replay_with(port, 4, false, None).await;
+    let body = joined(&replay.rows);
+    assert!(body.contains("OLDEST-USER-PROMPT"), "{body}");
+    assert!(body.contains("NEWEST-USER-PROMPT"), "{body}");
+    assert!(
+        !replay.stats.truncated && !body.contains("older messages hidden"),
+        "a hidden oversized outcome is not hidden older history: {:#?} {body}",
+        replay.stats
+    );
+    assert!(replay.stats.retained_source_bytes > 3 * 1024 * 1024);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn oversized_extension_payloads_stay_intact_and_invisible() {
+    let mut records = vec![user(1, "before extension")];
+    records.push(Record {
+        pos: 2,
+        entry: Entry::Extension(mote::contracts::ExtensionEntry {
+            owner: "fixture.blob".to_string(),
+            kind: "state".to_string(),
+            payload: serde_json::json!({
+                "text": "HIDDEN-EXTENSION-SECRET-TEXT",
+                "data": "z".repeat(2 * 1024 * 1024),
+            }),
+        }),
+    });
+    records.push(saved_notice(3, "REAL SAVED NOTICE", false));
+    records.push(user(4, "after extension"));
+    let (port, _) = ReplayPort::new(records);
+    let replay = replay_with(port, 4, false, None).await;
+    let body = joined(&replay.rows);
+    assert!(
+        body.contains("before extension") && body.contains("after extension"),
+        "{body}"
+    );
+    assert!(
+        body.contains("REAL SAVED NOTICE"),
+        "saved notice intact: {body}"
+    );
+    assert!(!body.contains("HIDDEN-EXTENSION-SECRET-TEXT"), "{body}");
+    assert!(
+        !body.contains("zzzz"),
+        "extension payload never drawn: {body}"
+    );
+    assert!(!replay.stats.truncated && !body.contains("older messages hidden"));
+}
+
+/// `/history n` selects records, not raw source bytes.
+#[tokio::test(flavor = "current_thread")]
+async fn history_n_keeps_record_semantics_beyond_cumulative_byte_caps() {
+    let mut records = Vec::new();
+    for index in 0..200 {
+        let pos = (index * 2 + 1) as Pos;
+        records.push(user(pos, format!("USERPOS-{pos}")));
+        let ep = pos + 1;
+        records.push(Record {
+            pos: ep,
+            entry: Entry::Extension(mote::contracts::ExtensionEntry {
+                owner: "fixture.blob".to_string(),
+                kind: "state".to_string(),
+                payload: serde_json::json!({ "data": "z".repeat(512 * 1024) }),
+            }),
+        });
+    }
+    let count = records.len() as Pos;
+    let (port, _) = ReplayPort::new(records);
+    let mut core = TerminalCore::new(80, 24);
+    core.on_attached_replaying(snapshot(count));
+    core.set_history_depth(HistoryDepth::Records(160));
+    let replay = core
+        .prepare_replay(port, None)
+        .await
+        .expect("history n replay");
+    let body = joined(&replay.rows);
+    assert_eq!(
+        replay.stats.retained_records, 160,
+        "stats={:?}",
+        replay.stats
+    );
+    assert!(
+        replay.stats.retained_source_bytes > 32 * 1024 * 1024,
+        "selected raw source exceeds the old cumulative byte cap"
+    );
+    // Positions 241..=400 are selected: even positions are hidden extension
+    // records, odd positions 241, 243, ..., 399 are user markers.
+    for pos in (241..400).step_by(2) {
+        assert!(
+            body.contains(&format!("USERPOS-{pos}")),
+            "missing {pos}: {body}"
+        );
+    }
+    assert!(
+        !body.contains("USERPOS-239"),
+        "239 is outside newest 160 records"
+    );
+    assert!(body.contains("older messages hidden"));
+}
+
+/// Measurement of the large-hidden-output regression: rows retained, peak raw
+/// working set, cumulative source rendered and latency. Run in release.
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "benchmark: run with --release --ignored --nocapture"]
+async fn bench_large_hidden_outputs_replay() {
+    let host = lua_host(compact_group_plugin()).await;
+    for (groups, calls_per_group, output_bytes) in
+        [(40usize, 25usize, 32 * 1024), (240, 25, 16 * 1024)]
+    {
+        let (records, count) = read_group_records(groups, calls_per_group, output_bytes);
+        let raw_bytes: usize = records
+            .iter()
+            .map(|record| match &record.entry {
+                Entry::Tool(outcome) => outcome.content.len(),
+                _ => 0,
+            })
+            .sum();
+        let mut times = Vec::new();
+        let mut last = None;
+        for _ in 0..5 {
+            let (port, _) = ReplayPort::new(records.clone());
+            let mut core = TerminalCore::new(80, 24);
+            core.on_attached_replaying(snapshot(count as Pos));
+            let started = std::time::Instant::now();
+            let replay = core
+                .prepare_replay(Arc::clone(&port), Some(host.clone()))
+                .await
+                .expect("benchmark replay");
+            times.push(started.elapsed());
+            last = Some(replay);
+        }
+        let replay = last.unwrap();
+        eprintln!(
+            "HIDDEN_OUTPUT_BENCH groups={groups} raw_outcome_mib={:.1} outcome_records={} pages={} records_read={} retained_records={} rows={} retained_mib={:.2} peak_working_mib={:.2} open_seg_mib={:.2} truncated={} internal_ms={:.3}",
+            raw_bytes as f64 / (1024.0 * 1024.0),
+            groups * calls_per_group,
+            replay.stats.pages_read,
+            replay.stats.records_read,
+            replay.stats.retained_records,
+            replay.rows.len(),
+            replay.stats.retained_source_bytes as f64 / (1024.0 * 1024.0),
+            replay.stats.peak_retained_bytes as f64 / (1024.0 * 1024.0),
+            replay.stats.peak_open_segment_bytes as f64 / (1024.0 * 1024.0),
+            replay.stats.truncated,
+            replay.stats.elapsed_nanos as f64 / 1e6,
+        );
+        crate::measure::times(
+            &format!("large hidden outputs {groups}x{calls_per_group} (outer)"),
+            &times,
+        );
+    }
 }
