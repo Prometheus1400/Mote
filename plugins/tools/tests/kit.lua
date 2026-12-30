@@ -95,12 +95,25 @@ inside(
 		{ number = 9, sign = "-", spans = { { text = "old", changed = true } } },
 		{ number = 10, sign = "+", spans = { { text = "new", token = "syntax.keyword" } } },
 	} }
+	local function trimmed(lines)
+		local out = {}
+		for index, line in ipairs(lines) do out[index] = text(line):gsub("%s+$", "") end
+		return out
+	end
 	local lines = kit.diff_lines(call, 40, "  ")
-	eq(texts(lines), { "   9 - old", "  10 + new", "  … +10 lines" })
-	eq({ lines[1].background, lines[2].background }, { "diff.removedBackground", "diff.addedBackground" })
-	eq(lines[1].spans[#lines[1].spans].background, "diff.removedEmphasis")
-	eq(lines[2].spans[#lines[2].spans].token, "syntax.keyword")
-	eq(texts(kit.diff_lines(call, 40, "", 1)), { "9 - old", "… +11 lines" })
+	eq(trimmed(lines), { "   9 - old", "  10 + new", "  … +10 lines" })
+	eq({ lines[1].background, lines[2].background }, { nil, nil })
+	eq(lines[1].spans[1].text, "  ")
+	eq(lines[1].spans[1].background, nil)
+	eq(lines[1].spans[2].text, " 9 - ")
+	eq(lines[1].spans[2].background, "diff.removedBackground")
+	eq(lines[2].spans[2].background, "diff.addedBackground")
+	eq(lines[1].spans[3].background, "diff.removedEmphasis")
+	eq(lines[2].spans[3].token, "syntax.keyword")
+	eq({ text(lines[1]):len(), text(lines[2]):len() }, { 40, 40 })
+	eq(lines[1].spans[#lines[1].spans].background, "diff.removedBackground")
+	eq(lines[2].spans[#lines[2].spans].background, "diff.addedBackground")
+	eq(trimmed(kit.diff_lines(call, 40, "", 1)), { "9 - old", "… +11 lines" })
 ]]
 )
 

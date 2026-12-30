@@ -104,7 +104,12 @@ return function(mote, options, helpers)
 				open_gutter = helpers.rails.open,
 				close_gutter = helpers.rails.close,
 			})
-		for _, spans in ipairs(formatted) do
+		for index, spans in ipairs(formatted) do
+			local sign = shown[index] and shown[index].sign
+			if sign == "+" or sign == "-" then
+				local background = sign == "+" and "diff.addedBackground" or "diff.removedBackground"
+				spans = mote.ui.pad_spans(spans, w, { token = "text.muted", background = background })
+			end
 			lines[#lines + 1] = helpers.line_obj(spans)
 		end
 		return add_rows(lines, cut > 0 and { note("+" .. cut .. " more lines") } or {}, w)

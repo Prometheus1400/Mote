@@ -952,6 +952,17 @@ mod tests {
         let text = plain(&rows);
         assert_eq!(text[0], " • edit src/client.rs  +1 -1");
         assert!(text.len() >= 2, "{text:?}");
+        let body: Vec<_> = rows
+            .iter()
+            .filter(|row| row.plain_text().contains("Duration::from_secs"))
+            .collect();
+        assert_eq!(body.len(), 2);
+        for row in body {
+            assert_eq!(display_width(&row.plain_text()), 100);
+            assert!(row.spans[0].background.is_none());
+            assert!(row.spans.last().unwrap().background.is_some());
+            assert!(row.plain_text().ends_with(' '));
+        }
     }
 
     #[test]
@@ -1104,6 +1115,13 @@ mod tests {
 mod matrix_tests {
     use super::*;
     use crate::contracts::{Call, ChildCallRecord, Outcome, Status};
+
+    fn plain_trimmed(lines: &[StyledLine]) -> Vec<String> {
+        crate::terminal::frontend::styled::to_plain_lines(lines)
+            .into_iter()
+            .map(|line| line.trim_end().to_string())
+            .collect()
+    }
 
     fn tool(id: &str, name: &str, args: &str, outcome: Option<Outcome>) -> ToolPresentation {
         let call = Call {
@@ -1369,7 +1387,7 @@ mod matrix_tests {
         assert_eq!(cases.len(), expected.len());
         for ((name, _, tools), expected) in cases.into_iter().zip(expected) {
             let rows = render_tool_group(&tools, &HashMap::new(), 100, false);
-            let text: Vec<String> = rows.iter().map(StyledLine::plain_text).collect();
+            let text = plain_trimmed(&rows);
             assert_eq!(text, expected, "{name}");
         }
     }
@@ -1464,7 +1482,7 @@ mod matrix_tests {
             .into_iter()
             .collect();
         let rows = render_tool_group(&[read, search, edit, shell, deploy], &elapsed, 80, false);
-        let text: Vec<String> = rows.iter().map(StyledLine::plain_text).collect();
+        let text = plain_trimmed(&rows);
         assert_eq!(
             text,
             vec![

@@ -208,7 +208,14 @@ local function group(s, width, expanded, list)
 	return (s:draw("tool_group", { width = width, preceded_by_prose = false, expanded = expanded, calls = list }))
 end
 
-local function text(s, width, expanded, one) return table.concat(group(s, width, expanded, { one }), "\n") end
+local function trimmed(rows)
+	for index, row in ipairs(rows) do
+		rows[index] = row:gsub("%s+$", "")
+	end
+	return rows
+end
+
+local function text(s, width, expanded, one) return table.concat(trimmed(group(s, width, expanded, { one })), "\n") end
 
 local function fits(rows, width, about)
 	for _, row in ipairs(rows) do
@@ -324,7 +331,7 @@ end)
 test(
 	"the rows of a group in codex",
 	function()
-		eq(group(start("codex"), 100, false, every_call()), {
+		eq(trimmed(group(start("codex"), 100, false, every_call())), {
 			"• Explored",
 			"  └ Read src/lib.rs",
 			"",
@@ -381,7 +388,7 @@ test(
 test(
 	"the rows of a group in claude-code",
 	function()
-		eq(group(start("claude-code"), 100, false, every_call()), {
+		eq(trimmed(group(start("claude-code"), 100, false, every_call())), {
 			"⏺ Read(src/lib.rs)",
 			"  ⎿  Read 2 lines",
 			"",
