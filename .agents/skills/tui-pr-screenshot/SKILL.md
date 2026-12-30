@@ -27,34 +27,14 @@ description: Capture and attach screenshots to Mote PR descriptions when changes
    rex kill screenshot
    ```
 
-   Render each fragment with headless Chrome, keeping the font and line height fixed so wrapping and backgrounds match the terminal:
+   Render each fragment with the bundled renderer, which wraps the HTML in a fixed-width page matching the terminal font metrics and screenshots it with headless Chrome:
 
-   ```python
-   from pathlib import Path
-   import subprocess
-
-   root = Path("/tmp/shot")
-   chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-   for name in ("before", "after"):
-       html = (root / f"{name}.fragment").read_text()
-       assert "/tmp/" not in html and "/Users/" not in html
-       rows = html.rstrip().split("\n")
-       page = root / f"{name}.html"
-       page.write_text("""<!doctype html><meta charset="utf-8"><style>
-   html,body { margin: 0; background: #1e1e2e; color: #cdd6f4; }
-   body { box-sizing: border-box; padding: 12px; font: 14px/20px Menlo, monospace; }
-   div { line-height: inherit; font-family: inherit !important; }
-   div > div[style*="display: inline"] { display: inline-block !important; height: 20px; vertical-align: top; }
-   </style>""" + html)
-       subprocess.run([
-           chrome, "--headless", "--hide-scrollbars", "--no-first-run",
-           f"--user-data-dir={root}/chrome", "--force-device-scale-factor=2",
-           f"--window-size=700,{len(rows) * 20 + 24}",
-           f"--screenshot={root}/{name}.png", page.as_uri(),
-       ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+   ```sh
+   python3 .agents/skills/tui-pr-screenshot/scripts/render_terminal.py \
+     /tmp/shot/after.fragment /tmp/shot/after.png
    ```
 
-   Use `#1e1e2e` as the page background for the default-dark theme, or the matching theme background otherwise. View the resulting PNGs before attaching them.
+   Pass `--background` for a theme other than default-dark (`#1e1e2e`), and view the resulting PNGs and check them for private paths before attaching them.
 3. Place an image reference with descriptive alt text in the PR body where reviewers need it, above any `BREAKING CHANGE:` footer. Save the body and PNGs outside the worktree. Use the same absolute PNG path in the Markdown image reference and in `--attach` so GitHub CLI substitutes the hosted URL in place. Repeat the flag for multiple images.
 
    ```markdown
