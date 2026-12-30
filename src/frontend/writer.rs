@@ -138,6 +138,15 @@ pub trait OutputSink: Send {
     fn replace_styled(&mut self, _lines: &[StyledLine]) -> io::Result<()> {
         Ok(())
     }
+    /// Replace the retained inline transcript and draw the live frame that
+    /// will follow it, so the replacement can reserve the right rows for it.
+    fn replace_styled_with_live(
+        &mut self,
+        lines: &[StyledLine],
+        _live: &[StyledLine],
+    ) -> io::Result<()> {
+        self.replace_styled(lines)
+    }
     fn live_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
         self.live(&styled::to_plain_lines(lines))
     }
@@ -1734,6 +1743,15 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
                 Err(error)
             }
         }
+    }
+
+    fn replace_styled_with_live(
+        &mut self,
+        lines: &[StyledLine],
+        live: &[StyledLine],
+    ) -> io::Result<()> {
+        self.live_lines = live.to_vec();
+        self.replace_styled(lines)
     }
 
     fn live(&mut self, lines: &[String]) -> io::Result<()> {

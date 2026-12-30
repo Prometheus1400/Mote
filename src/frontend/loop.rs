@@ -2219,8 +2219,6 @@ where
                             initial_reflow_until = None;
                         }
                         (ReplayKind::Replace, Ok(replay)) => {
-                            sink.replace_styled(&replay.rows)
-                                .map_err(|error| Fault::Read(error.to_string()))?;
                             core.release_composer_hold();
                             theme_rebuild_pending = false;
                             replace_retry_immediate = false;
@@ -2235,7 +2233,17 @@ where
                             if !open_calls.is_empty() {
                                 bridge.seed_tool_calls(&open_calls);
                             }
-                            pending_effects.extend(core.on_transcript_replaced(replay.last_block));
+                            let effects = core.on_transcript_replaced(replay.last_block);
+                            let live = resolve_live_frame(
+                                &mut bridge,
+                                &mut core,
+                                &mut sink,
+                                &mut pointer_capture,
+                            )
+                            .await?;
+                            sink.replace_styled_with_live(&replay.rows, &live)
+                                .map_err(|error| Fault::Read(error.to_string()))?;
+                            pending_effects.extend(effects);
                         }
                         (ReplayKind::Replace, Err(fault)) => {
                             pending_effects.extend(core.notify_text(NoticeLevel::Error, format!(
