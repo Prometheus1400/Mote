@@ -8,8 +8,10 @@ A new plugin needs its folder with `init.lua`, `types.lua`, `README.md` and `tes
 
 - Use only the public API in [`types/mote.lua`](../types/mote.lua). If a plugin needs more, the API needs a general capability that makes sense without the plugin.
 - Plugins never read each other's files or state. They use exports and events, and a missing partner is normal: `mote.dock` shows whoever exports `dock_rows`, and `mote.processes` never names the dock.
+- Keep state transitions separate from drawing and registration. Read facts the host owns from the host. Keep the plugin's own state private and expose only what other plugins need.
+- Prefer plain Lua functions and tables. A plugin without a view doesn't need rendering options, and one without shared state doesn't need an API for it.
 
-What each plugin offers, so that it can be restyled and combined (Kaleb, 2026-12-26):
+For each part a plugin offers, make it possible to restyle or combine it:
 
 | Part | Rule |
 | --- | --- |

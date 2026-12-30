@@ -2,7 +2,16 @@
 
 Mote is a terminal coding agent: a Rust core with Lua 5.4 extensions. Read the [architecture](docs/design/architecture.md) before changing how components interact, and the matching [design doc](docs/README.md) before changing one of them. [Open issues](https://github.com/Prometheus1400/Mote/issues) list what is left to do.
 
-**Before you change files in one of these folders, read its own rules:** [`plugins/`](plugins/AGENTS.md), [`bundled/`](bundled/AGENTS.md), [`tests/`](tests/AGENTS.md), [`src/frontend/`](src/frontend/AGENTS.md). An agent that starts at the root, such as Mote itself, is not given them.
+**Before editing a file**, read each `AGENTS.md` from the root of the worktree you're editing down to the file's directory, in order. More specific instructions take precedence. Mote loads instructions down to its working directory, so starting at the root won't give you the rules for [`src/`](src/AGENTS.md), [`bundled/`](bundled/AGENTS.md), [`plugins/`](plugins/AGENTS.md) or [`tests/`](tests/AGENTS.md). For Rust files beside their module directories, follow the [module guide](src/AGENTS.md) too.
+
+## Designing changes
+
+- **Give each fact one owner.** For example, the session says when a turn ends. A client can't infer that from an empty queue.
+- **Trace the change from producer to consumer.** For a tool result, check what the user sees, what the next request says and what survives reopening the session.
+- **Prefer fewer concepts.** Reuse what fits. Add an abstraction when it removes complexity or enforces a rule. Delete the path it replaces.
+- **Make invalid states hard to express.** Choose types that carry exactly the data each case needs.
+- **Design for long sessions.** Ask what an operation copies, serializes, revisits and keeps alive. Routine work should depend on the active task, not the age of the session.
+- **Test the guarantee.** A different implementation that keeps the same promise should usually pass the same test.
 
 ## Where things are
 
