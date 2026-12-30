@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -737,188 +736,18 @@ async fn run_inner(
                 return fail_or_interrupt(turn, cancel, Vec::new(), fault).await;
             }
         };
-        if let Some(hook) = &hooks.after_assistant {
-            match race_cancel(
-                step_span
-                    .in_scope(|| hook(assistant_pos))
-                    .instrument(step_span.clone()),
-                cancel,
-            )
-            .await
-            {
-                Raced::Cancelled => {
-                    trace_skipped_calls(&step_span, step, &calls, "cancelled_before_dispatch");
-                    step_trace.finish("cancelled");
-                    return interrupt_turn(turn, skipped_outcomes(&calls)).await;
-                }
-                Raced::Done(Err(fault)) => {
-                    trace_skipped_calls(&step_span, step, &calls, "cancelled_before_dispatch");
-                    step_trace.finish(fault_outcome(&fault, cancel));
-                    return fail_or_interrupt(turn, cancel, Vec::new(), fault).await;
-                }
-                Raced::Done(Ok(())) => {}
-            }
-        }
-
-        turn.set_phase(Phase::Executing);
-        for (index, call) in calls.iter().enumerate() {
-            if cancel.is_cancelled() {
-                trace_skipped_calls(
-                    &step_span,
-                    step,
-                    &calls[index..],
-                    "cancelled_before_dispatch",
-                );
-                step_trace.finish("cancelled");
-                return interrupt_turn(turn, skipped_outcomes(&calls[index..])).await;
-            }
-            match may_dispatch(turn, assistant_pos, index, cancel)
-                .instrument(step_span.clone())
-                .await
-            {
-                Ok(()) => {}
-                Err(Fault::Cancelled) => {
-                    trace_skipped_calls(
-                        &step_span,
-                        step,
-                        &calls[index..],
-                        "cancelled_before_dispatch",
-                    );
-                    step_trace.finish("cancelled");
-                    return interrupt_turn(turn, skipped_outcomes(&calls[index..])).await;
-                }
-                Err(fault) => {
-                    trace_skipped_calls(
-                        &step_span,
-                        step,
-                        &calls[index..],
-                        "cancelled_before_dispatch",
-                    );
-                    step_trace.finish("failed");
-                    return fail(turn, fault).await;
-                }
-            }
-            if cancel.is_cancelled() {
-                trace_skipped_calls(
-                    &step_span,
-                    step,
-                    &calls[index..],
-                    "cancelled_before_dispatch",
-                );
-                step_trace.finish("cancelled");
-                return interrupt_turn(turn, skipped_outcomes(&calls[index..])).await;
-            }
-            // Dispatch boundary: tools receive the turn token in
-            // their context. Cancellation during dispatch signals the
-            // pending operation; it gets the grace to settle with its
-            // real outcome, after which remaining calls are skipped.
-            let ctx = tools.context_for(&call.id, cancel.clone());
-            let started_tool = Instant::now();
-            let mut dispatched: Pin<Box<dyn Future<Output = Outcome> + Send>> = Box::pin(
-                step_span
-                    .in_scope(|| tools.run_ctx(call.clone(), ctx))
-                    .instrument(step_span.clone()),
-            );
-            let outcome = tokio::select! {
-                biased;
-                outcome = &mut dispatched => outcome,
-                _ = cancel.cancelled() => {
-                    match tokio::time::timeout(CANCEL_GRACE, &mut dispatched).await {
-                        Ok(outcome) => {
-                            if let Err(fault) =
-                                turn.record(Entry::Tool(outcome)).await
-                            {
-                                trace_skipped_calls(
-                                    &step_span,
-                                    step,
-                                    &calls[index + 1..],
-                                    "cancelled_before_dispatch",
-                                );
-                                step_trace.finish(fault_outcome(&fault, cancel));
-                                return fail_or_interrupt(turn, cancel, Vec::new(), fault)
-                                    .await;
-                            }
-                            trace_skipped_calls(
-                                &step_span,
-                                step,
-                                &calls[index + 1..],
-                                "cancelled_before_dispatch",
-                            );
-                            step_trace.finish("cancelled");
-                            return interrupt_turn(
-                                turn,
-                                skipped_outcomes(&calls[index + 1..]),
-                            )
-                            .await;
-                        }
-                        Err(_) => {
-                            let mut outcomes = vec![unresolved_outcome(call)];
-                            trace_unresolved_call(
-                                &step_span,
-                                step,
-                                call,
-                                started_tool.elapsed().as_millis() as u64,
-                            );
-                            trace_skipped_calls(
-                                &step_span,
-                                step,
-                                &calls[index + 1..],
-                                "cancelled_before_dispatch",
-                            );
-                            outcomes.extend(skipped_outcomes(&calls[index + 1..]));
-                            step_trace.finish("cancelled");
-                            return interrupt_turn(turn, outcomes).await;
-                        }
-                    }
-                }
-            };
-            let recorded = match turn.record(Entry::Tool(outcome)).await {
-                Ok(record) => record,
-                Err(fault) => {
-                    trace_skipped_calls(
-                        &step_span,
-                        step,
-                        &calls[index + 1..],
-                        "cancelled_before_dispatch",
-                    );
-                    step_trace.finish(fault_outcome(&fault, cancel));
-                    return fail_or_interrupt(turn, cancel, Vec::new(), fault).await;
-                }
-            };
-            if let Some(hook) = &hooks.after_outcome {
-                match race_cancel(
-                    step_span
-                        .in_scope(|| hook(call.clone(), recorded))
-                        .instrument(step_span.clone()),
-                    cancel,
-                )
-                .await
-                {
-                    // This call's outcome is already recorded; every
-                    // later call was never dispatched.
-                    Raced::Cancelled => {
-                        trace_skipped_calls(
-                            &step_span,
-                            step,
-                            &calls[index + 1..],
-                            "cancelled_before_dispatch",
-                        );
-                        step_trace.finish("cancelled");
-                        return interrupt_turn(turn, skipped_outcomes(&calls[index + 1..])).await;
-                    }
-                    Raced::Done(Err(fault)) => {
-                        trace_skipped_calls(
-                            &step_span,
-                            step,
-                            &calls[index + 1..],
-                            "cancelled_before_dispatch",
-                        );
-                        step_trace.finish(fault_outcome(&fault, cancel));
-                        return fail_or_interrupt(turn, cancel, Vec::new(), fault).await;
-                    }
-                    Raced::Done(Ok(())) => {}
-                }
-            }
+        if let Err(halt) = run_calls(
+            turn,
+            tools,
+            hooks,
+            cancel,
+            &step_span,
+            assistant_pos,
+            &calls,
+        )
+        .await
+        {
+            return settle(turn, cancel, &mut step_trace, &calls, halt).await;
         }
 
         if calls.is_empty() {
@@ -1002,6 +831,184 @@ async fn run_inner(
                 step_trace.finish("failed");
                 return Err(fault);
             }
+        }
+    }
+}
+
+/// Where [`run_calls`] stopped early, and why. Every call of an accepted reply
+/// is owed one outcome: [`run_calls`] records the answers, and [`settle`] deals
+/// with the calls that have none.
+struct Halt<'a> {
+    /// The first call that never started.
+    unrun: usize,
+    cause: Cause<'a>,
+}
+
+enum Cause<'a> {
+    /// The turn was cancelled. Holds the call before `unrun` if it gave no
+    /// answer within [`CANCEL_GRACE`].
+    Cancelled(Option<Unanswered<'a>>),
+    /// [`may_dispatch`] failed. Reported as it is, also when the turn is
+    /// cancelled by then, because a failed save cancels the turn too.
+    Refused(Fault),
+    /// A hook failed, or an outcome could not be recorded. A cancelled turn
+    /// ends as interrupted instead.
+    Fault(Fault),
+}
+
+/// A call that was abandoned. Its future is kept until the step has ended, so
+/// that nothing it does when dropped reaches the recorded outcome.
+struct Unanswered<'a> {
+    elapsed_ms: u64,
+    _running: Pending<'a, Outcome>,
+}
+
+/// Run the calls of the reply recorded at `reply`, one at a time and in order,
+/// and record each answer.
+async fn run_calls<'a>(
+    turn: &Arc<dyn ActiveTurn>,
+    tools: &'a Arc<dyn Tools>,
+    hooks: &LoopHooks,
+    cancel: &CancelToken,
+    step_span: &tracing::Span,
+    reply: Pos,
+    calls: &[Call],
+) -> Result<(), Halt<'a>> {
+    let cancelled = |unrun| Halt {
+        unrun,
+        cause: Cause::Cancelled(None),
+    };
+    if let Some(hook) = &hooks.after_assistant {
+        let heard = step_span
+            .in_scope(|| hook(reply))
+            .instrument(step_span.clone());
+        match race_cancel(heard, cancel).await {
+            Raced::Cancelled => return Err(cancelled(0)),
+            Raced::Done(Err(fault)) => {
+                return Err(Halt {
+                    unrun: 0,
+                    cause: Cause::Fault(fault),
+                });
+            }
+            Raced::Done(Ok(())) => {}
+        }
+    }
+
+    turn.set_phase(Phase::Executing);
+    for (index, call) in calls.iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Err(cancelled(index));
+        }
+        match may_dispatch(turn, reply, index, cancel)
+            .instrument(step_span.clone())
+            .await
+        {
+            Ok(()) => {}
+            Err(Fault::Cancelled) => return Err(cancelled(index)),
+            Err(fault) => {
+                return Err(Halt {
+                    unrun: index,
+                    cause: Cause::Refused(fault),
+                });
+            }
+        }
+        if cancel.is_cancelled() {
+            return Err(cancelled(index));
+        }
+        // Dispatch boundary: tools receive the turn token in
+        // their context. Cancellation during dispatch signals the
+        // pending operation; it gets the grace to settle with its
+        // real outcome, after which remaining calls are skipped.
+        let ctx = tools.context_for(&call.id, cancel.clone());
+        let started = Instant::now();
+        let mut dispatched: Pending<'a, Outcome> = Box::pin(
+            step_span
+                .in_scope(|| tools.run_ctx(call.clone(), ctx))
+                .instrument(step_span.clone()),
+        );
+        let next = index + 1;
+        let (outcome, in_grace) = tokio::select! {
+            biased;
+            outcome = &mut dispatched => (outcome, false),
+            _ = cancel.cancelled() => {
+                match tokio::time::timeout(CANCEL_GRACE, &mut dispatched).await {
+                    Ok(outcome) => (outcome, true),
+                    Err(_) => {
+                        let unanswered = Unanswered {
+                            elapsed_ms: started.elapsed().as_millis() as u64,
+                            _running: dispatched,
+                        };
+                        return Err(Halt {
+                            unrun: next,
+                            cause: Cause::Cancelled(Some(unanswered)),
+                        });
+                    }
+                }
+            }
+        };
+        let faulted = |fault| Halt {
+            unrun: next,
+            cause: Cause::Fault(fault),
+        };
+        let recorded = turn.record(Entry::Tool(outcome)).await.map_err(faulted)?;
+        // An answer given in the grace is recorded, and no hook hears of it.
+        if in_grace {
+            return Err(cancelled(next));
+        }
+        if let Some(hook) = &hooks.after_outcome {
+            let heard = step_span
+                .in_scope(|| hook(call.clone(), recorded))
+                .instrument(step_span.clone());
+            match race_cancel(heard, cancel).await {
+                Raced::Cancelled => return Err(cancelled(next)),
+                Raced::Done(Err(fault)) => return Err(faulted(fault)),
+                Raced::Done(Ok(())) => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// End the turn of a reply whose calls stopped early. Cancellation records an
+/// outcome for every call still without one. A fault records none, also when
+/// the turn is cancelled by then.
+async fn settle(
+    turn: &Arc<dyn ActiveTurn>,
+    cancel: &CancelToken,
+    trace: &mut StepTrace,
+    calls: &[Call],
+    halt: Halt<'_>,
+) -> ResultOf<()> {
+    let Halt { unrun, cause } = halt;
+    if let Cause::Cancelled(Some(unanswered)) = &cause {
+        let call = &calls[unrun - 1];
+        trace_unresolved_call(&trace.span, trace.step, call, unanswered.elapsed_ms);
+    }
+    trace_skipped_calls(
+        &trace.span,
+        trace.step,
+        &calls[unrun..],
+        "cancelled_before_dispatch",
+    );
+    match cause {
+        Cause::Cancelled(unanswered) => {
+            let unresolved = unanswered
+                .as_ref()
+                .map(|_| unresolved_outcome(&calls[unrun - 1]));
+            let outcomes = unresolved
+                .into_iter()
+                .chain(skipped_outcomes(&calls[unrun..]))
+                .collect();
+            trace.finish("cancelled");
+            interrupt_turn(turn, outcomes).await
+        }
+        Cause::Refused(fault) => {
+            trace.finish("failed");
+            fail(turn, fault).await
+        }
+        Cause::Fault(fault) => {
+            trace.finish(fault_outcome(&fault, cancel));
+            fail_or_interrupt(turn, cancel, Vec::new(), fault).await
         }
     }
 }
@@ -1414,6 +1421,10 @@ mod tests {
         check_active_calls: AtomicUsize,
         check_active_plan: Mutex<VecDeque<ResultOf<()>>>,
         record_plan: Mutex<VecDeque<Fault>>,
+        /// The record that would get this position fails.
+        record_fault_at: Mutex<Option<(Pos, Fault)>>,
+        /// This `check_active` call, counted from 1, cancels the turn.
+        cancel_on_check: Mutex<Option<usize>>,
         entries: Mutex<Vec<(Pos, Entry)>>,
         progress: Mutex<Vec<Preview>>,
         waits: Mutex<Vec<Option<RetryWait>>>,
@@ -1431,6 +1442,8 @@ mod tests {
                 check_active_calls: AtomicUsize::new(0),
                 check_active_plan: Mutex::new(VecDeque::new()),
                 record_plan: Mutex::new(VecDeque::new()),
+                record_fault_at: Mutex::new(None),
+                cancel_on_check: Mutex::new(None),
                 entries: Mutex::new(Vec::new()),
                 progress: Mutex::new(Vec::new()),
                 waits: Mutex::new(Vec::new()),
@@ -1453,8 +1466,13 @@ mod tests {
             Arc::new(EmptyView)
         }
 
-        fn record(&self, entry: Entry) -> Pending<'_, ResultOf<Record>> {
-            let failure = self.record_plan.lock().unwrap().pop_front();
+        fn record(&self, entry: Entry) -> Pending<'_, ResultOf<Pos>> {
+            let failure = self.record_plan.lock().unwrap().pop_front().or_else(|| {
+                let next = *self.next_pos.lock().unwrap();
+                let planned = self.record_fault_at.lock().unwrap();
+                let (at, fault) = planned.as_ref()?;
+                (*at == next).then(|| fault.clone())
+            });
             let result = if let Some(fault) = failure {
                 Err(fault)
             } else {
@@ -1501,7 +1519,10 @@ mod tests {
         }
 
         fn check_active(&self) -> Pending<'_, ResultOf<()>> {
-            self.check_active_calls.fetch_add(1, Ordering::SeqCst);
+            let number = self.check_active_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if *self.cancel_on_check.lock().unwrap() == Some(number) {
+                self.cancel.cancel();
+            }
             let result = self
                 .check_active_plan
                 .lock()
@@ -2450,6 +2471,295 @@ mod tests {
         );
         assert_eq!(tools.calls.lock().unwrap().len(), 1);
         assert_eq!(*turn.step_ends.lock().unwrap(), vec![StepEnd::Interrupted]);
+    }
+
+    fn two_edits() -> Vec<Call> {
+        vec![call("e1", "edit"), call("e2", "edit")]
+    }
+
+    fn skipped(id: &str) -> Outcome {
+        outcome(
+            id,
+            Status::Cancelled,
+            "cancelled before dispatch: the tool did not run",
+        )
+    }
+
+    fn outcomes_of(turn: &Arc<FakeTurn>) -> Vec<Outcome> {
+        entries_of(turn)
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Tool(outcome) => Some(outcome),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Run one reply of two edits, with the hooks that `setup` sets.
+    async fn run_two_edits(
+        turn: &Arc<FakeTurn>,
+        tools: Arc<dyn Tools>,
+        setup: impl FnOnce(&mut LoopHooks),
+    ) -> ResultOf<()> {
+        let model = Arc::new(FakeModel::new(vec![ModelStep::Reply {
+            previews: Vec::new(),
+            reply: reply("editing", two_edits()),
+        }]));
+        let mut hooks = LoopHooks::new(Arc::new(FakePrepare::new()));
+        setup(&mut hooks);
+        run_with(turn.clone(), 1, model, tools, hooks).await
+    }
+
+    /// A tool that answers shortly after the turn is cancelled, which happens
+    /// as soon as it runs.
+    fn cancelled_while_running(turn: &Arc<FakeTurn>) -> Arc<CooperativeTools> {
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let cancel = turn.cancel.clone();
+        tokio::spawn(async move {
+            entered_rx.await.expect("tool never entered");
+            cancel.cancel();
+        });
+        Arc::new(CooperativeTools {
+            entered: Mutex::new(Some(entered_tx)),
+            calls: Mutex::new(Vec::new()),
+        })
+    }
+
+    #[tokio::test]
+    async fn cancel_during_after_assistant_hook_runs_no_call() {
+        let turn = Arc::new(FakeTurn::new(1));
+        let tools = Arc::new(FakeTools::new());
+        let cancel = turn.cancel.clone();
+        let result = run_two_edits(&turn, tools.clone(), |hooks| {
+            hooks.after_assistant = Some(Arc::new(move |_pos| {
+                let cancel = cancel.clone();
+                Box::pin(async move {
+                    cancel.cancel();
+                    std::future::pending::<ResultOf<()>>().await
+                })
+            }));
+        })
+        .await;
+
+        assert_eq!(result, Err(Fault::Cancelled));
+        assert_eq!(dispatched(&tools), Vec::<String>::new());
+        assert_eq!(outcomes_of(&turn), [skipped("e1"), skipped("e2")]);
+        assert_eq!(*turn.step_ends.lock().unwrap(), [StepEnd::Interrupted]);
+        assert_eq!(*turn.phases.lock().unwrap(), [Phase::Preparing]);
+    }
+
+    #[tokio::test]
+    async fn cancel_during_the_dispatch_check_skips_that_call() {
+        let turn = Arc::new(FakeTurn::new(1));
+        // The first check is the model attempt's, then one for each call.
+        *turn.cancel_on_check.lock().unwrap() = Some(3);
+        let tools = Arc::new(FakeTools::new());
+        let result = run_two_edits(&turn, tools.clone(), |_| {}).await;
+
+        assert_eq!(result, Err(Fault::Cancelled));
+        assert_eq!(dispatched(&tools), ["e1"]);
+        assert_eq!(
+            outcomes_of(&turn),
+            [outcome("e1", Status::Succeeded, "ran edit"), skipped("e2")]
+        );
+        assert_eq!(*turn.step_ends.lock().unwrap(), [StepEnd::Interrupted]);
+    }
+
+    #[tokio::test]
+    async fn a_dispatch_check_fault_is_reported_even_when_cancelled() {
+        let turn = Arc::new(FakeTurn::new(1));
+        *turn.cancel_on_check.lock().unwrap() = Some(3);
+        *turn.check_active_plan.lock().unwrap() = [Ok(()), Ok(()), Err(Fault::StaleTurn)].into();
+        let tools = Arc::new(FakeTools::new());
+        let result = run_two_edits(&turn, tools.clone(), |_| {}).await;
+
+        assert_eq!(result, Err(Fault::StaleTurn));
+        assert_eq!(dispatched(&tools), ["e1"]);
+        assert_eq!(
+            outcomes_of(&turn),
+            [outcome("e1", Status::Succeeded, "ran edit")]
+        );
+        assert_eq!(
+            *turn.step_ends.lock().unwrap(),
+            [StepEnd::Failed(Fault::StaleTurn)]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_settled_within_the_grace_does_not_reach_after_outcome() {
+        let turn = Arc::new(FakeTurn::new(1));
+        let tools = cancelled_while_running(&turn);
+        let heard = Arc::new(AtomicUsize::new(0));
+        let result = run_two_edits(&turn, tools, |hooks| {
+            let heard = Arc::clone(&heard);
+            hooks.after_outcome = Some(Arc::new(move |_call, _record| {
+                heard.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Ok(()) })
+            }));
+        })
+        .await;
+
+        assert_eq!(result, Err(Fault::Cancelled));
+        assert_eq!(heard.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            outcomes_of(&turn),
+            [
+                outcome("e1", Status::Succeeded, "settled after cancel"),
+                skipped("e2")
+            ]
+        );
+    }
+
+    /// Cancels its turn and never answers. When its call is dropped it notes
+    /// how many entries and step ends the turn had.
+    struct SilentTools {
+        turn: Arc<FakeTurn>,
+        dropped_at: Arc<Mutex<Option<(usize, usize)>>>,
+    }
+
+    struct NoteOnDrop {
+        turn: Arc<FakeTurn>,
+        at: Arc<Mutex<Option<(usize, usize)>>>,
+    }
+
+    impl Drop for NoteOnDrop {
+        fn drop(&mut self) {
+            let entries = self.turn.entries.lock().unwrap().len();
+            let ends = self.turn.step_ends.lock().unwrap().len();
+            *self.at.lock().unwrap() = Some((entries, ends));
+        }
+    }
+
+    impl Tools for SilentTools {
+        fn definitions(&self) -> Vec<Definition> {
+            Vec::new()
+        }
+
+        fn run(&self, _call: Call) -> Pending<'_, Outcome> {
+            let note = NoteOnDrop {
+                turn: Arc::clone(&self.turn),
+                at: Arc::clone(&self.dropped_at),
+            };
+            Box::pin(async move {
+                note.turn.cancel.cancel();
+                std::future::pending::<Outcome>().await
+            })
+        }
+    }
+
+    /// Nested calls of a dropped call report as they stop, so it is kept until
+    /// its outcome is recorded.
+    #[tokio::test(start_paused = true)]
+    async fn a_call_without_an_answer_is_dropped_after_the_step_ends() {
+        let turn = Arc::new(FakeTurn::new(1));
+        let dropped_at = Arc::new(Mutex::new(None));
+        let tools = Arc::new(SilentTools {
+            turn: Arc::clone(&turn),
+            dropped_at: Arc::clone(&dropped_at),
+        });
+        let result = run_two_edits(&turn, tools, |_| {}).await;
+
+        assert_eq!(result, Err(Fault::Cancelled));
+        // The reply, the unresolved and the skipped outcome; one step end.
+        assert_eq!(*dropped_at.lock().unwrap(), Some((3, 1)));
+    }
+
+    #[tokio::test]
+    async fn an_outcome_that_cannot_be_recorded_fails_the_step() {
+        let fault = Fault::Save("disk full".to_owned());
+        let turn = Arc::new(FakeTurn::new(1));
+        // The reply is at 2, so the first outcome would be at 3.
+        *turn.record_fault_at.lock().unwrap() = Some((3, fault.clone()));
+        let tools = Arc::new(FakeTools::new());
+        let result = run_two_edits(&turn, tools.clone(), |_| {}).await;
+
+        assert_eq!(result, Err(fault.clone()));
+        assert_eq!(dispatched(&tools), ["e1"]);
+        assert_eq!(outcomes_of(&turn), []);
+        assert_eq!(*turn.step_ends.lock().unwrap(), [StepEnd::Failed(fault)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_record_fault_during_the_grace_ends_the_turn_as_interrupted() {
+        let turn = Arc::new(FakeTurn::new(1));
+        *turn.record_fault_at.lock().unwrap() = Some((3, Fault::Save("disk full".to_owned())));
+        let tools = cancelled_while_running(&turn);
+        let result = run_two_edits(&turn, tools, |_| {}).await;
+
+        assert_eq!(result, Err(Fault::Cancelled));
+        assert_eq!(outcomes_of(&turn), []);
+        assert_eq!(*turn.step_ends.lock().unwrap(), [StepEnd::Interrupted]);
+    }
+
+    /// A hook fault records no outcome for the calls left, also when the turn
+    /// is cancelled by then and ends as interrupted.
+    #[tokio::test]
+    async fn an_after_assistant_fault_records_no_outcome() {
+        for cancelled in [false, true] {
+            let fault = Fault::Read("no view".to_owned());
+            let turn = Arc::new(FakeTurn::new(1));
+            let tools = Arc::new(FakeTools::new());
+            let result = run_two_edits(&turn, tools.clone(), |hooks| {
+                let fault = fault.clone();
+                let cancel = turn.cancel.clone();
+                hooks.after_assistant = Some(Arc::new(move |_pos| {
+                    let (fault, cancel) = (fault.clone(), cancel.clone());
+                    Box::pin(async move {
+                        if cancelled {
+                            cancel.cancel();
+                        }
+                        Err(fault)
+                    })
+                }));
+            })
+            .await;
+
+            let (returned, end) = if cancelled {
+                (Fault::Cancelled, StepEnd::Interrupted)
+            } else {
+                (fault.clone(), StepEnd::Failed(fault))
+            };
+            assert_eq!(result, Err(returned));
+            assert_eq!(dispatched(&tools), Vec::<String>::new());
+            assert_eq!(outcomes_of(&turn), []);
+            assert_eq!(*turn.step_ends.lock().unwrap(), [end]);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_after_outcome_fault_records_nothing_for_later_calls() {
+        for cancelled in [false, true] {
+            let fault = Fault::Read("no view".to_owned());
+            let turn = Arc::new(FakeTurn::new(1));
+            let tools = Arc::new(FakeTools::new());
+            let result = run_two_edits(&turn, tools.clone(), |hooks| {
+                let fault = fault.clone();
+                let cancel = turn.cancel.clone();
+                hooks.after_outcome = Some(Arc::new(move |_call, _record| {
+                    let (fault, cancel) = (fault.clone(), cancel.clone());
+                    Box::pin(async move {
+                        if cancelled {
+                            cancel.cancel();
+                        }
+                        Err(fault)
+                    })
+                }));
+            })
+            .await;
+
+            let (returned, end) = if cancelled {
+                (Fault::Cancelled, StepEnd::Interrupted)
+            } else {
+                (fault.clone(), StepEnd::Failed(fault))
+            };
+            assert_eq!(result, Err(returned));
+            assert_eq!(dispatched(&tools), ["e1"]);
+            assert_eq!(
+                outcomes_of(&turn),
+                [outcome("e1", Status::Succeeded, "ran edit")]
+            );
+            assert_eq!(*turn.step_ends.lock().unwrap(), [end]);
+        }
     }
 
     struct BlockingModel {
