@@ -5,7 +5,7 @@ local MODELS = "models = { { name = 'm', connection = 'box', model = 'm' }, "
 	.. "{ name = 'fast', connection = 'box', model = 'small' } }"
 
 local COMMAND = [[{ name = "me.agents", setup = function()
-	mote.commands.register("agents", function(ctx)
+	mote.commands.register("drive", function(ctx)
 		mote.extensions.get("mote.subagents", ctx.arguments[1])(ctx.arguments[2])
 	end, { description = "Show or stop an agent" })
 end },]]
@@ -47,7 +47,7 @@ test("an agent's conversation replaces the transcript and takes what is typed", 
 	t:shows({}, BACK)
 	t:write("for main")
 	t:shows("for main")
-	s:command("agents", "show", "a1")
+	s:command("drive", "show", "a1")
 	local transcript = t:printed("count to HOLD three")
 	eq(transcript:find("── Agent general · m · Look around ──", 1, true), 1, transcript)
 	-- The list of agents is about the main conversation.
@@ -99,7 +99,7 @@ test("an agent's conversation replaces the transcript and takes what is typed", 
 	t:hides({ "Agents\n", "1 agent" })
 
 	-- Its process is gone, and it opens again with all it said and the draft.
-	s:command("agents", "show", "a1")
+	s:command("drive", "show", "a1")
 	t:printed("answer to and five")
 	t:shows("for the agent")
 end)
@@ -123,9 +123,9 @@ test("the dock has the agents too, and Enter on one opens it", function()
 	t:hides(BACK)
 
 	-- An agent that is stopped while it is on screen leaves the main one there.
-	s:command("agents", "show", "a1")
+	s:command("drive", "show", "a1")
 	t:shows(BACK)
-	s:command("agents", "stop", "a1")
+	s:command("drive", "stop", "a1")
 	t:printed("Agent general has ended")
 	t:hides(BACK)
 end)
@@ -134,6 +134,30 @@ local function list(s, width, height)
 	local rows, spans = s:view("agents", { width = width, height = height or 0, now_ms = 0 })
 	return rows or {}, spans
 end
+
+test("/agents opens and stops an agent without a dock", function()
+	local s = start()
+	ok(s, task("count to HOLD three"))
+	s:until_loopback("count to HOLD three")
+	local t = s:terminal()
+	t:send("/agents")
+	t:shows({ "Agents", "general (a1)", "running", "Look around" })
+	t:press("enter")
+	t:shows({ "Open", "Stop", "Back" })
+	t:press("enter")
+	t:shows(BACK)
+	t:press("escape")
+	t:hides(BACK)
+
+	t:send("/agents")
+	t:shows("general (a1)")
+	t:press("enter")
+	t:shows({ "Open", "Stop" })
+	t:press("down", "enter")
+	s:eventually(function() eq(list(s, 80), {}) end)
+	t:send("/agents")
+	t:shows({ "general (a1)", "stopped" })
+end)
 
 test("the list of agents fits its width and height", function()
 	local s = start("widget = { max_rows = 2, frames = { '*' } },", {
@@ -203,7 +227,7 @@ test("a look can draw the row that names another session", function()
 		ok(s, task("count to HOLD three"))
 		s:until_loopback("count to HOLD three")
 		local t = s:terminal()
-		s:command("agents", "show", "a1")
+		s:command("drive", "show", "a1")
 		t:printed("count to HOLD three")
 		local live = t:shows(wanted, ("x"):rep(100))
 		eq(live:find(BACK, 1, true) ~= nil, case[3], body .. ": " .. live)

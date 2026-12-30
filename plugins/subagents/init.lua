@@ -28,6 +28,8 @@ local DEFAULTS = {
 	quiet_after = 300,
 	launch = nil,
 	notify = nil,
+	command = "agents",
+	picker = { title = "Agents", empty = "no agents", open = "Open", stop = "Stop", back = "Back" },
 	widget = {
 		max_rows = 4,
 		heading = "Agents",
@@ -927,6 +929,63 @@ return {
 		mote.extensions.export("output", function(id) return report(find(id)) end)
 		mote.extensions.export("stop", function(id) stop(find(id), "user") end)
 		mote.extensions.export("show", function(id) show(find(id)) end)
+
+		if opts.command then
+			local list_them
+
+			local function words() return restyle.options(mote, "mote.subagents", DEFAULTS, given).picker end
+
+			local function act(run)
+				local say = words()
+				local rows = { { title = say.open, value = "open" } }
+				if live(run) then rows[#rows + 1] = { title = say.stop, value = "stop" } end
+				rows[#rows + 1] = { title = say.back, value = "back" }
+				mote.ui.pick({
+					title = label(run),
+					preview_rows = 0,
+					rows = rows,
+					on_choose = function(row)
+						if row.value == "stop" then
+							stop(run, "user")
+						elseif row.value == "open" then
+							local ok, err = pcall(show, run)
+							if not ok then mote.ui.notify(reason(err), { level = "error" }) end
+						else
+							list_them()
+						end
+					end,
+				})
+			end
+
+			-- What it does now, or what it answered.
+			local function preview(run)
+				if live(run) then return table.concat(run.log, "\n", math.max(1, #run.log - 7)) end
+				return run.error or run.answer
+			end
+
+			function list_them()
+				local say, rows = words(), {}
+				for _, run in ipairs(all()) do
+					rows[#rows + 1] = {
+						title = label(run),
+						detail = numbers(run) .. " · " .. run.title,
+						preview = preview(run),
+						value = run.id,
+					}
+				end
+				mote.ui.pick({
+					title = say.title,
+					empty = say.empty,
+					rows = rows,
+					on_choose = function(row) act(find(row.value)) end,
+				})
+			end
+
+			mote.commands.register(opts.command, function() list_them() end, {
+				description = "List the agents, and open or stop one",
+				target = "frontend",
+			})
+		end
 
 		-- Rows for whichever plugin collects them, such as mote.dock.
 		mote.extensions.export("dock_rows", function()

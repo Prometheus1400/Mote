@@ -590,5 +590,7 @@ return {
 
 		mote.on("dock.changed", refresh)
 		mote.extensions.export("rows", collect)
+		-- So that a plugin with rows knows that somebody shows them.
+		mote.extensions.export("shows_dock_rows", function() return true end)
 	end,
 }

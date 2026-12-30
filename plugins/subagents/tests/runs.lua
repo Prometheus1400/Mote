@@ -7,7 +7,7 @@ local MODELS = "models = { { name = 'm', connection = 'box', model = 'm' }, "
 
 -- A command of the user's own, built on what the plugin exports.
 local COMMAND = [[{ name = "me.agents", setup = function()
-	mote.commands.register("agents", function(ctx)
+	mote.commands.register("drive", function(ctx)
 		mote.extensions.get("mote.subagents", ctx.arguments[1])(ctx.arguments[2])
 	end, { description = "Show or stop an agent" })
 end },]]
@@ -188,7 +188,7 @@ test("a running agent is corrected and stopped", function()
 
 	-- The agent knows what it stopped, but not what the user did.
 	ok(s, task("HOLD again"))
-	s:command("agents", "stop", "a2")
+	s:command("drive", "stop", "a2")
 	s:linger(100)
 	s:turn("next")
 	eq(s:messages(), { "The user stopped agent general (a2): Look around" })
