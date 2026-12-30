@@ -2114,7 +2114,13 @@ impl ViewManager {
             .collect();
         let generation = loaded.host.generation();
 
-        let mut frame = ViewFrame::default();
+        // Tool rows precede the widgets. Both formats follow the active look.
+        let styled_rows = self.tools.live_rows_styled();
+        let mut frame = ViewFrame {
+            rows: styled_rows.iter().map(StyledLine::plain_text).collect(),
+            styled_rows,
+            ..ViewFrame::default()
+        };
         let mut new_displayed: BTreeMap<ViewKey, DisplayedView> = BTreeMap::new();
         let mut placements = match &input.placements {
             Some(placements) => placements.clone(),
@@ -2328,15 +2334,6 @@ impl ViewManager {
         }
         self.displayed = new_displayed;
         self.repair_focus_after_render();
-
-        // Tool-group live rows precede the widgets (where the core
-        // puts calls) in the flattened live area.
-        let mut styled_rows = self.tools.live_rows_styled();
-        let mut rows = self.tools.live_rows();
-        rows.extend(frame.rows.iter().cloned());
-        styled_rows.extend(frame.styled_rows.iter().cloned());
-        frame.rows = rows;
-        frame.styled_rows = styled_rows;
         frame
     }
 
@@ -3562,6 +3559,32 @@ mod tests {
         });
         let rows = tracker.drain_live_rows_styled(&fallback).await;
         assert_eq!(rows[0].plain_text(), " · read");
+    }
+
+    #[tokio::test]
+    async fn unchanged_frames_reuse_the_open_group_for_both_row_formats() {
+        let loaded = load(None, vec![]).await.unwrap();
+        let mut manager = ViewManager::new();
+        let mut shell = call("s", "shell", CallState::Settled);
+        shell.outcome = Some(Outcome::new("s", Status::Succeeded, "line\n".repeat(20)));
+        manager.on_tool_call(shell);
+        let input = ViewFrameInput::new(80);
+        for (expanded, expected_snapshots) in [(false, 1), (true, 2)] {
+            manager.set_expanded(expanded);
+            for _ in 0..2 {
+                let frame = manager.update(&loaded, &input).await;
+                assert_eq!(
+                    frame.rows,
+                    frame
+                        .styled_rows
+                        .iter()
+                        .map(StyledLine::plain_text)
+                        .collect::<Vec<_>>()
+                );
+                let group = manager.tools.open.as_ref().unwrap();
+                assert_eq!(group.snapshot_calls.get(), expected_snapshots);
+            }
+        }
     }
 
     #[tokio::test]
