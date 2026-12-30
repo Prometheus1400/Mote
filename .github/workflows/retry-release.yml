@@ -5,7 +5,7 @@ name: Retry release candidate
 # itself while it is going.
 on:
   workflow_run:
-    workflows: [Release candidate]
+    workflows: [Release candidate, Release replacement]
     types: [completed]
 
 permissions:

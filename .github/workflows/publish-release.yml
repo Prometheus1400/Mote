@@ -4,7 +4,7 @@ name: Publish release
 # resumes a candidate by run ID.
 on:
   workflow_run:
-    workflows: [Release candidate]
+    workflows: [Release candidate, Release replacement]
     types: [completed]
     branches: [main, 'release/**']
   workflow_dispatch:
@@ -78,8 +78,12 @@ jobs:
         id: run
         run: |
           [[ "$CANDIDATE" =~ ^[0-9]+$ ]]
-          workflow=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml" --jq .id)
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE" > "$RUNNER_TEMP/run.json"
+          file=release.yml
+          if jq -e '.head_branch | startswith("release/")' "$RUNNER_TEMP/run.json"; then
+            file=release-branch.yml
+          fi
+          workflow=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$file" --jq .id)
           jq -e --argjson workflow "$workflow" --arg repo "$GITHUB_REPOSITORY" '
             .workflow_id == $workflow and .event == "push" and
             .head_repository.full_name == $repo and .conclusion == "success"

@@ -22,7 +22,52 @@ defaults:
     shell: bash
 
 jobs:
+  # Filtering the whole workflow would leave the required ci check pending.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      checks: ${{ steps.plan.outputs.checks }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the selection rules and installation instructions
+        run: |
+          (cd .github && python3 -B -m unittest test_rust_checks)
+          .github/from_source.sh --check-only
+      - name: Select checks for the whole change
+        id: plan
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: python3 -B .github/rust_checks.py | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+
+  examples:
+    needs: plan
+    if: needs.plan.outputs.checks == 'examples'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: prepare
+        uses: ./.github/actions/offline-rust
+        with:
+          cache: deps
+      - name: Test the examples in the manual and READMEs
+        run: |
+          .github/offline.sh '
+            cargo test --locked --test plugins doc_examples::
+            cargo test --locked --test ui writing_extensions::
+          '
+      - if: steps.prepare.outputs.cache-hit != 'true'
+        run: .github/offline.sh 'cargo clean --locked -p mote'
+
   test:
+    needs: plan
+    if: needs.plan.outputs.checks == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 60 || 20 }}
     steps:
@@ -107,6 +152,8 @@ jobs:
 
   # What the README tells people to run, with the oldest Rust it names.
   from-source:
+    needs: plan
+    if: needs.plan.outputs.checks == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -183,15 +230,21 @@ jobs:
   # skipped check as passed.
   ci:
     if: ${{ always() }}
-    needs: [test, from-source]
+    needs: [plan, test, from-source, examples]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Every required job passed
+      - name: Every selected job passed
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          PLAN: ${{ needs.plan.result }}
+          CHECKS: ${{ needs.plan.outputs.checks }}
+          TEST: ${{ needs.test.result }}
+          INSTALL: ${{ needs.from-source.result }}
+          EXAMPLES: ${{ needs.examples.result }}
         run: |
-          echo "$RESULTS"
-          for result in $RESULTS; do
-            [ "$result" = success ]
-          done
+          [ "$PLAN" = success ]
+          echo "Checks: $CHECKS; test: $TEST; from-source: $INSTALL; examples: $EXAMPLES"
+          case "$CHECKS:$TEST:$INSTALL:$EXAMPLES" in
+            full:success:success:skipped|examples:skipped:skipped:success|none:skipped:skipped:skipped) ;;
+            *) exit 1 ;;
+          esac

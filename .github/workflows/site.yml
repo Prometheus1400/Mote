@@ -8,8 +8,19 @@ name: Site
 # Build and deployment, Source "GitHub Actions".
 on:
   pull_request:
+    paths: &inputs
+      - 'docs/book/**'
+      - '!docs/book/**/AGENTS.md'
+      - 'plugins/**/README.md'
+      - mote-plugins.json
+      - 'types/**'
+      - CHANGELOG.md
+      - '.github/book/**'
+      - '.github/actions/book/**'
+      - .github/workflows/site.yml
   push:
     branches: [main]
+    paths: *inputs
   # A release makes its tag with the token of its workflow, which starts no
   # other workflow by itself. Validation also starts a Publish release run when
   # it finds no release candidate; only one that published rebuilds the site.

@@ -1,0 +1,14 @@
+name: Release replacement
+
+# GitHub applies a push path filter to every branch in the trigger. A fix on
+# a release branch must validate the new tip regardless of the files changed.
+on:
+  push:
+    branches: ['release/**']
+
+permissions:
+  contents: write
+
+jobs:
+  validate:
+    uses: ./.github/workflows/release.yml

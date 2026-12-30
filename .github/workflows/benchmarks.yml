@@ -4,8 +4,26 @@ name: Benchmarks
 # result or a workload that never ends does.
 on:
   pull_request:
+    paths: &inputs
+      - 'Cargo.*'
+      - '.cargo/**'
+      - build.rs
+      - install.sh
+      - 'src/**'
+      - 'bundled/**'
+      - 'plugins/**'
+      - mote-plugins.json
+      - 'tests/**'
+      - 'experiments/**'
+      - '!experiments/**/*.md'
+      - '!**/README.md'
+      - '!**/AGENTS.md'
+      - '.github/actions/offline-rust/**'
+      - .github/offline.sh
+      - .github/workflows/benchmarks.yml
   push:
     branches: [main]
+    paths: *inputs
   schedule:
     - cron: "47 3 * * *"
   workflow_dispatch:

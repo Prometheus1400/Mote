@@ -17,6 +17,8 @@ for file in README.md docs/book/start.md install.sh; do
   grep -qF "$rust or newer" "$file" || { echo "$file does not say Rust $rust or newer" >&2; exit 1; }
 done
 
+if [ "${1:-}" = --check-only ]; then exit 0; fi
+
 rustup toolchain install "$rust" --profile minimal --no-self-update
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
