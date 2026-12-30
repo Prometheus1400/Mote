@@ -102,3 +102,18 @@ jobs:
         env:
           VALIDATED_SHA: ${{ steps.run.outputs.sha }}
         run: .github/release/publish.sh "$VALIDATED_SHA"
+
+  # Retry release candidate starts this workflow with its own token, and then
+  # the Site workflow may not see it end.
+  site:
+    needs: publish
+    if: github.actor == 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Rebuild the site
+        run: gh workflow run site.yml --ref main --repo "$GITHUB_REPOSITORY"

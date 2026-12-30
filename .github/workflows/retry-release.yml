@@ -1,0 +1,41 @@
+name: Retry release candidate
+
+# GitHub cancels a macOS job that no hosted runner takes within 15 minutes. The
+# job never starts, so nothing inside it can retry, and a run cannot rerun
+# itself while it is going.
+on:
+  workflow_run:
+    workflows: [Release candidate]
+    types: [completed]
+
+permissions:
+  # To rerun jobs and start Publish release.
+  actions: write
+  # To read why a job was cancelled.
+  checks: read
+  contents: read
+
+concurrency:
+  group: retry-release-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    # Two retries that get no runner, and a third that waits and then builds.
+    timeout-minutes: 180
+    steps:
+      # The default branch, never the code of the run being retried.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Retry while macOS has no runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: .github/release/retry.sh "$RUN"

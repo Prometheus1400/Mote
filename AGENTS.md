@@ -66,6 +66,8 @@ When a PR changes what users see in the terminal, use the [TUI screenshot skill]
 
 Every change reaches `main` through a pull request that is squashed into one commit. Never push to `main` or merge into it locally.
 
+**When asked to implement something, go all the way to an open pull request.** Don't stop at uncommitted or local commits: commit, push and open it without waiting to be asked. Merging still waits for Kaleb.
+
 1. Push the branch and open the pull request with `gh pr create`.
 2. Wait for the `ci` and `title` checks: `gh pr checks`. Fix what fails. Never weaken a test or a check to get past it. The tests run on macOS only every night and for a release. For a change that depends on the system, run them on a Mac first, or start them with `gh workflow run rust.yml --ref BRANCH`.
 3. Merge only when Kaleb asks: `gh pr merge --squash`. Then update the main checkout with `git pull --ff-only`, and remove the worktree and the branch. Git does not see a squashed branch as merged, so this takes `git branch -D`; first check that the pull request is merged and the branch has nothing newer.
