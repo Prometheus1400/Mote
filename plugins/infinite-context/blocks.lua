@@ -22,6 +22,8 @@ return function(mote, opts)
 	local BOUNDARY_ERR = "range crosses an unknown or incomplete call-group boundary"
 	local PARTIAL_ERR = "range partially overlaps an existing block"
 	local budget, cached_blocks, cached_records, cached_through, cached_session_id = nil, nil, {}, 0, nil
+	-- The estimated original tokens of each folded range.
+	local originals = {}
 	-- The checkpoint and tag edges that the cached records reflect.
 	local cached_checkpoint, cached_edges, closed_count = nil, nil, 0
 	-- Storage bound. It is above any useful max_summary_chars and also covers
@@ -240,7 +242,7 @@ return function(mote, opts)
 		local checkpoint, checkpoint_pos = load()
 		if checkpoint == nil then return nil, checkpoint_pos end
 		if cached_blocks == nil or bound < cached_through then
-			cached_records, cached_through, cached_checkpoint = {}, 0, nil
+			cached_records, cached_through, cached_checkpoint, originals = {}, 0, nil, {}
 		end
 		cached_blocks = checkpoint.blocks
 		if cached_checkpoint ~= checkpoint_pos then
@@ -270,7 +272,7 @@ return function(mote, opts)
 		end
 		if session_id ~= nil and type(session_id) ~= "string" then return nil, "session_id must be a string" end
 		if session_id ~= nil and cached_session_id ~= session_id then
-			cached_blocks, cached_records, cached_through, cached_checkpoint = nil, {}, 0, nil
+			cached_blocks, cached_records, cached_through, cached_checkpoint, originals = nil, {}, 0, nil, {}
 		end
 		budget, cached_session_id = n, session_id or cached_session_id
 		return true
@@ -498,12 +500,17 @@ return function(mote, opts)
 	end
 
 	local block_api = { token_cost = token_cost, summary_message = summary_message }
-	local function persisted_clips()
+	-- What the manager saved after the newest request.
+	local function persisted_state()
 		local record = mote.history.latest(OWNER, "policy_version")
 		local payload = record and record.entry and record.entry.payload
 		local state = type(payload) == "table" and payload.policy_version == 1 and payload.state
+		return type(state) == "table" and state or nil
+	end
+	local function persisted_clips()
+		local state = persisted_state()
 		local clips = {}
-		if type(state) == "table" and type(state.clipped) == "table" then
+		if state and type(state.clipped) == "table" then
 			for _, pos in ipairs(state.clipped) do
 				if type(pos) == "number" then clips[pos] = true end
 			end
@@ -672,6 +679,30 @@ return function(mote, opts)
 		end
 		return { blocks = result_blocks, folds = fold_metrics, skipped = rows }
 	end
+	-- History never changes, so a folded range is read and estimated once. A
+	-- fold inside another is not read again.
+	local function range_tokens(first, last)
+		if first > last then return 0 end
+		local total = 0
+		for _, record in ipairs(presentation.conversation(mote.history.read(first, last))) do
+			total = total + token_cost(record)
+		end
+		return total
+	end
+	local function original_tokens(block)
+		local key = block.first .. ":" .. block.last
+		local known = originals[key]
+		if known then return known end
+		local total, from = 0, block.first
+		for _, child in ipairs(block.children) do
+			total = total + range_tokens(from, child.first - 1) + original_tokens(child)
+			from = child.last + 1
+		end
+		total = total + range_tokens(from, block.last)
+		originals[key] = total
+		return total
+	end
+
 	local placeholder_cost
 	local candidates
 	local function status()
@@ -835,7 +866,44 @@ return function(mote, opts)
 		end)
 		return { spans = spans, protected = U.plist, pending = pending, counts = counts }
 	end
+	-- How much of the conversation folds stand for. All sizes are estimates of
+	-- messages, without the system prompt and tools. A request being prepared
+	-- gives the manager's `state`: what it saves is not in its history yet.
+	local function accounting(manager_state)
+		local v, err = view()
+		if v == nil then return { unavailable = tostring(err) } end
+		local original, summary, unfolded = 0, 0, 0
+		for _, block in ipairs(v.blocks) do
+			original = original + original_tokens(block)
+			summary = summary + mote.tokens.estimate_message((projection.block_message(mote, block_api, block)))
+		end
+		local present = {}
+		for _, record in ipairs(v.records) do
+			unfolded = unfolded + token_cost(record)
+			present[record.pos] = true
+		end
+		local state, cut = manager_state or persisted_state() or {}, 0
+		for _, pos in ipairs(type(state.clipped) == "table" and state.clipped or {}) do
+			if present[pos] then cut = cut + 1 end
+		end
+		local reminder = type(state.paused) == "string" and "paused"
+			or type(state.pending_delivery) == "table" and "suggested"
+			or nil
+		return {
+			folds = #v.blocks,
+			original_tokens = original,
+			summary_tokens = summary,
+			unfolded_tokens = unfolded,
+			coverage = original > 0 and original / (original + unfolded) or 0,
+			reduction = original > 0 and math.max(0, 1 - summary / original) or nil,
+			backlog_tokens = candidates(v).pending[1],
+			cut_messages = cut,
+			reminder = reminder,
+		}
+	end
+
 	local out = { token_cost = token_cost, active_and_recent = active_and_recent, compress = compress, status = status }
+	out.accounting = accounting
 	out.load, out.view, out.set_budget = load, view, set_budget
 	out.summary_message, out.candidates = summary_message, candidates
 	return out

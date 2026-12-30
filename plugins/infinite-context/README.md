@@ -42,6 +42,27 @@ These are the defaults. Give only what you want to change.
 
 Search scans; there is no index. It stops at 2,000 records or 1,000,000 bytes and returns a position to continue from, so "no match" may mean "not finished".
 
+## What folding has done
+
+`/infinite-context` says how much of the conversation is folded:
+
+```text
+Folded: ≈64% of the conversation. ≈210.0K of originals are now ≈18.0K of summaries (91% smaller). Unfolded history ≈118.0K
+```
+
+Below that are the share of the model's window that the last request took, and the share of input tokens that the provider reported as read from its cache.
+
+The folded share is that of the original messages, not of what is sent: 210k of 328k here. The system prompt and tools are not counted. New messages lower it until they are folded too. The sizes are [Mote's estimates](../../types/mote.lua), one token for four bytes, and are read from the history, so they are the same after a resume.
+
+## Use it from another plugin
+
+| Name | What it does |
+| --- | --- |
+| `mote.extensions.get("mote.infinite-context", "status")()` | The figures: folds, original, summary and unfolded tokens, coverage, window usage, cache hit rate, shortened messages and whether a reminder is unanswered or paused. They are those of the last request, fold or compaction, and asking while drawing is cheap. In a resumed session, a callback that cannot read history gets `unavailable` until the first of these |
+| `mote.on("infinite-context.changed", fn)` | The same figures, when they change |
+
+[`types.lua`](types.lua) lists every field.
+
 ## How it works
 
 The plugin takes its approach from `billion-context@0.1.219`. It runs inside Mote, without a proxy or a second agent loop.

@@ -152,12 +152,54 @@ local function add_page(out, label, rows, first, limit, render)
 	end
 end
 
+local function size(tokens) return require("./projection.lua").size_label(tokens) end
+
+-- Rounded down, so that 100% means all of it.
+local function percent(share) return math.floor(share * 100) end
+
+-- What folding has done, in a few lines. See `blocks.accounting`.
+local function figure_lines(out, figures)
+	if type(figures) ~= "table" then return end
+	if figures.unavailable then
+		out[#out + 1] = "Folded: unavailable (" .. clean(figures.unavailable) .. ")"
+		return
+	end
+	if figures.folds == 0 then
+		out[#out + 1] = "Folded: nothing yet. Unfolded history ≈" .. size(figures.unfolded_tokens)
+	else
+		out[#out + 1] = string.format(
+			"Folded: ≈%d%% of the conversation. ≈%s of originals are now ≈%s of summaries (%d%% smaller). Unfolded history ≈%s",
+			percent(figures.coverage),
+			size(figures.original_tokens),
+			size(figures.summary_tokens),
+			percent(figures.reduction),
+			size(figures.unfolded_tokens)
+		)
+	end
+	if figures.window_tokens then
+		out[#out + 1] = string.format(
+			"Window: ≈%d%% (≈%s of %s)",
+			percent(figures.used_tokens / figures.window_tokens),
+			size(figures.used_tokens),
+			size(figures.window_tokens)
+		)
+	end
+	if figures.cache_hit_rate then
+		out[#out + 1] = percent(figures.cache_hit_rate) .. "% of the input so far came from the provider's cache"
+	end
+	if figures.cut_messages > 0 then
+		out[#out + 1] = "Shortened to fit the window: " .. figures.cut_messages .. " messages"
+	end
+	if figures.reminder then out[#out + 1] = "Fold reminder: " .. figures.reminder end
+end
+
 function M.status(snapshot, status, args)
 	args = args or {}
 	local scope = args.scope == "compressed" and "compressed" or "uncompressed"
 	local view = args.view == "messages" and "messages" or "ranges"
 	local first, limit = page_bounds(args.first, args.limit)
 	local out = { "Infinite context status: scope=" .. scope .. "; view=" .. view }
+	figure_lines(out, status.figures)
 	out[#out + 1] = string.format(
 		"Budget: available=%s; protected=%s; foldable=%s; estimated_savings=%s",
 		clean(status.available_tokens),

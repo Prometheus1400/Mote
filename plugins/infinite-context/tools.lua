@@ -16,6 +16,7 @@ function M.setup(mote, opts, blocks, runtime)
 		local _, refs = projection.build(mote, blocks, view, nil)
 		value.refs = refs
 		if blocks.candidates then value.candidates = blocks.candidates(view) end
+		if runtime.figures then value.figures = runtime.figures.refresh() end
 		return value
 	end
 
@@ -267,6 +268,7 @@ function M.setup(mote, opts, blocks, runtime)
 				return rejection_message(err or "rejected", runtime.suppress_retry_hints)
 			end
 			if type(runtime.record_fold) == "function" then pcall(runtime.record_fold, call, result) end
+			if runtime.figures then runtime.figures.refresh() end
 			return presentation.receipt(mote, result)
 		end,
 	})

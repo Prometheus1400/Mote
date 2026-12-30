@@ -587,6 +587,15 @@ local function setup(mote, opts, blocks, runtime)
 			if report_partial then report.partial = true end
 			return report
 		end
+		if runtime.figures then
+			local used = shortened_tokens > 0 and estimate or meter.used
+			local hit = ledger.report(samples, folds).hit_pct
+			runtime.figures.refresh({
+				window_tokens = not meter.fallback and meter.window or nil,
+				used_tokens = not meter.fallback and used or nil,
+				cache_hit_rate = hit and hit / 100 or nil,
+			}, state)
+		end
 		return output
 	end
 
@@ -614,6 +623,7 @@ local function setup(mote, opts, blocks, runtime)
 		table.insert(kept.blocks, 1, summary)
 		local _, _, cost = projection.build(mote, blocks, kept, nil, clips)
 		if cost >= original_cost or cost > remaining then return nil end
+		if runtime.figures then runtime.figures.compacting() end
 		return { owner = "mote.infinite-context", covered_through = cutoff, payload = text }
 	end
 	mote.context.register({ select = select, compact = compact })
