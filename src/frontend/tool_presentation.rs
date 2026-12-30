@@ -1991,6 +1991,11 @@ impl ToolStyleCache {
         self.source != previous
     }
 
+    #[cfg(test)]
+    pub(crate) fn cached_headers(&self) -> usize {
+        self.headers.len()
+    }
+
     pub(crate) fn discard_calls<I, S>(&mut self, call_ids: I)
     where
         I: IntoIterator<Item = S>,
