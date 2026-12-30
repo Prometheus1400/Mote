@@ -519,8 +519,10 @@ pub enum Status {
 /// Compact record of one nested (child) call, attached to its
 /// persisted parent outcome. Carries ids, tool name and status only
 /// — never the child's args or output — so persisted history stays
-/// small and nothing here is sent to the model (the model sees the
-/// single parent result; see Decision 0011/0038).
+/// small. The records are not sent to the model, which sees the
+/// single parent result (see Decision 0011/0038). A parent that did
+/// not succeed names them there
+/// ([`Outcome::account_for_children`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChildCallRecord {
     pub id: String,
@@ -544,6 +546,9 @@ impl ChildCallRecord {
         }
     }
 }
+
+/// How many entries [`Outcome::account_for_children`] lists.
+const CHILD_LIST_LIMIT: usize = 20;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Outcome {
@@ -570,6 +575,73 @@ impl Outcome {
             images: Vec::new(),
             children: Vec::new(),
         }
+    }
+
+    /// Say in a call that did not succeed which of its nested calls ran,
+    /// because the model is sent only this outcome. A cancelled call with a
+    /// nested call of unknown result is unresolved itself. It adds to
+    /// `content`, so call it once, when the children have been attached.
+    pub fn account_for_children(&mut self) {
+        if !matches!(
+            self.status,
+            Status::Cancelled | Status::Failed | Status::Unresolved
+        ) {
+            return;
+        }
+        // Each name and status once, with how many calls had them.
+        let mut ran: Vec<(&str, &Status, usize)> = Vec::new();
+        for child in &self.children {
+            // These never took effect.
+            if matches!(child.status, Status::Rejected | Status::Cancelled) {
+                continue;
+            }
+            let same = ran
+                .iter_mut()
+                .find(|(name, status, _)| *name == child.name && **status == child.status);
+            match same {
+                Some((.., count)) => *count += 1,
+                None => ran.push((&child.name, &child.status, 1)),
+            }
+        }
+        if ran.is_empty() {
+            return;
+        }
+        // Unresolved calls first, so that a cut list keeps them.
+        ran.sort_by_key(|(_, status, _)| **status != Status::Unresolved);
+        let unknown = *ran[0].1 == Status::Unresolved;
+        let mut listed: Vec<String> = ran
+            .iter()
+            .take(CHILD_LIST_LIMIT)
+            .map(|&(name, status, count)| {
+                let status = match status {
+                    Status::Succeeded => "succeeded",
+                    Status::Failed => "failed",
+                    _ => "unresolved",
+                };
+                match count {
+                    1 => format!("{name} {status}"),
+                    _ => format!("{name} x{count} {status}"),
+                }
+            })
+            .collect();
+        let more: usize = ran.iter().skip(CHILD_LIST_LIMIT).map(|kind| kind.2).sum();
+        if more > 0 {
+            let calls = if more == 1 { "call" } else { "calls" };
+            listed.push(format!("and {more} more {calls}"));
+        }
+        let mut note = format!("Nested calls that ran: {}.", listed.join(", "));
+        if unknown {
+            note.push_str(
+                " The outcome of an unresolved call is unknown: it may have taken effect.",
+            );
+            if self.status == Status::Cancelled {
+                self.status = Status::Unresolved;
+            }
+        }
+        if !self.content.is_empty() {
+            self.content.push_str("\n\n");
+        }
+        self.content.push_str(&note);
     }
 }
 
@@ -886,7 +958,9 @@ pub enum Message {
 
 impl Message {
     /// The copy a model is sent. Readable thinking and compact child-call
-    /// records are history and presentation only. Provider replay is unchanged.
+    /// records are history and presentation only: what a model needs of the
+    /// records is in their parent's content
+    /// ([`Outcome::account_for_children`]). Provider replay is unchanged.
     /// A saved shell command becomes the user message that reports it.
     pub fn for_model(mut self) -> Message {
         if let Message::Conversation(entry) = &mut self {
@@ -3324,6 +3398,126 @@ mod tests {
         });
         // owner 1 + kind 1 + payload `{"k":"v"}` (9 bytes -> 3)
         assert_eq!(est.entry(&entry), 5);
+    }
+}
+
+#[cfg(test)]
+mod child_account_tests {
+    use super::*;
+
+    const UNKNOWN: &str = "The outcome of an unresolved call is unknown: it may have taken effect.";
+
+    fn parent(status: Status, children: &[(&str, Status)]) -> Outcome {
+        let mut outcome = Outcome::new("p", status, "cancelled");
+        for (index, (name, status)) in children.iter().enumerate() {
+            outcome.children.push(ChildCallRecord::new(
+                format!("p:{index}"),
+                *name,
+                "p",
+                status.clone(),
+            ));
+        }
+        outcome
+    }
+
+    fn accounted(status: Status, children: &[(&str, Status)]) -> (Status, String) {
+        let mut outcome = parent(status, children);
+        outcome.account_for_children();
+        (outcome.status, outcome.content)
+    }
+
+    #[test]
+    fn a_call_that_succeeded_or_never_ran_is_left_alone() {
+        for status in [Status::Succeeded, Status::Rejected] {
+            let ran = [("edit", Status::Unresolved), ("read", Status::Succeeded)];
+            assert_eq!(
+                accounted(status.clone(), &ran),
+                (status, "cancelled".to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn a_call_whose_nested_calls_did_not_run_is_left_alone() {
+        let skipped = [("edit", Status::Cancelled), ("shell", Status::Rejected)];
+        for status in [Status::Cancelled, Status::Failed] {
+            for children in [&skipped[..], &[]] {
+                assert_eq!(
+                    accounted(status.clone(), children),
+                    (status.clone(), "cancelled".to_string())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_cancelled_call_names_the_nested_calls_that_ran() {
+        let children = [
+            ("read", Status::Succeeded),
+            ("write", Status::Cancelled),
+            ("shell", Status::Failed),
+            ("edit", Status::Rejected),
+        ];
+        assert_eq!(
+            accounted(Status::Cancelled, &children),
+            (
+                Status::Cancelled,
+                "cancelled\n\nNested calls that ran: read succeeded, shell failed.".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn a_nested_call_with_no_known_result_makes_a_cancelled_call_unresolved() {
+        let children = [("read", Status::Succeeded), ("shell", Status::Unresolved)];
+        let note = format!(
+            "cancelled\n\nNested calls that ran: shell unresolved, read succeeded. {UNKNOWN}"
+        );
+        assert_eq!(
+            accounted(Status::Cancelled, &children),
+            (Status::Unresolved, note.clone())
+        );
+        // A failed call stays failed, and one that was unresolved already
+        // still learns what ran.
+        for status in [Status::Failed, Status::Unresolved] {
+            assert_eq!(accounted(status.clone(), &children), (status, note.clone()));
+        }
+    }
+
+    #[test]
+    fn equal_nested_calls_are_counted_together() {
+        let mut children = vec![("edit", Status::Succeeded); 300];
+        children.insert(1, ("edit", Status::Failed));
+        assert_eq!(
+            accounted(Status::Failed, &children).1,
+            "cancelled\n\nNested calls that ran: edit x300 succeeded, edit failed."
+        );
+    }
+
+    #[test]
+    fn a_long_list_is_cut_after_the_unresolved_calls() {
+        let names: Vec<String> = (0..30).map(|n| format!("tool{n}")).collect();
+        let mut children: Vec<(&str, Status)> = names
+            .iter()
+            .map(|name| (name.as_str(), Status::Succeeded))
+            .collect();
+        children.push(("shell", Status::Unresolved));
+        let listed: Vec<String> = (0..19).map(|n| format!("tool{n} succeeded")).collect();
+        assert_eq!(
+            accounted(Status::Cancelled, &children).1,
+            format!(
+                "cancelled\n\nNested calls that ran: shell unresolved, {}, and 11 more calls. {UNKNOWN}",
+                listed.join(", ")
+            )
+        );
+    }
+
+    #[test]
+    fn the_list_is_all_there_is_without_content() {
+        let mut outcome = parent(Status::Failed, &[("read", Status::Succeeded)]);
+        outcome.content.clear();
+        outcome.account_for_children();
+        assert_eq!(outcome.content, "Nested calls that ran: read succeeded.");
     }
 }
 

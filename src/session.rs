@@ -2442,9 +2442,12 @@ async fn inbox_task(
                         // entry is accepted/saved (and before the
                         // settled clone below) so history, the
                         // frontend snapshot, and reopen all see
-                        // the same compact child records.
+                        // the same compact child records, and the
+                        // model is told what they did when the call
+                        // did not succeed.
                         if let Entry::Tool(outcome) = &mut entry {
                             state.attach_children(outcome);
+                            outcome.account_for_children();
                         }
                         let is_assistant = matches!(entry, Entry::Assistant(_));
                         let accepted_calls: Vec<(String, String)> = match &entry {

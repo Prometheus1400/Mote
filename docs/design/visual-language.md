@@ -109,7 +109,8 @@ name.
 | Shell output | last 5 rows | every row up to the limits |
 | Any other text output | first 4 rows | every row up to the limits |
 | `read` output | none | every row up to the limits |
-| Failure of any kind | last 8 rows | every row up to the limits |
+| Failed Code Mode script | first 8 rows, which start with the error | every row up to the limits |
+| Any other failure | last 8 rows | every row up to the limits |
 
 A tool that describes its calls can give a shorter body, or none, for the
 collapsed column. Expanded always shows the recorded output.

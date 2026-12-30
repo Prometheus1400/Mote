@@ -7,8 +7,8 @@
 //! stay sequential around an unawaited held write, script failure
 //! still attaches settled children, indirect recursion is rejected
 //! and inspectable, filtered MCP tools never reach the server, and
-//! a cancelled gated child attaches to its cancelled parent before
-//! save.
+//! a cancelled or failed parent tells the model which nested calls
+//! ran, with an unknown outcome where one has none.
 
 #![allow(dead_code)]
 
@@ -565,6 +565,12 @@ async fn script_failure_still_attaches_settled_children() {
             {"id": "c1:1", "name": "read", "parent": "c1", "status": "succeeded"},
         ])
     );
+    // The model hears what ran, so that it does not assume nothing did.
+    let request = request_joined(&model.requests()[1]);
+    assert!(
+        request.contains("boom") && request.contains("Nested calls that ran: read succeeded."),
+        "{request}"
+    );
     model.check_exhausted();
     within(hl.shutdown()).await;
 }
@@ -995,11 +1001,21 @@ async fn cancelled_workflow_mcp_call_keeps_its_own_unknown_outcome() {
         matches!(result, Err(Fault::Cancelled)),
         "cancelled turn result: {result:?}"
     );
-    within(hl.shutdown()).await;
     handle.release_calls();
+    model.reply("understood", vec![]);
+    turn_ok(&hl, "what happened?").await;
+    let request = request_joined(model.requests().last().unwrap());
+    assert!(
+        request.contains("w1:Unresolved:")
+            && request.contains("Nested calls that ran: srv__get_issue unresolved.")
+            && request.contains("may have taken effect"),
+        "{request}"
+    );
+    within(hl.shutdown()).await;
     fake_task.abort();
 
     let records = session_records(&fx.store_root, "s1.jsonl");
+    assert_eq!(outcome_of(&records, "w1")["status"], json!("unresolved"));
     let children = children_of(&records, "w1");
     let child = children
         .as_array()
@@ -1009,13 +1025,13 @@ async fn cancelled_workflow_mcp_call_keeps_its_own_unknown_outcome() {
 }
 
 // ---------------------------------------------------------------------------
-// 8. Cancellation with a gated MCP child: interrupt settles the
-//    parent cancelled with the child attached (recorded by the
+// 8. Cancellation with a gated MCP child: the child's outcome is unknown,
+//    so the parent's is too, and the model is told (recorded by the
 //    session from tracked reports before the save).
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn cancellation_gated_child_attaches_cancelled() {
+async fn cancellation_gated_child_leaves_parent_unresolved() {
     let fx = Fixture::new();
     let config = fake::FakeMcpServerConfig {
         gate_calls: true,
@@ -1054,10 +1070,20 @@ async fn cancellation_gated_child_attaches_cancelled() {
         "cancelled turn result: {result:?}"
     );
     handle.release_calls();
+    model.reply("understood", vec![]);
+    turn_ok(&hl, "what happened?").await;
+    let request = request_joined(model.requests().last().unwrap());
+    assert!(
+        request.contains(
+            "c1:Unresolved:cancelled\n\nNested calls that ran: srv__get_issue unresolved. \
+             The outcome of an unresolved call is unknown: it may have taken effect."
+        ),
+        "{request}"
+    );
     within(hl.shutdown()).await;
 
     let records = session_records(&fx.store_root, "s1.jsonl");
-    assert_eq!(outcome_of(&records, "c1")["status"], json!("cancelled"));
+    assert_eq!(outcome_of(&records, "c1")["status"], json!("unresolved"));
     // The child was sent before the cancel, so it is not reported as
     // cancelled: the server was told to stop and never answered within
     // the grace period, so its outcome is unknown.
@@ -1069,4 +1095,63 @@ async fn cancellation_gated_child_attaches_cancelled() {
     );
     model.check_exhausted();
     fake_task.abort();
+}
+
+// ---------------------------------------------------------------------------
+// 9. A script cancelled after a nested call finished: that call is named,
+//    and nothing is left unknown, so the parent stays cancelled.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn cancelled_script_names_the_calls_that_finished() {
+    let (fx, _init) = guard_fixture();
+    let model = QueueModel::new();
+    model.reply(
+        "",
+        vec![call(
+            "c1",
+            "codemode",
+            json!({ "code": "await tools.read({path:'README.md'}); for (;;) {}" }),
+        )],
+    );
+
+    let hl = fx.headless(model.clone(), None, ToolOptions::default());
+    within(hl.create("s1")).await.unwrap();
+    let mut attached = hl.attach().await.unwrap();
+    let drive = Arc::clone(&hl);
+    let task = tokio::spawn(async move { drive.turn("read and spin".to_string()).await });
+
+    // Barrier: the session knows that the read finished.
+    within(async {
+        loop {
+            let event = attached.source.recv().await.expect("live events ended");
+            if !settled_children(&[event]).is_empty() {
+                break;
+            }
+        }
+    })
+    .await;
+    let turn_id: TurnId = hl
+        .attach()
+        .await
+        .unwrap()
+        .snapshot
+        .turn
+        .expect("active turn");
+    within(hl.interrupt(turn_id)).await.unwrap();
+    let result = within(task).await.expect("turn task panicked");
+    assert!(
+        matches!(result, Err(Fault::Cancelled)),
+        "cancelled turn result: {result:?}"
+    );
+
+    model.reply("understood", vec![]);
+    turn_ok(&hl, "what happened?").await;
+    let request = request_joined(model.requests().last().unwrap());
+    assert!(
+        request.contains("c1:Cancelled:cancelled\n\nNested calls that ran: read succeeded."),
+        "{request}"
+    );
+    model.check_exhausted();
+    within(hl.shutdown()).await;
 }

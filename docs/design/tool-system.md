@@ -40,7 +40,7 @@ Cancelling a `shell` call before the command starts records it as cancelled. A c
 
 File tools refuse anything that is not a regular file. `edit` and `write` [replace the file through a temporary file](../decisions/0094-native-tool-limits.md) where they can, so a failure leaves the original. Stopping a command also stops its descendants. A process that fully detaches cannot be found and keeps running.
 
-Calls from a Code Mode script run in parallel, so `edit` and `write` share one lock, whatever the path. `edit` holds it from reading the file to replacing it, and two edits of different parts of a file both land. `write` holds it while it replaces the file. `read` and `shell` take no lock. The lock is Mote's own: a shell command, an editor or another process can still change a file. `edit` notices a change made between its read and its comparison, but not one made after that.
+Calls from a Code Mode script run in parallel, so `edit` and `write` share one lock, whatever the path. `edit` holds it from reading the file to replacing it, and two edits of different parts of a file both land. `write` holds it while it replaces the file. A change cancelled while it waits for the lock does not start, and one that has begun finishes. `read` and `shell` take no lock. The lock is Mote's own: a shell command, an editor or another process can still change a file. `edit` notices a change made between its read and its comparison, but not one made after that.
 
 ## Images
 
@@ -90,7 +90,7 @@ For shared code, prefer an [exported function](extension-host.md#working-togethe
 
 ## Calls inside calls
 
-Any tool can call another with `mote.tools.call`. The caller pauses, so the VM is free to run the child. Children keep their own ID and a link to the parent. You can [inspect every child](../decisions/0038-nested-tool-visibility.md), including one that was blocked while the parent succeeded. The model gets only the parent's result. History keeps the parent's result and a compact record of each child, without its output.
+Any tool can call another with `mote.tools.call`. The caller pauses, so the VM is free to run the child. Children keep their own ID and a link to the parent. You can [inspect every child](../decisions/0038-nested-tool-visibility.md), including one that was blocked while the parent succeeded. The model gets only the parent's result. History keeps the parent's result and a compact record of each child, without its output. A parent that failed or was cancelled [names in its result](session-runtime-and-agent-loop.md#cancelling) the children that ran.
 
 ## Code Mode
 
@@ -102,7 +102,7 @@ if (a.status !== 'succeeded' || b.status !== 'succeeded') return [a.status, b.st
 return a.content === b.content;
 ```
 
-A blocked or failed call returns its status and does not throw. When the script returns, Mote [waits for every call it started](../decisions/0073-tool-exposure-and-children.md), even ones it did not await. A script cannot start another script, directly or through a tool.
+A blocked or failed call returns its status and does not throw. A script that does throw, or runs out of memory, is a failed call: its result has the error, then what `output` had recorded. When the script returns, Mote [waits for every call it started](../decisions/0073-tool-exposure-and-children.md), even ones it did not await. A script cannot start another script, directly or through a tool.
 
 ## MCP servers
 
