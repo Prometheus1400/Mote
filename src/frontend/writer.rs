@@ -140,12 +140,15 @@ pub trait OutputSink: Send {
     }
     /// Replace the retained inline transcript and draw the live frame that
     /// will follow it, so the replacement can reserve the right rows for it.
+    /// Sinks that model the inline screen override this to draw both in one
+    /// operation; others record or emit them in order.
     fn replace_styled_with_live(
         &mut self,
         lines: &[StyledLine],
-        _live: &[StyledLine],
+        live: &[StyledLine],
     ) -> io::Result<()> {
-        self.replace_styled(lines)
+        self.replace_styled(lines)?;
+        self.live_styled(live)
     }
     fn live_styled(&mut self, lines: &[StyledLine]) -> io::Result<()> {
         self.live(&styled::to_plain_lines(lines))

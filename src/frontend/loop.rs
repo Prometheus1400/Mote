@@ -2145,12 +2145,6 @@ where
                 if check.fresh() {
                     match (capture.kind, result) {
                         (ReplayKind::Initial, Ok(replay)) => {
-                            if capture.replace_existing {
-                                sink.replace_styled(&replay.rows)
-                            } else {
-                                sink.commit_styled(&replay.rows)
-                            }
-                            .map_err(|error| Fault::Read(error.to_string()))?;
                             core.set_last_block(replay.last_block);
                             core.release_composer_hold();
                             let host = bridge.host().cloned();
@@ -2199,6 +2193,20 @@ where
                                             .push(core.emit_block(BlockKind::ToolGroup, closing));
                                     }
                                 }
+                            }
+                            if capture.replace_existing {
+                                let live = resolve_live_frame(
+                                    &mut bridge,
+                                    &mut core,
+                                    &mut sink,
+                                    &mut pointer_capture,
+                                )
+                                .await?;
+                                sink.replace_styled_with_live(&replay.rows, &live)
+                                    .map_err(|error| Fault::Read(error.to_string()))?;
+                            } else {
+                                sink.commit_styled(&replay.rows)
+                                    .map_err(|error| Fault::Read(error.to_string()))?;
                             }
                             initial_resume_pending = false;
                             initial_resume_error = false;
