@@ -68,7 +68,8 @@ use super::styled::{
 };
 use super::tool_presentation::{
     GroupRows, PresentationLimits, ToolChild, ToolDetailLevel, ToolKind, ToolPresentation,
-    ToolState, ToolStyleCache, present, render_timed_tool_group, tools_hook_registered,
+    ToolState, ToolStyleCache, present, render_timed_tool_group, tool_image_rows,
+    tools_hook_registered,
 };
 use crate::contracts::{Call, CallActivity, Entry, Fault, NATIVE_OWNER, Outcome, Record, ViewWhen};
 use crate::extensions::host::Loaded;
@@ -753,6 +754,28 @@ impl OpenGroup {
     ) -> Vec<StyledLine> {
         let width = width.max(1);
         let snapshot = self.snapshot(false);
+        let mut rows = self
+            .render_block(&snapshot, loaded, cache, width, gap, expanded)
+            .await;
+        let calls: Vec<&ToolPresentation> = snapshot
+            .calls
+            .iter()
+            .map(|entry| &entry.presentation)
+            .collect();
+        rows.extend(tool_image_rows(loaded, &calls, width, expanded).await);
+        rows
+    }
+
+    /// The calls themselves, as the look draws them.
+    async fn render_block(
+        &self,
+        snapshot: &ToolGroup,
+        loaded: &Loaded,
+        cache: &mut ToolStyleCache,
+        width: usize,
+        gap: usize,
+        expanded: bool,
+    ) -> Vec<StyledLine> {
         // Expanded calls with a registered detail renderer show that
         // renderer's full detail, as replayed rows do.
         if expanded

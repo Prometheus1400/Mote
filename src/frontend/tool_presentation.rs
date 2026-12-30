@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::contracts::{
-    AgentMessage, Call, Entry, Outcome, Pos, Record, Reply, Status, ToolPreview,
+    AgentMessage, Call, Entry, Image, Outcome, Pos, Record, Reply, Status, ToolPreview,
 };
 use crate::extensions::host::{Loaded, ToolDisplay, UiComponent};
 use crate::terminal::frontend::render::markdown::MarkdownStyle;
@@ -278,6 +278,8 @@ pub enum ToolResultDetail {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolResult {
     pub content: String,
+    /// The images the model was given with `content`.
+    pub images: Vec<Image>,
     pub detail: ToolResultDetail,
 }
 
@@ -479,6 +481,7 @@ impl ToolPresentation {
             .unwrap_or(ToolState::Running);
         let result = outcome.map(|outcome| ToolResult {
             content: outcome.content.clone(),
+            images: outcome.images.clone(),
             detail: parse_result(kind, state, &outcome.content),
         });
         let children = outcome
@@ -609,6 +612,7 @@ impl ToolPresentation {
                                 duration_ms,
                                 recorded_omitted_bytes,
                             },
+                        ..
                     }) => {
                         let (body, _) = parse_shell_output(content);
                         (
@@ -2136,6 +2140,63 @@ impl ToolStyleCache {
     }
 }
 
+/// What the `register_tool_images` callbacks draw under each of `tools` whose
+/// result has images. Whatever drew the calls, these rows go below them.
+pub(crate) async fn tool_image_rows(
+    loaded: &Loaded,
+    tools: &[&ToolPresentation],
+    width: usize,
+    expanded: bool,
+) -> Vec<StyledLine> {
+    let callbacks = loaded.tool_images();
+    let mut out = Vec::new();
+    if callbacks.is_empty() {
+        return out;
+    }
+    let Some(root) = loaded.image_store_root() else {
+        return out;
+    };
+    let store = crate::images::ImageStore::new(&root);
+    for tool in tools {
+        let Some(result) = &tool.result else { continue };
+        let images: Vec<Value> = result
+            .images
+            .iter()
+            .filter_map(|image| {
+                Some(serde_json::json!({
+                    "path": store.path(&image.sha256)?,
+                    "media_type": image.media_type,
+                    "width": image.width,
+                    "height": image.height,
+                }))
+            })
+            .collect();
+        if images.is_empty() {
+            continue;
+        }
+        let context = serde_json::json!({
+            "name": tool.name,
+            "call_id": tool.call_id,
+            "status": tool.state.style_status(),
+            "args": serde_json::from_str::<Value>(&tool.raw_args).unwrap_or(Value::Null),
+            "width": width.max(1),
+            "images": images,
+        });
+        for callback in &callbacks {
+            let component = UiComponent::Callback {
+                owner: callback.owner.clone(),
+                export: callback.export.clone(),
+            };
+            let args = vec![context.clone()];
+            let drawn = drawn_rows(loaded, &component, "tool_images", args, width, expanded).await;
+            if let GroupRows::Drawn(rows) = drawn {
+                out.extend(rows);
+            }
+        }
+    }
+    out
+}
+
 /// First registered detail renderer that returns usable lines, as both the
 /// Lua value and its parsed form. A failing or malformed renderer is
 /// reported and the next one is tried.
@@ -2569,6 +2630,24 @@ impl ToolHistorySummaryState {
     }
 
     async fn render_call_group(
+        &mut self,
+        loaded: &Loaded,
+        entries: &[PendingCall],
+        width: usize,
+        limits: &PresentationLimits,
+    ) -> Vec<StyledLine> {
+        let mut rows = self.render_call_block(loaded, entries, width, limits).await;
+        let tools: Vec<ToolPresentation> = entries
+            .iter()
+            .map(|entry| ToolPresentation::from_recorded(&entry.call, entry.outcome.as_ref()))
+            .collect();
+        let tools: Vec<&ToolPresentation> = tools.iter().collect();
+        rows.extend(tool_image_rows(loaded, &tools, width, self.expanded).await);
+        rows
+    }
+
+    /// The calls themselves, as the look draws them.
+    async fn render_call_block(
         &mut self,
         loaded: &Loaded,
         entries: &[PendingCall],

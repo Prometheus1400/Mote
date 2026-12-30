@@ -12,6 +12,7 @@ use super::{
 };
 use crate::contracts::{ActionCondition, ActionScope, ViewData, ViewWhen};
 use crate::terminal::frontend::composer::EditorPresentation;
+use crate::terminal::frontend::graphics;
 
 const VIEW_FIELDS: [&str; 6] = ["id", "area", "focusable", "when", "data", "render"];
 const ACTION_FIELDS: [&str; 7] = [
@@ -290,6 +291,58 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                         .push((priority, Value::Function(handler)))
                 });
                 Ok(())
+            })?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        table.raw_set(
+            "register_tool_images",
+            lua.create_function(move |_lua, callback: Function| {
+                c.register(|regs| regs.tool_images.push(Value::Function(callback)));
+                Ok(())
+            })?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        table.raw_set(
+            "image_rows",
+            lua.create_function(move |lua, (path, options): (String, Option<Table>)| {
+                let (mut columns, mut rows) = (60, 12);
+                if let Some(options) = &options {
+                    only_fields(
+                        options,
+                        "mote.ui.image_rows: the options",
+                        &["columns", "rows"],
+                    )?;
+                    columns = options.get::<Option<u16>>("columns")?.unwrap_or(columns);
+                    rows = options.get::<Option<u16>>("rows")?.unwrap_or(rows);
+                }
+                let Some(cell) = *c.shared.image_cell.lock().unwrap() else {
+                    return Ok(mlua::Value::Nil);
+                };
+                let mut path = std::path::PathBuf::from(path);
+                if path.is_relative()
+                    && let Some(link) = c.shared.session_link.lock().unwrap().as_ref()
+                {
+                    path = link.directory.join(path);
+                }
+                // Anything that cannot be shown is as good as no image support.
+                let placed = match graphics::place(&path, cell, columns, rows) {
+                    Ok(placed) => placed,
+                    Err(_) => return Ok(mlua::Value::Nil),
+                };
+                let lines = lua.create_table()?;
+                for row in 0..placed.rows() {
+                    let span = lua.create_table()?;
+                    span.set("text", placed.row(row))?;
+                    span.set("token", placed.token())?;
+                    let line = lua.create_table()?;
+                    line.set("spans", lua.create_sequence_from([span])?)?;
+                    lines.push(line)?;
+                }
+                Ok(mlua::Value::Table(lines))
             })?,
         )?;
     }

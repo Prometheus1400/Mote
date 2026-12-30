@@ -27,7 +27,7 @@
     },
     "mote.image": {
       "path": "plugins/image",
-      "description": "A pasted or dropped image file shows as a chip in the composer"
+      "description": "Image files show as chips in the composer, and pictures under tool calls"
     },
     "mote.infinite-context": {
       "path": "plugins/infinite-context",

@@ -1,5 +1,6 @@
 -- mote.image: a pasted or dropped image file shows as `[Image #1, shot.png]`
--- in the composer. See README.md for the options and types.lua for the types.
+-- in the composer, and the pictures a tool call gave the model show under it.
+-- See README.md for the options and types.lua for the types.
 
 local restyle = require("bundled.look")
 
@@ -11,6 +12,12 @@ local DEFAULTS = {
 	label = "Image",
 	name = true,
 	render = nil,
+	preview = {
+		columns = 60,
+		rows = 12,
+		indent = 4,
+		render = nil,
+	},
 }
 
 local EXTENSIONS = { png = true, jpg = true, jpeg = true, gif = true, webp = true }
@@ -120,6 +127,27 @@ return {
 			if not options.render then return default end
 			return options.render({ path = path, name = name }, default) or default.text
 		end
+
+		mote.ui.register_tool_images(function(call)
+			local options = restyle.options(mote, OWNER, DEFAULTS, given)
+			-- A look's `false`, or one with options of the user's over it.
+			if not options.preview then return nil end
+			local preview = restyle.merge(DEFAULTS.preview, options.preview)
+			local columns = math.min(preview.columns, call.width - preview.indent)
+			if columns < 1 then return nil end
+			local lines = {}
+			for _, image in ipairs(call.images) do
+				local rows = mote.ui.image_rows(image.path, { columns = columns, rows = preview.rows })
+				for _, row in ipairs(rows or {}) do
+					row.padding = { left = preview.indent }
+				end
+				if rows and preview.render then rows = preview.render(image, rows) end
+				for _, row in ipairs(rows or {}) do
+					lines[#lines + 1] = row
+				end
+			end
+			return lines[1] and lines or nil
+		end)
 
 		mote.ui.register_paste(function(paste)
 			-- A shell command takes the path as it was pasted.

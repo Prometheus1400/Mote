@@ -92,7 +92,9 @@ A paste goes into the composer as it is. With
 [`mote.paste`](../../plugins/paste/README.md), one over 10 lines or 1,000
 characters is collapsed to a chip such as `[Pasted text #1, 312 lines]`, and
 with [`mote.image`](../../plugins/image/README.md) a pasted or dropped image
-file shows as `[Image #1, shot.png]`.
+file shows as `[Image #1, shot.png]`. In Kitty,
+Ghostty and Rex it also shows the pictures the model looks at under the tool
+call.
 
 A chip is one character in the composer, so the cursor moves over it and
 deletion removes all of it. Ctrl+G opens what it stands for in an external

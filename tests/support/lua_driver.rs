@@ -807,13 +807,15 @@ impl UserData for LuaSession {
         // 90 by 40, or `{ width, height }`.
         methods.add_method("terminal", |_, this, size: Option<Table>| {
             let clock = Arc::new(SystemClock);
-            let terminal = Terminal::open_sized(&this.session, clock, sized(size)?);
+            let (size, images) = sized(size)?;
+            let terminal = Terminal::open_showing(&this.session, clock, size, images);
             Ok(LuaTerminal(terminal, None))
         });
         // The same with a clock that only `advance` moves.
         methods.add_method("terminal_with_clock", |_, this, size: Option<Table>| {
             let clock = Arc::new(ManualClock::new());
-            let terminal = Terminal::open_sized(&this.session, clock.clone(), sized(size)?);
+            let (size, images) = sized(size)?;
+            let terminal = Terminal::open_showing(&this.session, clock.clone(), size, images);
             Ok(LuaTerminal(terminal, Some(clock)))
         });
         // The rows of one group of calls, as Mote builds it from what is
@@ -979,12 +981,15 @@ fn rows(lua: &Lua, value: &serde_json::Value) -> mlua::Result<(Rows, Option<Tabl
     styled(lua, &lines)
 }
 
-/// The width and height of a terminal.
-fn sized(size: Option<Table>) -> mlua::Result<(u16, u16)> {
-    Ok(match size {
-        Some(size) => (size.get("width")?, size.get("height")?),
-        None => (90, 40),
-    })
+/// The width and height of a terminal, and whether it shows images.
+fn sized(size: Option<Table>) -> mlua::Result<((u16, u16), bool)> {
+    let Some(size) = size else {
+        return Ok(((90, 40), false));
+    };
+    let images = size.get::<Option<bool>>("images")?.unwrap_or(false);
+    let width = size.get::<Option<u16>>("width")?.unwrap_or(90);
+    let height = size.get::<Option<u16>>("height")?.unwrap_or(40);
+    Ok(((width, height), images))
 }
 
 /// The text of each row, and its spans with their `token` and `background`. A

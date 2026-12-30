@@ -230,6 +230,16 @@ A command shows its newest output lines while it runs, then a block like a `shel
 
 `!!` blocks, and a `!` run that could not be saved, are redrawn on resize and `/reload` but end with the Mote process. The newest 20 are kept, up to 512 KiB of output. A resumed or forked session does not have them.
 
+## Images
+
+A tool result can hold images, and a plugin can show them: `mote.ui.image_rows` turns a file into rows, and `mote.ui.register_tool_images` puts rows under a call whose result has images, below whatever drew the call. [`mote.image`](../../plugins/image/README.md) joins the two.
+
+The rows are [Kitty's Unicode placeholders](https://sw.kovidgoyal.net/kitty/graphics-protocol/#unicode-placeholders): ordinary characters whose foreground colour names the image. So an image wraps, scrolls, reaches native scrollback and is rebuilt like text, and the cell diff needs to know nothing about it. The [writer](../../src/frontend/writer.rs) sends the picture itself before the first row that shows it, and again after a rebuild, because clearing the screen drops the terminal's images. [`graphics.rs`](../../src/frontend/graphics.rs) holds the rest: detection, sizing and the bytes.
+
+Drawing over reserved blank rows, as Pi does with the Kitty and iTerm2 protocols, reaches more terminals. It lost because the writer would have to keep track of where each picture is, so as not to overwrite it, through scrolling, resizing and replay. Placeholders leave out iTerm2, WezTerm and anything behind tmux, which get no rows and so look as before.
+
+Only Rex has been tried: an image drawn this way showed and stayed whole in its scrollback. Kitty and Ghostty document placeholders and are untested with Mote.
+
 ## Earlier prompts
 
 Up on the first row shows the previous prompt, and Down on the last row comes back toward the draft you were writing, which returns with its cursor and undo history. An open menu takes Up and Down first, then an editor plugin, then a global shortcut, so recall is only what they leave. An editor can ask for it with the `history_previous` and `history_next` ops, as Vim does for `k` and `j`.

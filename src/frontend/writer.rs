@@ -20,6 +20,8 @@
 //! `codex-rs/tui/src/tui/scrollback.rs`). Full-screen live frames clear
 //! before scrolling so stale rows never enter scrollback.
 
+use crate::terminal::frontend::graphics;
+use std::collections::HashSet;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -98,6 +100,10 @@ pub trait OutputSink: Send {
     }
     fn finish(&mut self) -> io::Result<()> {
         Ok(())
+    }
+    /// The size of a cell, when this output can show images in its rows.
+    fn image_cell(&self) -> Option<graphics::Cell> {
+        None
     }
     /// The last live frame's drawn geometry: `(first_row_y,
     /// start_index, drawn_rows)` — the absolute terminal row at
@@ -178,6 +184,7 @@ pub struct CaptureSink {
     typed: Arc<Mutex<Vec<TypedTraceEntry>>>,
     clock: Arc<dyn Clock>,
     pointer_capture_calls: Arc<Mutex<Vec<bool>>>,
+    image_cell: Option<graphics::Cell>,
 }
 
 impl CaptureSink {
@@ -187,7 +194,14 @@ impl CaptureSink {
             typed: Arc::new(Mutex::new(Vec::new())),
             clock,
             pointer_capture_calls: Arc::new(Mutex::new(Vec::new())),
+            image_cell: None,
         }
+    }
+
+    /// Stand for a terminal that shows images.
+    pub fn with_images(mut self) -> CaptureSink {
+        self.image_cell = Some(graphics::Cell::default());
+        self
     }
 
     /// Shared handle so a test can assert capture enable/disable
@@ -343,6 +357,10 @@ impl CaptureSink {
 }
 
 impl OutputSink for CaptureSink {
+    fn image_cell(&self) -> Option<graphics::Cell> {
+        self.image_cell
+    }
+
     fn commit(&mut self, lines: &[String]) -> io::Result<()> {
         self.commit_styled(&styled::from_plain_lines(lines))
     }
@@ -752,6 +770,10 @@ pub struct RatatuiSink<W: Write> {
     screen: Size,
     viewport: Rect,
     last_live: Option<(u16, usize, usize)>,
+    /// The images the terminal has since the screen was last cleared.
+    sent_images: HashSet<u32>,
+    /// The colours reach the terminal as they are, which images need.
+    exact_colors: bool,
     /// Visible committed physical rows on the main screen, above live.
     history_rows: u16,
     /// Occupied cell width of each committed logical row, used to model
@@ -957,6 +979,8 @@ impl<W: Write> RatatuiSink<W> {
             viewport,
             last_live: None,
             history_rows: 0,
+            sent_images: HashSet::new(),
+            exact_colors: true,
             committed_widths: Vec::new(),
             resize_restores_scrollback: restore_on_grow,
             pending_resize_push: 0,
@@ -1216,6 +1240,22 @@ impl<W: Write> RatatuiSink<W> {
         self.backend.write_all(bytes)
     }
 
+    /// Give the terminal each image that `rows` show and it does not have.
+    fn send_images(&mut self, rows: &[styled::TypedLine]) -> io::Result<()> {
+        for cell in rows.iter().flat_map(|row| row.cells.iter()) {
+            if cell.symbol.starts_with(graphics::PLACEHOLDER)
+                && let Color::Rgb(r, g, b) = cell.style.foreground
+                && let id = u32::from_be_bytes([0, r, g, b])
+                && !self.sent_images.contains(&id)
+                && let Some(transfer) = graphics::transfer(id)
+            {
+                self.write_bytes(&transfer)?;
+                self.sent_images.insert(id);
+            }
+        }
+        Ok(())
+    }
+
     fn flush_commits_inner(&mut self) -> io::Result<()> {
         if self.pending_commits.is_empty() {
             return Ok(());
@@ -1226,6 +1266,7 @@ impl<W: Write> RatatuiSink<W> {
         if rows.is_empty() {
             return Ok(());
         }
+        self.send_images(&rows)?;
         let had_live = self.clear_old_live()?;
         let screen_height = self.screen.height.max(1);
         if !had_live && self.history_rows > 0 {
@@ -1282,6 +1323,7 @@ impl<W: Write> RatatuiSink<W> {
         }
 
         let (mut planned, start) = self.live_planned();
+        self.send_images(&planned)?;
         let desired_height = planned.len().max(1).min(screen_height as usize) as u16;
         let shown = planned.len().min(desired_height as usize);
         let caret = caret::take_caret(&mut planned, shown);
@@ -1579,6 +1621,9 @@ impl<W: Write> RatatuiSink<W> {
     ) -> io::Result<()> {
         let pad = self.replay_bottom_pad(rows.len()) as usize;
         self.backend.clear_for_replay(self.purge_scrollback)?;
+        // Clearing the screen drops the terminal's images.
+        self.sent_images.clear();
+        self.send_images(rows)?;
         self.forget_caret();
         // With an empty transcript, the live frame advances past the blank
         // rows itself; with rows, the first row lands on the row below them.
@@ -1697,10 +1742,18 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
         &mut self,
         capability: crate::terminal::frontend::theme::ColorCapability,
     ) {
-        self.backend.set_basic_ansi(matches!(
+        use crate::terminal::frontend::theme::ColorCapability;
+        self.backend
+            .set_basic_ansi(matches!(capability, ColorCapability::Ansi16));
+        self.exact_colors = matches!(
             capability,
-            crate::terminal::frontend::theme::ColorCapability::Ansi16
-        ));
+            ColorCapability::TrueColor | ColorCapability::Ansi256
+        );
+    }
+
+    fn image_cell(&self) -> Option<graphics::Cell> {
+        let shows = self.exact_colors && graphics::supported(|name| std::env::var(name).ok());
+        shows.then(graphics::cell_size)
     }
 
     fn commit(&mut self, lines: &[String]) -> io::Result<()> {
@@ -2145,6 +2198,42 @@ mod tests {
             backend.get_cursor_position().unwrap(),
             Position { x: 79, y: 6 }
         );
+    }
+
+    #[test]
+    fn an_image_is_sent_once_before_its_rows_and_again_after_a_rebuild() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("dot.png");
+        image::RgbImage::from_pixel(16, 16, image::Rgb([0, 0, 255]))
+            .save(&path)
+            .unwrap();
+        let placed = graphics::place(&path, graphics::Cell::default(), 10, 10).unwrap();
+        let row = StyledLine::new(vec![styled::Span::new(
+            placed.row(0),
+            styled::Token::new(placed.token()),
+        )]);
+        let (r, g, b) = graphics::color_of(&placed.token()).unwrap();
+        // The colour that names the image, as the terminal is told it.
+        let colored = format!("38;2;{r};{g};{b}");
+
+        let (backend, written) = tracked_backend();
+        let mut sink = RatatuiSink::with_backend(backend, 2, &[], false).unwrap();
+        let sent = |written: &_| {
+            let bytes = written_bytes(written);
+            let text = String::from_utf8_lossy(&bytes);
+            let count = text.matches("\x1b_Ga=T,U=1").count();
+            (count, text.into_owned())
+        };
+        sink.commit_styled(std::slice::from_ref(&row)).unwrap();
+        sink.commit_styled(std::slice::from_ref(&row)).unwrap();
+        sink.live_styled(std::slice::from_ref(&row)).unwrap();
+        let (count, text) = sent(&written);
+        assert_eq!(count, 1);
+        assert!(text.contains(&colored), "{text:?}");
+        assert!(text.find("\x1b_Ga=T").unwrap() < text.find(graphics::PLACEHOLDER).unwrap());
+
+        sink.replace_styled(std::slice::from_ref(&row)).unwrap();
+        assert_eq!(sent(&written).0, 2);
     }
 
     #[test]
