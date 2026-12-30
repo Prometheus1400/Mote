@@ -49,7 +49,7 @@ Tests and benchmarks use scripts from 03 and 06, so check `tests/` before moving
 
 | When | List | What |
 | --- | --- | --- |
-| Pull request, push to `main` | `pr` | Mentions in 20,000 files, a large context with infinite-context, resume of 10 MiB with infinite-context |
+| Pull request or push to `main` changing the program, plugins, tests or benchmark inputs | `pr` | Mentions in 20,000 files, a large context with infinite-context, resume of 10 MiB with infinite-context |
 | Each night | `nightly` | Those, larger sizes, storage up to 100 MiB, resume and start in a terminal, notices, Ctrl+O, looks and saved prompts |
 | By hand | any, or `stress` | `stress` resumes 1,000 MiB. `only` picks workloads by name |
 

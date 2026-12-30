@@ -1,17 +1,20 @@
 name: Release candidate
 
-# A version bump on main cuts a branch at the squash commit. Pushes to the
-# release branch validate a replacement candidate.
+# Only a manifest change can cut a release on main. Replacement candidates
+# come from release-branch.yml, including fixes that change only the notes.
 on:
+  workflow_call:
   push:
-    branches: [main, 'release/**']
+    branches: [main]
+    paths: [Cargo.toml]
   pull_request:
     paths:
       - Cargo.toml
-      - CHANGELOG.md
       - install.sh
       - .github/release/**
       - .github/workflows/release.yml
+      - .github/workflows/release-branch.yml
+      - .github/workflows/retry-release.yml
       - .github/workflows/publish-release.yml
       - .github/actions/book/**
 
@@ -62,7 +65,13 @@ jobs:
             candidate=true
           fi
           build=$candidate
-          if [ "$EVENT" = pull_request ]; then build=true; fi
+          # A dependency edit alone needs Rust CI, not three release archives.
+          if [ "$EVENT" = pull_request ]; then
+            if [ "$version" != "$(.github/release/version.sh HEAD^)" ] ||
+               ! git diff --quiet HEAD^ HEAD -- install.sh .github/release .github/actions/book '.github/workflows/*release*.yml'; then
+              build=true
+            fi
+          fi
           if [ "$candidate" = true ]; then
             [ "$version" != 0.0.0 ]
             tag=$(git ls-remote --tags origin "refs/tags/v$version")

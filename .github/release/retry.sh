@@ -31,7 +31,8 @@ while true; do
     --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.id) \(.name) \(.conclusion)"')
   job=${failed%% *}
   messages=
-  if [ "$failed" = "$job macos cancelled" ]; then
+  # Reusable workflow jobs include the caller's job name.
+  if [ "$failed" = "$job macos cancelled" ] || [ "$failed" = "$job validate / macos cancelled" ]; then
     messages=$(gh api "$repo/check-runs/$job/annotations" --jq '.[].message')
   fi
   if [[ "$messages" != *'was not acquired by Runner'* ]]; then

@@ -126,7 +126,15 @@ This needs the `rex` command and a Rex server that it can reach or start, and fa
 
 ## On GitHub
 
-[`rust.yml`](../../.github/workflows/rust.yml) checks the format of Rust and Lua, runs Clippy and builds the API docs with every warning as an error, and runs `cargo test --locked --no-fail-fast` in a container without a network, on each pull request and each push to `main`. Every suite runs after one has failed. The job's summary lists each target with its time, and each failed test or Lua case with the command that runs it alone. The whole output of a failed run is kept as an artifact.
+[`rust.yml`](../../.github/workflows/rust.yml) reports `ci` on every pull request and push to `main`. Its [planner](../../.github/rust_checks.py) checks the installation instructions and reads the whole Git diff, including both names of a renamed file. Filtering the workflow itself would leave the required check pending.
+
+| Change | Rust jobs |
+| --- | --- |
+| Only instructions, design notes or other files on the planner's skip list | No build |
+| Manual chapters or READMEs with [tested examples](#examples-in-the-documentation), alone or with the files above | `examples` runs `doc_examples` and `writing_extensions` offline |
+| Any other file, including an unknown path, or a nightly or manual run | `test` and `from-source` |
+
+The `test` job checks the format of Rust and Lua, runs Clippy and builds the API docs with every warning as an error, and runs `cargo test --locked --no-fail-fast` in a container without a network. Every suite runs after one has failed. The job's summary lists each target with its time, and each failed test or Lua case with the command that runs it alone. The whole output of a failed run is kept as an artifact.
 
 The `from-source` job runs [`from_source.sh`](../../.github/from_source.sh): the documented `cargo install` commands name the package, the docs name the same oldest Rust as `rust-version` in [`Cargo.toml`](../../Cargo.toml), and that Rust can install the commit. It has a network, to download the dependencies.
 
@@ -136,7 +144,7 @@ The `macos` job runs the same tests on macOS, every night and when somebody star
 .github/offline_macos.sh 'cargo test --locked'
 ```
 
-The `ci` job passes when the two Linux jobs have passed. It is the check to require for `main`, so jobs can be added or renamed without changing the repository settings. The `macos` job does not run on pull requests or merges, because GitHub often has no Mac for it, and a run without one counts as failed. A test that fails only on macOS therefore shows up the next night. [`pr-title.yml`](../../.github/workflows/pr-title.yml) checks the [title of a pull request](../../AGENTS.md#pull-requests) on its own, so editing one does not run the tests again.
+The `ci` job requires a successful plan and exactly the Linux job results it calls for. A selected job that failed, was cancelled or was skipped fails the check. The `macos` job does not run on pull requests or merges, because GitHub often has no Mac for it, and a run without one counts as failed. A test that fails only on macOS therefore shows up the next night. [`pr-title.yml`](../../.github/workflows/pr-title.yml) checks the [title of a pull request](../../AGENTS.md#pull-requests) on its own, so editing one does not run the tests again.
 
 Each night the Linux job also repeats the tests that depend on timing, and runs the Lua tests and the spacing matrix on both stores. The same here:
 
@@ -182,7 +190,7 @@ python3 -m http.server -d /tmp/mote-book 8000
 
 [`build.py`](../../.github/book/build.py) fails on a link between pages that names no page or heading. A page is listed there, so a new chapter is added there too; plugins come from [`mote-plugins.json`](../../mote-plugins.json).
 
-[`site.yml`](../../.github/workflows/site.yml) builds the site on every pull request. It publishes from `main` after pushes and successful release publication, with [`build_site.py`](../../.github/book/build_site.py):
+[`site.yml`](../../.github/workflows/site.yml) builds the site when a pull request or push to `main` changes its pages, plugin manifest, Lua types or build machinery. It publishes on those pushes, after a successful release publication and on manual runs from `main`, with [`build_site.py`](../../.github/book/build_site.py):
 
 | Address | Manual of |
 | --- | --- |

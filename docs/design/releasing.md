@@ -18,10 +18,12 @@ While the first number is 0, raise the second for a release that breaks somethin
 
 ## What validation checks
 
+On a pull request, a version bump or a change to the installer, release machinery or shared book action exercises the release build. An unrelated `Cargo.toml` edit runs only the release planner. On `main`, only a change to `Cargo.toml` starts the planner, and only a version change cuts a branch. [Release replacement](../../.github/workflows/release-branch.yml) calls the same validation on **every** push to a release branch, so a correction to the notes alone gets a fresh candidate.
+
 - **Release notes** cover the pull requests in the cut. Git-cliff starts from the previous stable tag and skips equivalent patches that already shipped through that branch.
 - **Tests** run offline on Linux and Apple silicon. The licence job checks the crates and C code against [the licence list](../../.github/release/about.toml).
 - **Archives** are built for Linux x86-64, Linux ARM64 and Apple silicon. Each archive is installed and exercised before it can be published.
-- **The manual** is built from the candidate and checked for broken internal links and Lua examples. The build generates the Lua API reference and shows the candidate version in the title and install command. During validation the preview is an Actions artifact. After publication, Pages builds the stable manual from the tag and updates the homepage. Regular pushes to `main` update the development manual. [How the manual is built](testing.md#the-manual)
+- **The manual** is built from the candidate and checked for broken internal links and Lua examples. The build generates the Lua API reference and shows the candidate version in the title and install command. During validation the preview is an Actions artifact. After publication, Pages builds the stable manual from the tag and updates the homepage. Pushes to `main` that change the site's inputs update the development manual. [How the manual is built](testing.md#the-manual)
 
 ## When validation or publication fails
 
