@@ -19,8 +19,8 @@ use mote::headless::{PersistentConfig, PersistentHeadless};
 use mote::terminal::frontend::clock::TRANSCRIPT_REFLOW_DEBOUNCE;
 use mote::terminal::frontend::theme::{ColorCapability, load_preference, preference_path};
 use mote::terminal::{
-    CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, TraceEntry,
-    WriteKind, run_terminal_with_theme,
+    CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput,
+    TRANSCRIPT_ROW_BUDGET, TraceEntry, WriteKind, run_terminal_with_theme,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -607,9 +607,11 @@ async fn bounded_replay_reports_older_history_and_keeps_the_newest_rows() {
     for index in 0..TURNS {
         model.reply(&format!("answer {index:02}"), vec![]);
     }
+    let long_lines = TRANSCRIPT_ROW_BUDGET + 100;
+    let last_line = format!("long line {:03}", long_lines - 1);
     let long_reply = format!(
         "```\n{}\n```",
-        (0..1_100)
+        (0..long_lines)
             .map(|index| format!("long line {index:03}"))
             .collect::<Vec<_>>()
             .join("\n")
@@ -623,7 +625,7 @@ async fn bounded_replay_reports_older_history_and_keeps_the_newest_rows() {
     turn_ok(&hl, "one long answer").await;
 
     let term = RunningTerminal::start(&hl, loop_config(80, 24), None);
-    wait_for(|| any_committed_contains(&term.trace, "long line 1099")).await;
+    wait_for(|| any_committed_contains(&term.trace, &last_line)).await;
     let rows = transcript(&term.trace);
     assert!(
         rows.iter().any(|line| line.contains(EARLIER_NOTICE)),
@@ -634,7 +636,7 @@ async fn bounded_replay_reports_older_history_and_keeps_the_newest_rows() {
         "oldest rows beyond the budget are omitted: {rows:?}"
     );
     assert!(
-        rows.len() <= 1_000,
+        rows.len() <= TRANSCRIPT_ROW_BUDGET,
         "rendered rows stay within the documented budget: {}",
         rows.len()
     );

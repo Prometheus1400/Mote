@@ -302,9 +302,9 @@ pub struct TranscriptReplay {
 }
 
 /// Starting row candidate for retained replay, pending measurements.
-pub const TRANSCRIPT_ROW_BUDGET: usize = 1000;
+pub const TRANSCRIPT_ROW_BUDGET: usize = 4000;
 /// Bounded source bytes retained for one replay pass.
-pub const TRANSCRIPT_SOURCE_BYTE_BUDGET: usize = 256 * 1024;
+pub const TRANSCRIPT_SOURCE_BYTE_BUDGET: usize = 1024 * 1024;
 /// Bounded display-only replay notices (count and UTF-8 bytes).
 pub(super) const REPLAY_NOTICE_LIMIT: usize = 512;
 pub(super) const REPLAY_NOTICE_BYTE_BUDGET: usize = 64 * 1024;
@@ -312,13 +312,11 @@ pub(super) const TRANSCRIPT_STREAM_BYTE_BUDGET: usize = 32 * 1024;
 /// While thinking is shown, the unaccepted step occupies only the live area.
 const LIVE_THINKING_TAIL_BYTES: usize = 32 * 1024;
 /// Expanded replays (Ctrl+O) keep a larger, still bounded, window.
-pub const EXPANDED_ROW_BUDGET: usize = 4000;
-pub const EXPANDED_SOURCE_BYTE_BUDGET: usize = 2 * 1024 * 1024;
-/// `/history n` and `/history all` raise the row and source caps; `all`
-/// also stops at this many records and names the cap in the notice.
-pub const HISTORY_ROW_CAP: usize = 20_000;
-pub const HISTORY_SOURCE_BYTE_CAP: usize = 16 * 1024 * 1024;
-pub const HISTORY_ALL_RECORD_CAP: usize = 5000;
+pub const EXPANDED_ROW_BUDGET: usize = 8000;
+pub const EXPANDED_SOURCE_BYTE_BUDGET: usize = 4 * 1024 * 1024;
+/// `/history n` raises the row and source caps; `/history all` removes them.
+pub const HISTORY_ROW_CAP: usize = 50_000;
+pub const HISTORY_SOURCE_BYTE_CAP: usize = 32 * 1024 * 1024;
 
 /// How much older history a replay reads beyond the default window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -328,7 +326,7 @@ pub enum HistoryDepth {
     Newest,
     /// The newest `n` records (`/history n`).
     Records(usize),
-    /// Everything up to [`HISTORY_ALL_RECORD_CAP`] (`/history all`).
+    /// The entire session, without row, source or record caps (`/history all`).
     All,
 }
 
@@ -367,9 +365,9 @@ impl ReplayView {
                 records: n,
             },
             (HistoryDepth::All, _) => ReplayBudget {
-                rows: HISTORY_ROW_CAP,
-                source_bytes: HISTORY_SOURCE_BYTE_CAP,
-                records: HISTORY_ALL_RECORD_CAP,
+                rows: usize::MAX,
+                source_bytes: usize::MAX,
+                records: usize::MAX,
             },
         }
     }
@@ -1088,9 +1086,9 @@ impl TerminalCore {
         if !source.is_char_boundary(end) {
             return String::new();
         }
-        // Only the newest bounded source suffix is needed to render the
-        // committed preview; never clone an arbitrarily long history.
-        let start = end.saturating_sub(TRANSCRIPT_SOURCE_BYTE_BUDGET);
+        // Only the newest source suffix within the replay budget is needed to
+        // render the committed preview; never clone an arbitrarily long history.
+        let start = end.saturating_sub(self.replay_view.budget().source_bytes);
         let mut start = start;
         while start < end && !source.is_char_boundary(start) {
             start += 1;
@@ -1629,8 +1627,8 @@ impl TerminalCore {
         self.thinking_live.take();
     }
 
-    /// `/history n` shows the newest `n` records; `/history all` shows up to
-    /// [`HISTORY_ALL_RECORD_CAP`]. A bad argument changes nothing.
+    /// `/history n` shows the newest `n` records; `/history all` shows the
+    /// entire session. A bad argument changes nothing.
     fn submit_history(&mut self, args: &[String]) -> Vec<Effect> {
         let depth = match args.first().map(String::as_str) {
             Some("all") if args.len() == 1 => HistoryDepth::All,
@@ -1640,11 +1638,6 @@ impl TerminalCore {
                         NoticeLevel::Warning,
                         "usage: /history <n|all> with a positive number of records".to_string(),
                     );
-                }
-                Ok(n) if n > HISTORY_ALL_RECORD_CAP => {
-                    return self.notify_text(NoticeLevel::Info, format!(
-                        "/history is capped at {HISTORY_ALL_RECORD_CAP} records; use /history all"
-                    ));
                 }
                 Ok(n) => HistoryDepth::Records(n),
             },
@@ -7577,9 +7570,17 @@ mod effort_surface_tests {
             ..ReplayView::default()
         }
         .budget();
-        assert_eq!(expanded.rows, 4000);
-        assert_eq!(expanded.source_bytes, 2 * 1024 * 1024);
+        assert_eq!(expanded.rows, EXPANDED_ROW_BUDGET);
+        assert_eq!(expanded.source_bytes, EXPANDED_SOURCE_BYTE_BUDGET);
         assert_eq!(expanded.records, usize::MAX);
+        let all = ReplayView {
+            history: HistoryDepth::All,
+            ..ReplayView::default()
+        }
+        .budget();
+        assert_eq!(all.rows, usize::MAX);
+        assert_eq!(all.source_bytes, usize::MAX);
+        assert_eq!(all.records, usize::MAX);
     }
 
     #[test]
@@ -7626,16 +7627,11 @@ mod effort_surface_tests {
         }
         let effects = core.submit_history(&["999999".to_string()]);
         assert!(
-            !effects
+            effects
                 .iter()
                 .any(|effect| matches!(effect, Effect::ReplayView))
         );
-        assert!(
-            commit_text(&effects)
-                .iter()
-                .any(|t| t.contains("capped at")),
-            "{effects:?}"
-        );
+        assert_eq!(core.replay_view().history, HistoryDepth::Records(999999));
     }
 
     #[test]

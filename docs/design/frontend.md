@@ -13,7 +13,7 @@ Mote draws inline, not on a separate screen. The bottom few rows are the **live 
 - Routine redraws touch only the live area, and never walk the transcript. A spinner costs the same after ten messages or ten thousand.
 - A resize, `/reload`, a session switch, a theme change, Ctrl+O and Ctrl+T [rebuild the transcript](../decisions/0081-rebuildable-terminal-output.md) from history. Resizes wait 75 ms to settle. The new output is prepared first. Then Mote clears the screen and scrollback and prints it again. This also removes shell output from before Mote started.
 
-A rebuild prints the newest 1,000 rows, or 4,000 when expanded. `/history` prints more, up to 20,000 rows.
+A rebuild prints the newest 4,000 rows (1 MiB of source), or 8,000 rows (4 MiB) when expanded. `/history n` shows the newest `n` records up to 50,000 rows (32 MiB of source); `/history all` redraws the entire session without caps.
 
 The [terminal writer](../../src/frontend/writer.rs) compares each frame with the last one and sends only the changed cells, inside a synchronized update. A submitted prompt leaves the composer in the frame that prints it, and a queued message leaves the queue the same way; Mote holds the previous frame for up to 100 ms while it waits for the prompt's record. Its cell drawing is [adapted from Codex](../../third_party/codex/README.md). Mote never asks the terminal where the cursor is.
 
