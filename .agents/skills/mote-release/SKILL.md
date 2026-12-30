@@ -12,4 +12,4 @@ Read [Releasing](../../../docs/design/releasing.md) and the release rules in [AG
 3. Verify the published tag and archives, smoke-test the installer at the published version in a temporary install directory, and check the versioned manual and homepage. Report the version, SHA, and run links.
 4. If the release branch changed the notes, open the changelog follow-up PR described in the runbook. Delete the release branch only after the release is complete and the notes are back on main if needed.
 
-For validation or publication failures, follow the runbook's recovery steps. A retry of failed validation jobs keeps the same candidate commit. A release fix goes through main first and produces a new candidate.
+For validation or publication failures, follow the runbook's recovery steps. When no macOS runner takes the job, [Retry release candidate](../../../.github/workflows/retry-release.yml) reruns it: watch that workflow instead of rerunning by hand. A retry of failed validation jobs keeps the same candidate commit. A release fix goes through main first and produces a new candidate.

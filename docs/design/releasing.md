@@ -1,6 +1,6 @@
 # Releasing
 
-**Current · 2026-12-28** · [Workflow](../../.github/workflows/release.yml) · [Scripts](../../.github/release) · [Installer](../../install.sh)
+**Current · 2026-12-30** · [Workflow](../../.github/workflows/release.yml) · [Scripts](../../.github/release) · [Installer](../../install.sh)
 
 Mote and the plugins in `plugins/` are released together: one version, one tag, one set of notes. [Plugins follow releases](../decisions/0116-plugins-follow-releases.md) says what the plugin manager makes of the tag.
 
@@ -25,7 +25,8 @@ While the first number is 0, raise the second for a release that breaks somethin
 
 ## When validation or publication fails
 
-- **A runner is unavailable or a job flakes.** Rerun the failed jobs. The candidate stays on the same commit.
+- **No macOS runner takes the job.** GitHub cancels it after 15 minutes, and [Retry release candidate](../../.github/workflows/retry-release.yml) reruns the failed jobs, up to three times. It does this only when the missing runner is all that went wrong. When a cut or release-branch run then passes, it starts `Publish release`, which rebuilds the site. Don't rerun by hand while it is running. A retry action inside the job would not help, because the job never starts. Larger or self-hosted runners were not chosen, because they add cost or upkeep.
+- **Another runner is unavailable, a job flakes, or the retries run out.** Rerun the failed jobs. The candidate stays on the same commit.
 - **The cut needs a fix.** Fix it on `main` through a PR, then cherry-pick its squash commit with `git cherry-pick -x SHA` onto the release branch. Run `.github/release/prepare.sh 0.3.0` again on the branch after committing the fix, and commit any change to the notes. Push the branch. Its new tip starts a new validation run, including when the cut needs a docs-only correction, and that run publishes when it passes.
 - **An upload fails.** Dispatch publication again with the same candidate run ID to resume the draft. A draft for a different commit needs review before publishing a replacement. If Pages fails after the release goes live, rerun the Site workflow from `main` to build the manual from the tag.
 
