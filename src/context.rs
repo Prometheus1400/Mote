@@ -466,7 +466,6 @@ impl ContextManager for LuaContextManager {
     fn select(&self, ctx: PrepareContext) -> Pending<'_, ResultOf<Vec<Item>>> {
         let host = self.host.clone();
         let owner = self.owner.clone();
-        let through = ctx.through;
         let mut services = self.services_for_select(&ctx);
         services.generation = ctx.generation;
         let args = vec![json!({
@@ -497,12 +496,9 @@ impl ContextManager for LuaContextManager {
                     format!("manager returned invalid selection: {err}"),
                 )
             })?;
-            let items = data
-                .into_iter()
+            data.into_iter()
                 .map(Item::try_from)
-                .collect::<ResultOf<Vec<Item>>>()?;
-            validate_items(&items, through)?;
-            Ok(items)
+                .collect::<ResultOf<Vec<Item>>>()
         })
     }
 

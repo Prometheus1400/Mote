@@ -29,7 +29,9 @@ The session calls the prompt builder, then the context manager.
    }
    ```
 
-   Rust resolves the references, keeps each call with its result, and checks that the whole request fits. New messages belong to that request only.
+   Rust resolves the references, checks that the whole request fits, and checks that each call is sent with its result. New messages belong to that request only.
+
+Each call of a reply needs one result before the next reply or user message, and each result needs its call. Two calls of one reply cannot share an ID, but a later reply may use it again. A message from a plugin and a `!` command count as user messages. Instructions and extension entries may come in between, because the model adapters move instructions into the system prompt and send no extension entry. A selection that breaks this fails the step before the model is asked, with an error that names the manager and the call. Rust does not repair it: adding or dropping a message could break the manager's budget or policy.
 
 A replacement manager runs directly. Mote does not build a transcript or a summary for it first, so it can use its own index and read only what it needs. It must respect the reader's last position: material from after a fork point must not leak into the fork.
 

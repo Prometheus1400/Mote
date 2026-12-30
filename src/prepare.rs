@@ -4,9 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::context::{LuaContextManager, ModelInfo, compact_and_append};
 use crate::contracts::{
-    Appender, CancelToken, CharEstimator, CompactContext, ContextManager, Definition, DirectModel,
-    Entry, Fault, Generation, HistoryView, Item, JsonValue, Limits, Message, Page, PrepareContext,
-    Record, SessionId, TokenEstimator, is_host_control,
+    Appender, Call, CancelToken, CharEstimator, CompactContext, ContextManager, Definition,
+    DirectModel, Entry, Fault, Generation, HistoryView, Item, JsonValue, Limits, Message, Page,
+    PrepareContext, Record, SessionId, TokenEstimator, is_host_control,
 };
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest};
 use serde_json::json;
@@ -118,6 +118,66 @@ fn push_within_budget(
     *used = next;
     input.push(message);
     Ok(())
+}
+
+/// Where the calls and results of model input do not pair up. A provider
+/// refuses such a request without saying who made it.
+#[derive(Debug, PartialEq, thiserror::Error)]
+enum SplitCall {
+    #[error("tool call {0:?} has no result in the request")]
+    Unanswered(String),
+    #[error("the request has a result for tool call {0:?} without the call")]
+    Orphan(String),
+    #[error("the request has two results for tool call {0:?}")]
+    Duplicate(String),
+    #[error("two tool calls of one reply in the request have the ID {0:?}")]
+    SharedId(String),
+}
+
+/// Each call of a reply takes one result before the next user, agent or
+/// assistant message. IDs are unique within that one reply, and a later one may
+/// use them again. Instructions and extension entries split nothing:
+/// adapters join instructions into the system prompt and send no extension
+/// entry.
+fn check_call_pairs(input: &[Message]) -> Result<(), SplitCall> {
+    let mut calls: &[Call] = &[];
+    let mut unanswered: Vec<&str> = Vec::new();
+    for message in input {
+        let Message::Conversation(entry) = message else {
+            continue;
+        };
+        match entry {
+            Entry::Tool(outcome) => {
+                if let Some(index) = unanswered.iter().position(|id| *id == outcome.id) {
+                    unanswered.remove(index);
+                } else if calls.iter().any(|call| call.id == outcome.id) {
+                    return Err(SplitCall::Duplicate(outcome.id.clone()));
+                } else {
+                    return Err(SplitCall::Orphan(outcome.id.clone()));
+                }
+            }
+            Entry::User(_) | Entry::Message(_) | Entry::Assistant(_) => {
+                if let Some(id) = unanswered.first() {
+                    return Err(SplitCall::Unanswered(id.to_string()));
+                }
+                calls = match entry {
+                    Entry::Assistant(reply) => &reply.calls,
+                    _ => &[],
+                };
+                for call in calls {
+                    if unanswered.contains(&call.id.as_str()) {
+                        return Err(SplitCall::SharedId(call.id.clone()));
+                    }
+                    unanswered.push(&call.id);
+                }
+            }
+            Entry::Extension(_) => {}
+        }
+    }
+    match unanswered.first() {
+        Some(id) => Err(SplitCall::Unanswered(id.to_string())),
+        None => Ok(()),
+    }
 }
 
 /// Estimated tokens of records one adapter keeps for later steps.
@@ -722,6 +782,12 @@ impl ContextAdapter {
             self.estimator.message(message)
         })
         .await?;
+        // Refused, not repaired: adding or dropping a message could break the
+        // manager's budget or policy.
+        check_call_pairs(&input).map_err(|split| match &self.manager {
+            Some(manager) => Fault::extension(manager.owner(), split),
+            None => Fault::Invalid(split.to_string()),
+        })?;
         tracing::Span::current().record("input_count", input.len());
         tracing::Span::current().record("outcome", "succeeded");
         Ok(Request {
@@ -797,7 +863,7 @@ impl Prepare for ContextAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::{Call, Outcome, Status};
+    use crate::contracts::{Outcome, Status};
     use std::sync::Mutex;
 
     struct StaticView {
@@ -866,6 +932,133 @@ mod tests {
             reserve,
             framing,
         }
+    }
+
+    fn said(entry: Entry) -> Message {
+        Message::Conversation(entry)
+    }
+
+    fn asked(text: &str) -> Message {
+        said(Entry::User(text.into()))
+    }
+
+    fn calls(ids: &[&str]) -> Message {
+        said(Entry::Assistant(Reply {
+            thinking: String::new(),
+            sources: Vec::new(),
+            effort: None,
+            replay: None,
+            usage: None,
+            metadata: None,
+            text: String::new(),
+            calls: ids
+                .iter()
+                .map(|id| Call {
+                    id: id.to_string(),
+                    name: "read".into(),
+                    args: "{}".into(),
+                })
+                .collect(),
+        }))
+    }
+
+    fn result(id: &str) -> Message {
+        said(Entry::Tool(Outcome::new(id, Status::Succeeded, "done")))
+    }
+
+    fn from_agent() -> Message {
+        said(Entry::Message(crate::contracts::AgentMessage {
+            from: "helper".into(),
+            text: "news".into(),
+            display: None,
+        }))
+    }
+
+    fn private() -> Message {
+        said(Entry::Extension(crate::contracts::ExtensionEntry {
+            owner: "test.owner".into(),
+            kind: "note".into(),
+            payload: serde_json::Value::Null,
+        }))
+    }
+
+    fn unanswered(id: &str) -> Result<(), SplitCall> {
+        Err(SplitCall::Unanswered(id.into()))
+    }
+
+    fn orphan(id: &str) -> Result<(), SplitCall> {
+        Err(SplitCall::Orphan(id.into()))
+    }
+
+    fn duplicate(id: &str) -> Result<(), SplitCall> {
+        Err(SplitCall::Duplicate(id.into()))
+    }
+
+    #[test]
+    fn answered_call_groups_pass() {
+        for input in [
+            vec![],
+            vec![asked("go"), calls(&[]), asked("more")],
+            vec![asked("go"), calls(&["a"]), result("a"), calls(&[])],
+            vec![calls(&["a", "b"]), result("b"), result("a"), asked("more")],
+            // A later reply may use an ID again.
+            vec![calls(&["a"]), result("a"), calls(&["a"]), result("a")],
+        ] {
+            assert_eq!(check_call_pairs(&input), Ok(()), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn instructions_and_extension_entries_do_not_split_a_group() {
+        let input = [
+            calls(&["a", "b"]),
+            private(),
+            result("a"),
+            Message::Instruction("Workflow feedback: check".into()),
+            private(),
+            result("b"),
+        ];
+        assert_eq!(check_call_pairs(&input), Ok(()));
+    }
+
+    #[test]
+    fn a_call_without_a_result_is_named() {
+        let cut_by = [asked("stop"), from_agent(), calls(&[]), calls(&["b"])];
+        for next in cut_by {
+            let input = [calls(&["a"]), next.clone(), result("a")];
+            assert_eq!(check_call_pairs(&input), unanswered("a"), "{next:?}");
+        }
+        let at_the_end = [calls(&["a", "b"]), result("a")];
+        assert_eq!(check_call_pairs(&at_the_end), unanswered("b"));
+    }
+
+    #[test]
+    fn an_id_shared_by_two_calls_of_one_reply_is_named() {
+        let shared = Err(SplitCall::SharedId("a".into()));
+        for results in 0..=2 {
+            let mut input = vec![calls(&["a", "b", "a"])];
+            input.extend((0..results).map(|_| result("a")));
+            assert_eq!(check_call_pairs(&input), shared, "{results} results");
+        }
+    }
+
+    #[test]
+    fn a_result_without_its_call_is_named() {
+        assert_eq!(check_call_pairs(&[result("a")]), orphan("a"));
+        assert_eq!(check_call_pairs(&[asked("go"), result("a")]), orphan("a"));
+        let wrong_id = [calls(&["a"]), result("b")];
+        assert_eq!(check_call_pairs(&wrong_id), orphan("b"));
+        let before_its_call = [result("a"), calls(&["a"]), result("a")];
+        assert_eq!(check_call_pairs(&before_its_call), orphan("a"));
+        // The group is over, although the ID was one of its calls.
+        let late = [calls(&["a"]), result("a"), asked("more"), result("a")];
+        assert_eq!(check_call_pairs(&late), orphan("a"));
+    }
+
+    #[test]
+    fn a_second_result_is_named() {
+        let twice = [calls(&["a"]), result("a"), result("a")];
+        assert_eq!(check_call_pairs(&twice), duplicate("a"));
     }
 
     #[tokio::test]
