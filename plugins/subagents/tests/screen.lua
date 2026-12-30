@@ -212,3 +212,17 @@ test("a look can draw the row that names another session", function()
 		t:hides("<<")
 	end
 end)
+
+test("a look can turn the list of agents off, and another brings it back", function()
+	local s = start("", {
+		plugins = [[, { 'mote.ui.presets', opts = { looks = {
+			bare = function() return { subagents = { widget = false } } end,
+		} } }]],
+	})
+	ok(s, task("HOLD one"))
+	has(table.concat(list(s, 60), "\n"), "Look around")
+	s:command("preset", "bare")
+	eq(list(s, 60), {})
+	s:command("preset", "mote")
+	has(table.concat(list(s, 60), "\n"), "Look around")
+end)

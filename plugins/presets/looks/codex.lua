@@ -11,12 +11,20 @@ local function model(_, ctx)
 	return table.concat(parts, " ")
 end
 
--- `75% context left`
-local function context(_, ctx)
+-- `75% context left`. Without a share to show, what `mote.line` says stays, such
+-- as `context compacted`.
+local function context(default, ctx)
 	local window, used = tonumber(ctx.context_window), tonumber(ctx.context_used)
-	if not window or not used or window <= 0 then return nil end
+	if not window or not used or window <= 0 then
+		-- A new session has nothing to say.
+		local known = (used and used > 0) or type(ctx.context_unknown) == "string"
+		return known and default or nil
+	end
 	local left = (window - used) / window * 100
-	return ("%d%% context left"):format(math.max(0, math.min(100, math.floor(left + 0.5))))
+	local shown = ("%d%% context left"):format(math.max(0, math.min(100, math.floor(left + 0.5))))
+	-- Where `mote.line` says it too.
+	if used * 100 // window >= 90 then shown = shown .. " · /compact" end
+	return shown
 end
 
 return function(mote)
@@ -58,7 +66,8 @@ return function(mote)
 			layout = "blocks",
 			notices = {
 				info = { mark = "• ", token = "text.muted", text = "text.primary" },
-				error = { mark = "■ ", token = "text.error", text = "text.primary" },
+				warning = { mark = "⚠ ", token = "warning", text = "warning" },
+				error = { mark = "■ ", token = "error", text = "text.primary" },
 				rest = "  ",
 			},
 		},

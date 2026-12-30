@@ -63,6 +63,8 @@ local function fold_detail(call)
 	if call.status == "success" and call.kind == "edit" then
 		return ("+%d -%d"):format(tonumber(call.added) or 0, tonumber(call.removed) or 0), "text.muted"
 	end
+	-- What a tool that describes its calls says beside the subject.
+	if clean(call.verb) ~= "" then return clean(call.arguments), "text.muted" end
 	return "", "text.muted"
 end
 
@@ -192,7 +194,8 @@ return function(mote)
 			summary = { parts = { "status", "elapsed", "cache" } },
 		},
 		line = {
-			lines = { { left = { "model", "effort", "thinking", "context" } } },
+			-- What plugins add comes last, so a narrow terminal cuts it first.
+			lines = { { left = { "model", "effort", "thinking", "context", "*" } } },
 			items = {
 				model = { token = "text.muted" },
 				effort = { token = "text.muted" },
@@ -204,6 +207,17 @@ return function(mote)
 			mark = "",
 			version = false,
 			frame = false,
+			tokens = { title = "text.primary", command = "text.primary" },
+		},
+		stash = { line = { tokens = { label = "text.muted" } } },
+		ask = {
+			widget = {
+				mark = "· ",
+				marker = "› ",
+				frame = { top = "", bottom = "", background = false },
+				icons = { answered = "•" },
+				tokens = { mark = "text.muted", marker = "text.muted" },
+			},
 		},
 		queue = { header = false },
 		dock = { icons = { running = "·" }, tokens = { icons = { running = "text.muted" } } },
@@ -218,6 +232,12 @@ return function(mote)
 			},
 		},
 		tools = {
+			notices = {
+				info = { mark = "· ", token = "text.muted", text = "text.muted" },
+				warning = { mark = "• ", token = "warning", text = "warning" },
+				error = { mark = "× ", token = "tool.error", text = "error" },
+				rest = "  ",
+			},
 			render = function(ctx, default)
 				-- `layout` is native, so `default` is nil and the group draws natively.
 				if ctx.expanded then return default end

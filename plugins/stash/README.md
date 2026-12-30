@@ -42,6 +42,8 @@ These are the defaults. Give only what you want to change.
 } }
 ```
 
+A look can restyle `line`, or set it to `false`, with [`ui.options`](../README.md#restyle-a-plugin-from-a-look). Your options win.
+
 ## Use it from another plugin
 
 | Name | What it does |

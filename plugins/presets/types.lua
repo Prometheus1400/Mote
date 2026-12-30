@@ -11,6 +11,7 @@
 ---@field tools? MoteToolsLook
 ---@field activity? table
 ---@field line? table
+---@field stash? MoteStashLook
 ---@field dashboard? MoteDashboardOptions
 ---@field widgets? table
 ---@field queue? table
