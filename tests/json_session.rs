@@ -254,7 +254,12 @@ async fn a_program_can_prompt_steer_and_read_the_history() {
         .await;
     // What happened before an answer is written before it.
     let first = run.line().await;
-    assert_eq!(first["event"]["type"], "accepted", "{first}");
+    assert_eq!(
+        first["event"],
+        json!({ "type": "started", "turn": 1, "cause": "prompt" })
+    );
+    let second = run.line().await;
+    assert_eq!(second["event"]["type"], "accepted", "{second}");
     let started = run.until(|line| line["id"] == "p").await.pop().unwrap();
     assert_eq!(started["result"], json!({ "state": "started", "turn": 1 }));
 

@@ -2156,6 +2156,18 @@ pub struct Snapshot {
     pub effort: EffortState,
 }
 
+/// What started a turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnCause {
+    /// A message of the user's, typed or queued.
+    Prompt,
+    /// A plugin's message.
+    Message,
+    /// `/retry`, on the saved history, with no new record.
+    Retry,
+}
+
 /// Live subscription events, delivered in session order. Reliable
 /// variants are never dropped silently: on overflow the receiver gets
 /// exactly one [`LiveEvent::Overflow`] and then closes. Preview
@@ -2163,6 +2175,11 @@ pub struct Snapshot {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LiveEvent {
+    /// A turn has started. It comes before any record of the turn.
+    Started {
+        turn: TurnId,
+        cause: TurnCause,
+    },
     Accepted {
         turn: TurnId,
         #[serde(with = "shown_record")]

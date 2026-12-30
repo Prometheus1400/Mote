@@ -59,8 +59,8 @@ one. `queue` reports waiting messages; `change_queue` changes them by id.
 were held back.
 
 An answer has the request's `id` and either `result` or `error`. Events have
-`event` and a `type`, such as `accepted`, `preview`, `completed`, `failed` or
-`interrupted`. Live events follow the snapshot from `attach` in order. If a
+`event` and a `type`, such as `started`, `accepted`, `preview`, `completed`,
+`failed` or `interrupted`. Live events follow the snapshot from `attach` in order. If a
 client falls behind, it receives `overflow` and must attach again. See the
 [protocol reference](../../docs/design/session-runtime-and-agent-loop.md#driving-a-session-from-another-program)
 for exact request and answer shapes, fields and error codes.

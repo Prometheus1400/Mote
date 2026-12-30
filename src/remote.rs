@@ -580,6 +580,10 @@ mod tests {
             })
             .collect();
         events.extend([
+            LiveEvent::Started {
+                turn: 1,
+                cause: crate::contracts::TurnCause::Retry,
+            },
             LiveEvent::Preview {
                 turn: 1,
                 step: 1,

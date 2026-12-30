@@ -32,6 +32,7 @@ A client attaches by getting [the current state and a subscription together](../
 ```jsonl
 {"ready": {"session": "s-812-1766700000", "directory": "/work", "connection": "chatgpt", "model": "...", "context_window": 272000}}
 {"id": 1, "result": {"turn": null, "phase": "idle", "through": 0, ...}}
+{"event": {"type": "started", "turn": 1, "cause": "prompt"}}
 {"event": {"type": "accepted", "turn": 1, "record": {"pos": 1, "entry": {"kind": "user", "text": "Fix the typo in README.md"}}}}
 {"id": 2, "result": {"state": "started", "turn": 1}}
 {"event": {"type": "completed", "turn": 1, "through": 6}}
@@ -50,7 +51,7 @@ A client attaches by getting [the current state and a subscription together](../
 | `change_queue` | `change` | The texts that a `take` removed, else `[]`. Refused as a whole if a message is no longer there. `change` is one of `{"kind": "take", "ids": [1]}`, `steer` and `send` with the same field, and `{"kind": "move", "id": 1, "to": 0}` |
 
 - **Answers.** Each one repeats the request's `id`, which can be any JSON value. A refused request gets `error`, with a `code` such as `busy` and sometimes a `detail`. An answer comes after the events that happened before it. Without an `attach` there are answers but no events.
-- **Events** are the ones the terminal draws. Each `preview` holds the attempt's cumulative `text`, `thinking` and latest provisional `tool`, when present. A slow reader gets only the newest preview, without losing one field when another changes. After `overflow`, attach again: the snapshot includes `partial_reply`, `partial_thinking` and `provisional_tool`. Records have the [Lua shape](../../types/mote.lua), without provider-only replay data.
+- **Events** are the ones the terminal draws. `started` comes first in every turn, with its `cause`: `prompt` (typed or queued), `message` (a plugin's) or `retry`. A retry adds no record. Each turn then ends with one `completed`, `failed` or `interrupted`. Each `preview` holds the attempt's cumulative `text`, `thinking` and latest provisional `tool`, when present. A slow reader gets only the newest preview, without losing one field when another changes. After `overflow`, attach again: the snapshot includes `partial_reply`, `partial_thinking` and `provisional_tool`. Records have the [Lua shape](../../types/mote.lua), without provider-only replay data.
 - **Streams.** Attach with a number as `stream` for a second flow of events beside the first; each of its events carries that number. A client uses one to show the session while it goes on following it.
 - **Printing.** Startup messages and anything a plugin prints go to stderr.
 - **With `--prompt`** there are no requests: the events of one turn are written, and the exit status is 1 if it failed.

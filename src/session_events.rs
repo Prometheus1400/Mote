@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
-use crate::contracts::{Call, Entry, LiveEvent, TurnId, Usage};
+use crate::contracts::{Call, Entry, LiveEvent, TurnCause, TurnId, Usage};
 use crate::extensions::host::Loaded;
 use crate::session::LiveHook;
 use crate::terminal::frontend::render::report::retry_reason;
@@ -23,6 +23,10 @@ pub const QUEUE_CHANGED: &str = "queue_changed";
 /// The turn being counted.
 struct Turn {
     id: TurnId,
+    cause: TurnCause,
+    /// Whether `turn_started` has been published. It waits for the record that
+    /// started the turn, which a retry does not have.
+    told: bool,
     started: Instant,
     steps: u64,
     tools: u64,
@@ -56,21 +60,28 @@ fn translate(
     argument: impl Fn(&Call) -> Option<String>,
 ) -> Option<(&'static str, Value)> {
     match event {
-        // Turn 0 is a record added while no turn runs.
-        LiveEvent::Accepted { turn, record } if *turn != 0 => match &record.entry {
+        LiveEvent::Started { turn, cause } => {
+            let told = *cause == TurnCause::Retry;
+            *current = Some(Turn {
+                id: *turn,
+                cause: *cause,
+                told,
+                started: Instant::now(),
+                steps: 0,
+                tools: 0,
+                usage: None,
+            });
+            told.then(|| (TURN_STARTED, json!({ "turn": turn, "cause": cause })))
+        }
+        // A record added while no turn runs is turn 0, which is never counted.
+        LiveEvent::Accepted { turn, record } => match &record.entry {
             Entry::User(_) | Entry::Message(_) => {
+                let known = current.as_mut().filter(|known| known.id == *turn)?;
                 // Steering and later messages join the turn that is running.
-                if current.as_ref().is_some_and(|known| known.id == *turn) {
+                if std::mem::replace(&mut known.told, true) {
                     return None;
                 }
-                *current = Some(Turn {
-                    id: *turn,
-                    started: Instant::now(),
-                    steps: 0,
-                    tools: 0,
-                    usage: None,
-                });
-                let mut payload = json!({ "turn": turn, "pos": record.pos });
+                let mut payload = json!({ "turn": turn, "cause": known.cause, "pos": record.pos });
                 match &record.entry {
                     Entry::Message(message) => {
                         payload["text"] = json!(message.text);
@@ -149,7 +160,8 @@ fn end(
     status: &str,
     error: Option<String>,
 ) -> Option<(&'static str, Value)> {
-    let known = current.take_if(|known| known.id == turn)?;
+    // Nothing has been heard of a turn whose first record was refused.
+    let known = current.take_if(|known| known.id == turn && known.told)?;
     let mut payload = json!({
         "turn": turn,
         "status": status,
