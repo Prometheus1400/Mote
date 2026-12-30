@@ -6,7 +6,8 @@ language = "en"
 src = "src"
 
 [output.html]
-default-theme = "rust"
+default-theme = "light"
+preferred-dark-theme = "navy"
 git-repository-url = "https://github.com/Prometheus1400/Mote"
 additional-css = ["book.css"]
 

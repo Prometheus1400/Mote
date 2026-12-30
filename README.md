@@ -1,8 +1,21 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/mote-mark.svg">
+  <img src="assets/mote-mark-light.svg" width="120" alt="">
+</picture>
+
 # Mote
 
-A fast coding agent for the terminal. The core is Rust. Almost everything you
-might want to change is Lua: tools, context handling, session storage, key
-bindings and the look.
+A fast coding agent for the terminal.<br>
+A small Rust core. The rest is yours to change, in Lua.
+
+[Install](#install) · [Manual](https://prometheus1400.github.io/Mote/) · [Plugins](plugins/README.md) · [Write an extension](docs/book/writing-extensions.md)
+
+</div>
+
+The core is Rust. Almost everything you might want to change is Lua: tools,
+context handling, session storage, key bindings and the look.
 
 - **It stays in your terminal.** Finished output goes into normal scrollback,
   so your terminal's own scrolling, search and selection work.

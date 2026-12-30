@@ -1,3 +1,83 @@
+/* The colours of the particle mark; assets/README.md has them. `light` and
+   `navy` are the themes that book.toml picks for a light and a dark system. */
+.light,
+html:not(.js) {
+    --bg: #fcfdf9;
+    --fg: #1f2317;
+    --sidebar-bg: #f1f3ea;
+    --sidebar-fg: #1f2317;
+    --sidebar-non-existant: #8a9079;
+    --sidebar-active: #4D6B1F;
+    --sidebar-spacer: #dde1d2;
+    --sidebar-header-border-color: #4D6B1F;
+    --icons: #6b7160;
+    --icons-hover: #1f2317;
+    --links: #4D6B1F;
+    --inline-code-color: #2c3311;
+    --theme-popup-bg: #f1f3ea;
+    --theme-popup-border: #c9cebc;
+    --theme-hover: #e3e7d8;
+    --quote-bg: #f1f3ea;
+    --quote-border: #dde1d2;
+    --table-border-color: #e8ebdf;
+    --table-header-bg: #dde1d2;
+    --table-alternate-bg: #f5f7ef;
+    --searchbar-bg: #ffffff;
+    --searchresults-li-bg: #e9f2d8;
+    --search-mark-bg: #D0EAA5;
+}
+
+.navy {
+    --bg: #14160F;
+    --fg: #d8dccd;
+    --sidebar-bg: #1a1d14;
+    --sidebar-fg: #d8dccd;
+    --sidebar-non-existant: #5d634e;
+    --sidebar-active: #D0EAA5;
+    --sidebar-spacer: #2c3022;
+    --sidebar-header-border-color: #D0EAA5;
+    --icons: #8b917d;
+    --icons-hover: #e7eadf;
+    --links: #D0EAA5;
+    --inline-code-color: #e7eadf;
+    --theme-popup-bg: #1a1d14;
+    --theme-popup-border: #4a503c;
+    --theme-hover: #2c3022;
+    --quote-bg: #1c2016;
+    --quote-border: #2c3022;
+    --table-border-color: #2c3022;
+    --table-header-bg: #333927;
+    --table-alternate-bg: #191c13;
+    --searchbar-bg: #e7eadf;
+    --searchresults-header-fg: #a7ad99;
+    --searchresults-border-color: #4a503c;
+    --searchresults-li-bg: #222618;
+    --search-mark-bg: #D0EAA5;
+}
+
+/* The mark and the name above the sidebar. Every theme but `light` has a dark
+   sidebar. */
+html {
+    --mote-mark: url("data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%2220%2020%2088%2088%22%3E%3Cg%20fill=%22%23D0EAA5%22%3E%3Crect%20x=%2270%22%20y=%2220%22%20width=%2238%22%20height=%2238%22%20rx=%223%22/%3E%3Crect%20x=%2239.5%22%20y=%2264.5%22%20width=%2224%22%20height=%2224%22%20rx=%222%22/%3E%3Crect%20x=%2220%22%20y=%2295%22%20width=%2213%22%20height=%2213%22%20rx=%221%22/%3E%3C/g%3E%3C/svg%3E");
+}
+
+html.light,
+html:not(.js) {
+    --mote-mark: url("data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%2220%2020%2088%2088%22%3E%3Cg%20fill=%22%234D6B1F%22%3E%3Crect%20x=%2270%22%20y=%2220%22%20width=%2238%22%20height=%2238%22%20rx=%223%22/%3E%3Crect%20x=%2239.5%22%20y=%2264.5%22%20width=%2224%22%20height=%2224%22%20rx=%222%22/%3E%3Crect%20x=%2220%22%20y=%2295%22%20width=%2213%22%20height=%2213%22%20rx=%221%22/%3E%3C/g%3E%3C/svg%3E");
+}
+
+.sidebar .sidebar-scrollbox::before {
+    content: "Mote";
+    display: block;
+    margin: 0.4rem 0 1.6rem;
+    padding-left: 3.8rem;
+    background: var(--mote-mark) left center / 2.8rem no-repeat;
+    color: var(--sidebar-fg);
+    font-size: 2.2rem;
+    font-weight: 700;
+    line-height: 3.2rem;
+}
+
 /* Tables of one page line up, whatever is in them. */
 .content table {
     width: 100%;

@@ -18,6 +18,7 @@ Mote is a terminal coding agent: a Rust core with Lua 5.4 extensions. Read the [
 | `src/frontend/` | Terminal: event loop, state, composer, rendering and the native look |
 | `src/main.rs`, `src/launcher.rs`, `src/headless.rs`, `src/remote.rs`, `src/remote/`, `src/commands.rs` | Command line, startup, headless client, its JSON mode with a client for it, and slash commands |
 | `docs/book/` | The user manual. With the plugin READMEs it makes the site |
+| `assets/` | The particle mark and the brand colours |
 | `bundled/` | Lua that Mote needs or ships as a component: context, store, themes and the effort key |
 | `plugins/` | First-party plugins with their Lua tests, built only on the public API and installed from git. List each in `mote-plugins.json` |
 | `types/mote.lua` | The public Lua API. Its comments are [the reference on the site](docs/design/testing.md#the-lua-api-reference). Update it with every API change, and [the guide](docs/book/writing-extensions.md) when an example changes |
