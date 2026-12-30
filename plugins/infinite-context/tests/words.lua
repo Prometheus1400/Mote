@@ -63,8 +63,8 @@ test(
 			},
 		}, {
 			" · folding 1 range · retry fix",
-			" • folded 1 range · retry fix",
-			" • folded 1 of 2 ranges",
+			" • folded 1 range · saved ≈580 · retry fix",
+			" • folded 1 of 2 ranges · saved ≈580",
 			"   13–18: protected",
 			" • skipped folding",
 			"   Nothing folded: already folded",

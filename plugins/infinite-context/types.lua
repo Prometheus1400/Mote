@@ -17,11 +17,19 @@
 ---@field reminder? "suggested"|"paused" a suggestion to fold is unanswered, or suggestions are paused
 ---@field window_tokens? integer the model's window; absent when its size is unknown
 ---@field used_tokens? integer what the last request took of it
+---@field cut_now? integer messages that the last request shortened for the first time
 ---@field cache_hit_rate? number the share of input tokens so far that the provider read from its cache, from 0 to 1; absent without such a report
 ---@field unavailable? string why there are no figures
 
 ---Exports: `mote.extensions.get("mote.infinite-context", "status")`
 ---@class MoteInfiniteContextExports
 ---@field status fun(): MoteInfiniteContextStatus
+---@field line_items fun(): table[] footer items: `reminder`, `cuts` and `folded`, those that have something to say
+
+---The footer items, as the `line` option or a look's `ui.options` sets them.
+---A word that is `false` leaves its item out. `%d` is the number.
+---@class MoteInfiniteContextLook
+---@field words? { paused?: string|false, cutting?: { one: string, many: string }|false, suggested?: string|false, cut?: string|false, folded?: string|false }
+---@field tokens? { paused?: string, cutting?: string, suggested?: string, cut?: string, folded?: string }
 
 ---Sent as `infinite-context.changed`, with the `MoteInfiniteContextStatus`.

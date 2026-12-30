@@ -3,6 +3,7 @@ return function(opts)
 	local runtime = { snapshot = nil, report = nil, session_id = nil }
 	runtime.figures = require("./snapshot.lua")(mote, blocks)
 	mote.extensions.export("status", runtime.figures.get)
+	require("./footer.lua")(mote, opts, runtime.figures)
 	require("./manager.lua").setup(mote, opts, blocks, runtime)
 	require("./tools.lua").setup(mote, opts, blocks, runtime)
 	require("./guidance.lua").setup(mote, opts)

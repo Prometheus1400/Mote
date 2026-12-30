@@ -6,7 +6,17 @@ The model folds finished parts of a long conversation into summaries as it works
 { "Prometheus1400/Mote", plugins = { "mote.infinite-context" } }
 ```
 
-You need to do nothing else. Mote tells you when it reminds the model to fold, or has to shorten old messages.
+You need to do nothing else. Mote tells you when it reminds the model to fold, or has to shorten old messages. A routine reminder passes by; an urgent one, a pause and a shortening stay in the transcript.
+
+With [`mote.line`](../line/README.md) the footer says how far folding has got, with what needs attention first:
+
+| Footer | Means |
+| --- | --- |
+| `fold reminders paused` | The model ignored the reminders, or folding keeps failing |
+| `shortened 2 messages` | The last request had to shorten them to fit the window |
+| `2 shortened` | Messages shortened earlier are still sent short |
+| `fold suggested` | A reminder is unanswered |
+| `≈64% folded` | The share of the conversation that folds stand for |
 
 | Command | Shows |
 | --- | --- |
@@ -24,6 +34,7 @@ These are the defaults. Give only what you want to change.
 { "mote.infinite-context", opts = {
     preserve_recent_messages = 3,    -- never folded
     preserve_recent_tokens = 5000,   -- never folded
+    line = {},                       -- words and colours of the footer items; false for none
     min_range_chars = 5000,          -- smallest accepted original text for a raw fold call
     min_summary_chars = 50,
     max_summary_chars = 20000,
