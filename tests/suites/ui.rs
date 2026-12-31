@@ -83,6 +83,8 @@ mod notices;
 mod plugin_picker;
 #[path = "../program_status.rs"]
 mod program_status;
+#[path = "../quit_guard.rs"]
+mod quit_guard;
 #[path = "../reflow_scheduler.rs"]
 mod reflow_scheduler;
 #[path = "../reflow_source.rs"]

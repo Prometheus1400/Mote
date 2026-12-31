@@ -1841,6 +1841,7 @@ impl UiBridge {
             return Some(self.handle_pointer(core, &loaded, *pointer).await);
         }
         let stroke = KeyStroke::from_input_event(event)?;
+        core.withdraw_quit(event);
         let queue_present = !core.pending_input().is_empty();
         let on_screen = self.frame.views.iter().filter(|view| !view.rows.is_empty());
         let visible_views: Vec<(String, String)> = on_screen

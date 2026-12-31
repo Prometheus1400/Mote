@@ -1020,6 +1020,7 @@ fn fresh_startup_dismisses_on_turn_zero_accepted_record_and_stays_hidden_after_r
         !core.startup_active(),
         "turn-zero extension record is real activity and dismisses startup"
     );
+    core.on_input(InputEvent::InterruptKey);
     let effects = core.on_input(InputEvent::InterruptKey);
     assert!(
         effects.iter().any(|effect| matches!(effect, Effect::Quit)),

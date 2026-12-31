@@ -766,6 +766,7 @@ async fn terminal_leg(
         height: 12,
     });
     input.push(InputEvent::InterruptKey);
+    input.push(InputEvent::InterruptKey);
     within(loop_task)
         .await
         .expect("loop task panicked")

@@ -22,6 +22,7 @@ mod connect;
 mod context;
 mod mcp;
 mod pick;
+mod quit;
 mod recall;
 mod reflow;
 mod retry;
@@ -768,6 +769,8 @@ pub struct TerminalCore {
     replay_truncated: bool,
     /// Expanded tool output and history depth for the next replay.
     pub(super) replay_view: ReplayView,
+    /// A first quit gesture waiting for the second.
+    quit_armed: Option<quit::QuitArm>,
     quit: bool,
 }
 
@@ -876,6 +879,7 @@ impl TerminalCore {
             replay_notice_bytes: 0,
             replay_truncated: false,
             replay_view: ReplayView::default(),
+            quit_armed: None,
             quit: false,
         }
     }
@@ -952,7 +956,7 @@ impl TerminalCore {
     }
 
     pub fn wants_tick(&self) -> bool {
-        self.active_turn.is_some() || self.shell_running()
+        self.active_turn.is_some() || self.shell_running() || self.quit_armed.is_some()
     }
 
     pub fn printed_through(&self, session: &Option<SessionId>) -> Pos {
@@ -1213,8 +1217,9 @@ impl TerminalCore {
         self.composer.load_draft(text, cursor);
     }
 
+    /// Empty the draft as one edit, so undo brings it back.
     fn clear_draft(&mut self) {
-        self.composer.load_draft("", 0);
+        self.composer.replace_draft("");
     }
 
     /// Render the current live frame as an effect without input.
@@ -2939,6 +2944,7 @@ impl TerminalCore {
         if !matches!(&input, InputEvent::Tick | InputEvent::Resize { .. }) {
             self.note_input(&input);
         }
+        self.withdraw_quit(&input);
         // Two Escapes only count with no other input between them.
         let escaped = match &input {
             InputEvent::Tick | InputEvent::Resize { .. } | InputEvent::Pointer(_) => None,
@@ -3062,18 +3068,20 @@ impl TerminalCore {
                 }
             }
             InputEvent::InterruptKey => {
+                // A press with something else to do is not one of the two.
+                let armed = self.quit_armed.take();
                 if let Some(turn) = self.active_turn {
                     vec![Effect::Interrupt(turn), self.live()]
                 } else if self.shell_running() {
                     self.stop_shell()
-                } else if !self.composer.draft().is_empty() {
+                } else if self.collecting.take().is_some() || !self.composer.draft().is_empty() {
                     self.clear_draft();
                     vec![self.live()]
                 } else if self.shown.is_some() {
                     vec![Effect::ShowMain]
                 } else {
-                    self.quit = true;
-                    vec![Effect::Quit]
+                    self.quit_armed = armed;
+                    self.request_quit(quit::QuitGesture::CtrlC)
                 }
             }
             InputEvent::Enter if self.composer.continue_line() => vec![self.live()],
@@ -3097,7 +3105,12 @@ impl TerminalCore {
                 ]
             }
             InputEvent::Tick => {
-                if self.wants_tick() {
+                // The tick that finds the quit hint expired also removes it.
+                let redraw = self.wants_tick();
+                if self.quit_hint().is_none() {
+                    self.quit_armed = None;
+                }
+                if redraw {
                     vec![self.live()]
                 } else {
                     Vec::new()
@@ -3127,8 +3140,7 @@ impl TerminalCore {
                     if self.shown.is_some() {
                         return vec![Effect::ShowMain];
                     }
-                    self.quit = true;
-                    vec![Effect::Quit]
+                    self.request_quit(quit::QuitGesture::CtrlD)
                 }
                 DefaultAction::Unhandled if TOGGLE_EXPANDED_KEYS.contains(&stroke.key.as_str()) => {
                     self.toggle_expanded()
@@ -4546,7 +4558,15 @@ impl TerminalCore {
             // Another session on screen has a composer of its own colour.
             let theirs = (structured.zip(self.shown.as_ref()))
                 .map(|(look, shown)| look.for_another_session(shown));
-            match theirs.as_ref().or(structured) {
+            // "Again to exit" takes the placeholder's place, so nothing moves.
+            let quitting = self.quit_hint().and_then(|hint| {
+                let look = theirs.as_ref().or(structured)?;
+                Some(ComposerPresentation {
+                    placeholder: hint.to_string(),
+                    ..look.clone()
+                })
+            });
+            match quitting.as_ref().or(theirs.as_ref()).or(structured) {
                 Some(presentation) => {
                     let transcript_gap = self.transcript_style.gap;
                     let replacement = self.replacement.as_ref();
@@ -4609,12 +4629,17 @@ impl TerminalCore {
                                 lines.extend(editor(&input.look, rows.len()));
                             }
                             lines.extend(rest.iter().cloned());
+                            lines.extend(self.quit_hint_rows());
                         }
                     }
                     lines
                 }
                 None => match &self.composer_style {
-                    Some(ComposerStyle::Legacy(lines)) if !lines.is_empty() => lines.clone(),
+                    Some(ComposerStyle::Legacy(lines)) if !lines.is_empty() => {
+                        let mut lines = lines.clone();
+                        lines.extend(self.quit_hint_rows());
+                        lines
+                    }
                     _ => {
                         let look = self.argument_look();
                         let room = input_budget.max(1);
@@ -5836,7 +5861,8 @@ mod tests {
         assert!(effects.contains(&Effect::FollowUp("later".into())));
         let effects = core.on_input(InputEvent::InterruptKey);
         assert!(effects.contains(&Effect::Interrupt(11)));
-        // Idle + empty draft: Ctrl-C quits; Escape does nothing and never quits.
+        // Idle + empty draft: Ctrl-C quits on the second press; Escape does
+        // nothing and never quits.
         let _ = core.on_live(LiveEvent::Completed {
             turn: 11,
             through: 3,
@@ -5844,6 +5870,8 @@ mod tests {
         let effects = core.on_input(InputEvent::Escape);
         assert!(!effects.contains(&Effect::Quit));
         assert!(effects.is_empty());
+        let effects = core.on_input(InputEvent::InterruptKey);
+        assert!(!effects.contains(&Effect::Quit));
         let effects = core.on_input(InputEvent::InterruptKey);
         assert!(effects.contains(&Effect::Quit));
         assert!(core.is_quit());
@@ -6409,7 +6437,9 @@ mod tests {
             commits(&effects).is_empty(),
             "extension entry prints no row"
         );
-        // Idle Ctrl-C quits; an active turn would emit Interrupt instead.
+        // Idle Ctrl-C quits on the second press; an active turn would emit
+        // Interrupt instead.
+        let _ = core.on_input(InputEvent::InterruptKey);
         let effects = core.on_input(InputEvent::InterruptKey);
         assert!(
             effects.iter().any(|e| matches!(e, Effect::Quit)),

@@ -237,10 +237,11 @@ impl Program {
         }
     }
 
-    /// Ctrl+C ends an idle Mote, with success and the terminal as it was.
+    /// Ctrl+C twice ends an idle Mote, with success and the terminal as it was.
     /// Returns all rows it leaves.
     pub fn quit(mut self) -> String {
         self.idle();
+        self.press("ctrl+c");
         self.press("ctrl+c");
         let status = self.exit();
         self.until("reset the terminal", |view| view.left_on.is_empty());

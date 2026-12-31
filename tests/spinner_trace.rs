@@ -348,6 +348,7 @@ async fn run_history(entries: usize) {
 
     // Quit on the idle, empty composer.
     input.push(InputEvent::InterruptKey);
+    input.push(InputEvent::InterruptKey);
     within(async {
         while !handle.is_finished() {
             tokio::task::yield_now().await;

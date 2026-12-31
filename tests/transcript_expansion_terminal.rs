@@ -208,6 +208,7 @@ impl Running {
             ..
         } = self;
         input.push(InputEvent::InterruptKey);
+        input.push(InputEvent::InterruptKey);
         within(async {
             while !handle.is_finished() {
                 tokio::task::yield_now().await;

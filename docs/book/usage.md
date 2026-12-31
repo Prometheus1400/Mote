@@ -16,8 +16,8 @@ the terminal's scrolling, search and selection still work. On a resize,
 transcript from history; this also removes older shell output.
 
 Esc stops a running turn. Ctrl+C also stops the turn; when nothing runs it
-clears the draft, and with an empty draft quits. Ctrl+D quits when empty and
-idle. `/help` lists the commands and keys available in this run.
+clears the draft, and twice on an empty draft quits. Ctrl+D quits when empty
+and idle. `/help` lists the commands and keys available in this run.
 
 ### Send, steer and queue
 
@@ -34,7 +34,8 @@ While a turn runs:
 - `/interrupt` and the `interrupt` action stop the turn. `Esc` is the default
   binding.
 
-Queued messages are not saved; quitting loses them. `/help` lists every
+Queued messages are not saved; quitting loses them, so Ctrl+D and `/quit` ask
+twice while any wait. `/help` lists every
 command. Read [the queue plugin](../../plugins/queue/README.md) for its row, the
 empty-composer Enter shortcut, and editing or reordering the queue. The
 extension API for queue management is [in the extension host](../../docs/design/extension-host.md#the-queue).
@@ -66,8 +67,10 @@ extension API for queue management is [in the extension host](../../docs/design/
 | Shift+Tab | Change reasoning effort |
 
 Ctrl+C stops a turn; with no turn running it clears the draft; with an empty
-draft it quits. Ctrl+D quits only when nothing runs and the composer is empty.
-Escape closes a menu first; twice on an empty idle composer opens the
+draft it asks for a second press within 2 seconds, then quits. Ctrl+D quits
+only when nothing runs and the composer is empty. While messages are queued,
+Ctrl+D and `/quit` also ask twice. Undo brings back a draft that Esc or Ctrl+C
+cleared. Escape closes a menu first; twice on an empty idle composer opens the
 [rewind list](#rewind-and-fork). Rebind the external editor, `interrupt`,
 `toggle-expanded`, `toggle-thinking` and `search-history` by registering
 actions with those names. The Vim plugin adds

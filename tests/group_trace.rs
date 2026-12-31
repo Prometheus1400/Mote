@@ -434,6 +434,7 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
     );
 
     input.push(InputEvent::InterruptKey);
+    input.push(InputEvent::InterruptKey);
     within(async {
         while !handle.is_finished() {
             tokio::task::yield_now().await;

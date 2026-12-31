@@ -871,9 +871,12 @@ const DRAFT: &str = "CAUGHTUP";
 
 /// Row of the composer in a live frame, by its placeholder or the draft.
 fn composer_row(live: &[StyledLine]) -> Option<usize> {
+    // The frames that leaving draws show "again to exit" in place of the
+    // placeholder.
+    let marks = ["Write a message", "again to exit", DRAFT];
     live.iter().position(|line| {
         let text = line.plain_text();
-        text.contains("Write a message") || text.contains(DRAFT)
+        marks.iter().any(|mark| text.contains(mark))
     })
 }
 

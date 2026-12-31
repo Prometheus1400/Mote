@@ -1,6 +1,7 @@
 //! `/resume`, `/new`, `/name`, `/session`, `/rewind` and `/quit`, and the
 //! session list.
 
+use super::quit::QuitGesture;
 use super::{Effect, Notice, NoticeLevel, TerminalCore, command_rest};
 use crate::commands::queued_would_be_lost;
 use crate::contracts::{Fault, ResultOf, SessionId};
@@ -38,6 +39,9 @@ impl TerminalCore {
     }
 
     pub(super) fn submit_session_command(&mut self, name: &str, original: &str) -> Vec<Effect> {
+        if matches!(name, "quit" | "exit") {
+            return self.request_quit(QuitGesture::Command);
+        }
         let text = command_rest(original, name).trim().to_string();
         if matches!(name, "resume" | "rewind" | "new")
             && let Some(reason) = self.cannot_leave_session()
@@ -57,11 +61,7 @@ impl TerminalCore {
             "rewind" => Effect::RewindList,
             "new" => Effect::SessionNew { title: given },
             "name" => Effect::SessionName { title: given },
-            "session" => Effect::SessionInfo,
-            _ => {
-                self.quit = true;
-                return vec![Effect::Quit];
-            }
+            _ => Effect::SessionInfo,
         };
         vec![effect, self.live()]
     }
