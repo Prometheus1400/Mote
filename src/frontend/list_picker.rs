@@ -7,7 +7,7 @@ use std::cell::Cell;
 use super::composer::clip_styled_line;
 use super::picker::{PickerPresentation, highlight_spans, picker_line, truncate_tail};
 use super::render::wrap_styled_text;
-use super::styled::{Attributes, Caret, Span, StyledLine, Token, display_width};
+use super::styled::{Attributes, Caret, SemanticToken, Span, StyledLine, Token, display_width};
 use crate::sanitize::sanitize_text;
 
 /// Blank columns between the longest title and the details.
@@ -210,8 +210,8 @@ impl ListPicker {
         look: &PickerPresentation,
     ) -> Vec<StyledLine> {
         let width = width.max(1);
-        let line = |text: &str, token: &str| {
-            let span = Span::new(sanitize_text(text), Token::new(token));
+        let line = |text: &str, token: SemanticToken| {
+            let span = Span::new(sanitize_text(text), Token::from(token));
             clip_styled_line(&picker_line(vec![span]), width)
         };
         let query = self.query_prefix.as_ref().map(|prefix| {
@@ -219,12 +219,12 @@ impl ListPicker {
             // The cursor has a cell after the query.
             let room = width.saturating_sub(display_width(&prefix) + 1);
             picker_line(vec![
-                Span::new(prefix, Token::new(look.tokens.query_prefix.clone())),
+                Span::new(prefix, Token::from(look.tokens.query_prefix)),
                 Span::new(
                     truncate_tail(&sanitize_text(&self.query), room),
-                    Token::new(look.tokens.query_text.clone()),
+                    Token::from(look.tokens.query_text),
                 ),
-                Span::new(" ", Token::new(look.tokens.query_text.clone()))
+                Span::new(" ", Token::from(look.tokens.query_text))
                     .with_attributes(Attributes::caret(Caret::Default)),
             ])
         });
@@ -236,7 +236,7 @@ impl ListPicker {
 
         let mut out = Vec::new();
         if framed {
-            out.push(line(&self.title, &look.tokens.title));
+            out.push(line(&self.title, look.tokens.title));
         }
         out.extend(query);
         if self.visible.is_empty() && budget > 0 {
@@ -245,7 +245,7 @@ impl ListPicker {
             } else {
                 &self.no_match
             };
-            out.push(line(message, &look.tokens.empty));
+            out.push(line(message, look.tokens.empty));
         }
         out.extend(self.row_lines(width, budget, look));
         out.extend(preview);
@@ -256,7 +256,7 @@ impl ListPicker {
             } else {
                 ""
             };
-            out.push(line(&format!("{}{more}", self.hint), &look.tokens.hint));
+            out.push(line(&format!("{}{more}", self.hint), look.tokens.hint));
         }
         out
     }
@@ -278,7 +278,7 @@ impl ListPicker {
         };
         let mut drawn = self.preview_drawn.get();
         let text = self.selected_row().map_or("", |row| &row.preview);
-        let token = Token::new(look.tokens.connection.clone());
+        let token = Token::from(look.tokens.connection);
         let lines = if room == 0 || text.trim().is_empty() {
             Vec::new()
         } else {
@@ -337,15 +337,15 @@ impl ListPicker {
             .map(|(position, row)| {
                 let selected = position == self.selected;
                 let (marker, marker_token) = if selected {
-                    (&look.marker_selected, &look.tokens.marker_selected)
+                    (&look.marker_selected, look.tokens.marker_selected)
                 } else {
-                    (&look.marker_unselected, &look.tokens.marker_unselected)
+                    (&look.marker_unselected, look.tokens.marker_unselected)
                 };
                 let title_token = look.tokens.name(selected, row.disabled.is_none());
                 let title = clip_styled_line(
                     &picker_line(vec![Span::new(
                         sanitize_text(&row.title),
-                        Token::new(title_token),
+                        Token::from(title_token),
                     )]),
                     title_width,
                 );
@@ -361,13 +361,13 @@ impl ListPicker {
                 ));
                 body.push(Span::new(
                     sanitize_text(&row.detail),
-                    Token::new(look.tokens.connection.clone()),
+                    Token::from(look.tokens.connection),
                 ));
                 let mut spans = vec![Span::new(
                     format!("{} ", sanitize_text(marker)),
-                    Token::new(marker_token.clone()),
+                    Token::from(marker_token),
                 )];
-                spans.extend(highlight_spans(body, &terms, &look.tokens.highlight, bold));
+                spans.extend(highlight_spans(body, &terms, look.tokens.highlight, bold));
                 clip_styled_line(&picker_line(spans), width)
             })
             .collect()

@@ -22,7 +22,7 @@ use crate::session_list::SessionRow;
 use crate::terminal::frontend::picker::{ProviderActionReply, ProviderOverview};
 use crate::terminal::frontend::render::fault_label;
 use crate::terminal::frontend::session_port::{Attached, SessionAppearance, SessionPort};
-use crate::terminal::frontend::styled::{self, Attributes, Span, StyledLine, Token, tokens};
+use crate::terminal::frontend::styled::{self, Attributes, SemanticToken, Span, StyledLine, Token};
 use crate::tools::mcp::hub::{Action as McpAction, Overview as McpOverview, Review as McpReview};
 use crate::user_shell::{ShellCommand, ShellDone, ShellOutputSink};
 
@@ -36,14 +36,14 @@ pub struct ShownAs {
     /// More about it, such as its model.
     pub detail: Option<String>,
     /// The colour of what sets it apart. The accent colour by default.
-    pub token: Option<String>,
+    pub token: Option<SemanticToken>,
     /// What an empty composer says.
     pub placeholder: Option<String>,
 }
 
 impl ShownAs {
-    pub fn token(&self) -> Token {
-        Token::new(self.token.as_deref().unwrap_or(tokens::ACCENT))
+    pub fn token(&self) -> SemanticToken {
+        self.token.unwrap_or(SemanticToken::Accent)
     }
 
     /// Its title and detail, or as much of them as fits.
@@ -71,7 +71,7 @@ impl ShownAs {
                 bold,
                 ..Attributes::NONE
             },
-            ..Span::new(text, self.token())
+            ..Span::new(text, Token::from(self.token()))
         };
         StyledLine::new(vec![
             filled(format!(" {label}"), true),
@@ -86,9 +86,9 @@ impl ShownAs {
         let rest = "─".repeat(width.saturating_sub(used));
         let bold = Span {
             attributes: Attributes::bold(),
-            ..Span::new(label, self.token())
+            ..Span::new(label, Token::from(self.token()))
         };
-        let rule = |text: String| Span::new(text, self.token());
+        let rule = |text: String| Span::new(text, Token::from(self.token()));
         vec![
             StyledLine::new(vec![rule("── ".into()), bold, rule(format!(" {rest}"))]),
             StyledLine::default(),

@@ -48,7 +48,9 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::composer_elements::{Elements, Labels, Pasted, is_element_char};
 use super::shown::ShownAs;
-use super::styled::{Alignment, Attributes, Caret, Padding, Span, StyledLine, Token};
+use super::styled::{
+    Alignment, Attributes, Caret, Padding, SemanticToken, Span, StyledLine, Token,
+};
 use crate::contracts::UserText;
 use crate::sanitize::sanitize_text;
 
@@ -2062,37 +2064,37 @@ impl MenuState {
 /// clipping, cursor placement, viewport scrolling and selection highlighting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComposerTokens {
-    pub prompt: String,
-    pub text: String,
-    pub placeholder: String,
-    pub border: String,
-    pub continuation: String,
+    pub prompt: SemanticToken,
+    pub text: SemanticToken,
+    pub placeholder: SemanticToken,
+    pub border: SemanticToken,
+    pub continuation: SemanticToken,
     /// The label of a large paste.
-    pub element: String,
-    pub selection_background: String,
-    pub menu_marker: String,
-    pub menu_label: String,
-    pub menu_detail: String,
-    pub menu_source: String,
+    pub element: SemanticToken,
+    pub selection_background: SemanticToken,
+    pub menu_marker: SemanticToken,
+    pub menu_label: SemanticToken,
+    pub menu_detail: SemanticToken,
+    pub menu_source: SemanticToken,
     /// The selected row, where it differs from the others.
-    pub menu_selected_label: Option<String>,
-    pub menu_selected_detail: Option<String>,
+    pub menu_selected_label: Option<SemanticToken>,
+    pub menu_selected_detail: Option<SemanticToken>,
 }
 
 impl Default for ComposerTokens {
     fn default() -> Self {
         ComposerTokens {
-            prompt: "composer.prompt".to_string(),
-            text: "text.primary".to_string(),
-            placeholder: "composer.placeholder".to_string(),
-            border: "composer.border".to_string(),
-            continuation: "text.muted".to_string(),
-            element: "accent".to_string(),
-            selection_background: "accent".to_string(),
-            menu_marker: "accent".to_string(),
-            menu_label: "text.primary".to_string(),
-            menu_detail: "text.muted".to_string(),
-            menu_source: "text.secondary".to_string(),
+            prompt: SemanticToken::ComposerPrompt,
+            text: SemanticToken::TextPrimary,
+            placeholder: SemanticToken::ComposerPlaceholder,
+            border: SemanticToken::ComposerBorder,
+            continuation: SemanticToken::TextMuted,
+            element: SemanticToken::Accent,
+            selection_background: SemanticToken::Accent,
+            menu_marker: SemanticToken::Accent,
+            menu_label: SemanticToken::TextPrimary,
+            menu_detail: SemanticToken::TextMuted,
+            menu_source: SemanticToken::TextSecondary,
             menu_selected_label: None,
             menu_selected_detail: None,
         }
@@ -2120,7 +2122,7 @@ pub struct ComposerPresentation {
     pub menu_sources: bool,
     /// Under the composer, and not inside its border and background.
     pub menu_below: bool,
-    pub background: Option<String>,
+    pub background: Option<SemanticToken>,
     pub padding: Padding,
     pub tokens: ComposerTokens,
 }
@@ -2130,9 +2132,9 @@ impl ComposerPresentation {
     /// one: its own colour, and an empty composer that names it.
     pub(super) fn for_another_session(&self, shown: &ShownAs) -> ComposerPresentation {
         let mut look = self.clone();
-        let token = shown.token().as_str().to_string();
-        look.tokens.prompt.clone_from(&token);
-        look.tokens.border.clone_from(&token);
+        let token = shown.token();
+        look.tokens.prompt = token;
+        look.tokens.border = token;
         // A look without a prompt and a border still shows it.
         look.tokens.placeholder = token;
         if let Some(placeholder) = &shown.placeholder {
@@ -2185,7 +2187,7 @@ impl ComposerPresentation {
             }
         }
         // `placeholder` may be a string or `{ text = "...", token = "..." }`.
-        let mut placeholder_token = None;
+        let mut placeholder_token: Option<SemanticToken> = None;
         if let Some(value) = object.get("placeholder") {
             config.placeholder = match value {
                 Value::String(text) => text.clone(),
@@ -2194,12 +2196,12 @@ impl ComposerPresentation {
                         let token = token
                             .as_str()
                             .context("composer placeholder token must be a string")?;
-                        if !super::ui::valid_semantic_token(token) {
-                            anyhow::bail!(
-                                "composer placeholder references unknown token '{token}'"
-                            );
-                        }
-                        placeholder_token = Some(token.to_string());
+                        placeholder_token =
+                            Some(SemanticToken::from_name(token).ok_or_else(|| {
+                                anyhow::anyhow!(
+                                    "composer placeholder references unknown token '{token}'"
+                                )
+                            })?);
                     }
                     fields
                         .get("text")
@@ -2225,12 +2227,9 @@ impl ComposerPresentation {
         if let Some(value) = object.get("background") {
             config.background = match value {
                 Value::Null => None,
-                Value::String(token) if super::ui::valid_semantic_token(token) => {
-                    Some(token.clone())
-                }
-                Value::String(token) => {
-                    anyhow::bail!("composer background references unknown token '{token}'");
-                }
+                Value::String(token) => Some(SemanticToken::from_name(token).ok_or_else(|| {
+                    anyhow::anyhow!("composer background references unknown token '{token}'")
+                })?),
                 _ => {
                     anyhow::bail!("composer field 'background' must be a token string or null");
                 }
@@ -2298,18 +2297,12 @@ impl ComposerPresentation {
                 let token = value
                     .as_str()
                     .with_context(|| format!("composer token '{key}' must be a string"))?;
-                if !super::ui::valid_semantic_token(token) {
-                    anyhow::bail!("composer token '{key}' references unknown token '{token}'");
-                }
+                let token = SemanticToken::from_name(token).ok_or_else(|| {
+                    anyhow::anyhow!("composer token '{key}' references unknown token '{token}'")
+                })?;
                 let slot = match key.as_str() {
-                    "menu_selected_label" => config
-                        .tokens
-                        .menu_selected_label
-                        .get_or_insert_with(String::new),
-                    "menu_selected_detail" => config
-                        .tokens
-                        .menu_selected_detail
-                        .get_or_insert_with(String::new),
+                    "menu_selected_label" => config.tokens.menu_selected_label.insert(token),
+                    "menu_selected_detail" => config.tokens.menu_selected_detail.insert(token),
                     "prompt" => &mut config.tokens.prompt,
                     "text" => &mut config.tokens.text,
                     "placeholder" => &mut config.tokens.placeholder,
@@ -2323,7 +2316,7 @@ impl ComposerPresentation {
                     "menu_source" => &mut config.tokens.menu_source,
                     other => anyhow::bail!("composer unknown token role '{other}'"),
                 };
-                *slot = token.to_string();
+                *slot = token;
             }
         }
         if let Some(token) = placeholder_token {
@@ -2802,9 +2795,9 @@ fn line_end_offset(draft: &str, cursor: usize) -> usize {
     at
 }
 
-fn indicator_line(text: String, token: &str, width: usize) -> StyledLine {
+fn indicator_line(text: String, token: SemanticToken, width: usize) -> StyledLine {
     clip_styled_line(
-        &StyledLine::new(vec![Span::new(text, Token::new(token))]).with_alignment(Alignment::Left),
+        &StyledLine::new(vec![Span::new(text, Token::from(token))]).with_alignment(Alignment::Left),
         width,
     )
 }
@@ -2868,10 +2861,7 @@ impl Composer {
             right = 0;
         }
         let inner_width = width.saturating_sub(left + right).max(1);
-        let background = presentation
-            .background
-            .as_ref()
-            .map(|token| Token::new(token.clone()));
+        let background = presentation.background.map(Token::from);
         let band_line = |mut line: StyledLine| {
             line.padding = Padding {
                 top: 0,
@@ -2908,8 +2898,8 @@ impl Composer {
         let caret = presentation
             .show_cursor
             .then_some(self.editor_presentation.cursor);
-        let marked = |text: &str, token: &str| {
-            let mut span = Span::new(text, Token::new(token));
+        let marked = |text: &str, token: SemanticToken| {
+            let mut span = Span::new(text, Token::from(token));
             span.attributes.caret = caret;
             span
         };
@@ -2936,7 +2926,7 @@ impl Composer {
             let suffix = if hidden == 1 { "" } else { "s" };
             content_rows.push(band_line(indicator_line(
                 format!("  ↑ {hidden} more draft line{suffix}"),
-                &presentation.tokens.continuation,
+                presentation.tokens.continuation,
                 inner_width,
             )));
         }
@@ -2948,13 +2938,13 @@ impl Composer {
                 &continuation
             };
             let prefix_token = if row_index == 0 {
-                &presentation.tokens.prompt
+                presentation.tokens.prompt
             } else {
-                &presentation.tokens.continuation
+                presentation.tokens.continuation
             };
             let mut spans: Vec<Span> = Vec::new();
             if !prefix.is_empty() {
-                spans.push(Span::new(prefix.clone(), Token::new(prefix_token.clone())));
+                spans.push(Span::new(prefix.clone(), Token::from(prefix_token)));
             }
             let row = rows
                 .get(row_index)
@@ -2965,37 +2955,36 @@ impl Composer {
                 let mut graphemes = placeholder.graphemes(true);
                 match graphemes.next() {
                     Some(first) => {
-                        let token = &presentation.tokens.placeholder;
+                        let token = presentation.tokens.placeholder;
                         spans.push(marked(first, token));
                         let rest = graphemes.as_str();
                         if !rest.is_empty() {
-                            spans.push(Span::new(rest, Token::new(token.clone())));
+                            spans.push(Span::new(rest, Token::from(token)));
                         }
                     }
-                    None => spans.push(marked(" ", &presentation.tokens.text)),
+                    None => spans.push(marked(" ", presentation.tokens.text)),
                 }
                 let line = StyledLine::new(spans).with_alignment(Alignment::Left);
                 content_rows.push(band_line(clip_styled_line(&line, inner_width)));
                 continue;
             }
             let mut run_text = String::new();
-            let mut run_token = String::new();
+            let mut run_token = presentation.tokens.text;
             let mut run_selected = false;
             let flush = |spans: &mut Vec<Span>,
                          run_text: &mut String,
-                         run_token: &mut String,
+                         run_token: &mut SemanticToken,
                          run_selected: &mut bool| {
                 if run_text.is_empty() {
                     return;
                 }
-                let mut span = Span::new(std::mem::take(run_text), Token::new(run_token.clone()));
+                let mut span = Span::new(std::mem::take(run_text), Token::from(*run_token));
                 if *run_selected {
                     span.attributes = Attributes {
                         underline: true,
                         ..Attributes::default()
                     };
-                    span.background =
-                        Some(Token::new(presentation.tokens.selection_background.clone()));
+                    span.background = Some(Token::from(presentation.tokens.selection_background));
                 }
                 spans.push(span);
                 *run_selected = false;
@@ -3009,9 +2998,9 @@ impl Composer {
                     && selected_range
                         .is_some_and(|(start, end)| cell.start < end && cell.end > start);
                 let token = if cell.element {
-                    presentation.tokens.element.clone()
+                    presentation.tokens.element
                 } else {
-                    presentation.tokens.text.clone()
+                    presentation.tokens.text
                 };
                 if run_text.is_empty() {
                     run_token = token;
@@ -3042,7 +3031,7 @@ impl Composer {
             let suffix = if hidden == 1 { "" } else { "s" };
             content_rows.push(band_line(indicator_line(
                 format!("  ↓ {hidden} more draft line{suffix}"),
-                &presentation.tokens.continuation,
+                presentation.tokens.continuation,
                 inner_width,
             )));
         }
@@ -3053,15 +3042,15 @@ impl Composer {
                 &continuation
             };
             let token = if cursor_row == 0 {
-                &presentation.tokens.prompt
+                presentation.tokens.prompt
             } else {
-                &presentation.tokens.continuation
+                presentation.tokens.continuation
             };
             let mut spans = Vec::new();
             if !prefix.is_empty() {
-                spans.push(Span::new(prefix.clone(), Token::new(token.clone())));
+                spans.push(Span::new(prefix.clone(), Token::from(token)));
             }
-            spans.push(marked(" ", &presentation.tokens.text));
+            spans.push(marked(" ", presentation.tokens.text));
             let line = StyledLine::new(spans);
             content_rows.push(band_line(clip_styled_line(&line, inner_width)));
         }
@@ -3111,7 +3100,7 @@ impl Composer {
                 let suffix = if hidden == 1 { "" } else { "s" };
                 menu_line(indicator_line(
                     format!("{lead}{arrow} {hidden} more suggestion{suffix}"),
-                    &tokens.menu_detail,
+                    tokens.menu_detail,
                     inner_width,
                 ))
             };
@@ -3139,31 +3128,36 @@ impl Composer {
                 .take(menu_end.saturating_sub(menu_view.scroll))
             {
                 let selected_row = row_index == selected;
-                let pick = |chosen: &Option<String>, other: &String| {
-                    let chosen = chosen.as_ref().filter(|_| selected_row);
-                    Token::new(chosen.unwrap_or(other).clone())
+                let pick = |chosen: Option<SemanticToken>, other: SemanticToken| {
+                    chosen.filter(|_| selected_row).unwrap_or(other)
                 };
-                let detail_token = pick(&tokens.menu_selected_detail, &tokens.menu_detail);
+                let detail_token = pick(tokens.menu_selected_detail, tokens.menu_detail);
                 let marker_token = if selected_row {
-                    Token::new(tokens.menu_marker.clone())
+                    tokens.menu_marker
                 } else {
-                    detail_token.clone()
+                    detail_token
                 };
                 let label = sanitize_text(&suggestion.label);
                 let label_width = super::styled::display_width(&label);
                 let mut spans = vec![
-                    Span::new(marker(selected_row), marker_token),
-                    Span::new(label, pick(&tokens.menu_selected_label, &tokens.menu_label)),
+                    Span::new(marker(selected_row), Token::from(marker_token)),
+                    Span::new(
+                        label,
+                        Token::from(pick(tokens.menu_selected_label, tokens.menu_label)),
+                    ),
                 ];
                 if let Some(detail) = &suggestion.detail {
                     let gap = " ".repeat(label_column.saturating_sub(label_width) + 2);
                     let detail = sanitize_text(detail);
-                    spans.push(Span::new(format!("{gap}{detail}"), detail_token));
+                    spans.push(Span::new(
+                        format!("{gap}{detail}"),
+                        Token::from(detail_token),
+                    ));
                 }
                 if presentation.menu_sources && !suggestion.source.is_empty() {
                     spans.push(Span::new(
                         format!("  {}", sanitize_text(&suggestion.source)),
-                        Token::new(tokens.menu_source.clone()),
+                        Token::from(tokens.menu_source),
                     ));
                 }
                 spans.retain(|span| !span.text.is_empty());
@@ -3185,7 +3179,7 @@ impl Composer {
         let border_line = || {
             let mut line = StyledLine::new(vec![Span::new(
                 border_glyph.repeat(width),
-                Token::new(presentation.tokens.border.clone()),
+                Token::from(presentation.tokens.border),
             )]);
             if let Some(background) = &background {
                 line.background = Some(background.clone());
@@ -3217,23 +3211,16 @@ impl Composer {
             // the bottom border, the bottom padding or the last draft row.
             // Without room it is left out.
             let label_width = crate::terminal::frontend::styled::display_width(label);
-            let label = Span::new(
-                label.clone(),
-                Token::new(presentation.tokens.continuation.clone()),
-            );
-            let gap = |cells: usize| {
-                Span::new(
-                    " ".repeat(cells),
-                    Token::new(presentation.tokens.text.clone()),
-                )
-            };
+            let label = Span::new(label.clone(), Token::from(presentation.tokens.continuation));
+            let gap =
+                |cells: usize| Span::new(" ".repeat(cells), Token::from(presentation.tokens.text));
             if let Some(border) = &mut border_bottom {
                 let glyph_width = crate::terminal::frontend::styled::display_width(&border_glyph);
                 if glyph_width == 1 && width >= label_width + 4 {
                     let edge = |cells: usize| {
                         Span::new(
                             border_glyph.repeat(cells),
-                            Token::new(presentation.tokens.border.clone()),
+                            Token::from(presentation.tokens.border),
                         )
                     };
                     border.spans = vec![

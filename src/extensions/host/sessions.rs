@@ -17,7 +17,7 @@ use crate::contracts::{ControlReply, Fault, LiveEvent, Pending, Pos, ResultOf};
 use crate::remote::client::{self, Client, Ending, Outcome, Program, Told, TurnEnd};
 use crate::terminal::frontend::render::fault_label;
 use crate::terminal::frontend::shown::{Shown, ShownAs};
-use crate::terminal::frontend::ui::valid_semantic_token;
+use crate::terminal::frontend::styled::SemanticToken;
 
 /// What a plugin may choose for a new run. What it leaves out is the same as
 /// in the open session.
@@ -310,10 +310,14 @@ impl mlua::UserData for SessionHandle {
                 Some(opts) => opts.get::<Option<String>>(name),
                 None => Ok(None),
             };
-            let (title, token) = (field("title")?, field("token")?);
-            if let Some(token) = token.as_ref().filter(|token| !valid_semantic_token(token)) {
-                return Err(runtime_err(format!("show: there is no token '{token}'")));
-            }
+            let title = field("title")?;
+            let token = match field("token")? {
+                Some(token) => Some(
+                    SemanticToken::from_name(&token)
+                        .ok_or_else(|| runtime_err(format!("show: there is no token '{token}'")))?,
+                ),
+                None => None,
+            };
             let (detail, placeholder) = (field("detail")?, field("placeholder")?);
             let generation = this.ctx.generation_for(lua);
             let shared = Arc::clone(&this.ctx.shared);

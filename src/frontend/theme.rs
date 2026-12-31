@@ -17,7 +17,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::terminal::frontend::styled::{Attributes, Color, Palette, ResolvedStyle, Token, tokens};
+use crate::terminal::frontend::styled::{
+    Attributes, Color, Palette, ResolvedStyle, SemanticToken, Token, tokens,
+};
 
 /// Named theme files shipped under `bundled/themes/` (owners `bundled.theme.*`).
 pub const BUNDLED_THEME_NAMES: [&str; 14] = [
@@ -755,50 +757,14 @@ impl ThemePicker {
     }
 }
 
-/// All semantic tokens expected from a complete bundled theme.
-pub const SEMANTIC_TOKENS: [&str; 38] = [
-    tokens::TEXT_PRIMARY,
-    tokens::TEXT_SECONDARY,
-    tokens::TEXT_MUTED,
-    tokens::ACCENT,
-    tokens::SUCCESS,
-    tokens::WARNING,
-    tokens::ERROR,
-    tokens::COMPOSER_BORDER,
-    tokens::COMPOSER_PROMPT,
-    tokens::COMPOSER_PLACEHOLDER,
-    tokens::MESSAGE_USER,
-    tokens::MESSAGE_ASSISTANT,
-    tokens::MESSAGE_THINKING,
-    tokens::TOOL_NAME,
-    tokens::TOOL_ARGUMENT,
-    tokens::TOOL_RUNNING,
-    tokens::TOOL_SUCCESS,
-    tokens::TOOL_ERROR,
-    tokens::TOOL_READ,
-    tokens::TOOL_SHELL,
-    tokens::TOOL_EDIT,
-    tokens::TOOL_WRITE,
-    tokens::TOOL_CODEMODE,
-    tokens::DIFF_ADDED,
-    tokens::DIFF_REMOVED,
-    tokens::DIFF_ADDED_BACKGROUND,
-    tokens::DIFF_REMOVED_BACKGROUND,
-    tokens::DIFF_ADDED_EMPHASIS,
-    tokens::DIFF_REMOVED_EMPHASIS,
-    tokens::MARKDOWN_HEADING,
-    tokens::MARKDOWN_LINK,
-    tokens::MARKDOWN_CODE,
-    tokens::MARKDOWN_INLINE_CODE,
-    tokens::SYNTAX_KEYWORD,
-    tokens::SYNTAX_STRING,
-    tokens::SYNTAX_COMMENT,
-    tokens::SYNTAX_FUNCTION,
-    tokens::SYNTAX_TYPE,
-];
-
 /// Whether a token names a background role rather than a foreground role.
+///
+/// Known semantic tokens answer from their variant; a theme may also define
+/// its own token, and those keep the spelling rule.
 pub fn is_background_token(token: &str) -> bool {
+    if let Some(token) = SemanticToken::from_name(token) {
+        return token.is_background();
+    }
     token.ends_with("Background")
         || token.ends_with(".background")
         || token.ends_with("Emphasis")

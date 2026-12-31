@@ -1,6 +1,6 @@
 //! Layout helpers behind `mote.ui`, for any plugin that draws rows.
 use crate::sanitize::strip_escape_sequences;
-use crate::terminal::frontend::styled::{Span, Token, spans_width, truncate_spans};
+use crate::terminal::frontend::styled::{Span, Token, spans_width, tokens, truncate_spans};
 use serde_json::Value;
 use unicode_width::UnicodeWidthStr;
 
@@ -83,7 +83,7 @@ pub fn row(spec: &RowSpec, width: usize) -> Vec<Span> {
     if !clipped.is_empty() {
         prefix.push(Span::new(
             " ".repeat(spec.content_gap),
-            Token::new("text.primary"),
+            Token::new(tokens::TEXT_PRIMARY),
         ));
         prefix.extend(clipped);
     }
@@ -95,8 +95,8 @@ pub fn row(spec: &RowSpec, width: usize) -> Vec<Span> {
             width,
             spec.min_left,
             spec.gap,
-            &Token::new("text.primary"),
-            &Token::new("text.muted"),
+            &Token::new(tokens::TEXT_PRIMARY),
+            &Token::new(tokens::TEXT_MUTED),
         );
     }
     truncate_spans(&prefix, width, true)
@@ -108,7 +108,7 @@ fn styled_path(path: &str, room: usize) -> Vec<Span> {
         return vec![];
     }
     if path == "." {
-        return vec![Span::new(".", Token::new("text.primary"))];
+        return vec![Span::new(".", Token::new(tokens::TEXT_PRIMARY))];
     }
     let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
     let full = if dir.is_empty() {
@@ -130,8 +130,8 @@ fn styled_path(path: &str, room: usize) -> Vec<Span> {
         let prefix = format!("…/{chosen}/");
         if UnicodeWidthStr::width(format!("{prefix}{name}").as_str()) <= room {
             return vec![
-                Span::new(prefix, Token::new("text.muted")),
-                Span::new(name, Token::new("text.primary")),
+                Span::new(prefix, Token::new(tokens::TEXT_MUTED)),
+                Span::new(name, Token::new(tokens::TEXT_PRIMARY)),
             ];
         }
     }
@@ -140,9 +140,9 @@ fn styled_path(path: &str, room: usize) -> Vec<Span> {
     if room <= marker_width {
         return Vec::new();
     }
-    let mut spans = vec![Span::new(marker, Token::new("text.muted"))];
+    let mut spans = vec![Span::new(marker, Token::new(tokens::TEXT_MUTED))];
     spans.extend(truncate_spans(
-        &[Span::new(name, Token::new("text.primary"))],
+        &[Span::new(name, Token::new(tokens::TEXT_PRIMARY))],
         room - marker_width,
         true,
     ));
@@ -152,9 +152,9 @@ fn styled_path(path: &str, room: usize) -> Vec<Span> {
 fn path_spans(dir: &str, name: &str) -> Vec<Span> {
     let mut result = Vec::new();
     if !dir.is_empty() {
-        result.push(Span::new(format!("{dir}/"), Token::new("text.muted")));
+        result.push(Span::new(format!("{dir}/"), Token::new(tokens::TEXT_MUTED)));
     }
-    result.push(Span::new(name, Token::new("text.primary")));
+    result.push(Span::new(name, Token::new(tokens::TEXT_PRIMARY)));
     result
 }
 

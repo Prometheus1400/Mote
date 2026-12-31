@@ -57,7 +57,7 @@ use super::input::{
 };
 use super::session_port::{EffortDisplay, SessionAppearance};
 use super::shown::ShownAs;
-use super::styled::{Alignment, Span, StyledLine, Token};
+use super::styled::{Alignment, SemanticToken, Span, StyledLine, Token, tokens};
 use super::views::{
     ActionOutcome, DisplayedView, IN_PLACE, Place, ViewFrame, ViewFrameInput, ViewKey, ViewManager,
     ViewPlacement, parse_ui_lines,
@@ -72,57 +72,6 @@ use crate::extensions::host::{AfterRequest, Loaded, UiComponent};
 use crate::retry::retry_reason;
 use crate::sanitize::sanitize_text;
 use serde_json::Value as JsonValue;
-
-/// Semantic tokens registered by the Phase 8A/8B contract. Style callbacks
-/// choose presentation tokens by these names; renderers resolve them through
-/// the active theme palette.
-pub fn valid_semantic_token(token: &str) -> bool {
-    matches!(
-        token,
-        "text.primary"
-            | "text.secondary"
-            | "text.muted"
-            | "accent"
-            | "success"
-            | "warning"
-            | "error"
-            | "composer.border"
-            | "composer.prompt"
-            | "composer.placeholder"
-            | "message.user"
-            | "message.userBackground"
-            | "message.assistant"
-            | "message.thinking"
-            | "tool.name"
-            | "tool.argument"
-            | "tool.running"
-            | "tool.success"
-            | "tool.error"
-            | "tool.read"
-            | "tool.shell"
-            | "tool.edit"
-            | "tool.write"
-            | "tool.codemode"
-            | "tool.pendingBackground"
-            | "tool.successBackground"
-            | "tool.errorBackground"
-            | "diff.added"
-            | "diff.removed"
-            | "diff.addedBackground"
-            | "diff.removedBackground"
-            | "diff.addedEmphasis"
-            | "diff.removedEmphasis"
-            | "markdown.heading"
-            | "markdown.link"
-            | "markdown.code"
-            | "markdown.inlineCode"
-            | "syntax.keyword"
-            | "syntax.string"
-            | "syntax.comment"
-            | "syntax.function"
-            | "syntax.type"
-    )
-}
 
 /// The queue as `ctx.data.queue`: each message with its kind, its number
 /// (follow-ups only, from 1, as `/remove-followup` takes it) and whether
@@ -260,20 +209,20 @@ impl StatusField {
         })
     }
 
-    fn default_token(self) -> &'static str {
+    fn default_token(self) -> SemanticToken {
         match self {
-            StatusField::Cwd => "text.secondary",
-            StatusField::Branch => "accent",
-            StatusField::Provider => "text.muted",
-            StatusField::Model => "text.secondary",
-            StatusField::Context => "text.muted",
-            StatusField::Elapsed => "accent",
-            StatusField::Queued => "warning",
-            StatusField::Phase => "text.secondary",
+            StatusField::Cwd => SemanticToken::TextSecondary,
+            StatusField::Branch => SemanticToken::Accent,
+            StatusField::Provider => SemanticToken::TextMuted,
+            StatusField::Model => SemanticToken::TextSecondary,
+            StatusField::Context => SemanticToken::TextMuted,
+            StatusField::Elapsed => SemanticToken::Accent,
+            StatusField::Queued => SemanticToken::Warning,
+            StatusField::Phase => SemanticToken::TextSecondary,
             StatusField::Effort
             | StatusField::EffortRequested
             | StatusField::EffortEffective
-            | StatusField::EffortNext => "accent",
+            | StatusField::EffortNext => SemanticToken::Accent,
         }
     }
 }
@@ -281,7 +230,7 @@ impl StatusField {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatusItem {
     pub field: StatusField,
-    pub token: String,
+    pub token: SemanticToken,
     pub label: String,
 }
 
@@ -289,7 +238,7 @@ impl StatusItem {
     fn new(field: StatusField) -> StatusItem {
         StatusItem {
             field,
-            token: field.default_token().to_string(),
+            token: field.default_token(),
             label: if field == StatusField::Branch {
                 "on ".to_string()
             } else {
@@ -364,16 +313,16 @@ impl StatusPresentation {
                 let token = value
                     .as_str()
                     .with_context(|| format!("status token '{name}' must be a string"))?;
-                if !valid_semantic_token(token) {
-                    anyhow::bail!("status token '{name}' references unknown token '{token}'");
-                }
+                let token = SemanticToken::from_name(token).ok_or_else(|| {
+                    anyhow::anyhow!("status token '{name}' references unknown token '{token}'")
+                })?;
                 for item in config
                     .left
                     .iter_mut()
                     .chain(config.right.iter_mut())
                     .filter(|item| item.field == field)
                 {
-                    item.token = token.to_string();
+                    item.token = token;
                 }
             }
         }
@@ -433,10 +382,10 @@ fn parse_status_items(value: &serde_json::Value, side: &str) -> anyhow::Result<V
                     let token = token.as_str().with_context(|| {
                         format!("status {side}[{index}] token must be a string")
                     })?;
-                    if !valid_semantic_token(token) {
-                        anyhow::bail!("status {side}[{index}] references unknown token '{token}'");
-                    }
-                    item.token = token.to_string();
+                    let token = SemanticToken::from_name(token).ok_or_else(|| {
+                        anyhow::anyhow!("status {side}[{index}] references unknown token '{token}'")
+                    })?;
+                    item.token = token;
                 }
                 item
             }
@@ -530,15 +479,15 @@ fn context_text(display: &StatusDisplay) -> Option<String> {
 
 /// The token of one status item. The context field warns as it fills, unless
 /// the look chose its own colour for it.
-fn status_token<'a>(item: &'a StatusItem, display: &StatusDisplay) -> &'a str {
+fn status_token(item: &StatusItem, display: &StatusDisplay) -> SemanticToken {
     if item.field == StatusField::Context && item.token == item.field.default_token() {
         match context_percent(display) {
-            Some(percent) if percent >= NEARLY_FULL_PERCENT => return "error",
-            Some(percent) if percent >= FILLING_PERCENT => return "warning",
+            Some(percent) if percent >= NEARLY_FULL_PERCENT => return SemanticToken::Error,
+            Some(percent) if percent >= FILLING_PERCENT => return SemanticToken::Warning,
             _ => {}
         }
     }
-    &item.token
+    item.token
 }
 
 fn status_field_text(field: StatusField, display: &StatusDisplay) -> Option<String> {
@@ -570,7 +519,7 @@ fn status_item_spans(item: &StatusItem, display: &StatusDisplay) -> Vec<Span> {
         return Vec::new();
     };
     let text = format!("{}{}", sanitize_text(&item.label), sanitize_text(&value));
-    vec![Span::new(text, Token::new(status_token(item, display)))]
+    vec![Span::new(text, Token::from(status_token(item, display)))]
 }
 
 /// Pure Rust footer layout: the `status` hook selects fields/order/tokens, Rust formats
@@ -591,7 +540,7 @@ pub fn render_status_frame(
                 continue;
             }
             if !spans.is_empty() && !separator.is_empty() {
-                spans.push(Span::new(separator.clone(), Token::new("text.muted")));
+                spans.push(Span::new(separator.clone(), Token::new(tokens::TEXT_MUTED)));
             }
             spans.extend(item_spans);
         }
@@ -616,7 +565,7 @@ pub fn render_status_frame(
     if left.is_empty() {
         let pad = inner.saturating_sub(right_width);
         if pad > 0 {
-            spans.push(Span::new(" ".repeat(pad), Token::new("text.muted")));
+            spans.push(Span::new(" ".repeat(pad), Token::new(tokens::TEXT_MUTED)));
         }
         spans.extend(right);
     } else if right.is_empty() {
@@ -625,7 +574,7 @@ pub fn render_status_frame(
         spans.extend(left);
         spans.push(Span::new(
             " ".repeat(inner - left_width - right_width),
-            Token::new("text.muted"),
+            Token::new(tokens::TEXT_MUTED),
         ));
         spans.extend(right);
     } else {
@@ -635,11 +584,11 @@ pub fn render_status_frame(
         if room > 0 {
             let cut = clip_footer_line(StyledLine::new(left).with_alignment(Alignment::Left), room);
             spans.extend(cut.spans);
-            spans.push(Span::new(" ", Token::new("text.muted")));
+            spans.push(Span::new(" ", Token::new(tokens::TEXT_MUTED)));
         }
         spans.extend(right);
     }
-    let mut out = vec![Span::new(" ", Token::new("text.muted"))];
+    let mut out = vec![Span::new(" ", Token::new(tokens::TEXT_MUTED))];
     out.extend(spans);
     vec![clip_footer_line(
         StyledLine::new(out).with_alignment(Alignment::Left),
@@ -2372,10 +2321,10 @@ impl Default for UiBridge {
 
 fn fallback_style_rows() -> Vec<StyledLine> {
     vec![StyledLine::new(vec![
-        Span::new("⚠ ", "error".into()),
+        Span::new("⚠ ", Token::new(tokens::ERROR)),
         Span::new(
             "ui status unavailable — showing plain status",
-            "text.muted".into(),
+            Token::new(tokens::TEXT_MUTED),
         ),
     ])]
 }
@@ -2403,25 +2352,6 @@ fn tie_text(resolution: &ShortcutResolution, key: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::valid_semantic_token;
-
-    #[test]
-    fn semantic_tokens_include_tool_roles_and_diff_emphasis() {
-        for token in [
-            "tool.read",
-            "tool.shell",
-            "tool.edit",
-            "tool.write",
-            "tool.codemode",
-            "diff.addedEmphasis",
-            "diff.removedEmphasis",
-            "markdown.inlineCode",
-        ] {
-            assert!(valid_semantic_token(token), "{token} must be accepted");
-        }
-        assert!(!valid_semantic_token("tool.unknown"));
-    }
-
     #[test]
     fn default_footer_shows_the_effort_badge_beside_the_model() {
         use super::super::session_port::EffortDisplay;
@@ -2532,7 +2462,7 @@ mod tests {
         assert_eq!(shown(None, Some("uncounted"), &item).0, "context unknown");
         // A colour the look chose stays.
         let mut chosen = item.clone();
-        chosen.token = "accent".to_string();
+        chosen.token = super::SemanticToken::Accent;
         assert_eq!(shown(Some(95_000), None, &chosen).1, "accent");
         // Without a window there is a count and no share.
         let display = StatusDisplay {
