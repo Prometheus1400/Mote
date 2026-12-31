@@ -405,6 +405,9 @@ fn validate_cli(parsed: CliArgs) -> anyhow::Result<Cli> {
             anyhow::bail!("--hide-tool needs a tool name");
         }
     }
+    // clap's `requires = "headless"` on these is not enough: `--interactive`
+    // overrides `--headless` (last one wins), and clap still treats the
+    // overridden flag as present.
     if cli.prompt.is_some() && !cli.headless {
         anyhow::bail!("--prompt is only valid with --headless");
     }
@@ -413,21 +416,6 @@ fn validate_cli(parsed: CliArgs) -> anyhow::Result<Cli> {
     }
     if cli.invoke.is_some() && !cli.headless {
         anyhow::bail!("--invoke is only valid with --headless");
-    }
-    if cli.invoke.is_none() && !cli.invoke_args.is_empty() {
-        anyhow::bail!("--arg requires --invoke");
-    }
-    if cli.prompt.is_some() && cli.invoke.is_some() {
-        anyhow::bail!("--prompt and --invoke cannot be combined");
-    }
-    match (&cli.connection, cli.model.is_some()) {
-        (Some(_), false) => {
-            anyhow::bail!("--model is required with --connection");
-        }
-        (None, true) => {
-            anyhow::bail!("--model requires --connection");
-        }
-        _ => {}
     }
     if cli
         .identity
@@ -460,9 +448,6 @@ fn validate_cli(parsed: CliArgs) -> anyhow::Result<Cli> {
         && cli.login.is_none()
     {
         anyhow::bail!("--account is only valid with --connection chatgpt");
-    }
-    if cli.session.is_some() && cli.new.is_some() {
-        anyhow::bail!("--session and --new cannot be combined");
     }
     if cli.headless && cli.resume.as_deref() == Some("") {
         anyhow::bail!("--resume needs a session ID or name with --headless");
@@ -1662,6 +1647,26 @@ mod tests {
             (
                 vec!["--model", "gpt-x"],
                 clap::error::ErrorKind::MissingRequiredArgument,
+            ),
+            (
+                vec!["--connection", "chatgpt"],
+                clap::error::ErrorKind::MissingRequiredArgument,
+            ),
+            (
+                vec!["--arg", "one"],
+                clap::error::ErrorKind::MissingRequiredArgument,
+            ),
+            (
+                vec!["--session", "s", "--new", "n"],
+                clap::error::ErrorKind::ArgumentConflict,
+            ),
+            (
+                vec!["--headless", "--json", "--invoke", "fork"],
+                clap::error::ErrorKind::ArgumentConflict,
+            ),
+            (
+                vec!["--headless", "--prompt", "a", "--invoke", "fork"],
+                clap::error::ErrorKind::ArgumentConflict,
             ),
             (
                 vec!["--effort", "turbo"],
