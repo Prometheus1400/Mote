@@ -87,7 +87,49 @@ impl ConnectionArg {
     }
 }
 
-#[derive(Debug, Default)]
+/// How this run reads input and writes answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Frontend {
+    /// The interactive terminal.
+    Terminal,
+    /// `--headless`: previews and endings on stdout, one turn per input.
+    Lines(LinesInput),
+    /// `--headless --json`: another program drives the session. See
+    /// [`mote::remote`].
+    Json(JsonInput),
+}
+
+impl Frontend {
+    fn headless(&self) -> bool {
+        !matches!(self, Frontend::Terminal)
+    }
+}
+
+/// What a `--headless` run does until it ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LinesInput {
+    /// One turn per non-empty stdin line; `/retry` tries again and `/quit`
+    /// exits.
+    Stdin,
+    /// Run one turn from this text and exit.
+    Prompt(String),
+    /// Invoke one command through the registry and exit.
+    Invoke {
+        name: String,
+        arguments: Vec<String>,
+    },
+}
+
+/// What a `--headless --json` run is asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum JsonInput {
+    /// Requests arrive as JSON lines on stdin.
+    Requests,
+    /// Run one prompt and write only its events.
+    Prompt(String),
+}
+
+#[derive(Debug)]
 struct Cli {
     store: Option<PathBuf>,
     dir: PathBuf,
@@ -98,8 +140,7 @@ struct Cli {
     continue_latest: bool,
     /// `Some("")` when `--resume` was given without a value.
     resume: Option<String>,
-    headless: bool,
-    json: bool,
+    frontend: Frontend,
     connection: Option<ConnectionArg>,
     model: Option<String>,
     login: Option<String>,
@@ -107,9 +148,6 @@ struct Cli {
     effort: Option<EffortChoice>,
     identity: Option<String>,
     list_models: bool,
-    prompt: Option<String>,
-    invoke: Option<String>,
-    invoke_args: Vec<String>,
     mcp_servers: Vec<McpServerConfig>,
     hide_tools: Vec<String>,
 }
@@ -367,7 +405,56 @@ fn parse_cli_from(args: impl Iterator<Item = String>) -> anyhow::Result<Option<C
     })
 }
 
+/// The frontend these flags ask for. The flags only a headless run reads need
+/// `--headless`, and each kind of headless run accepts only what it can do.
+fn frontend(
+    headless: bool,
+    json: bool,
+    prompt: Option<String>,
+    invoke: Option<String>,
+    arguments: Vec<String>,
+) -> anyhow::Result<Frontend> {
+    // Validate the effective mode after clap applies the last override.
+    // A clap requirement alone can accept an overridden --headless.
+    if !headless {
+        if prompt.is_some() {
+            anyhow::bail!("--prompt is only valid with --headless");
+        }
+        if json {
+            anyhow::bail!("--json is only valid with --headless");
+        }
+        if invoke.is_some() {
+            anyhow::bail!("--invoke is only valid with --headless");
+        }
+        return Ok(Frontend::Terminal);
+    }
+    if json {
+        if invoke.is_some() {
+            anyhow::bail!("--json cannot be combined with --invoke");
+        }
+        return Ok(Frontend::Json(match prompt {
+            Some(text) => JsonInput::Prompt(text),
+            None => JsonInput::Requests,
+        }));
+    }
+    // Clap makes --invoke and --prompt mutually exclusive.
+    Ok(Frontend::Lines(if let Some(name) = invoke {
+        LinesInput::Invoke { name, arguments }
+    } else if let Some(text) = prompt {
+        LinesInput::Prompt(text)
+    } else {
+        LinesInput::Stdin
+    }))
+}
+
 fn validate_cli(parsed: CliArgs) -> anyhow::Result<Cli> {
+    let frontend = frontend(
+        parsed.headless,
+        parsed.json,
+        parsed.prompt,
+        parsed.invoke,
+        parsed.arg,
+    )?;
     let mut cli = Cli {
         store: parsed.store,
         dir: parsed.dir.unwrap_or_else(|| PathBuf::from(".")),
@@ -377,8 +464,7 @@ fn validate_cli(parsed: CliArgs) -> anyhow::Result<Cli> {
         new: parsed.new,
         continue_latest: parsed.continue_latest,
         resume: parsed.resume,
-        headless: parsed.headless,
-        json: parsed.json,
+        frontend,
         connection: parsed.connection.as_deref().map(ConnectionArg::parse),
         model: parsed.model,
         login: parsed.login,
@@ -390,11 +476,8 @@ fn validate_cli(parsed: CliArgs) -> anyhow::Result<Cli> {
             .transpose()?,
         identity: parsed.identity,
         list_models: parsed.list_models,
-        prompt: parsed.prompt,
-        invoke: parsed.invoke,
-        invoke_args: parsed.arg,
+        mcp_servers: Vec::new(),
         hide_tools: parsed.hide_tool,
-        ..Default::default()
     };
     for value in parsed.mcp {
         let config = parse_mcp_spec(&value, &cli.mcp_servers)?;
@@ -404,18 +487,6 @@ fn validate_cli(parsed: CliArgs) -> anyhow::Result<Cli> {
         if value.trim().is_empty() {
             anyhow::bail!("--hide-tool needs a tool name");
         }
-    }
-    // clap's `requires = "headless"` on these is not enough: `--interactive`
-    // overrides `--headless` (last one wins), and clap still treats the
-    // overridden flag as present.
-    if cli.prompt.is_some() && !cli.headless {
-        anyhow::bail!("--prompt is only valid with --headless");
-    }
-    if cli.json && !cli.headless {
-        anyhow::bail!("--json is only valid with --headless");
-    }
-    if cli.invoke.is_some() && !cli.headless {
-        anyhow::bail!("--invoke is only valid with --headless");
     }
     if cli
         .identity
@@ -449,7 +520,7 @@ fn validate_cli(parsed: CliArgs) -> anyhow::Result<Cli> {
     {
         anyhow::bail!("--account is only valid with --connection chatgpt");
     }
-    if cli.headless && cli.resume.as_deref() == Some("") {
+    if cli.frontend.headless() && cli.resume.as_deref() == Some("") {
         anyhow::bail!("--resume needs a session ID or name with --headless");
     }
     Ok(cli)
@@ -576,47 +647,34 @@ fn absolute_dir(dir: &Path) -> anyhow::Result<PathBuf> {
         .with_context(|| format!("cannot resolve directory {}", dir.display()))
 }
 
-/// What a failed headless command or prompt prints.
-fn headless_fault(fault: Fault) -> anyhow::Error {
-    anyhow::Error::msg(match fault {
+/// What a failed command, prompt or request says: one readable message with
+/// no debug dump. A model fault keeps its report but not the commands only a
+/// terminal could run.
+fn fault_error(fault: Fault) -> anyhow::Error {
+    anyhow::Error::msg(fault_message(&fault))
+}
+
+fn fault_message(fault: &Fault) -> String {
+    match fault {
         Fault::NoModel(reason) => format!(
             "{reason}. Run `mote` and use /login to connect one, \
              or pass --connection NAME --model ID"
         ),
-        other => match fault_report(&other) {
+        Fault::Invalid(message) => one_line(message),
+        Fault::Extension { owner, message } => one_line(&format!(
+            "{owner}: {}",
+            mote::extensions::host::without_traceback(message)
+        )),
+        other => match fault_report(other) {
             Some(report) => report.without_next(),
             None => format!("{other:?}"),
         },
-    })
+    }
 }
 
-/// Do `work` until it ends or Mote is asked to stop, as one of
-/// [`STOP_SIGNALS`] does. A turn that runs then is interrupted and saved.
-async fn until_stopped(
-    headless: &PersistentHeadless,
-    work: impl Future<Output = anyhow::Result<()>>,
-) -> anyhow::Result<()> {
-    let mut signals = StopSignals::catch()?;
-    tokio::pin!(work);
-    tokio::select! {
-        outcome = &mut work => {
-            signals.release(&STOP_SIGNALS);
-            return outcome;
-        }
-        () = signals.received() => {}
-    }
-    // As in the terminal: a second one ends the process at once, except the
-    // SIGHUP that a closing terminal can send twice.
-    signals.release(&[libc::SIGINT, libc::SIGTERM]);
-    // The turn is part of `work`, so it can only end while that goes on.
-    // Without a turn, nothing in it is worth waiting for.
-    if headless.is_busy() {
-        tokio::select! {
-            () = headless.shutdown() => {}
-            _ = &mut work => {}
-        }
-    }
-    Err(anyhow::anyhow!(STOPPED))
+/// A message that may span a few lines, put on one.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Read stdin line by line, until `line` gives nothing. On a thread, because
@@ -636,91 +694,159 @@ fn read_stdin<T: Send + 'static>(
     lines
 }
 
+/// Plugin failures already printed, so each is printed once as it happens.
+struct Told<'a> {
+    headless: &'a PersistentHeadless,
+    known: usize,
+}
+
+impl<'a> Told<'a> {
+    fn new(headless: &'a PersistentHeadless) -> Told<'a> {
+        Told {
+            headless,
+            known: headless.diagnostics().len(),
+        }
+    }
+
+    /// Print the plugin callbacks that failed since last time. Stderr may be a
+    /// closed terminal: `eprintln!` would panic.
+    fn tell(&mut self) {
+        let known = self.headless.diagnostics();
+        for diagnostic in known.iter().skip(self.known) {
+            let _ = writeln!(io::stderr(), "{}", diagnostic_line(diagnostic));
+        }
+        self.known = known.len();
+    }
+}
+
+/// A headless run to its end: a signal stops what runs, and a turn it
+/// interrupts is saved first.
 async fn run_headless(
-    headless: &PersistentHeadless,
-    prompt: Option<String>,
-    invoke: Option<(String, Vec<String>)>,
+    headless: &Arc<PersistentHeadless>,
+    frontend: &Frontend,
+    output: Option<std::fs::File>,
 ) -> anyhow::Result<()> {
-    // A refusal to retry is a sentence, not a fault to dump.
-    let retry_failure = |fault: Fault| match fault {
-        Fault::Invalid(reason) => anyhow::Error::msg(reason),
-        fault => headless_fault(fault),
-    };
+    let mut told = Told::new(headless);
+    match frontend {
+        Frontend::Lines(input) => lines_until_stopped(headless, input, &mut told).await,
+        Frontend::Json(input) => {
+            let output = output.context("a json run needs its stdout")?;
+            json_until_stopped(headless, input, output, &mut told).await
+        }
+        Frontend::Terminal => unreachable!("the terminal has its own run"),
+    }
+}
+
+/// Do `work` until it ends or Mote is asked to stop, as one of
+/// [`STOP_SIGNALS`] does. A turn that runs then is interrupted and saved.
+async fn lines_until_stopped(
+    headless: &Arc<PersistentHeadless>,
+    input: &LinesInput,
+    told: &mut Told<'_>,
+) -> anyhow::Result<()> {
+    let mut signals = StopSignals::catch()?;
+    let work = run_lines(headless, input, told);
+    tokio::pin!(work);
+    tokio::select! {
+        outcome = &mut work => {
+            signals.release(&STOP_SIGNALS);
+            return outcome;
+        }
+        () = signals.received() => {}
+    }
+    // A second interrupt or terminate signal can end the process at once.
+    // Keep SIGHUP caught through the caller's cleanup: a closing terminal
+    // can send it twice.
+    signals.release(&[libc::SIGINT, libc::SIGTERM]);
+    // The turn is part of work, so it can only end while that goes on.
+    if headless.is_busy() {
+        tokio::select! {
+            () = headless.shutdown() => {}
+            _ = &mut work => {}
+        }
+    }
+    Err(anyhow::anyhow!(STOPPED))
+}
+
+/// `--headless`: one registry command, one prompt or prompts from stdin.
+async fn run_lines(
+    headless: &PersistentHeadless,
+    input: &LinesInput,
+    told: &mut Told<'_>,
+) -> anyhow::Result<()> {
     // A session of another directory has servers of its own to wait for.
     headless.mcp_settled().await;
-    if let Some((name, arguments)) = invoke {
-        let display = name.trim_start_matches('/');
-        if display == COMMAND_RETRY && arguments.is_empty() {
-            return headless.retry().await.map_err(retry_failure);
+    match input {
+        LinesInput::Invoke { name, arguments } => invoke(headless, name, arguments).await,
+        LinesInput::Prompt(text) => {
+            let outcome = headless.turn(text.clone()).await;
+            told.tell();
+            outcome.map_err(fault_error)?;
+            Ok(())
         }
-        if display == COMMAND_PROMPT && arguments.is_empty() {
-            println!(
-                "{}",
-                headless.system_prompt().await.map_err(headless_fault)?
-            );
-            return Ok(());
-        }
-        if display == COMMAND_MCP {
-            let reply = headless
-                .mcp_command(&arguments)
-                .await
-                .map_err(retry_failure)?;
-            println!("{}", reply.text);
-            // This program waits for a sign-in, or it would be lost.
-            if let Some(later) = reply.later {
-                println!("{}", later.await);
+        LinesInput::Stdin => {
+            let mut lines = read_stdin(Some);
+            while let Some(line) = lines.recv().await {
+                let line = line?;
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                if line == "/quit" {
+                    break;
+                }
+                // A fault (in particular a failed save) exits the headless
+                // client, matching the interactive client's fatal path.
+                let outcome = if line == "/retry" {
+                    headless.retry().await
+                } else {
+                    headless.turn(line.to_string()).await
+                };
+                told.tell();
+                outcome.map_err(fault_error)?;
             }
-            return Ok(());
-        }
-        // Commands route through the registry, never as literal
-        // prompt text, so scripts can drive /fork, /compact,
-        // /reload and plugin commands without a model turn.
-        match headless
-            .invoke_command(&name, arguments)
-            .await
-            .map_err(headless_fault)?
-        {
-            InvokeOutcome::Handled => {
-                println!("/{display}: handled");
-                return Ok(());
-            }
-            InvokeOutcome::MissingArgs => {
-                anyhow::bail!("/{display} needs arguments");
-            }
-            InvokeOutcome::Unavailable => {
-                anyhow::bail!("/{display} unavailable");
-            }
+            Ok(())
         }
     }
-    let mut told = headless.diagnostics().len();
-    if let Some(text) = prompt {
-        let outcome = headless.turn(text).await;
-        tell_failures(headless, &mut told);
-        return outcome.map_err(headless_fault);
+}
+
+/// `--invoke NAME`: one command through the registry, never as literal prompt
+/// text, so scripts can drive `/fork`, `/compact`, `/reload` and plugin
+/// commands without a model turn.
+async fn invoke(
+    headless: &PersistentHeadless,
+    name: &str,
+    arguments: &[String],
+) -> anyhow::Result<()> {
+    let display = name.trim_start_matches('/');
+    if display == COMMAND_RETRY && arguments.is_empty() {
+        return headless.retry().await.map_err(fault_error);
     }
-    let mut lines = read_stdin(Some);
-    while let Some(line) = lines.recv().await {
-        let line = line?;
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line == "/quit" {
-            break;
-        }
-        if line == "/retry" {
-            let outcome = headless.retry().await;
-            tell_failures(headless, &mut told);
-            outcome.map_err(retry_failure)?;
-            continue;
-        }
-        // A fault (in particular a failed save) exits the headless
-        // client, matching the interactive client's fatal path.
-        let outcome = headless.turn(line.to_string()).await;
-        tell_failures(headless, &mut told);
-        outcome.map_err(headless_fault)?;
+    if display == COMMAND_PROMPT && arguments.is_empty() {
+        println!("{}", headless.system_prompt().await.map_err(fault_error)?);
+        return Ok(());
     }
-    Ok(())
+    if display == COMMAND_MCP {
+        let reply = headless.mcp_command(arguments).await.map_err(fault_error)?;
+        println!("{}", reply.text);
+        // This program waits for a sign-in, or it would be lost.
+        if let Some(later) = reply.later {
+            println!("{}", later.await);
+        }
+        return Ok(());
+    }
+    match headless
+        .invoke_command(name, arguments.to_vec())
+        .await
+        .map_err(fault_error)?
+    {
+        InvokeOutcome::Handled => {
+            println!("/{display}: handled");
+            Ok(())
+        }
+        InvokeOutcome::MissingArgs => anyhow::bail!("/{display} needs arguments"),
+        InvokeOutcome::Unavailable => anyhow::bail!("/{display} unavailable"),
+    }
 }
 
 /// Keep stdout for this program alone. Whatever else prints from now on,
@@ -758,33 +884,33 @@ async fn reader_gone(output: std::os::fd::RawFd) {
     }
 }
 
-/// `--json`: another program drives the session. See [`mote::remote`].
-async fn run_json(
-    headless: Arc<PersistentHeadless>,
-    prompt: Option<String>,
+/// `--headless --json`: another program drives the session, and the end of
+/// its input or a signal stops it.
+async fn json_until_stopped(
+    headless: &Arc<PersistentHeadless>,
+    input: &JsonInput,
     output: std::fs::File,
+    told: &mut Told<'_>,
 ) -> anyhow::Result<()> {
     use std::os::fd::AsRawFd;
     let watched = output.try_clone()?;
     let mut signals = StopSignals::catch()?;
-    let stop = async {
+    let work = match input {
+        JsonInput::Prompt(text) => Work::Prompt(text.clone()),
+        JsonInput::Requests => Work::Requests(read_stdin(Result::ok)),
+    };
+    let outcome = remote::serve(headless.clone(), work, output, async {
         tokio::select! {
             () = signals.received() => {}
             () = reader_gone(watched.as_raw_fd()) => {}
         }
-    };
-    let work = match prompt {
-        Some(text) => Work::Prompt(text),
-        None => Work::Requests(read_stdin(Result::ok)),
-    };
-    let mut told = headless.diagnostics().len();
-    let outcome = remote::serve(headless.clone(), work, output, stop).await;
-    tell_failures(&headless, &mut told);
-    // A second Ctrl+C now ends the process at once.
+    })
+    .await;
+    told.tell();
     signals.release(&STOP_SIGNALS);
     outcome.map_err(|fault| match fault {
         Fault::Cancelled => anyhow::anyhow!(STOPPED),
-        fault => anyhow::Error::msg(fault_line(&fault)),
+        fault => fault_error(fault),
     })
 }
 
@@ -862,21 +988,6 @@ impl StopSignals {
             }
         }
     }
-}
-
-/// One readable line for a startup fault, without a debug dump.
-fn fault_line(fault: &Fault) -> String {
-    let message = match fault {
-        Fault::Invalid(message) => message.clone(),
-        Fault::Extension { owner, message } => {
-            format!(
-                "{owner}: {}",
-                mote::extensions::host::without_traceback(message)
-            )
-        }
-        other => format!("{other:?}"),
-    };
-    message.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Connect the configured MCP servers, all at once, and wait. One that fails
@@ -995,32 +1106,31 @@ impl PlannedSession {
     /// Open the planned session. A list to choose from needs a terminal, and
     /// the terminal needs an open session, so that case starts a fresh one.
     async fn open(&self, headless: &PersistentHeadless, choose: bool) -> anyhow::Result<()> {
-        let format = |fault: Fault| anyhow::Error::msg(fault_line(&fault));
         let id = match self {
             PlannedSession::Create(id) => {
-                headless.create(id).await.map_err(format)?;
+                headless.create(id).await.map_err(fault_error)?;
                 return Ok(());
             }
             PlannedSession::Fresh => {
-                headless.start().await.map_err(format)?;
+                headless.start().await.map_err(fault_error)?;
                 return Ok(());
             }
             PlannedSession::Resume(id) => id.clone(),
-            PlannedSession::Latest => match headless.latest_session().await.map_err(format)? {
+            PlannedSession::Latest => match headless.latest_session().await.map_err(fault_error)? {
                 Some(descriptor) => descriptor.id,
                 None => {
                     anyhow::bail!("no saved session for {}", headless.directory().display());
                 }
             },
             PlannedSession::Find(query) => {
-                let rows = headless.session_rows(true).await.map_err(format)?;
+                let rows = headless.session_rows(true).await.map_err(fault_error)?;
                 match find_session(&rows, query) {
                     SessionMatch::One(id) => id,
                     SessionMatch::None if !query.is_empty() => {
                         anyhow::bail!("no saved session has the ID or name {query:?}");
                     }
                     _ if choose => {
-                        headless.start().await.map_err(format)?;
+                        headless.start().await.map_err(fault_error)?;
                         headless.request_session_picker(query.clone());
                         return Ok(());
                     }
@@ -1030,7 +1140,7 @@ impl PlannedSession {
                 }
             }
         };
-        headless.resume(&id).await.map_err(format)?;
+        headless.resume(&id).await.map_err(fault_error)?;
         Ok(())
     }
 }
@@ -1134,7 +1244,7 @@ async fn run() -> anyhow::Result<()> {
             Ok(entries) => entries,
             Err(fault) => {
                 runtime.close().await;
-                anyhow::bail!("{fault:?}");
+                return Err(fault_error(fault));
             }
         };
         if entries.is_empty() {
@@ -1170,8 +1280,10 @@ async fn run() -> anyhow::Result<()> {
     let directory = absolute_dir(&cli.dir)?;
     // Before anything can print: plugins and the programs they start must not
     // write between the JSON lines.
-    let json_output = cli.json.then(take_stdout).transpose()?;
-    let observe: Observe = if cli.headless && !cli.json {
+    let json_output = matches!(cli.frontend, Frontend::Json(_))
+        .then(take_stdout)
+        .transpose()?;
+    let observe: Observe = if matches!(cli.frontend, Frontend::Lines(_)) {
         headless_observe()
     } else {
         Arc::new(|_, _| {})
@@ -1183,7 +1295,7 @@ async fn run() -> anyhow::Result<()> {
     let cache = paths.cache.clone();
     // Opening the runtime creates the private data directory before the
     // session backend creates its store underneath it.
-    let runtime = open_production_runtime(&paths, conversation, cli.headless)?;
+    let runtime = open_production_runtime(&paths, conversation, cli.frontend.headless())?;
     if let Some(connection) = &cli.connection
         && !runtime.knows_connection(connection.connection_id())
     {
@@ -1212,9 +1324,9 @@ async fn run() -> anyhow::Result<()> {
     let route = match &explicit_key {
         Some(key) => match runtime.prepare_route(key).await {
             Ok(prepared) => Some(prepared),
-            Err(fault) if cli.headless => {
+            Err(fault) if cli.frontend.headless() => {
                 runtime.close().await;
-                anyhow::bail!("{fault:?}; use /login or /models");
+                anyhow::bail!("{}; use /login or /models", fault_message(&fault));
             }
             // The terminal opens anyway and says what is wrong.
             Err(_) => None,
@@ -1232,7 +1344,7 @@ async fn run() -> anyhow::Result<()> {
         McpHub::new(files, cli.mcp_servers.clone(), CONNECT_TIMEOUT).with_browser(open_in_browser),
     );
     // Called only on the run path, never for `--help` or a login-only run.
-    let (mcp_notes, mcp_connecting) = if cli.headless {
+    let (mcp_notes, mcp_connecting) = if cli.frontend.headless() {
         match start_mcp_servers(&hub, &directory).await {
             Ok(notes) => (notes, None),
             Err(error) => {
@@ -1279,7 +1391,7 @@ async fn run() -> anyhow::Result<()> {
         && let Err(fault) = headless.set_launch_effort(choice)
     {
         runtime.close().await;
-        anyhow::bail!("{fault:?}");
+        return Err(fault_error(fault));
     }
     let headless = Arc::new(headless);
     runtime.start_background_refresh();
@@ -1310,7 +1422,7 @@ async fn run() -> anyhow::Result<()> {
 /// The lines shown at startup. `model` is the model in use, or why there is
 /// none.
 fn startup_lines(
-    headless: bool,
+    frontend: &Frontend,
     model: Result<&str, &str>,
     session_id: Option<&str>,
     command_diagnostics: &[String],
@@ -1318,7 +1430,7 @@ fn startup_lines(
     diagnostics: &[mote::extensions::host::Diagnostic],
 ) -> Vec<String> {
     let mut lines = Vec::new();
-    if headless {
+    if matches!(frontend, Frontend::Lines(_)) {
         let (Ok(model) | Err(model)) = model;
         lines.push(format!("mote: {model}"));
         if let Some(id) = session_id {
@@ -1353,16 +1465,6 @@ fn diagnostic_line(diagnostic: &mote::extensions::host::Diagnostic) -> String {
     }
 }
 
-/// Print the plugin callbacks that failed since `told` diagnostics were
-/// printed. Stderr may be a closed terminal: `eprintln!` would panic.
-fn tell_failures(headless: &PersistentHeadless, told: &mut usize) {
-    let known = headless.diagnostics();
-    for diagnostic in known.iter().skip(*told) {
-        let _ = writeln!(io::stderr(), "{}", diagnostic_line(diagnostic));
-    }
-    *told = known.len();
-}
-
 async fn open_and_run(
     headless: &Arc<PersistentHeadless>,
     cli: &Cli,
@@ -1373,8 +1475,9 @@ async fn open_and_run(
     cache: PathBuf,
     json_output: Option<std::fs::File>,
 ) -> anyhow::Result<()> {
-    let format = |fault: Fault| anyhow::anyhow!("{fault:?}");
-    planned.open(headless, !cli.headless).await?;
+    planned
+        .open(headless, matches!(cli.frontend, Frontend::Terminal))
+        .await?;
     // Startup diagnostics. In headless mode routine provider/session
     // banners are printed directly too. Interactively only warnings and
     // errors are handed to the terminal: startup clears only the visible
@@ -1387,73 +1490,83 @@ async fn open_and_run(
         .map(|key| format!("provider {}", model_label(&key)))
         .unwrap_or_default();
     let startup_lines = startup_lines(
-        // With --json, the first line of output has the same facts.
-        cli.headless && !cli.json,
+        &cli.frontend,
         missing.as_deref().map_or(Ok(active.as_str()), Err),
         headless.session_id().as_deref(),
         &headless.command_diagnostics(),
         mcp_notes,
         &headless.diagnostics(),
     );
-    if cli.headless {
+    if cli.frontend.headless() {
         for line in &startup_lines {
             eprintln!("{line}");
         }
-        if let Some(output) = json_output {
-            return run_json(Arc::clone(headless), cli.prompt.clone(), output).await;
+        return run_headless(headless, &cli.frontend, json_output).await;
+    }
+    run_terminal(
+        headless,
+        startup_lines,
+        mcp_connecting,
+        settings_root,
+        cache,
+    )
+    .await
+}
+
+async fn run_terminal(
+    headless: &Arc<PersistentHeadless>,
+    startup_lines: Vec<String>,
+    mcp_connecting: Option<Pending<'static, Vec<String>>>,
+    settings_root: PathBuf,
+    cache: PathBuf,
+) -> anyhow::Result<()> {
+    let mut signals = StopSignals::catch()?;
+    let news = tokio::spawn({
+        let headless = Arc::clone(headless);
+        async move {
+            if let Some(text) = mote::update::daily_check(&cache).await
+                && let Some(host) = headless.ui_host()
+            {
+                host.notice(text, "info");
+            }
         }
-        let invoke = cli.invoke.clone().zip(Some(cli.invoke_args.clone()));
-        until_stopped(headless, run_headless(headless, cli.prompt.clone(), invoke)).await?;
-    } else {
-        let mut signals = StopSignals::catch()?;
-        let news = tokio::spawn({
-            let headless = Arc::clone(headless);
-            async move {
-                if let Some(text) = mote::update::daily_check(&cache).await
-                    && let Some(host) = headless.ui_host()
-                {
-                    host.notice(text, "info");
+    });
+    let failed_servers = mcp_connecting.map(|connecting| {
+        let headless = Arc::clone(headless);
+        tokio::spawn(async move {
+            for note in connecting.await {
+                if let Some(host) = headless.ui_host() {
+                    host.notice(note, "warning");
                 }
             }
-        });
-        let failed_servers = mcp_connecting.map(|connecting| {
-            let headless = Arc::clone(headless);
-            tokio::spawn(async move {
-                for note in connecting.await {
-                    if let Some(host) = headless.ui_host() {
-                        host.notice(note, "warning");
-                    }
-                }
-            })
-        });
-        let terminal = run_real_with_startup_lines_and_theme(
-            Arc::clone(headless),
-            LoopConfig::default(),
-            startup_lines,
-            settings_root,
-            ColorCapability::from_env(),
-        );
-        // Ending the terminal in the middle of anything restores it. The
-        // caller then stops the turn and all that runs.
-        let ended = tokio::select! {
-            ended = terminal => ended.map_err(format),
-            () = signals.received() => Err(anyhow::anyhow!(STOPPED)),
-        };
-        // A second one of these ends the process at once. A terminal that
-        // closes can send SIGHUP twice, by itself and from its shell, and that
-        // must not cut the shutdown short.
-        signals.release(&[libc::SIGINT, libc::SIGTERM]);
-        news.abort();
-        if let Some(task) = failed_servers {
-            task.abort();
-        }
-        ended?;
-        // The terminal is restored by now, so this stays on screen. It may
-        // also be closed, which `println!` would not survive.
-        if let (Ok(true), Some(command)) = (headless.has_prompt().await, headless.resume_command())
-        {
-            let _ = writeln!(io::stdout(), "To resume this session:\n{command}");
-        }
+        })
+    });
+    let terminal = run_real_with_startup_lines_and_theme(
+        Arc::clone(headless),
+        LoopConfig::default(),
+        startup_lines,
+        settings_root,
+        ColorCapability::from_env(),
+    );
+    // Ending the terminal in the middle of anything restores it. The
+    // caller then stops the turn and all that runs.
+    let ended = tokio::select! {
+        ended = terminal => ended.map_err(fault_error),
+        () = signals.received() => Err(anyhow::anyhow!(STOPPED)),
+    };
+    // A second one of these ends the process at once. A terminal that
+    // closes can send SIGHUP twice, by itself and from its shell, and that
+    // must not cut the shutdown short.
+    signals.release(&[libc::SIGINT, libc::SIGTERM]);
+    news.abort();
+    if let Some(task) = failed_servers {
+        task.abort();
+    }
+    ended?;
+    // The terminal is restored by now, so this stays on screen. It may
+    // also be closed, which `println!` would not survive.
+    if let (Ok(true), Some(command)) = (headless.has_prompt().await, headless.resume_command()) {
+        let _ = writeln!(io::stdout(), "To resume this session:\n{command}");
     }
     Ok(())
 }
@@ -1505,11 +1618,37 @@ mod tests {
 
     #[test]
     fn json_needs_headless_and_excludes_invoke() {
-        assert!(parse(&["--headless", "--json"]).unwrap().json);
-        assert!(parse(&["--headless", "--json", "--prompt", "a"]).is_ok());
+        assert_eq!(
+            parse(&["--headless", "--json"]).unwrap().frontend,
+            Frontend::Json(JsonInput::Requests)
+        );
+        assert_eq!(
+            parse(&["--headless", "--json", "--prompt", "a"])
+                .unwrap()
+                .frontend,
+            Frontend::Json(JsonInput::Prompt("a".to_string()))
+        );
         let error = format!("{:#}", parse(&["--json"]).unwrap_err());
         assert!(error.contains("only valid with --headless"), "{error}");
         assert!(parse(&["--headless", "--json", "--invoke", "fork"]).is_err());
+    }
+
+    #[test]
+    fn headless_options_follow_the_last_frontend_flag() {
+        for option in [
+            &["--json"][..],
+            &["--prompt", "text"],
+            &["--invoke", "prompt"],
+        ] {
+            let args = [&["--headless", "--interactive"][..], option].concat();
+            let error = format!("{:#}", parse(&args).unwrap_err());
+            assert!(
+                error.contains(&format!("{} is only valid with --headless", option[0])),
+                "{error}"
+            );
+            let args = [&["--interactive", "--headless"][..], option].concat();
+            assert!(parse(&args).unwrap().frontend.headless());
+        }
     }
 
     #[test]
@@ -1517,7 +1656,14 @@ mod tests {
         let skipped =
             vec!["skipped: mcp server \"github\" did not list its tools within 10s".to_string()];
         assert_eq!(
-            startup_lines(true, Ok("provider x"), None, &[], &skipped, &[]),
+            startup_lines(
+                &Frontend::Lines(LinesInput::Stdin),
+                Ok("provider x"),
+                None,
+                &[],
+                &skipped,
+                &[]
+            ),
             [
                 "mote: provider x",
                 "mote: skipped: mcp server \"github\" did not list its tools within 10s",
@@ -1539,7 +1685,7 @@ mod tests {
 
         assert_eq!(
             startup_lines(
-                false,
+                &Frontend::Terminal,
                 Ok("provider chatgpt model gpt-a"),
                 Some("s1"),
                 &command_diagnostics,
@@ -1554,7 +1700,7 @@ mod tests {
         );
         assert_eq!(
             startup_lines(
-                true,
+                &Frontend::Lines(LinesInput::Stdin),
                 Ok("provider chatgpt model gpt-a"),
                 Some("s1"),
                 &command_diagnostics,
@@ -1575,11 +1721,18 @@ mod tests {
     fn startup_without_a_model_says_how_to_connect_one() {
         let reason = Err("no model is connected");
         assert_eq!(
-            startup_lines(false, reason, Some("s1"), &[], &[], &[]),
+            startup_lines(&Frontend::Terminal, reason, Some("s1"), &[], &[], &[]),
             ["mote: no model is connected · type /login to connect one"]
         );
         assert_eq!(
-            startup_lines(true, reason, None, &[], &[], &[]),
+            startup_lines(
+                &Frontend::Lines(LinesInput::Stdin),
+                reason,
+                None,
+                &[],
+                &[],
+                &[]
+            ),
             ["mote: no model is connected"]
         );
     }
@@ -1591,7 +1744,7 @@ mod tests {
         assert_eq!(cli.model, None);
         assert_eq!(cli.login, None);
         assert_eq!(cli.account, None);
-        assert!(!cli.headless);
+        assert_eq!(cli.frontend, Frontend::Terminal);
     }
 
     #[test]
@@ -1710,9 +1863,15 @@ mod tests {
         );
 
         let cli = parse(&["--headless", "--prompt", "-literal"]).unwrap();
-        assert_eq!(cli.prompt.as_deref(), Some("-literal"));
+        assert_eq!(
+            cli.frontend,
+            Frontend::Lines(LinesInput::Prompt("-literal".to_string()))
+        );
         let cli = parse(&["--headless", "--prompt", "--interactive"]).unwrap();
-        assert_eq!(cli.prompt.as_deref(), Some("--interactive"));
+        assert_eq!(
+            cli.frontend,
+            Frontend::Lines(LinesInput::Prompt("--interactive".to_string()))
+        );
         let cli = parse(&[
             "--headless",
             "--arg",
@@ -1723,13 +1882,19 @@ mod tests {
             "run",
         ])
         .unwrap();
-        assert_eq!(cli.invoke_args, ["one", "two"]);
+        assert_eq!(
+            cli.frontend,
+            Frontend::Lines(LinesInput::Invoke {
+                name: "run".to_string(),
+                arguments: vec!["one".to_string(), "two".to_string()],
+            })
+        );
         let cli = parse(&["--models"]).unwrap();
         assert!(cli.list_models);
         let cli = parse(&["--headless", "--interactive", "--headless"]).unwrap();
-        assert!(cli.headless);
+        assert_eq!(cli.frontend, Frontend::Lines(LinesInput::Stdin));
         let cli = parse(&["--headless", "--interactive"]).unwrap();
-        assert!(!cli.headless);
+        assert_eq!(cli.frontend, Frontend::Terminal);
     }
 
     #[test]
