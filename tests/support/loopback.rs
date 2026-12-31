@@ -122,16 +122,24 @@ pub fn program(root: &Path, endpoint: &Endpoint, args: &str) -> Program {
             {"id": "small", "context_window": 64000, "max_output_tokens": 4096}],
     }});
     std::fs::write(config.join("connections.json"), connections.to_string()).unwrap();
+    // The paths arrive as positional parameters, so no quoting of them is needed.
+    // The script drops them with `shift`, and what follows is the caller's own
+    // arguments, still in `"$@"`.
     let clean = format!(
-        "exec env -i HOME='{}' XDG_CONFIG_HOME='{}' NO_PROXY=127.0.0.1 PATH=\"$PATH\" \
-         MOTE_SUBAGENT=\"$MOTE_SUBAGENT\" '{}' --init '{}' \"$@\" {args}",
-        root.join("home").display(),
-        root.join("config").display(),
-        env!("CARGO_BIN_EXE_mote"),
-        root.join("user.lua").display(),
+        "home=$1 config=$2 mote=$3 init=$4; shift 4; \
+         exec env -i HOME=\"$home\" XDG_CONFIG_HOME=\"$config\" NO_PROXY=127.0.0.1 PATH=\"$PATH\" \
+         MOTE_SUBAGENT=\"$MOTE_SUBAGENT\" \"$mote\" --init \"$init\" \"$@\" {args}",
     );
     Program {
         path: "/bin/sh".into(),
-        args: vec!["-c".into(), clean, "sh".into()],
+        args: vec![
+            "-c".into(),
+            clean,
+            "sh".into(),
+            root.join("home").display().to_string(),
+            root.join("config").display().to_string(),
+            env!("CARGO_BIN_EXE_mote").into(),
+            root.join("user.lua").display().to_string(),
+        ],
     }
 }

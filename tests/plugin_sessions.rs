@@ -525,7 +525,9 @@ async fn options(key: Option<ModelKey>, spec: &str) -> String {
         .expect(error);
     let (directory, rest) = line.split_once(" --store ").expect(error);
     assert!(directory.ends_with("/work"), "{directory}");
-    let (store, rest) = rest.split_once(' ').expect(error);
+    // The store path may hold spaces, so it ends at its own `/store`.
+    let (store, rest) = rest.split_once("/store ").expect(error);
+    let store = format!("{store}/store");
     assert!(store.ends_with("/store"), "{store}");
     rest.to_string()
 }

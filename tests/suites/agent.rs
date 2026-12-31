@@ -30,6 +30,8 @@ mod program;
 #[path = "../support/pty.rs"]
 #[allow(dead_code)]
 mod pty;
+#[path = "../support/quote.rs"]
+mod quote;
 #[path = "../support/rex.rs"]
 #[allow(dead_code)]
 mod rex;

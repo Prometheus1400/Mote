@@ -3,6 +3,7 @@
 //! re-entered after it exits, and a running turn loses nothing meanwhile.
 #![cfg(unix)]
 
+use crate::quote::shell_word;
 use mote::contracts::UserText;
 use std::fs;
 use std::io::{self, Write};
@@ -60,14 +61,15 @@ impl Fixture {
 
     /// An editor script. `$1` is the draft file and `$DIR` the fixture.
     fn editor(&self, body: &str) -> ExternalEditor {
+        // The script finds the fixture from its own path, so no path is
+        // spliced into its text.
         let script = self.path("fake editor.sh");
         let text = format!(
-            "#!/bin/sh\nDIR='{}'\nprintf '<editor>' >>\"$DIR/log\"\nprintf %s \"$1\" >\"$DIR/draft-path\"\n{body}\n",
-            self.directory.path().display()
+            "#!/bin/sh\nDIR=\"$(dirname \"$0\")\"\nprintf '<editor>' >>\"$DIR/log\"\nprintf %s \"$1\" >\"$DIR/draft-path\"\n{body}\n",
         );
         fs::write(&script, text).unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        ExternalEditor::command(format!("'{}'", script.display()))
+        ExternalEditor::command(shell_word(&script.display().to_string()))
     }
 
     fn sink(&self, device: Device) -> RatatuiSink<Log> {

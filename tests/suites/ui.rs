@@ -9,6 +9,8 @@
 #[path = "../support/caret.rs"]
 #[allow(dead_code)]
 mod caret;
+#[path = "../support/color.rs"]
+mod color;
 #[path = "../support/escapes.rs"]
 #[allow(dead_code)]
 mod escapes;
@@ -27,6 +29,8 @@ mod plugin_terminal;
 #[path = "../support/port.rs"]
 #[allow(dead_code)]
 mod port;
+#[path = "../support/quote.rs"]
+mod quote;
 #[path = "../support/replay.rs"]
 #[allow(dead_code)]
 mod replay;

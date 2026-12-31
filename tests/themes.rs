@@ -29,6 +29,7 @@ use mote::terminal::{
     TerminalCore, Token, TraceEntry, WriteKind, run_terminal_with_theme, tokens,
 };
 
+use crate::color;
 use crate::writer;
 use writer::SharedWriter;
 
@@ -2228,6 +2229,12 @@ async fn host_reload_detects_a_fresh_generation_and_resets_preview_to_default_pa
 
 #[tokio::test]
 async fn real_sink_emits_truecolor_basic_ansi_and_no_color_for_the_active_theme() {
+    if !color::runs_with_color(
+        module_path!(),
+        "real_sink_emits_truecolor_basic_ansi_and_no_color_for_the_active_theme",
+    ) {
+        return;
+    }
     let loaded = load_themes(Some(("test.theme-probe", PROBE_PLUGIN))).await;
     let dir = tempfile::tempdir().unwrap();
 

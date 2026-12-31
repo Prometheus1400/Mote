@@ -1748,6 +1748,12 @@ impl Write for FailOnSequenceWriter {
 
 #[test]
 fn differential_live_updates_only_changed_cells_and_skips_unchanged_frames() {
+    if !crate::color::runs_with_color(
+        module_path!(),
+        "differential_live_updates_only_changed_cells_and_skips_unchanged_frames",
+    ) {
+        return;
+    }
     let writer = SharedWriter::default();
     let mut term = Terminal::new(28, 8);
     let mut seen = 0;
@@ -1824,6 +1830,12 @@ fn differential_live_updates_only_changed_cells_and_skips_unchanged_frames() {
 
 #[test]
 fn differential_live_handles_background_wide_glyphs_zwj_and_removed_tails() {
+    if !crate::color::runs_with_color(
+        module_path!(),
+        "differential_live_handles_background_wide_glyphs_zwj_and_removed_tails",
+    ) {
+        return;
+    }
     let writer = SharedWriter::default();
     let mut term = Terminal::new(32, 8);
     let mut seen = 0;

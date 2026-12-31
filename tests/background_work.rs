@@ -1,6 +1,7 @@
 //! `mote.process` and `mote.agent`, the building blocks for plugins that work
 //! beside a turn.
 
+use crate::quote::{lua_string, shell_word};
 use crate::scripted::{Attempt, Gate, QueueModel, Resolver, Scripted, reply};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -422,12 +423,12 @@ fn watch_the_next_load(session: &Session) -> impl Fn() -> String + use<> {
     let (held, seen) = (root.join("held"), root.join("seen"));
     let plugin = format!(
         r#"return {{ setup = function()
-            local seen = assert(io.open("{seen}", "a"))
-            seen:write(io.open("{held}") and "held;" or "free;")
+            local seen = assert(io.open({seen}, "a"))
+            seen:write(io.open({held}) and "held;" or "free;")
             seen:close()
         end }}"#,
-        seen = seen.display(),
-        held = held.display(),
+        seen = lua_string(seen.to_str().unwrap()),
+        held = lua_string(held.to_str().unwrap()),
     );
     std::fs::write(root.join("watch.lua"), plugin).unwrap();
     std::fs::write(
@@ -441,16 +442,21 @@ fn watch_the_next_load(session: &Session) -> impl Fn() -> String + use<> {
 /// Start a process that takes a moment to stop, and return its pid.
 async fn slow_to_stop(session: &Session) -> serde_json::Value {
     let held = session.root.path().join("held");
+    // The shell reads the path from a variable, so the path is quoted once for
+    // the shell and the command once more for the Lua string that carries it.
+    let command = format!(
+        "H={}; trap 'sleep 0.3; rm \"$H\"; exit 0' TERM; : > \"$H\"; echo up; while :; do sleep 0.05; done",
+        shell_word(held.to_str().unwrap())
+    );
     session
-        .run(
-            &r#"
-            local slow = mote.process.spawn({ command =
-                "trap 'sleep 0.3; rm HELD; exit 0' TERM; : > HELD; echo up; while :; do sleep 0.05; done" })
+        .run(&format!(
+            r#"
+            local slow = mote.process.spawn({{ command = {command} }})
             while not slow:output():find("up") do slow:wait(10) end
             out.pid = slow.pid
-            "#
-            .replace("HELD", held.to_str().unwrap()),
-        )
+            "#,
+            command = lua_string(&command)
+        ))
         .await;
     session.out().await["pid"].clone()
 }

@@ -2061,6 +2061,10 @@ impl<W: Write> Drop for RatatuiSink<W> {
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/color.rs"]
+mod color;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::terminal::frontend::clock::ManualClock;
@@ -2293,6 +2297,12 @@ mod tests {
 
     #[test]
     fn an_image_is_sent_once_before_its_rows_and_again_after_a_rebuild() {
+        if !color::runs_with_color(
+            module_path!(),
+            "an_image_is_sent_once_before_its_rows_and_again_after_a_rebuild",
+        ) {
+            return;
+        }
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("dot.png");
         image::RgbImage::from_pixel(16, 16, image::Rgb([0, 0, 255]))
