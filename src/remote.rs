@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::io::Write;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -126,8 +126,18 @@ pub enum Line {
 /// previews, which each contain the one before, only the newest.
 #[derive(Default)]
 struct Outbox {
-    waiting: Mutex<(VecDeque<Line>, bool)>,
+    queue: Mutex<Queue>,
     changed: Condvar,
+}
+
+#[derive(Default)]
+struct Queue {
+    lines: VecDeque<Line>,
+    /// No line is added after this.
+    closed: bool,
+    /// A reader has had to wait for a line.
+    #[cfg(test)]
+    waited: bool,
 }
 
 impl Outbox {
@@ -140,61 +150,106 @@ impl Outbox {
             } => Some(*stream),
             _ => None,
         };
-        let mut waiting = self.waiting.lock().expect("outbox lock poisoned");
+        let mut queue = self.lock();
+        if queue.closed {
+            return;
+        }
         if let Some(stream) = preview(&line) {
-            let newest = waiting.0.iter().rev().map(preview);
+            let newest = queue.lines.iter().rev().map(preview);
             let mut newest = newest.take_while(Option::is_some);
             if let Some(back) = newest.position(|of| of == Some(stream)) {
-                let old = waiting.0.len() - 1 - back;
-                waiting.0.remove(old);
+                let old = queue.lines.len() - 1 - back;
+                queue.lines.remove(old);
             }
         }
-        waiting.0.push_back(line);
+        queue.lines.push_back(line);
         self.changed.notify_one();
     }
 
     fn close(&self) {
-        self.waiting.lock().expect("outbox lock poisoned").1 = true;
+        self.lock().closed = true;
         self.changed.notify_one();
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().expect("outbox lock poisoned")
     }
 
     /// The next line, or `None` once closed and empty.
     fn take(&self) -> Option<Line> {
-        let mut waiting = self.waiting.lock().expect("outbox lock poisoned");
+        let mut queue = self.lock();
         loop {
-            if let Some(line) = waiting.0.pop_front() {
+            if let Some(line) = queue.lines.pop_front() {
                 return Some(line);
             }
-            if waiting.1 {
+            if queue.closed {
                 return None;
             }
-            waiting = self.changed.wait(waiting).expect("outbox lock poisoned");
+            #[cfg(test)]
+            {
+                queue.waited = true;
+                self.changed.notify_all();
+            }
+            queue = self.changed.wait(queue).expect("outbox lock poisoned");
         }
+    }
+
+    /// The lock is released only as the reader starts to wait, so `waited` is
+    /// seen once it does.
+    #[cfg(test)]
+    fn wait_for_the_reader(&self) {
+        let queue = self.lock();
+        drop(
+            self.changed
+                .wait_while(queue, |queue| !queue.waited)
+                .unwrap(),
+        );
     }
 }
 
-/// Write lines on a thread of their own: a write blocks for as long as the
-/// other program does not read, and must not hold up the exit.
-fn write_lines(
+/// The thread that writes the outbox. It has its own because a write blocks for
+/// as long as the other program does not read, and must not hold up the exit.
+/// Dropping this closes the outbox, so the thread ends however the run does.
+struct Writer {
     outbox: Arc<Outbox>,
-    mut output: impl Write + Send + 'static,
-) -> oneshot::Receiver<()> {
-    let (done, written) = oneshot::channel();
-    std::thread::spawn(move || {
-        while let Some(line) = outbox.take() {
-            let mut text = serde_json::to_vec(&line).expect("a line has only JSON types");
-            text.push(b'\n');
-            if output
-                .write_all(&text)
-                .and_then(|()| output.flush())
-                .is_err()
-            {
-                break;
+    written: oneshot::Receiver<()>,
+}
+
+impl Writer {
+    fn start(mut output: impl Write + Send + 'static) -> Writer {
+        let outbox = Arc::new(Outbox::default());
+        let lines = Arc::clone(&outbox);
+        let (done, written) = oneshot::channel();
+        std::thread::spawn(move || {
+            while let Some(line) = lines.take() {
+                let mut text = serde_json::to_vec(&line).expect("a line has only JSON types");
+                text.push(b'\n');
+                if output
+                    .write_all(&text)
+                    .and_then(|()| output.flush())
+                    .is_err()
+                {
+                    break;
+                }
             }
-        }
-        let _ = done.send(());
-    });
-    written
+            // Nothing will write what is queued after a failure.
+            lines.close();
+            let _ = done.send(());
+        });
+        Writer { outbox, written }
+    }
+
+    /// Write what is queued, then end the thread.
+    async fn drain(mut self) {
+        self.outbox.close();
+        let _ = (&mut self.written).await;
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.outbox.close();
+    }
 }
 
 /// Passes live events on, and the answers between them. Returns how the last
@@ -252,7 +307,7 @@ impl Pump {
 
 struct Server {
     port: Arc<dyn SessionPort>,
-    outbox: Arc<Outbox>,
+    writer: Writer,
     pumps: BTreeMap<Option<u64>, Pump>,
 }
 
@@ -267,9 +322,9 @@ impl Server {
         self.detach(stream).await;
         let Attached { snapshot, source } = self.port.attach().await?;
         if let Some(line) = answer(&snapshot) {
-            self.outbox.push(line);
+            self.writer.outbox.push(line);
         }
-        let pump = Pump::start(source, stream, Arc::clone(&self.outbox));
+        let pump = Pump::start(source, stream, Arc::clone(&self.writer.outbox));
         self.pumps.insert(stream, pump);
         Ok(())
     }
@@ -320,7 +375,7 @@ impl Server {
             Some(pump) => {
                 let _ = pump.answers.send(line);
             }
-            None => self.outbox.push(line),
+            None => self.writer.outbox.push(line),
         }
     }
 
@@ -392,6 +447,20 @@ impl Server {
             let _ = self.port.interrupt(turn).await;
         }
     }
+
+    /// Write what every stream has left and end the writer. Returns how the
+    /// last turn of the first stream ended.
+    async fn finish(mut self) -> ResultOf<()> {
+        let ended = match self.pumps.remove(&None) {
+            Some(pump) => pump.finish().await,
+            None => Ok(()),
+        };
+        for pump in self.pumps.into_values() {
+            let _ = pump.finish().await;
+        }
+        self.writer.drain().await;
+        ended
+    }
 }
 
 /// What a run does.
@@ -414,10 +483,9 @@ pub async fn serve(
     output: impl Write + Send + 'static,
     stop: impl Future<Output = ()>,
 ) -> ResultOf<()> {
-    let outbox = Arc::new(Outbox::default());
-    let written = write_lines(Arc::clone(&outbox), output);
+    let writer = Writer::start(output);
     let shown = port.session_appearance();
-    outbox.push(Line::Ready {
+    writer.outbox.push(Line::Ready {
         ready: Ready {
             session: port.session_id(),
             directory: shown.cwd,
@@ -428,7 +496,7 @@ pub async fn serve(
     });
     let mut server = Server {
         port,
-        outbox: Arc::clone(&outbox),
+        writer,
         pumps: BTreeMap::new(),
     };
     let single = matches!(work, Work::Prompt(_));
@@ -454,24 +522,21 @@ pub async fn serve(
         () = stop => None,
     };
     let stopped = worked.is_none();
-    if stopped {
-        server.interrupt().await;
-        server.settled().await?;
-    }
-    let ended = match server.pumps.remove(&None) {
-        Some(pump) => pump.finish().await,
-        None => Ok(()),
+    // What is queued is written even if the session does not settle.
+    let worked = match worked {
+        Some(worked) => worked,
+        None => {
+            server.interrupt().await;
+            server.settled().await
+        }
     };
-    for pump in server.pumps.into_values() {
-        let _ = pump.finish().await;
-    }
-    outbox.close();
     if stopped {
-        let _ = tokio::time::timeout(LAST_WORDS, written).await;
+        let _ = tokio::time::timeout(LAST_WORDS, server.finish()).await;
+        worked?;
         return Err(Fault::Cancelled);
     }
-    let _ = written.await;
-    worked.unwrap_or(Ok(()))?;
+    let ended = server.finish().await;
+    worked?;
     if single { ended } else { Ok(()) }
 }
 
@@ -490,6 +555,70 @@ mod tests {
             attempt: 1,
             preview: Preview::Text(text.into()).into(),
         }
+    }
+
+    /// Output that disconnects its channel when the writer thread drops it.
+    struct Held {
+        _released: std::sync::mpsc::Sender<()>,
+    }
+
+    impl Write for Held {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn dropping_the_writer_wakes_its_idle_thread() {
+        let (held, released) = std::sync::mpsc::channel();
+        let writer = Writer::start(Held { _released: held });
+        writer.outbox.wait_for_the_reader();
+        drop(writer);
+        assert_eq!(
+            released.recv_timeout(Duration::from_secs(10)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+
+    /// Output that fails, so the writer gives up.
+    struct Broken;
+
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_writer_that_gave_up_queues_nothing_more() {
+        let mut writer = Writer::start(Broken);
+        let line = Line::Event {
+            event: preview("a"),
+            stream: None,
+        };
+        writer.outbox.push(line.clone());
+        (&mut writer.written).await.unwrap();
+        writer.outbox.push(line);
+        assert!(writer.outbox.lock().lines.is_empty());
+    }
+
+    #[test]
+    fn a_closed_outbox_takes_nothing_more() {
+        let outbox = Outbox::default();
+        outbox.close();
+        outbox.push(Line::Event {
+            event: preview("late"),
+            stream: None,
+        });
+        assert_eq!(outbox.take(), None);
     }
 
     /// A reader that stalls costs one preview, not one per update.
