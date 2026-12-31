@@ -7,15 +7,16 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mote::contracts::{
     CancelToken, Fault, Limits, Model, ModelError, Pending, Preview, ProviderReplay, Reply,
-    Request, ResultOf, Stop,
+    Request, Stop,
 };
 use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute};
-use mote::remote::{Line, Work, serve};
+use mote::remote::{Line, ServeError, Work, serve};
 use mote::terminal::SessionPort;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -102,13 +103,47 @@ impl Write for Lines {
     }
 }
 
+/// A headless session whose model gives `answers`, open if `session` names one.
+async fn scripted_session(
+    answers: Vec<Answer>,
+    session: Option<&str>,
+) -> (tempfile::TempDir, Arc<PersistentHeadless>) {
+    let root = tempfile::tempdir().unwrap();
+    let path = |name: &str| -> PathBuf { root.path().join(name) };
+    for dir in ["work", "store", "home"] {
+        std::fs::create_dir_all(path(dir)).unwrap();
+    }
+    let headless = Arc::new(PersistentHeadless::new(PersistentConfig {
+        init: Some(jsonl::init(&path("store"), None)),
+        home: Some(path("home")),
+        store_root: path("store"),
+        directory: path("work"),
+        route: Some(PreparedRoute {
+            effort: Default::default(),
+            model: Arc::new(Script(Mutex::new(answers.into()))),
+            resolver: Arc::new(Resolver),
+            limits: Limits {
+                window: 100_000,
+                reserve: 1_000,
+                framing: 100,
+            },
+        }),
+        model_alias: None,
+        observe: Arc::new(|_, _| {}),
+    }));
+    if let Some(session) = session {
+        headless.create(session).await.unwrap();
+    }
+    (root, headless)
+}
+
 struct Driven {
     _root: tempfile::TempDir,
     headless: Arc<PersistentHeadless>,
     requests: Option<mpsc::Sender<String>>,
     lines: mpsc::UnboundedReceiver<Value>,
     stop: Option<oneshot::Sender<()>>,
-    run: JoinHandle<ResultOf<()>>,
+    run: JoinHandle<Result<(), ServeError>>,
 }
 
 impl Driven {
@@ -122,32 +157,7 @@ impl Driven {
     }
 
     async fn start(answers: Vec<Answer>, prompt: Option<&str>, session: Option<&str>) -> Driven {
-        let root = tempfile::tempdir().unwrap();
-        let path = |name: &str| -> PathBuf { root.path().join(name) };
-        for dir in ["work", "store", "home"] {
-            std::fs::create_dir_all(path(dir)).unwrap();
-        }
-        let headless = Arc::new(PersistentHeadless::new(PersistentConfig {
-            init: Some(jsonl::init(&path("store"), None)),
-            home: Some(path("home")),
-            store_root: path("store"),
-            directory: path("work"),
-            route: Some(PreparedRoute {
-                effort: Default::default(),
-                model: Arc::new(Script(Mutex::new(answers.into()))),
-                resolver: Arc::new(Resolver),
-                limits: Limits {
-                    window: 100_000,
-                    reserve: 1_000,
-                    framing: 100,
-                },
-            }),
-            model_alias: None,
-            observe: Arc::new(|_, _| {}),
-        }));
-        if let Some(session) = session {
-            headless.create(session).await.unwrap();
-        }
+        let (root, headless) = scripted_session(answers, session).await;
         let (requests, received) = mpsc::channel(16);
         let (written, lines) = mpsc::unbounded_channel();
         let (stop, stopped) = oneshot::channel::<()>();
@@ -223,7 +233,7 @@ impl Driven {
     }
 
     /// Everything written until the run ended, and how it ended.
-    async fn finish(mut self) -> (Vec<Value>, ResultOf<()>) {
+    async fn finish(mut self) -> (Vec<Value>, Result<(), ServeError>) {
         let mut rest = Vec::new();
         while let Ok(Some(line)) =
             tokio::time::timeout(Duration::from_secs(10), self.lines.recv()).await
@@ -311,7 +321,8 @@ async fn a_program_can_prompt_steer_and_read_the_history() {
 
     run.requests = None;
     let (rest, outcome) = run.finish().await;
-    assert_eq!((rest, outcome), (vec![], Ok(())));
+    assert!(outcome.is_ok(), "{outcome:?}");
+    assert!(rest.is_empty(), "{rest:?}");
 }
 
 #[tokio::test]
@@ -355,7 +366,7 @@ async fn a_numbered_stream_comes_and_goes_beside_the_first() {
     gate.notify_one();
     run.requests = None;
     let (rest, outcome) = run.finish().await;
-    assert_eq!(outcome, Ok(()));
+    assert!(outcome.is_ok(), "{outcome:?}");
     let ended = |line: &&Value| line["event"]["type"] == "completed";
     assert_eq!(rest.iter().filter(ended).count(), 1, "{rest:?}");
     assert!(rest.iter().all(|line| line["stream"].is_null()), "{rest:?}");
@@ -414,7 +425,7 @@ async fn the_end_of_the_requests_waits_for_the_work_already_asked_for() {
     seen.extend(rest);
     assert_eq!(accepted(&seen), ["first", "one", "second", "two"]);
     assert_eq!(last_end(&seen)["type"], "completed");
-    assert_eq!(outcome, Ok(()));
+    assert!(outcome.is_ok(), "{outcome:?}");
 }
 
 #[tokio::test]
@@ -434,7 +445,10 @@ async fn a_stop_interrupts_the_turn_and_still_writes_its_end() {
     assert!(ended.is_some(), "{rest:?}");
     // The follow-up is held, not started.
     assert_eq!(accepted(&rest), Vec::<String>::new());
-    assert_eq!(outcome, Err(Fault::Cancelled));
+    assert!(
+        matches!(outcome, Err(ServeError::Session(Fault::Cancelled))),
+        "{outcome:?}"
+    );
 }
 
 #[tokio::test]
@@ -446,7 +460,7 @@ async fn a_single_prompt_needs_no_requests_and_fails_like_its_turn() {
         lines.iter().all(|line| line.get("event").is_some()),
         "{lines:?}"
     );
-    assert_eq!(outcome, Ok(()));
+    assert!(outcome.is_ok(), "{outcome:?}");
 
     let run = Driven::open(vec![Answer::Error], Some("hello")).await;
     let (lines, outcome) = run.finish().await;
@@ -455,7 +469,10 @@ async fn a_single_prompt_needs_no_requests_and_fails_like_its_turn() {
     assert_eq!(failed["fault"]["code"], "model");
     assert_eq!(failed["fault"]["detail"]["stop"], "limit");
     assert_eq!(failed["fault"]["detail"]["message"], "no more today");
-    assert!(matches!(outcome, Err(Fault::Model(_))), "{outcome:?}");
+    assert!(
+        matches!(outcome, Err(ServeError::Session(Fault::Model(_)))),
+        "{outcome:?}"
+    );
 }
 
 // --- the real program, with a loopback model ------------------------------
@@ -596,7 +613,7 @@ async fn a_stop_that_cannot_attach_still_ends_the_writer() {
     driven.writer_ended().await;
     let ended = (&mut driven.run).await.unwrap();
     assert!(
-        matches!(ended, Err(ref fault) if *fault != Fault::Cancelled),
+        matches!(ended, Err(ServeError::Session(ref fault)) if *fault != Fault::Cancelled),
         "{ended:?}"
     );
     driven.headless.shutdown().await;
@@ -626,9 +643,113 @@ async fn a_stopped_run_does_not_wait_for_output_nobody_reads() {
     let ended = tokio::time::timeout(Duration::from_secs(10), run)
         .await
         .expect("the run stops");
-    assert_eq!(ended, Err(Fault::Cancelled));
+    assert!(matches!(ended, Err(ServeError::Session(Fault::Cancelled))));
     drop(release);
     driven.headless.shutdown().await;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Operation {
+    Write,
+    Flush,
+}
+
+/// Output whose `operation` fails on the first line that contains `marker`, as
+/// a pipe does once nobody reads it.
+struct Failing {
+    operation: Operation,
+    marker: &'static str,
+    reached: bool,
+    /// Set once an operation has failed.
+    failed: Arc<AtomicBool>,
+}
+
+impl Failing {
+    fn on(operation: Operation, marker: &'static str) -> Failing {
+        Failing {
+            operation,
+            marker,
+            reached: false,
+            failed: Arc::default(),
+        }
+    }
+
+    fn outcome<T>(&self, operation: Operation, done: T) -> std::io::Result<T> {
+        if self.reached && self.operation == operation {
+            self.failed.store(true, Ordering::SeqCst);
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(done)
+    }
+}
+
+impl Write for Failing {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.reached |= String::from_utf8_lossy(bytes).contains(self.marker);
+        self.outcome(Operation::Write, bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.outcome(Operation::Flush, ())
+    }
+}
+
+/// Run `work` to its end against `output`, without a stop.
+async fn run_to_end(answers: Vec<Answer>, work: Work, output: Failing) -> Result<(), ServeError> {
+    let (_root, headless) = scripted_session(answers, Some("s1")).await;
+    let port = Arc::clone(&headless) as Arc<dyn SessionPort>;
+    let failed = Arc::clone(&output.failed);
+    let run = serve(port, work, output, std::future::pending());
+    let ended = tokio::time::timeout(Duration::from_secs(10), run)
+        .await
+        .expect("the run ends");
+    headless.shutdown().await;
+    assert!(failed.load(Ordering::SeqCst), "no line was lost");
+    ended
+}
+
+fn prompt() -> Work {
+    Work::Prompt("hello".into())
+}
+
+#[tokio::test]
+async fn a_line_that_cannot_be_written_fails_the_run() {
+    // The first line, and the last one, on either operation.
+    for (operation, marker) in [
+        (Operation::Write, "\"ready\""),
+        (Operation::Write, "\"completed\""),
+        (Operation::Flush, "\"completed\""),
+    ] {
+        let output = Failing::on(operation, marker);
+        let ended = run_to_end(vec![Answer::Now("hi")], prompt(), output).await;
+        assert!(
+            matches!(&ended, Err(ServeError::Output(error)) if error.kind() == std::io::ErrorKind::BrokenPipe),
+            "{operation:?} on {marker}: {ended:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_lost_answer_fails_a_run_of_requests() {
+    let (requests, received) = mpsc::channel(1);
+    requests
+        .send(json!({ "id": 1, "do": "queue" }).to_string())
+        .await
+        .unwrap();
+    drop(requests);
+    let output = Failing::on(Operation::Write, "\"result\"");
+    let ended = run_to_end(Vec::new(), Work::Requests(received), output).await;
+    assert!(matches!(ended, Err(ServeError::Output(_))), "{ended:?}");
+}
+
+#[tokio::test]
+async fn a_failed_turn_is_reported_before_the_output_it_lost() {
+    let output = Failing::on(Operation::Write, "\"failed\"");
+    let ended = run_to_end(vec![Answer::Error], prompt(), output).await;
+    assert!(
+        matches!(ended, Err(ServeError::Session(Fault::Model(_)))),
+        "{ended:?}"
+    );
 }
 
 /// The program that started it crashed: nothing reads, nothing asks.

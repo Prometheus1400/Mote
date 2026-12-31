@@ -38,7 +38,7 @@ use mote::providers::opencode_go::CONNECTION_ID as OPENCODE_GO_CONNECTION_ID;
 use mote::providers::transport::{ReqwestTransport, http_client};
 use mote::providers::{ANTHROPIC_CONNECTION_ID, ProviderDecoder, Transport};
 use mote::remote::client::Program;
-use mote::remote::{self, Work};
+use mote::remote::{self, ServeError, Work};
 use mote::session_list::{SessionMatch, find_session};
 use mote::terminal::frontend::picker::model_label;
 use mote::terminal::frontend::render::report::{countdown_seconds, fault_report, retry_line};
@@ -908,9 +908,10 @@ async fn json_until_stopped(
     .await;
     told.tell();
     signals.release(&STOP_SIGNALS);
-    outcome.map_err(|fault| match fault {
-        Fault::Cancelled => anyhow::anyhow!(STOPPED),
-        fault => fault_error(fault),
+    outcome.map_err(|error| match error {
+        ServeError::Session(Fault::Cancelled) => anyhow::anyhow!(STOPPED),
+        ServeError::Session(fault) => fault_error(fault),
+        error => error.into(),
     })
 }
 

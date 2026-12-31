@@ -8,14 +8,14 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
-use std::io::Write;
+use std::io::{self, Write};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinError, JoinHandle};
 
 use crate::contracts::{
     Chip, Fault, LiveEvent, MAX_PAGE_ENTRIES, PageData, Pos, QueueChange, ResultOf, SessionId,
@@ -175,6 +175,17 @@ impl Outbox {
         self.queue.lock().expect("outbox lock poisoned")
     }
 
+    /// Write lines to `output` until the outbox is closed and empty.
+    fn write_to(&self, mut output: impl Write) -> io::Result<()> {
+        while let Some(line) = self.take() {
+            let mut text = serde_json::to_vec(&line).expect("a line has only JSON types");
+            text.push(b'\n');
+            output.write_all(&text)?;
+            output.flush()?;
+        }
+        Ok(())
+    }
+
     /// The next line, or `None` once closed and empty.
     fn take(&self) -> Option<Line> {
         let mut queue = self.lock();
@@ -212,37 +223,31 @@ impl Outbox {
 /// Dropping this closes the outbox, so the thread ends however the run does.
 struct Writer {
     outbox: Arc<Outbox>,
-    written: oneshot::Receiver<()>,
+    written: oneshot::Receiver<io::Result<()>>,
 }
 
 impl Writer {
-    fn start(mut output: impl Write + Send + 'static) -> Writer {
+    fn start(output: impl Write + Send + 'static) -> Writer {
         let outbox = Arc::new(Outbox::default());
         let lines = Arc::clone(&outbox);
         let (done, written) = oneshot::channel();
         std::thread::spawn(move || {
-            while let Some(line) = lines.take() {
-                let mut text = serde_json::to_vec(&line).expect("a line has only JSON types");
-                text.push(b'\n');
-                if output
-                    .write_all(&text)
-                    .and_then(|()| output.flush())
-                    .is_err()
-                {
-                    break;
-                }
-            }
+            let result = lines.write_to(output);
             // Nothing will write what is queued after a failure.
             lines.close();
-            let _ = done.send(());
+            // No one asks once the run is abandoned.
+            let _ = done.send(result);
         });
         Writer { outbox, written }
     }
 
-    /// Write what is queued, then end the thread.
-    async fn drain(mut self) {
+    /// Write what is queued, then end the thread. Fails if a line could not be
+    /// written, now or earlier.
+    async fn drain(mut self) -> io::Result<()> {
         self.outbox.close();
-        let _ = (&mut self.written).await;
+        (&mut self.written)
+            .await
+            .unwrap_or_else(|_| Err(io::Error::other("the writer stopped early")))
     }
 }
 
@@ -299,9 +304,11 @@ impl Pump {
         Pump { answers, task }
     }
 
-    async fn finish(self) -> ResultOf<()> {
+    /// Pass on what is left and end. The inner result is how the last turn
+    /// ended; the outer one fails if events may have been lost.
+    async fn finish(self) -> Result<ResultOf<()>, JoinError> {
         drop(self.answers);
-        self.task.await.unwrap_or(Ok(()))
+        self.task.await
     }
 }
 
@@ -309,6 +316,16 @@ struct Server {
     port: Arc<dyn SessionPort>,
     writer: Writer,
     pumps: BTreeMap<Option<u64>, Pump>,
+    /// The first pump that failed.
+    lost: Option<JoinError>,
+}
+
+/// What a finished server has to report.
+struct Finished {
+    /// How the last turn of the first stream ended.
+    turn: ResultOf<()>,
+    /// Whether every line owed to the program was written.
+    delivered: Result<(), ServeError>,
 }
 
 impl Server {
@@ -330,8 +347,10 @@ impl Server {
     }
 
     async fn detach(&mut self, stream: Option<u64>) {
-        if let Some(pump) = self.pumps.remove(&stream) {
-            let _ = pump.finish().await;
+        if let Some(pump) = self.pumps.remove(&stream)
+            && let Err(error) = pump.finish().await
+        {
+            self.lost.get_or_insert(error);
         }
     }
 
@@ -373,6 +392,7 @@ impl Server {
     fn reply(&self, line: Line) {
         match self.pumps.get(&None) {
             Some(pump) => {
+                // A pump that is gone has panicked, which `finish` reports.
                 let _ = pump.answers.send(line);
             }
             None => self.writer.outbox.push(line),
@@ -448,18 +468,27 @@ impl Server {
         }
     }
 
-    /// Write what every stream has left and end the writer. Returns how the
-    /// last turn of the first stream ended.
-    async fn finish(mut self) -> ResultOf<()> {
-        let ended = match self.pumps.remove(&None) {
+    /// Write what every stream has left and end the writer.
+    async fn finish(mut self) -> Finished {
+        let first = match self.pumps.remove(&None) {
             Some(pump) => pump.finish().await,
-            None => Ok(()),
+            None => Ok(Ok(())),
         };
-        for pump in self.pumps.into_values() {
-            let _ = pump.finish().await;
+        let turn = first.unwrap_or_else(|error| {
+            self.lost.get_or_insert(error);
+            Ok(())
+        });
+        for pump in std::mem::take(&mut self.pumps).into_values() {
+            if let Err(error) = pump.finish().await {
+                self.lost.get_or_insert(error);
+            }
         }
-        self.writer.drain().await;
-        ended
+        let written = self.writer.drain().await;
+        let delivered = match self.lost {
+            Some(error) => Err(ServeError::Events(error)),
+            None => written.map_err(ServeError::Output),
+        };
+        Finished { turn, delivered }
     }
 }
 
@@ -471,18 +500,40 @@ pub enum Work {
     Prompt(String),
 }
 
+/// Why a run did not succeed.
+#[derive(Debug, thiserror::Error)]
+pub enum ServeError {
+    /// The session failed, or the single prompt's turn did.
+    #[error("the run failed ({})", .0.category())]
+    Session(Fault),
+    /// A line could not be written.
+    #[error("cannot write the output")]
+    Output(#[source] io::Error),
+    /// A task that passes on live events stopped early.
+    #[error("cannot pass on the session's events")]
+    Events(#[source] JoinError),
+}
+
+impl From<Fault> for ServeError {
+    fn from(fault: Fault) -> ServeError {
+        ServeError::Session(fault)
+    }
+}
+
 /// Drive the session behind `port`, writing to `output`. When the requests
 /// end, what was asked for is finished first. `stop` interrupts the turn
 /// instead; its end is still written.
 ///
-/// Fails if a single prompt did. With requests, the other program has seen
-/// every failure as an event or an answer.
+/// Fails if a single prompt did, or if output was lost. With requests, the
+/// other program has seen every other failure as an event or an answer. A
+/// failure of the session or the turn is reported before lost output, and a
+/// stopped run is reported as cancelled whatever it could still write.
 pub async fn serve(
     port: Arc<dyn SessionPort>,
     work: Work,
     output: impl Write + Send + 'static,
     stop: impl Future<Output = ()>,
-) -> ResultOf<()> {
+) -> Result<(), ServeError> {
     let writer = Writer::start(output);
     let shown = port.session_appearance();
     writer.outbox.push(Line::Ready {
@@ -498,6 +549,7 @@ pub async fn serve(
         port,
         writer,
         pumps: BTreeMap::new(),
+        lost: None,
     };
     let single = matches!(work, Work::Prompt(_));
     let worked = async {
@@ -533,19 +585,24 @@ pub async fn serve(
     if stopped {
         let _ = tokio::time::timeout(LAST_WORDS, server.finish()).await;
         worked?;
-        return Err(Fault::Cancelled);
+        return Err(Fault::Cancelled.into());
     }
-    let ended = server.finish().await;
+    let Finished { turn, delivered } = server.finish().await;
     worked?;
-    if single { ended } else { Ok(()) }
+    if single {
+        turn?;
+    }
+    delivered
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::CommandDefinition;
+    use crate::contracts::InvokeOutcome;
     use crate::contracts::{
-        CallActivity, CallState, ModelError, Outcome, PendingInput, PendingKind, Phase, Preview,
-        PreviewState, Status, Stop, ToolPreview, Undelivered,
+        CallActivity, CallState, ControlReply, ModelError, Outcome, Page, Pending, PendingInput,
+        PendingKind, Phase, Preview, PreviewState, Status, Stop, ToolPreview, Undelivered,
     };
 
     fn preview(text: &str) -> LiveEvent {
@@ -597,6 +654,112 @@ mod tests {
         }
     }
 
+    /// A session that takes a prompt and whose live events panic.
+    struct Panicking;
+
+    impl LiveSource for Panicking {
+        fn recv(&mut self) -> Pending<'_, Option<LiveEvent>> {
+            panic!("a broken event source")
+        }
+    }
+
+    impl SessionPort for Panicking {
+        fn attach(&self) -> Pending<'_, ResultOf<Attached>> {
+            Box::pin(async {
+                let snapshot = Snapshot {
+                    session: None,
+                    turn: None,
+                    phase: Phase::Idle,
+                    step: 0,
+                    attempt: 0,
+                    through: 0,
+                    confirmed_through: 0,
+                    pending_input: Vec::new(),
+                    ended_undelivered: None,
+                    partial_reply: String::new(),
+                    partial_thinking: String::new(),
+                    provisional_tool: None,
+                    calls: Vec::new(),
+                    effort: Default::default(),
+                };
+                let source = Box::new(Panicking);
+                Ok(Attached { snapshot, source })
+            })
+        }
+
+        fn prompt(&self, _: UserText) -> Pending<'_, ResultOf<ControlReply>> {
+            Box::pin(async { Ok(ControlReply::Started(1)) })
+        }
+
+        fn page(
+            &self,
+            _: Option<SessionId>,
+            _: Pos,
+            _: Pos,
+            _: usize,
+        ) -> Pending<'_, ResultOf<Page>> {
+            unimplemented!()
+        }
+
+        fn invoke(&self, _: &str, _: Vec<String>) -> Pending<'_, ResultOf<InvokeOutcome>> {
+            unimplemented!()
+        }
+
+        fn command_definitions(&self) -> Pending<'_, ResultOf<Vec<CommandDefinition>>> {
+            unimplemented!()
+        }
+
+        fn complete_argument(
+            &self,
+            _: &str,
+            _: &str,
+            _: Vec<String>,
+        ) -> Pending<'_, ResultOf<Vec<String>>> {
+            unimplemented!()
+        }
+
+        fn ui_command(
+            &self,
+            _: &str,
+            _: Vec<String>,
+            _: String,
+        ) -> Pending<'_, ResultOf<Option<String>>> {
+            unimplemented!()
+        }
+
+        fn steer(&self, _: TurnId, _: UserText) -> Pending<'_, ResultOf<ControlReply>> {
+            unimplemented!()
+        }
+
+        fn followup(&self, _: UserText) -> Pending<'_, ResultOf<ControlReply>> {
+            unimplemented!()
+        }
+
+        fn interrupt(&self, _: TurnId) -> Pending<'_, ResultOf<ControlReply>> {
+            unimplemented!()
+        }
+
+        fn resume_followups(&self) -> Pending<'_, ResultOf<()>> {
+            unimplemented!()
+        }
+    }
+
+    #[tokio::test]
+    async fn events_lost_to_a_panic_fail_the_run() {
+        let work = Work::Prompt("hello".into());
+        let ended = serve(
+            Arc::new(Panicking),
+            work,
+            std::io::sink(),
+            std::future::pending(),
+        )
+        .await;
+        assert!(
+            matches!(&ended, Err(ServeError::Events(error)) if error.is_panic()),
+            "{ended:?}"
+        );
+    }
+
     #[tokio::test]
     async fn a_writer_that_gave_up_queues_nothing_more() {
         let mut writer = Writer::start(Broken);
@@ -605,7 +768,7 @@ mod tests {
             stream: None,
         };
         writer.outbox.push(line.clone());
-        (&mut writer.written).await.unwrap();
+        assert!((&mut writer.written).await.unwrap().is_err());
         writer.outbox.push(line);
         assert!(writer.outbox.lock().lines.is_empty());
     }

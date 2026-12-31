@@ -68,4 +68,5 @@ for exact request and answer shapes, fields and error codes.
 When standard input closes, Mote finishes the running turn and any follow-ups,
 then exits. A stop signal interrupts the turn, waits for the save and exits.
 With `--prompt --json`, Mote reads no protocol requests: it writes the one
-turn's events and then exits. A failed turn exits with a nonzero status.
+turn's events and then exits. A failed turn exits with a nonzero status, and so
+does output that could not all be written.
