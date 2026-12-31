@@ -127,5 +127,7 @@ mod transcript_replay;
 mod ui_hooks;
 #[path = "../view_layout.rs"]
 mod view_layout;
+#[path = "../wrap_allocations.rs"]
+mod wrap_allocations;
 #[path = "../writing_extensions.rs"]
 mod writing_extensions;
