@@ -105,6 +105,18 @@ test("the running call has its own time", function()
 	lacks(seen(s), '"call":{')
 end)
 
+test("the row shows the arguments of a tool Mote knows nothing about", function()
+	local s = start("{ working = { call = true } }")
+	-- An unknown name fails at once, and the failed call stays on the row.
+	s:expect({ calls = { { "lookup", { query = "retry" } } } })
+	local last = s:expect({ text = "done", hold = true })
+	s:start("go")
+	wait_for(s, '"status":"failed"')
+	has(row(s, 1000), 'lookup query="retry"')
+	last:release()
+	wait_for(s, '"status":"completed"')
+end)
+
 test("a wait before another request says why and counts down", function()
 	local s = start("{ working = { parts = { 'retry', 'elapsed' } } }")
 	s:retry_after(20)

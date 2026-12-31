@@ -128,7 +128,7 @@ async fn nil_and_unfinished_arguments_leave_the_call_to_the_other_hints() {
     let loaded = plugin(&format!("{DEPLOY}{PRINT}")).await;
     assert_eq!(
         draw(&loaded, r#"{"app":"shop","plain":true}"#, None, false).await,
-        ["ship||shop|plain=true|"]
+        [r#"ship|||app="shop" plain=true|"#]
     );
     draw(&loaded, r#"{"app":"sh"#, None, false).await;
     assert!(
@@ -167,7 +167,7 @@ async fn a_broken_describe_is_reported_once_and_the_call_still_shows() {
         for _ in 0..5 {
             tracker.set_expanded(false);
             let shown = rows(&mut tracker, &loaded).await;
-            assert!(shown[0].starts_with(" • ship shop"), "{shown:?}");
+            assert!(shown[0].starts_with(r#" • ship app="shop""#), "{shown:?}");
         }
         draw(&loaded, args, Some((Status::Succeeded, "fine")), false).await;
         let problems = loaded.live_diagnostics();

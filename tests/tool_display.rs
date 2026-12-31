@@ -112,12 +112,12 @@ async fn group_rows(loaded: &Loaded, calls: Vec<Call>) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn label_argument_and_kind_hints_reach_the_group_context() {
+async fn label_and_kind_hints_reach_the_group_context() {
     let (loaded, _dir) = load_plugin(&plugin(
         r#"
     mote.tools.register("lookup", function() return "ok" end)
     mote.tools.register("peek", function() return "ok" end)
-    mote.ui.register_tool_display("lookup", { label = "Lookup", argument = "query" })
+    mote.ui.register_tool_display("lookup", { label = "Lookup" })
     mote.ui.register_tool_display("peek", { label = "Peek", kind = "read" })
 "#,
     ))
@@ -143,7 +143,7 @@ async fn label_argument_and_kind_hints_reach_the_group_context() {
     assert_eq!(
         rows,
         vec![
-            "lookup|Lookup|generic|rust|path=ignored limit=3".to_string(),
+            r#"lookup|Lookup|generic||path="ignored" query="rust" limit=3"#.to_string(),
             "peek|Peek|read|src/lib.rs|".to_string(),
         ]
     );
@@ -158,10 +158,10 @@ async fn kind_hint_falls_back_to_generic_when_arguments_do_not_fit() {
 "#,
     ))
     .await;
-    // A read needs a path; without one the call stays generic, and the
-    // identifying argument is still inferred from the recorded arguments.
+    // A read needs a path; without one the call stays generic and shows what
+    // it was given.
     let rows = group_rows(&loaded, vec![call("c1", "peek", json!({"query": "x"}))]).await;
-    assert_eq!(rows, vec!["peek|peek|generic|x|".to_string()]);
+    assert_eq!(rows, vec![r#"peek|peek|generic||query="x""#.to_string()]);
 }
 
 #[tokio::test]
@@ -171,7 +171,7 @@ async fn register_tool_display_overrides_the_tools_own_hint() {
     mote.tools.register({
         name = "lookup",
         handler = function() return "ok" end,
-        display = { label = "Old", argument = "query" },
+        display = { label = "Old", kind = "read" },
     })
     mote.ui.register_tool_display("lookup", { label = "New" })
 "#,
@@ -182,9 +182,11 @@ async fn register_tool_display_overrides_the_tools_own_hint() {
         vec![call("c1", "lookup", json!({"query": "rust"}))],
     )
     .await;
-    // The explicit hint replaces the tool's own hint as a whole. The argument
-    // is then inferred again, and `query` is a known name, so it still shows.
-    assert_eq!(rows, vec!["lookup|New|generic|rust|".to_string()]);
+    // The explicit hint replaces the tool's own hint as a whole.
+    assert_eq!(
+        rows,
+        vec![r#"lookup|New|generic||query="rust""#.to_string()]
+    );
 }
 
 #[tokio::test]
@@ -193,6 +195,7 @@ async fn invalid_display_hints_report_an_error_naming_the_field() {
         r#"
     local bad = {
         { "lookup", { colour = "red" } },
+        { "lookup", { argument = "query" } },
         { "lookup", { kind = "bogus" } },
         { "lookup", { label = "   " } },
         { "lookup", "not a table" },
@@ -223,6 +226,7 @@ async fn invalid_display_hints_report_an_error_naming_the_field() {
     let text = value.to_string();
     for field in [
         "display.colour",
+        "display.argument",
         "display.kind must be one of",
         "display.label must be a non-empty string",
         "display must be a table",
@@ -241,7 +245,7 @@ async fn one_call_has_the_same_facts_alone_and_in_a_group() {
     mote.ui.register_tool_display("peek", {{ label = "Peek", kind = "read" }})
     mote.ui.register_tool_display("wrong", {{ kind = "shell" }})
     local function facts(call)
-        return table.concat({{ call.name, call.label, call.kind, call.server, call.argument, call.status }}, "|")
+        return table.concat({{ call.name, call.label, call.kind, call.server, call.argument, call.arguments, call.status }}, "|")
     end
     {hook}
 end }}"#
@@ -255,23 +259,23 @@ end }}"#
         (
             "peek",
             json!({ "path": "a.rs" }),
-            "peek|Peek|read||a.rs|success",
+            "peek|Peek|read||a.rs||success",
         ),
         // The hint does not fit the arguments.
         (
             "wrong",
             json!({ "query": "x" }),
-            "wrong|wrong|generic||x|success",
+            r#"wrong|wrong|generic|||query="x"|success"#,
         ),
         (
             "docs__find",
             json!({ "query": "x" }),
-            "docs__find|find|mcp|docs|x|success",
+            r#"docs__find|find|mcp|docs||query="x"|success"#,
         ),
         (
             "shell",
             json!({ "command": "ls" }),
-            "shell|shell|shell||ls|success",
+            "shell|shell|shell||ls||success",
         ),
     ] {
         let made = || vec![call("c1", name, args.clone())];

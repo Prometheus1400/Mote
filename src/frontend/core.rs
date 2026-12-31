@@ -5370,9 +5370,12 @@ mod tests {
         });
         assert!(commits(&effects).is_empty());
         let live = core.live_frame().join("\n");
-        assert!(live.contains("deploy src/main.rs"), "{live}");
-        assert!(live.contains("password=•••"), "{live}");
-        assert!(!live.contains("hunter2") && !live.contains("abc"), "{live}");
+        assert!(
+            live.contains(r#"deploy path="src/main.rs" password="hunter2""#),
+            "{live}"
+        );
+        // The argument still arriving is left out.
+        assert!(!live.contains("abc"), "{live}");
     }
 
     #[test]

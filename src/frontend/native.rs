@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 
+use crate::call_arguments::argument_block;
 use crate::contracts::{AgentMessage, Call, MessageStatus, Outcome, PendingInput, PendingKind};
 use crate::sanitize::sanitize_text;
 use crate::terminal::frontend::composer::ComposerPresentation;
@@ -165,6 +166,7 @@ pub fn call_header(tool: &ToolPresentation, width: usize) -> StyledLine {
         &context.argument,
         context.exit.as_deref(),
         None,
+        false,
         width,
         &limits,
     )
@@ -248,12 +250,16 @@ fn render_call(
         PresentationLimits::default()
     };
     let context = tool.header_context_with(&limits);
+    // Expanded output of a finished call lists the arguments under the header,
+    // which then leaves them out.
+    let listed = expanded && tool.state.is_terminal() && tool.lists_arguments();
     let mut rows = vec![header_row(
         tool,
         &context.label,
         &context.argument,
         context.exit.as_deref(),
         elapsed_ms.get(&tool.call_id).copied(),
+        listed,
         width,
         &limits,
     )];
@@ -262,7 +268,16 @@ fn render_call(
             .iter()
             .map(|child| child_row(child, width, expanded)),
     );
-    let body = body_rows(tool, width, expanded);
+    let mut body = if listed {
+        argument_rows(tool, width)
+    } else {
+        Vec::new()
+    };
+    let output = body_rows(tool, width, expanded);
+    if !body.is_empty() && !output.is_empty() {
+        body.push(StyledLine::new(Vec::new()));
+    }
+    body.extend(output);
     let has_body = !body.is_empty();
     rows.extend(body);
     Block { rows, has_body }
@@ -280,13 +295,15 @@ fn glyph_for(state: ToolState) -> (&'static str, Token) {
 
 /// Header row: `glyph label argument rest  meta`. Rest is cut first, then the
 /// argument keeps its file name, and the whole row is clipped only as a last
-/// resort. Meta is never cut before rest.
+/// resort. Meta is never cut before rest. `arguments_below` says that the body
+/// lists the arguments.
 fn header_row(
     tool: &ToolPresentation,
     label: &str,
     argument: &str,
     exit: Option<&str>,
     elapsed_ms: Option<u64>,
+    arguments_below: bool,
     width: usize,
     limits: &PresentationLimits,
 ) -> StyledLine {
@@ -306,12 +323,15 @@ fn header_row(
         path: Some(_),
         range: Some(range),
     } = &tool.input
-        && tool.display.argument.is_none()
         && tool.described.is_none()
     {
         argument.push_str(&range_suffix(range.offset, range.limit));
     }
-    let mut rest = mask_credentials(&clean_line(&tool.header_rest(limits)));
+    let mut rest = if arguments_below {
+        String::new()
+    } else {
+        clean_line(&tool.header_rest(limits))
+    };
     if tool.described.is_some() && !rest.is_empty() {
         // The tool's own words: say where the subject ends.
         rest.insert_str(0, "· ");
@@ -407,6 +427,18 @@ fn fit_header(
     if fits(&full) {
         return full;
     }
+    // With no argument, the rest is all that says what was called: cut it
+    // rather than leave it out.
+    if argument.is_empty() && !rest.is_empty() {
+        let used = display_width(server) + display_width(label) + 1 + display_width(&meta_part);
+        let avail = budget.saturating_sub(used);
+        if avail >= 1 {
+            let parts = build("", &truncate_text(rest, avail, true));
+            if fits(&parts) {
+                return parts;
+            }
+        }
+    }
     let without_rest = build(argument, "");
     if fits(&without_rest) {
         return without_rest;
@@ -485,41 +517,6 @@ fn meta_text(tool: &ToolPresentation, exit: Option<&str>, elapsed_ms: Option<u64
     parts.join(" · ")
 }
 
-/// Argument names whose values are never shown.
-const CREDENTIAL_KEYS: [&str; 6] = [
-    "token",
-    "password",
-    "secret",
-    "api_key",
-    "apikey",
-    "authorization",
-];
-
-/// Replace the value of every credential-looking `key=value` pair in a
-/// rest string with `•••`. A value containing spaces is masked up to the
-/// next `key=` token.
-fn mask_credentials(rest: &str) -> String {
-    let mut out: Vec<String> = Vec::new();
-    let mut masking = false;
-    for token in rest.split(' ').filter(|token| !token.is_empty()) {
-        match token.split_once('=') {
-            Some((key, _)) => {
-                let lower = key.to_ascii_lowercase();
-                if CREDENTIAL_KEYS.iter().any(|name| lower.contains(name)) {
-                    out.push(format!("{key}=•••"));
-                    masking = true;
-                } else {
-                    out.push(token.to_string());
-                    masking = false;
-                }
-            }
-            None if masking => {}
-            None => out.push(token.to_string()),
-        }
-    }
-    out.join(" ")
-}
-
 fn format_elapsed(ms: u64) -> String {
     if ms < 60_000 {
         format!("{:.1}s", ms as f64 / 1_000.0)
@@ -593,7 +590,7 @@ fn body_rows(tool: &ToolPresentation, width: usize, expanded: bool) -> Vec<Style
         tool.state,
         ToolState::Failed | ToolState::Rejected | ToolState::Interrupted
     );
-    let mut rows = if failed {
+    let rows = if failed {
         let Some(text) = output_text(tool) else {
             return Vec::new();
         };
@@ -685,7 +682,26 @@ fn body_rows(tool: &ToolPresentation, width: usize, expanded: bool) -> Vec<Style
             }
         }
     };
-    rows.drain(..)
+    indented(rows, width)
+}
+
+/// The arguments of a finished call, one to a line, as expanded output.
+fn argument_rows(tool: &ToolPresentation, width: usize) -> Vec<StyledLine> {
+    let block = argument_block(&tool.raw_args);
+    let body_width = width.saturating_sub(body_indent(width)).max(1);
+    let rows = text_rows(
+        head_bytes(&block, MAX_BODY_BYTES),
+        body_width,
+        tokens::TOOL_ARGUMENT,
+        "",
+    );
+    indented(select(rows, Keep::All), width)
+}
+
+/// Body rows placed under their header.
+fn indented(rows: Vec<StyledLine>, width: usize) -> Vec<StyledLine> {
+    let indent = body_indent(width);
+    rows.into_iter()
         .map(|mut row| {
             if indent > 0 {
                 row.spans
@@ -1047,20 +1063,6 @@ mod tests {
     }
 
     #[test]
-    fn credential_values_are_masked_in_rest() {
-        assert_eq!(mask_credentials("token=abc q=x"), "token=••• q=x");
-        assert_eq!(
-            mask_credentials("api_key=a b c path=p"),
-            "api_key=••• path=p"
-        );
-        assert_eq!(
-            mask_credentials("Authorization=Bearer xyz"),
-            "Authorization=•••"
-        );
-        assert_eq!(mask_credentials("query=retry"), "query=retry");
-    }
-
-    #[test]
     fn denied_and_cancelled_are_named_in_meta() {
         let denied = tool(
             "write",
@@ -1415,12 +1417,12 @@ mod matrix_tests {
             ],
             vec![" • write notes.md", "   + alpha", "   + beta"],
             vec![
-                " • deploy_plan retry path=src nested={\"deep\":[1,2,{\"x\":\"y z\"}]}",
+                " • deploy_plan query=\"retry\" path=\"src\" nested={\"deep\":[1,2,{\"x\":\"y z\"}]}",
                 "   planned",
                 "   steps",
             ],
             vec![
-                " • docs:search backoff",
+                r#" • docs:search q="backoff""#,
                 "   hit one",
                 "   hit two",
                 "   hit three",
@@ -1454,6 +1456,33 @@ mod matrix_tests {
             let text = plain_trimmed(&rows);
             assert_eq!(text, expected, "{name}");
         }
+    }
+
+    #[test]
+    fn arguments_are_cut_to_fit_one_row_and_listed_when_expanded() {
+        let call = tool(
+            "t1",
+            "ticket",
+            r#"{"title":"the queue drops a message","body":"one\ntwo"}"#,
+            done("t1", Status::Succeeded, "filed"),
+        );
+        let collapsed = render_tool_group(std::slice::from_ref(&call), &HashMap::new(), 40, false);
+        assert_eq!(
+            plain_trimmed(&collapsed),
+            vec![r#" • ticket title="the queue drops a mess…"#, "   filed"]
+        );
+        let expanded = render_tool_group(&[call], &HashMap::new(), 40, true);
+        assert_eq!(
+            plain_trimmed(&expanded),
+            vec![
+                " • ticket",
+                "   title: the queue drops a message",
+                "   body: one",
+                "     two",
+                "",
+                "   filed",
+            ]
+        );
     }
 
     #[test]
@@ -1552,7 +1581,7 @@ mod matrix_tests {
             vec![
                 " • read src/client.rs:1-80",
                 "",
-                " • search retry path=src",
+                r#" • search query="retry" path="src""#,
                 "   3 hits",
                 "",
                 " • edit src/client.rs  +1 -1",

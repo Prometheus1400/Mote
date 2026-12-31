@@ -94,7 +94,7 @@ return {
                 properties = { name = { type = "string" } },
                 required = { "name" },
             },
-            display = { label = "Who is", argument = "name" },
+            display = { label = "Who is" },
             handler = function(call)
                 local found = people[call.args.name:lower()]
                 if not found then error("nobody here is called " .. call.args.name, 0) end

@@ -5,7 +5,7 @@ use serde_json::Value;
 
 /// The complete top-level arguments of a call the model is still writing, as
 /// a JSON object. An argument that is still arriving is left out whole, so a
-/// name that marks a secret is always known before its value is shown.
+/// value is never shown cut short.
 pub fn complete_arguments(partial: &str) -> String {
     let is_object =
         |text: &str| serde_json::from_str::<Value>(text).is_ok_and(|value| value.is_object());

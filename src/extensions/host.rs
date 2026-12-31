@@ -1650,8 +1650,6 @@ pub struct ToolDisplay {
     /// A known kind (`read`, `edit`, `write`, `shell`, `codemode`) whose
     /// presentation fits this tool.
     pub kind: Option<String>,
-    /// Name of the argument that identifies a call.
-    pub argument: Option<String>,
     /// Lua function that says what one call does. The frontend calls it with
     /// the call's arguments, status and output.
     pub describe: Option<UiComponent>,
@@ -1686,7 +1684,7 @@ fn tool_display_from_value(value: &Value, api: &str) -> mlua::Result<(ToolDispla
     for pair in table.pairs::<Value, Value>() {
         let (key, _) = pair?;
         let known = matches!(&key, Value::String(name)
-            if ["label", "kind", "argument", "describe"].iter().any(|field| name.as_bytes() == field.as_bytes()));
+            if ["label", "kind", "describe"].iter().any(|field| name.as_bytes() == field.as_bytes()));
         if !known {
             let shown = match &key {
                 Value::String(name) => name
@@ -1696,7 +1694,7 @@ fn tool_display_from_value(value: &Value, api: &str) -> mlua::Result<(ToolDispla
                 other => other.type_name().to_string(),
             };
             return Err(runtime_err(format!(
-                "{api}: display.{shown} is not a known field; display accepts label, kind, argument and describe"
+                "{api}: display.{shown} is not a known field; display accepts label, kind and describe"
             )));
         }
     }
@@ -1714,7 +1712,6 @@ fn tool_display_from_value(value: &Value, api: &str) -> mlua::Result<(ToolDispla
     let display = ToolDisplay {
         label: field("label")?,
         kind: field("kind")?,
-        argument: field("argument")?,
         describe: None,
     };
     let describe = match table.get::<Value>("describe")? {

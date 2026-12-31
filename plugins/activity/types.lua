@@ -18,6 +18,7 @@
 ---@field id string
 ---@field name string
 ---@field argument? string what the call is about, such as its command or path
+---@field arguments? string all the arguments, for a call with no `argument`
 ---@field status "running"|"done"|"failed"
 ---@field waiting integer calls of the same reply that run after it
 ---@field elapsed_ms? integer since it was first drawn; only with `working.call`

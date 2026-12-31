@@ -255,7 +255,7 @@ mote.tools.register({ name = "deploy", handler = run, display = {
 - **Status:** `running`, `success`, `error`, `interrupted` or `unresolved`. Give the verb a form for the first three. For the last two the verb is dropped, because the look says what happened.
 - **Body:** it applies while collapsed. Expanded always shows the recorded output, so nothing can be hidden for good.
 - **Problems:** an error or an unknown field is reported once, and the call is drawn as if it had no `describe`.
-- **Secrets:** what it returns is shown as it is. Arguments are masked by name only for tools without one.
+- **Secrets:** what it returns is shown as it is, and so are the arguments of a tool without one.
 
 A look gets the subject as `argument`, the detail as `arguments` in `mote.ui.register_tool_group` and as `summary` in `mote.ui.register_tools`, and the verb as `verb`. A look that ignores `verb` still shows the rest. `mote.ui.register_tool_display(name, { describe = ... })` changes the words of any tool, and works inside `mote.ui.set_look`. It replaces the tool's whole hint, so repeat the `label` if you want to keep it. [Tests of the contract](../../tests/tool_describe.rs), [the words of the tools here, such as the todo plugin's](../../plugins/todo/tests/words.lua).
 

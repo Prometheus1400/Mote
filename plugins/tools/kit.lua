@@ -213,7 +213,7 @@ return function(mote)
 		return verb ~= "" and verb or nil
 	end
 
-	--- The identifying argument: path, command or the primary value.
+	--- What the call is about: a path, a command or the subject its tool gave.
 	---@param call MoteToolGroupCall
 	---@return string
 	function kit.argument(call)

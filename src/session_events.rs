@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
-use crate::call_arguments::identifying_argument;
+use crate::call_arguments::event_argument;
 use crate::contracts::{Call, Entry, LiveEvent, TurnCause, TurnId, Usage};
 use crate::extensions::host::Loaded;
 use crate::retry::retry_reason;
@@ -43,8 +43,8 @@ pub fn hook(loaded: &Arc<Loaded>) -> LiveHook {
             return;
         };
         let argument = |call: &Call| {
-            let hint = loaded.tool_display(&call.name).and_then(|it| it.argument);
-            identifying_argument(call, hint.as_deref())
+            let kind = loaded.tool_display(&call.name).and_then(|it| it.kind);
+            event_argument(call, kind.as_deref())
         };
         let mut current = current.lock().expect("turn event lock poisoned");
         if let Some((name, payload)) = translate(&mut current, event, argument) {
@@ -53,11 +53,11 @@ pub fn hook(loaded: &Arc<Loaded>) -> LiveHook {
     })
 }
 
-/// `argument` gives the text that says what a call is about.
+/// `argument` gives the field and text that say what a call is about.
 fn translate(
     current: &mut Option<Turn>,
     event: &LiveEvent,
-    argument: impl Fn(&Call) -> Option<String>,
+    argument: impl Fn(&Call) -> Option<(&'static str, String)>,
 ) -> Option<(&'static str, Value)> {
     match event {
         LiveEvent::Started { turn, cause } => {
@@ -103,7 +103,9 @@ fn translate(
                     .iter()
                     .map(|call| {
                         let mut shown = json!({ "id": call.id, "name": call.name });
-                        set(&mut shown, "argument", &argument(call));
+                        if let Some((field, text)) = argument(call) {
+                            shown[field] = json!(text);
+                        }
                         shown
                     })
                     .collect();
