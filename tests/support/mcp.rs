@@ -17,7 +17,6 @@
 //! the other, and assert on `FakeMcpHandle::call_count` (a
 //! filtered/rejected call must leave it unchanged).
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -105,13 +104,28 @@ impl Default for FakeMcpServerConfig {
     }
 }
 
-struct FakeState {
-    calls: std::sync::Mutex<Vec<Value>>,
-    cancelled: std::sync::Mutex<Vec<Value>>,
-    released: std::sync::Mutex<bool>,
-    release_notify: tokio::sync::Notify,
-    gates: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
+/// What has happened so far. It is published through a watch channel, whose
+/// `wait_for` looks at the current value before it sleeps, so no wait can miss
+/// what came before it.
+#[derive(Default)]
+struct Events {
+    /// `tools/call` params, in arrival order.
+    calls: Vec<Value>,
+    /// `notifications/cancelled` params, in arrival order.
+    cancelled: Vec<Value>,
+    /// Gated calls may answer.
+    released: bool,
 }
+
+impl Events {
+    fn cancels(&self, id: &Value) -> bool {
+        self.cancelled
+            .iter()
+            .any(|params| params.get("requestId") == Some(id))
+    }
+}
+
+type FakeState = tokio::sync::watch::Sender<Events>;
 
 /// Shared observation/control handle for a [`FakeMcpServer`].
 /// Cloneable; every clone observes the same fake.
@@ -126,69 +140,41 @@ impl FakeMcpHandle {
     /// in arrival order. A filtered/rejected registry call must
     /// leave this empty.
     pub fn calls(&self) -> Vec<Value> {
-        self.state
-            .calls
-            .lock()
-            .expect("fake calls lock poisoned")
-            .clone()
+        self.state.borrow().calls.clone()
     }
 
     pub fn call_count(&self) -> usize {
-        self.state
-            .calls
-            .lock()
-            .expect("fake calls lock poisoned")
-            .len()
-    }
-
-    /// Params of `notifications/cancelled` received so far.
-    pub fn cancelled(&self) -> Vec<Value> {
-        self.state
-            .cancelled
-            .lock()
-            .expect("fake cancelled lock poisoned")
-            .clone()
+        self.state.borrow().calls.len()
     }
 
     /// Release every gated `tools/call` (see
     /// [`FakeMcpServerConfig::gate_calls`]).
     pub fn release_calls(&self) {
-        *self
-            .state
-            .released
-            .lock()
-            .expect("fake released lock poisoned") = true;
-        self.state.release_notify.notify_waiters();
+        self.state.send_modify(|events| events.released = true);
     }
 
-    /// Poll until a cancellation notification arrives or the
-    /// timeout elapses; returns whether one was observed.
+    /// Wait until a cancellation notification has been recorded or
+    /// the timeout elapses; returns whether one was observed.
     pub async fn wait_for_cancelled(&self, timeout: Duration) -> bool {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            if !self.cancelled().is_empty() {
-                return true;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return false;
-            }
-            tokio::task::yield_now().await;
-        }
+        let mut events = self.state.subscribe();
+        tokio::time::timeout(
+            timeout,
+            events.wait_for(|events| !events.cancelled.is_empty()),
+        )
+        .await
+        .is_ok_and(|seen| seen.is_ok())
     }
 
-    /// Poll until at least `count` calls were recorded or the
+    /// Wait until at least `count` calls have been recorded or the
     /// timeout elapses; returns whether the count was reached.
     pub async fn wait_for_calls(&self, count: usize, timeout: Duration) -> bool {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            if self.call_count() >= count {
-                return true;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return false;
-            }
-            tokio::task::yield_now().await;
-        }
+        let mut events = self.state.subscribe();
+        tokio::time::timeout(
+            timeout,
+            events.wait_for(|events| events.calls.len() >= count),
+        )
+        .await
+        .is_ok_and(|seen| seen.is_ok())
     }
 }
 
@@ -203,13 +189,7 @@ pub struct FakeMcpServer {
 
 impl FakeMcpServer {
     pub fn new(config: FakeMcpServerConfig) -> (FakeMcpServer, FakeMcpHandle) {
-        let state = Arc::new(FakeState {
-            calls: std::sync::Mutex::new(Vec::new()),
-            cancelled: std::sync::Mutex::new(Vec::new()),
-            released: std::sync::Mutex::new(false),
-            release_notify: tokio::sync::Notify::new(),
-            gates: std::sync::Mutex::new(HashMap::new()),
-        });
+        let state = Arc::new(FakeState::default());
         let handle = FakeMcpHandle {
             state: Arc::clone(&state),
         };
@@ -293,28 +273,23 @@ impl FakeMcpServer {
                 }
                 "tools/call" => {
                     self.state
-                        .calls
-                        .lock()
-                        .expect("fake calls lock poisoned")
-                        .push(params.clone());
+                        .send_modify(|events| events.calls.push(params.clone()));
                     if self.config.gate_calls {
-                        let gate = self.register_gate(&id);
                         let config = self.config.clone();
-                        let state = Arc::clone(&self.state);
+                        let mut events = self.state.subscribe();
                         let writer = Arc::clone(&writer);
                         tokio::spawn(async move {
-                            tokio::select! {
-                                biased;
-                                _ = fake_wait_cancelled(&state, &gate, &id) => {
-                                    if config.answer_after_cancel {
-                                        let response = fake_call_response(&config, &params);
-                                        fake_write(&writer, &response_with_id(response, &id)).await;
-                                    }
-                                }
-                                _ = fake_wait_release(&state) => {
-                                    let response = fake_call_response(&config, &params);
-                                    fake_write(&writer, &response_with_id(response, &id)).await;
-                                }
+                            let cancelled = match events
+                                .wait_for(|events| events.released || events.cancels(&id))
+                                .await
+                            {
+                                Ok(events) => events.cancels(&id),
+                                // The fake and its handles are gone.
+                                Err(_) => return,
+                            };
+                            if !cancelled || config.answer_after_cancel {
+                                let response = fake_call_response(&config, &params);
+                                fake_write(&writer, &response_with_id(response, &id)).await;
                             }
                         });
                     } else {
@@ -358,31 +333,10 @@ impl FakeMcpServer {
         serde_json::json!({"tools": self.config.tools})
     }
 
-    fn register_gate(&self, id: &Value) -> Arc<tokio::sync::Notify> {
-        let mut gates = self.state.gates.lock().expect("fake gates lock poisoned");
-        gates
-            .entry(id_key(id))
-            .or_insert_with(|| Arc::new(tokio::sync::Notify::new()))
-            .clone()
-    }
-
     fn note_cancelled(&self, params: &Value) {
         self.state
-            .cancelled
-            .lock()
-            .expect("fake cancelled lock poisoned")
-            .push(params.clone());
-        if let Some(request_id) = params.get("requestId") {
-            let gates = self.state.gates.lock().expect("fake gates lock poisoned");
-            if let Some(gate) = gates.get(&id_key(request_id)) {
-                gate.notify_waiters();
-            }
-        }
+            .send_modify(|events| events.cancelled.push(params.clone()));
     }
-}
-
-fn id_key(id: &Value) -> String {
-    id.to_string()
 }
 
 fn response_with_id(mut response: Value, id: &Value) -> Value {
@@ -443,39 +397,6 @@ where
     let mut guard = writer.lock().await;
     let _ = guard.write_all(line.as_bytes()).await;
     let _ = guard.flush().await;
-}
-
-/// Wait for the shared release flag without losing the wakeup if
-/// it flips between the check and the wait registration.
-async fn fake_wait_release(state: &FakeState) {
-    let notified = state.release_notify.notified();
-    tokio::pin!(notified);
-    notified.as_mut().enable();
-    if !*state.released.lock().expect("fake released lock poisoned") {
-        notified.as_mut().await;
-    }
-}
-
-/// Wait until `notifications/cancelled` arrives for `id`, without
-/// losing the wakeup if it landed before this wait registered.
-async fn fake_wait_cancelled(state: &FakeState, gate: &tokio::sync::Notify, id: &Value) {
-    let notified = gate.notified();
-    tokio::pin!(notified);
-    notified.as_mut().enable();
-    let key = id_key(id);
-    let cancelled = state
-        .cancelled
-        .lock()
-        .expect("fake cancelled lock poisoned")
-        .iter()
-        .any(|params| {
-            params
-                .get("requestId")
-                .is_some_and(|rid| id_key(rid) == key)
-        });
-    if !cancelled {
-        notified.as_mut().await;
-    }
 }
 
 /// A stdio MCP server in POSIX sh (no interpreter beyond `/bin/sh`

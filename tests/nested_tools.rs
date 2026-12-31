@@ -1197,3 +1197,157 @@ async fn cancelled_script_names_the_calls_that_finished() {
     model.check_exhausted();
     within(hl.shutdown()).await;
 }
+
+// ---------------------------------------------------------------------------
+// 12. Fake observation waits: an event is seen whether it lands before
+//     the wait starts or while the wait is pending, and a wait whose
+//     event never comes returns false. The fake answers lines in order,
+//     so a ping answered after a line proves the line was handled.
+// ---------------------------------------------------------------------------
+
+/// The fake over a raw duplex, so each request and notification is
+/// written by the test in the order the test chooses.
+struct RawFake {
+    handle: fake::FakeMcpHandle,
+    writer: tokio::io::WriteHalf<tokio::io::DuplexStream>,
+    replies: tokio::io::Lines<tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl RawFake {
+    fn start(config: fake::FakeMcpServerConfig) -> RawFake {
+        use tokio::io::{AsyncBufReadExt as _, BufReader};
+
+        let (client_end, fake_end) = fake::FakeMcpServer::duplex_pair();
+        let (server, handle) = fake::FakeMcpServer::new(config);
+        let (fake_read, fake_write) = tokio::io::split(fake_end);
+        let task = tokio::spawn(server.run(fake_read, fake_write));
+        let (client_read, writer) = tokio::io::split(client_end);
+        RawFake {
+            handle,
+            writer,
+            replies: BufReader::new(client_read).lines(),
+            task,
+        }
+    }
+
+    async fn send(&mut self, message: Value) {
+        use tokio::io::AsyncWriteExt as _;
+
+        let line = format!("{message}\n");
+        self.writer.write_all(line.as_bytes()).await.unwrap();
+    }
+
+    async fn call(&mut self, id: u64, name: &str, arguments: Value) {
+        self.send(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        }))
+        .await;
+    }
+
+    async fn cancel(&mut self, request_id: u64) {
+        self.send(json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": {"requestId": request_id},
+        }))
+        .await;
+    }
+
+    /// Returns once the fake has handled every line sent before this.
+    async fn barrier(&mut self) {
+        self.send(json!({"jsonrpc": "2.0", "id": "barrier", "method": "ping"}))
+            .await;
+        loop {
+            let line = within(self.replies.next_line())
+                .await
+                .unwrap()
+                .expect("fake server closed its reply stream");
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            if reply["id"] == json!("barrier") {
+                return;
+            }
+        }
+    }
+}
+
+/// Polls `future` once and reports whether it is still pending.
+async fn pending_after_one_poll<F: Future>(mut future: std::pin::Pin<&mut F>) -> bool {
+    std::future::poll_fn(|cx| std::task::Poll::Ready(future.as_mut().poll(cx).is_pending())).await
+}
+
+#[tokio::test]
+async fn call_recorded_before_wait_is_seen() {
+    let mut fake = RawFake::start(fake::FakeMcpServerConfig::default());
+    fake.call(1, "get_issue", json!({"id": 3})).await;
+    fake.barrier().await;
+
+    assert!(within(fake.handle.wait_for_calls(1, DEADLOCK)).await);
+    assert_eq!(fake.handle.calls()[0]["name"], json!("get_issue"));
+    fake.task.abort();
+}
+
+#[tokio::test]
+async fn call_recorded_while_wait_is_pending_wakes_it() {
+    let mut fake = RawFake::start(fake::FakeMcpServerConfig::default());
+    let handle = fake.handle.clone();
+    let wait = handle.wait_for_calls(1, DEADLOCK);
+    tokio::pin!(wait);
+    assert!(
+        pending_after_one_poll(wait.as_mut()).await,
+        "wait finished before any call was sent"
+    );
+
+    fake.call(1, "get_issue", json!({"id": 3})).await;
+    assert!(within(wait).await);
+    fake.task.abort();
+}
+
+#[tokio::test]
+async fn cancellation_recorded_before_wait_is_seen() {
+    let config = fake::FakeMcpServerConfig {
+        gate_calls: true,
+        ..fake::FakeMcpServerConfig::default()
+    };
+    let mut fake = RawFake::start(config);
+    fake.call(1, "get_issue", json!({"id": 3})).await;
+    fake.cancel(1).await;
+    fake.barrier().await;
+
+    assert!(within(fake.handle.wait_for_cancelled(DEADLOCK)).await);
+    fake.task.abort();
+}
+
+#[tokio::test]
+async fn cancellation_arriving_while_wait_is_pending_wakes_it() {
+    let config = fake::FakeMcpServerConfig {
+        gate_calls: true,
+        ..fake::FakeMcpServerConfig::default()
+    };
+    let mut fake = RawFake::start(config);
+    fake.call(1, "get_issue", json!({"id": 3})).await;
+    assert!(within(fake.handle.wait_for_calls(1, DEADLOCK)).await);
+
+    let handle = fake.handle.clone();
+    let wait = handle.wait_for_cancelled(DEADLOCK);
+    tokio::pin!(wait);
+    assert!(
+        pending_after_one_poll(wait.as_mut()).await,
+        "wait finished before any cancellation was sent"
+    );
+
+    fake.cancel(1).await;
+    assert!(within(wait).await);
+    fake.task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn waits_for_events_that_never_come_return_false() {
+    let (_server, handle) = fake::FakeMcpServer::new(fake::FakeMcpServerConfig::default());
+
+    assert!(!handle.wait_for_calls(1, Duration::from_secs(5)).await);
+    assert!(!handle.wait_for_cancelled(Duration::from_secs(5)).await);
+}
