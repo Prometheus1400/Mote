@@ -889,6 +889,7 @@ async fn live_held_group_spacing_and_composer_gap_at_both_widths() {
     })
     .await;
     input.push(InputEvent::InterruptKey);
+    input.push(InputEvent::InterruptKey);
     within(async {
         while !handle.is_finished() {
             tokio::task::yield_now().await;
@@ -1048,6 +1049,7 @@ async fn assert_running_turn_spacing(width: u16, height: u16) {
 
     gate.release();
     wait_for(|| !hl.is_busy()).await;
+    input.push(InputEvent::InterruptKey);
     input.push(InputEvent::InterruptKey);
     within(async {
         while !handle.is_finished() {

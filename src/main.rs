@@ -2420,6 +2420,7 @@ mod tests {
             );
 
             running.input.push(InputEvent::InterruptKey);
+            running.input.push(InputEvent::InterruptKey);
             finish_terminal(running).await;
             let transport = h.transport.clone();
             h.shutdown().await;
@@ -2483,6 +2484,7 @@ mod tests {
             assert_eq!(h.discovery.calls(), 1);
 
             running.input.push(InputEvent::InterruptKey);
+            running.input.push(InputEvent::InterruptKey);
             finish_terminal(running).await;
             let transport = h.transport.clone();
             h.shutdown().await;
@@ -2503,6 +2505,7 @@ mod tests {
             assert_eq!(h.transport.requests(), 0);
             assert_eq!(h.refresher.calls(), 0);
 
+            running.input.push(InputEvent::InterruptKey);
             running.input.push(InputEvent::InterruptKey);
             let event = wait_live(&mut attached, |event| {
                 matches!(
@@ -2527,6 +2530,7 @@ mod tests {
             })
             .await;
 
+            running.input.push(InputEvent::InterruptKey);
             running.input.push(InputEvent::InterruptKey);
             finish_terminal(running).await;
             assert!(!h.discovery.dropped());

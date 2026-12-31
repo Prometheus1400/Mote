@@ -85,6 +85,52 @@ fn a_turn_streams_is_interrupted_and_is_there_after_a_resume() {
     provider.check_exhausted();
 }
 
+/// With a plugin loaded, keys pass it before Mote acts on them: one that it
+/// takes still withdraws "again to exit", and the Enter that sends `/quit` a
+/// second time does not.
+#[test]
+fn leaving_asks_twice_when_a_plugin_is_offered_the_keys_first() {
+    let root = tempfile::tempdir().unwrap();
+    let provider = FixtureProvider::start();
+    let own = r#"{ name = "test.up", setup = function()
+        mote.ui.register_action("nothing", function() end,
+            { scope = "global", shortcut = "up" })
+    end },"#;
+    let plugins = Plugins {
+        own,
+        ..Plugins::default()
+    };
+    let mut mote = Program::launch(root.path(), &provider, plugins, &["--new", "s1"], (80, 24));
+    mote.idle();
+    mote.press("ctrl+c");
+    mote.shows("Press Ctrl+C again to exit");
+    mote.press("up");
+    mote.press("ctrl+c");
+    // It took the press as a first one, so it is still there to read this.
+    mote.write("still here");
+    mote.shows("still here");
+    mote.press("ctrl+c");
+
+    let hold = provider.reply_held("Half of an answer\n\n", "never shown");
+    mote.send("a question");
+    mote.shows("Half of an answer");
+    mote.write("\x1b[200~for later\x1b[201~");
+    // Alt+Enter queues it, and stopping the turn pauses the queue.
+    mote.write("\x1b\r");
+    mote.shows("↳ 1. for later");
+    mote.press("escape");
+    mote.shows("paused");
+    mote.until("hung up", |_| hold.hung_up());
+    mote.idle();
+
+    mote.write("/quit");
+    mote.press("enter");
+    mote.shows("1 queued message will be lost");
+    mote.press("enter");
+    assert!(mote.exit().success());
+    provider.check_exhausted();
+}
+
 /// The answer comes while nothing else happens, so it must wake the terminal.
 #[test]
 fn an_idle_terminal_says_that_there_is_a_new_release() {
@@ -455,6 +501,7 @@ fn a_terminal_that_knows_program_status_is_told_and_an_old_vte_is_not() {
         mote.send("question");
         mote.shows("The answer.");
         mote.idle();
+        mote.press("ctrl+c");
         mote.press("ctrl+c");
         assert!(mote.exit().success());
         mote.until("reset the terminal", |view| view.left_on.is_empty());

@@ -755,7 +755,7 @@ fn help_controls(focus: &HelpFocus) -> Vec<HelpControl> {
             ),
             HelpControl::new(
                 "ctrl+c",
-                "interrupt an active turn or stop a ! command, otherwise clear the draft, otherwise quit",
+                "interrupt an active turn or stop a ! command, otherwise clear the draft, otherwise quit when pressed twice",
             ),
             HelpControl::new(
                 "ctrl+o",
@@ -766,7 +766,7 @@ fn help_controls(focus: &HelpFocus) -> Vec<HelpControl> {
             HelpControl::new("delete", "delete at the cursor"),
             HelpControl::new(
                 "ctrl+d",
-                "delete at the cursor; leave Mote when the draft is empty and no turn runs",
+                "delete at the cursor; leave Mote when the draft is empty and no turn runs, pressed twice if messages are queued",
             ),
             HelpControl::new("left", "move the cursor left (also ctrl+b)"),
             HelpControl::new("right", "move the cursor right (also ctrl+f)"),

@@ -151,7 +151,9 @@ mote.ui.pick({
 
 So Vim can use Ctrl+F in Normal mode while the same key opens a plugin's search elsewhere.
 
-Escape first closes whatever is open. Then it [stops a running turn and keeps the draft](../decisions/0051-interrupt-shortcut.md). When idle it clears the draft, and twice on an empty one opens `/rewind`. While another session is on screen it goes back instead.
+Escape first closes whatever is open. Then it [stops a running turn and keeps the draft](../decisions/0051-interrupt-shortcut.md). When idle it clears the draft, and twice on an empty one opens `/rewind`. While another session is on screen it goes back instead. Clearing a draft, with Escape or Ctrl+C, is one edit that undo reverts.
+
+**Leaving.** Ctrl+C quits only on a second press within 2 seconds, because the same key stops a turn and clears a draft, so one press too many would otherwise end the program. Ctrl+D and `/quit` are deliberate and quit at once, unless queued messages would be lost: the queue is not saved. Then they ask twice too, and any of the three gestures is the second. The warning takes the placeholder's place so that nothing moves; a composer without one gets a row, and `/quit`, which stays typed, gets a notice. Any other key withdraws it, also a key that a plugin takes. The count is of the session on screen. This is native, not a plugin's choice: Rust owns quitting, and it protects work that cannot be recovered.
 
 ## Composer
 

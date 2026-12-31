@@ -325,10 +325,14 @@ for _, look in ipairs(LOOKS) do
 	end)
 end
 
--- The row of the composer in live rows.
+-- The row of the composer in live rows. The frames that leaving draws show
+-- "again to exit" in place of the placeholder.
 local function composer_row(rows)
+	local marks = { "Write a message", "again to exit", DRAFT }
 	for index, row in ipairs(rows) do
-		if row:find("Write a message", 1, true) or row:find(DRAFT, 1, true) then return index end
+		for _, mark in ipairs(marks) do
+			if row:find(mark, 1, true) then return index end
+		end
 	end
 end
 
