@@ -11,8 +11,8 @@ use crate::terminal::frontend::composer::ComposerPresentation;
 use crate::terminal::frontend::render::{apply_message_prefix, message_body_width};
 use crate::terminal::frontend::spacing::DEFAULT_GAP;
 use crate::terminal::frontend::styled::{
-    Attributes, Padding, Span, StyledLine, Token, display_width, tokens, truncate_spans,
-    truncate_text, wrap_styled_line,
+    Attributes, Padding, SemanticToken, Span, StyledLine, Token, display_width, tokens,
+    truncate_spans, truncate_text, wrap_styled_line,
 };
 use crate::terminal::frontend::tool_presentation::{
     PresentationLimits, ToolChild, ToolInput, ToolKind, ToolPresentation, ToolState,
@@ -20,8 +20,6 @@ use crate::terminal::frontend::tool_presentation::{
 };
 use crate::terminal::frontend::ui_helpers::strip_ansi;
 
-/// Token name of the tinted band behind the user's own messages and composer.
-pub const USER_BACKGROUND: &str = "message.userBackground";
 /// Placeholder shown in the default composer.
 pub const COMPOSER_PLACEHOLDER: &str = "Write a message…";
 
@@ -130,7 +128,7 @@ pub fn user_message_prefix() -> Vec<StyledLine> {
     vec![StyledLine {
         spans: vec![Span::new(" ", Token::default())],
         padding: Padding::new(1, 1, 1, 1),
-        background: Some(Token::new(USER_BACKGROUND)),
+        background: Some(Token::new(tokens::MESSAGE_USER_BACKGROUND)),
         ..StyledLine::default()
     }]
 }
@@ -149,7 +147,7 @@ pub fn default_composer_presentation(width: usize) -> ComposerPresentation {
         prompt: String::new(),
         placeholder: COMPOSER_PLACEHOLDER.to_string(),
         border: false,
-        background: Some(USER_BACKGROUND.to_string()),
+        background: Some(SemanticToken::MessageUserBackground),
         padding: Padding::new(vertical, 1, vertical, 1),
         ..ComposerPresentation::default()
     }
@@ -1163,7 +1161,7 @@ mod tests {
         assert_eq!(prefix.len(), 1);
         assert_eq!(
             prefix[0].background.as_ref().map(Token::as_str),
-            Some(USER_BACKGROUND)
+            Some(tokens::MESSAGE_USER_BACKGROUND)
         );
         assert_eq!(prefix[0].padding, Padding::new(1, 1, 1, 1));
     }
@@ -1173,7 +1171,10 @@ mod tests {
         let composer = default_composer_presentation(40);
         assert!(!composer.border);
         assert_eq!(composer.placeholder, COMPOSER_PLACEHOLDER);
-        assert_eq!(composer.background.as_deref(), Some(USER_BACKGROUND));
+        assert_eq!(
+            composer.background,
+            Some(SemanticToken::MessageUserBackground)
+        );
     }
 }
 

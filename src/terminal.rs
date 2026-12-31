@@ -27,9 +27,9 @@ pub use frontend::render::{render_call_styled, render_record_styled, wrap_styled
 pub use frontend::session_port::{Attached, LiveSource, ReceiverSource, SessionPort};
 pub use frontend::styled::{
     Alignment, Attributes, Border, BorderKind, Caret, Color, DefaultPalette, Padding, Palette,
-    ResolvedStyle, Rule, Span, StyledBlock, StyledLine, Token, TypedCell, TypedLine, display_width,
-    from_plain_lines, layout_styled_line, layout_styled_lines, rule_line, sanitize_styled_lines,
-    to_plain_lines, tokens, wrap_styled_line,
+    ResolvedStyle, Rule, SemanticToken, Span, StyledBlock, StyledLine, Token, TypedCell, TypedLine,
+    display_width, from_plain_lines, layout_styled_line, layout_styled_lines, rule_line,
+    sanitize_styled_lines, to_plain_lines, tokens, wrap_styled_line,
 };
 pub use frontend::theme::{ColorCapability, ThemeCatalog, ThemePalette, ThemePicker, ThemeSession};
 pub use frontend::writer::{

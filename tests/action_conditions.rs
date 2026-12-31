@@ -287,7 +287,7 @@ fn helper() -> ShownAs {
     ShownAs {
         title: "helper".into(),
         detail: Some("gpt-5/high · a task with a long name".into()),
-        token: Some("warning".into()),
+        token: Some(mote::terminal::SemanticToken::Warning),
         placeholder: Some("Ask the helper".into()),
     }
 }

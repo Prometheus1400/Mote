@@ -14,6 +14,7 @@ use crate::contracts::{ActionCondition, ActionScope, ViewData, ViewWhen};
 use crate::sanitize::sanitize_text;
 use crate::terminal::frontend::composer::EditorPresentation;
 use crate::terminal::frontend::graphics;
+use crate::terminal::frontend::styled::tokens;
 
 const VIEW_FIELDS: [&str; 6] = ["id", "area", "focusable", "when", "data", "render"];
 const ACTION_FIELDS: [&str; 7] = [
@@ -487,7 +488,7 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                         .flatten();
                     let token = match token {
                         None | Some(Value::Nil) => {
-                            crate::terminal::frontend::styled::Token::new("text.primary")
+                            crate::terminal::frontend::styled::Token::new(tokens::TEXT_PRIMARY)
                         }
                         Some(Value::String(token)) => {
                             crate::terminal::frontend::styled::Token::new(
@@ -562,13 +563,13 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                         .map(|table| table.get::<Option<String>>("fill_token"))
                         .transpose()?
                         .flatten()
-                        .unwrap_or_else(|| "text.muted".to_string());
+                        .unwrap_or_else(|| tokens::TEXT_MUTED.to_string());
                     let gap_token = options
                         .as_ref()
                         .map(|table| table.get::<Option<String>>("gap_token"))
                         .transpose()?
                         .flatten()
-                        .unwrap_or_else(|| "text.muted".to_string());
+                        .unwrap_or_else(|| tokens::TEXT_MUTED.to_string());
                     let fill_token = crate::terminal::frontend::styled::Token::new(fill_token);
                     let gap_token = crate::terminal::frontend::styled::Token::new(gap_token);
                     let fitted = crate::terminal::frontend::styled::fit_spans_right(

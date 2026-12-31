@@ -17,46 +17,118 @@ use unicode_width::UnicodeWidthStr;
 use super::link::Link;
 use crate::sanitize::{sanitize_cow, sanitize_text};
 
-/// Initial semantic tokens (theme selection is Phase 8B's job).
-pub mod tokens {
-    pub const TEXT_PRIMARY: &str = "text.primary";
-    pub const TEXT_SECONDARY: &str = "text.secondary";
-    pub const TEXT_MUTED: &str = "text.muted";
-    pub const ACCENT: &str = "accent";
-    pub const SUCCESS: &str = "success";
-    pub const WARNING: &str = "warning";
-    pub const ERROR: &str = "error";
-    pub const COMPOSER_BORDER: &str = "composer.border";
-    pub const COMPOSER_PROMPT: &str = "composer.prompt";
-    pub const COMPOSER_PLACEHOLDER: &str = "composer.placeholder";
-    pub const MESSAGE_USER: &str = "message.user";
-    pub const MESSAGE_ASSISTANT: &str = "message.assistant";
-    pub const MESSAGE_THINKING: &str = "message.thinking";
-    pub const TOOL_NAME: &str = "tool.name";
-    pub const TOOL_ARGUMENT: &str = "tool.argument";
-    pub const TOOL_RUNNING: &str = "tool.running";
-    pub const TOOL_SUCCESS: &str = "tool.success";
-    pub const TOOL_ERROR: &str = "tool.error";
-    pub const TOOL_READ: &str = "tool.read";
-    pub const TOOL_SHELL: &str = "tool.shell";
-    pub const TOOL_EDIT: &str = "tool.edit";
-    pub const TOOL_WRITE: &str = "tool.write";
-    pub const TOOL_CODEMODE: &str = "tool.codemode";
-    pub const DIFF_ADDED: &str = "diff.added";
-    pub const DIFF_REMOVED: &str = "diff.removed";
-    pub const DIFF_ADDED_BACKGROUND: &str = "diff.addedBackground";
-    pub const DIFF_REMOVED_BACKGROUND: &str = "diff.removedBackground";
-    pub const DIFF_ADDED_EMPHASIS: &str = "diff.addedEmphasis";
-    pub const DIFF_REMOVED_EMPHASIS: &str = "diff.removedEmphasis";
-    pub const MARKDOWN_HEADING: &str = "markdown.heading";
-    pub const MARKDOWN_LINK: &str = "markdown.link";
-    pub const MARKDOWN_CODE: &str = "markdown.code";
-    pub const MARKDOWN_INLINE_CODE: &str = "markdown.inlineCode";
-    pub const SYNTAX_KEYWORD: &str = "syntax.keyword";
-    pub const SYNTAX_STRING: &str = "syntax.string";
-    pub const SYNTAX_COMMENT: &str = "syntax.comment";
-    pub const SYNTAX_FUNCTION: &str = "syntax.function";
-    pub const SYNTAX_TYPE: &str = "syntax.type";
+/// The semantic roles Mote's UI accepts, each named once: the table gives the
+/// string constant in [`tokens`] and the [`SemanticToken`] variant.
+macro_rules! semantic_tokens {
+    ($( $variant:ident => $constant:ident = $name:literal, )+) => {
+        /// The name each semantic token uses in themes and UI configuration.
+        pub mod tokens {
+            $( pub const $constant: &str = $name; )+
+        }
+
+        /// A semantic colour role that Mote's UI configuration may name.
+        ///
+        /// A [`Token`] stays open because a theme may define its own name; this
+        /// is the closed set the hook configurations are checked against.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum SemanticToken {
+            $( $variant, )+
+        }
+
+        impl SemanticToken {
+            /// Every token a Mote UI hook accepts.
+            pub const ALL: &'static [SemanticToken] = &[$( SemanticToken::$variant, )+];
+
+            /// The name a theme uses for it.
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $( SemanticToken::$variant => tokens::$constant, )+
+                }
+            }
+
+            /// The token named `name`, or `None` when no hook accepts it.
+            pub fn from_name(name: &str) -> Option<SemanticToken> {
+                Self::ALL
+                    .iter()
+                    .copied()
+                    .find(|token| token.as_str() == name)
+            }
+        }
+    };
+}
+
+semantic_tokens! {
+    TextPrimary => TEXT_PRIMARY = "text.primary",
+    TextSecondary => TEXT_SECONDARY = "text.secondary",
+    TextMuted => TEXT_MUTED = "text.muted",
+    Accent => ACCENT = "accent",
+    Success => SUCCESS = "success",
+    Warning => WARNING = "warning",
+    Error => ERROR = "error",
+    ComposerBorder => COMPOSER_BORDER = "composer.border",
+    ComposerPrompt => COMPOSER_PROMPT = "composer.prompt",
+    ComposerPlaceholder => COMPOSER_PLACEHOLDER = "composer.placeholder",
+    MessageUser => MESSAGE_USER = "message.user",
+    MessageUserBackground => MESSAGE_USER_BACKGROUND = "message.userBackground",
+    MessageAssistant => MESSAGE_ASSISTANT = "message.assistant",
+    MessageThinking => MESSAGE_THINKING = "message.thinking",
+    ToolName => TOOL_NAME = "tool.name",
+    ToolArgument => TOOL_ARGUMENT = "tool.argument",
+    ToolRunning => TOOL_RUNNING = "tool.running",
+    ToolSuccess => TOOL_SUCCESS = "tool.success",
+    ToolError => TOOL_ERROR = "tool.error",
+    ToolRead => TOOL_READ = "tool.read",
+    ToolShell => TOOL_SHELL = "tool.shell",
+    ToolEdit => TOOL_EDIT = "tool.edit",
+    ToolWrite => TOOL_WRITE = "tool.write",
+    ToolCodeMode => TOOL_CODEMODE = "tool.codemode",
+    ToolPendingBackground => TOOL_PENDING_BACKGROUND = "tool.pendingBackground",
+    ToolSuccessBackground => TOOL_SUCCESS_BACKGROUND = "tool.successBackground",
+    ToolErrorBackground => TOOL_ERROR_BACKGROUND = "tool.errorBackground",
+    DiffAdded => DIFF_ADDED = "diff.added",
+    DiffRemoved => DIFF_REMOVED = "diff.removed",
+    DiffAddedBackground => DIFF_ADDED_BACKGROUND = "diff.addedBackground",
+    DiffRemovedBackground => DIFF_REMOVED_BACKGROUND = "diff.removedBackground",
+    DiffAddedEmphasis => DIFF_ADDED_EMPHASIS = "diff.addedEmphasis",
+    DiffRemovedEmphasis => DIFF_REMOVED_EMPHASIS = "diff.removedEmphasis",
+    MarkdownHeading => MARKDOWN_HEADING = "markdown.heading",
+    MarkdownLink => MARKDOWN_LINK = "markdown.link",
+    MarkdownCode => MARKDOWN_CODE = "markdown.code",
+    MarkdownInlineCode => MARKDOWN_INLINE_CODE = "markdown.inlineCode",
+    SyntaxKeyword => SYNTAX_KEYWORD = "syntax.keyword",
+    SyntaxString => SYNTAX_STRING = "syntax.string",
+    SyntaxComment => SYNTAX_COMMENT = "syntax.comment",
+    SyntaxFunction => SYNTAX_FUNCTION = "syntax.function",
+    SyntaxType => SYNTAX_TYPE = "syntax.type",
+}
+
+impl SemanticToken {
+    /// Whether it names a background role rather than a foreground one.
+    pub const fn is_background(self) -> bool {
+        matches!(
+            self,
+            Self::MessageUserBackground
+                | Self::ToolPendingBackground
+                | Self::ToolSuccessBackground
+                | Self::ToolErrorBackground
+                | Self::DiffAddedBackground
+                | Self::DiffRemovedBackground
+                | Self::DiffAddedEmphasis
+                | Self::DiffRemovedEmphasis
+        )
+    }
+}
+
+impl fmt::Display for SemanticToken {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl From<SemanticToken> for Token {
+    fn from(token: SemanticToken) -> Token {
+        Token::new(token.as_str())
+    }
 }
 
 /// A semantic role token. Unknown/custom tokens are preserved for themes
@@ -1860,5 +1932,42 @@ mod tests {
         assert_eq!(text[4], "| two  |");
         assert_eq!(text[5], "|      |");
         assert_eq!(text[6], "+------+");
+    }
+
+    #[test]
+    fn semantic_token_names_round_trip_and_are_unique() {
+        let mut names = std::collections::BTreeSet::new();
+        for token in SemanticToken::ALL {
+            let name = token.as_str();
+            assert!(names.insert(name), "duplicate semantic token {name}");
+            assert_eq!(SemanticToken::from_name(name), Some(*token), "{name}");
+            assert_eq!(token.to_string(), name);
+            let suffix_says_background = name.ends_with("Background")
+                || name.ends_with(".background")
+                || name.ends_with("Emphasis")
+                || name.ends_with(".emphasis");
+            assert_eq!(token.is_background(), suffix_says_background, "{name}");
+        }
+        assert_eq!(SemanticToken::ALL.len(), 42);
+        assert_eq!(SemanticToken::from_name("tool.unknown"), None);
+    }
+
+    #[test]
+    fn semantic_tokens_include_tool_roles_and_diff_emphasis() {
+        for token in [
+            "tool.read",
+            "tool.shell",
+            "tool.edit",
+            "tool.write",
+            "tool.codemode",
+            "diff.addedEmphasis",
+            "diff.removedEmphasis",
+            "markdown.inlineCode",
+        ] {
+            assert!(
+                SemanticToken::from_name(token).is_some(),
+                "{token} must be accepted"
+            );
+        }
     }
 }

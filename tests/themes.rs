@@ -20,13 +20,13 @@ use mote::terminal::frontend::render::markdown::{
     MarkdownStream, MarkdownStyle, parse_style_choices, render,
 };
 use mote::terminal::frontend::theme::{
-    BUNDLED_THEME_NAMES, ColorCapability, DEFAULT_THEME, SEMANTIC_TOKENS, ThemeCatalog,
-    ThemePicker, ThemeSession, load_preference, preference_path, save_preference,
+    BUNDLED_THEME_NAMES, ColorCapability, DEFAULT_THEME, ThemeCatalog, ThemePicker, ThemeSession,
+    load_preference, preference_path, save_preference,
 };
 use mote::terminal::{
     Attached, Attributes, CaptureSink, Color, InputEvent, LoopConfig, ManualClock, OutputSink,
-    Palette, QueueInput, RatatuiSink, ResolvedStyle, SessionPort, SharedQueueInput, TerminalCore,
-    Token, TraceEntry, WriteKind, run_terminal_with_theme, tokens,
+    Palette, QueueInput, RatatuiSink, ResolvedStyle, SemanticToken, SessionPort, SharedQueueInput,
+    TerminalCore, Token, TraceEntry, WriteKind, run_terminal_with_theme, tokens,
 };
 
 use crate::writer;
@@ -135,7 +135,8 @@ async fn bundled_themes_cover_every_semantic_token_and_terminal_theme_uses_ansi(
         let styles = catalog
             .resolve(name)
             .unwrap_or_else(|error| panic!("{name} resolves: {error}"));
-        for token in SEMANTIC_TOKENS {
+        for token in SemanticToken::ALL {
+            let token = token.as_str();
             assert!(styles.contains_key(token), "{name} misses {token}");
         }
         assert!(catalog.diagnostics().is_empty());

@@ -19,7 +19,7 @@ use mote::terminal::frontend::picker::{
     ProviderOverview, masked_prompt_frame, parse_picker_style,
 };
 use mote::terminal::frontend::session_port::SessionAppearance;
-use mote::terminal::frontend::styled::{Padding, display_width};
+use mote::terminal::frontend::styled::{Padding, SemanticToken, display_width};
 use mote::terminal::frontend::ui::{
     StatusDisplay, StatusPresentation, UiBridge, render_status_frame,
 };
@@ -196,8 +196,8 @@ fn composer_and_picker_structured_style_parse_and_validate_tokens() {
         panic!("structured composer");
     };
     assert_eq!(config.placeholder, "Say something");
-    assert_eq!(config.tokens.placeholder, "warning");
-    assert_eq!(config.tokens.prompt, "success");
+    assert_eq!(config.tokens.placeholder, SemanticToken::Warning);
+    assert_eq!(config.tokens.prompt, SemanticToken::Success);
     assert!(!config.border);
     assert!(
         parse_composer_style(&json!({"tokens": {"prompt": "made.up"}}))
@@ -213,7 +213,10 @@ fn composer_and_picker_structured_style_parse_and_validate_tokens() {
     let ComposerStyle::Structured(banded) = banded else {
         panic!("background/padding configure the structured composer");
     };
-    assert_eq!(banded.background.as_deref(), Some("message.userBackground"));
+    assert_eq!(
+        banded.background,
+        Some(SemanticToken::MessageUserBackground)
+    );
     assert_eq!(banded.padding, Padding::new(1, 2, 0, 3));
     let spaced = parse_composer_style(&json!({"gap_above": 1})).unwrap();
     let ComposerStyle::Structured(spaced) = spaced else {
@@ -260,7 +263,7 @@ fn composer_and_picker_structured_style_parse_and_validate_tokens() {
     };
     assert_eq!(config.title, "Models");
     assert_eq!(config.marker_selected, ">");
-    assert_eq!(config.tokens.highlight, "warning");
+    assert_eq!(config.tokens.highlight, SemanticToken::Warning);
     assert!(
         parse_picker_style(&json!({"tokens": {"hint": "not-a-token"}}))
             .unwrap_err()

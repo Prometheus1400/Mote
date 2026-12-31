@@ -66,7 +66,9 @@ use crate::terminal::frontend::shown::ShownAs;
 use crate::terminal::frontend::spacing::{
     BlockKind, TranscriptStyle, is_unpainted_blank, place_block,
 };
-use crate::terminal::frontend::styled::{self, Span, StyledLine, Token, to_plain_lines, tokens};
+use crate::terminal::frontend::styled::{
+    self, SemanticToken, Span, StyledLine, Token, to_plain_lines, tokens,
+};
 use crate::terminal::frontend::theme::ThemePicker;
 use crate::terminal::frontend::tool_presentation::ToolPresentation;
 use crate::terminal::frontend::views::ViewInput;
@@ -4751,9 +4753,9 @@ impl TerminalCore {
             border: false,
             menu_rows: 0,
             tokens: ComposerTokens {
-                prompt: tokens::COMPOSER_PROMPT.to_string(),
-                text: tokens::COMPOSER_PROMPT.to_string(),
-                continuation: tokens::COMPOSER_PROMPT.to_string(),
+                prompt: SemanticToken::ComposerPrompt,
+                text: SemanticToken::ComposerPrompt,
+                continuation: SemanticToken::ComposerPrompt,
                 ..ComposerTokens::default()
             },
             ..ComposerPresentation::default()

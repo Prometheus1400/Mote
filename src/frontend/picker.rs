@@ -12,7 +12,7 @@ use anyhow::Context as _;
 use serde_json::Value as JsonValue;
 
 use super::composer::clip_styled_line;
-use super::styled::{Alignment, Attributes, Caret, Span, StyledLine, Token};
+use super::styled::{Alignment, Attributes, Caret, SemanticToken, Span, StyledLine, Token, tokens};
 use crate::terminal::frontend::render::wrap_line;
 
 /// Snapshot of provider choices shown by `/models` and `/model`.
@@ -425,35 +425,35 @@ impl MaskedPrompt {
 /// the scrolling window; Lua chooses markers, labels and semantic tokens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PickerTokens {
-    pub title: String,
-    pub query_prefix: String,
-    pub query_text: String,
-    pub marker_selected: String,
-    pub marker_unselected: String,
-    pub group: String,
-    pub model: String,
+    pub title: SemanticToken,
+    pub query_prefix: SemanticToken,
+    pub query_text: SemanticToken,
+    pub marker_selected: SemanticToken,
+    pub marker_unselected: SemanticToken,
+    pub group: SemanticToken,
+    pub model: SemanticToken,
     /// The name in the selected row. The same as the others when missing.
-    pub selected: Option<String>,
-    pub provider: String,
-    pub account: String,
-    pub connection: String,
-    pub state: String,
-    pub unavailable: String,
-    pub badge_current: String,
-    pub badge_default: String,
-    pub badge_unavailable: String,
-    pub highlight: String,
-    pub empty: String,
-    pub hint: String,
+    pub selected: Option<SemanticToken>,
+    pub provider: SemanticToken,
+    pub account: SemanticToken,
+    pub connection: SemanticToken,
+    pub state: SemanticToken,
+    pub unavailable: SemanticToken,
+    pub badge_current: SemanticToken,
+    pub badge_default: SemanticToken,
+    pub badge_unavailable: SemanticToken,
+    pub highlight: SemanticToken,
+    pub empty: SemanticToken,
+    pub hint: SemanticToken,
 }
 
 impl PickerTokens {
     /// The token of the name in a row.
-    pub fn name(&self, selected: bool, available: bool) -> &str {
-        match &self.selected {
-            _ if !available => &self.unavailable,
+    pub fn name(&self, selected: bool, available: bool) -> SemanticToken {
+        match self.selected {
+            _ if !available => self.unavailable,
             Some(token) if selected => token,
-            _ => &self.model,
+            _ => self.model,
         }
     }
 }
@@ -461,25 +461,25 @@ impl PickerTokens {
 impl Default for PickerTokens {
     fn default() -> Self {
         PickerTokens {
-            title: "text.secondary".to_string(),
-            query_prefix: "composer.prompt".to_string(),
-            query_text: "text.primary".to_string(),
-            marker_selected: "accent".to_string(),
-            marker_unselected: "text.muted".to_string(),
-            group: "accent".to_string(),
-            model: "text.primary".to_string(),
+            title: SemanticToken::TextSecondary,
+            query_prefix: SemanticToken::ComposerPrompt,
+            query_text: SemanticToken::TextPrimary,
+            marker_selected: SemanticToken::Accent,
+            marker_unselected: SemanticToken::TextMuted,
+            group: SemanticToken::Accent,
+            model: SemanticToken::TextPrimary,
             selected: None,
-            provider: "text.secondary".to_string(),
-            account: "text.secondary".to_string(),
-            connection: "text.muted".to_string(),
-            state: "success".to_string(),
-            unavailable: "error".to_string(),
-            badge_current: "accent".to_string(),
-            badge_default: "success".to_string(),
-            badge_unavailable: "error".to_string(),
-            highlight: "accent".to_string(),
-            empty: "text.muted".to_string(),
-            hint: "text.muted".to_string(),
+            provider: SemanticToken::TextSecondary,
+            account: SemanticToken::TextSecondary,
+            connection: SemanticToken::TextMuted,
+            state: SemanticToken::Success,
+            unavailable: SemanticToken::Error,
+            badge_current: SemanticToken::Accent,
+            badge_default: SemanticToken::Success,
+            badge_unavailable: SemanticToken::Error,
+            highlight: SemanticToken::Accent,
+            empty: SemanticToken::TextMuted,
+            hint: SemanticToken::TextMuted,
         }
     }
 }
@@ -609,9 +609,9 @@ impl PickerPresentation {
                 let token = value
                     .as_str()
                     .with_context(|| format!("picker token '{key}' must be a string"))?;
-                if !super::ui::valid_semantic_token(token) {
-                    anyhow::bail!("picker token '{key}' references unknown token '{token}'");
-                }
+                let token = SemanticToken::from_name(token).ok_or_else(|| {
+                    anyhow::anyhow!("picker token '{key}' references unknown token '{token}'")
+                })?;
                 let slot = match key.as_str() {
                     "title" => &mut config.tokens.title,
                     "query_prefix" => &mut config.tokens.query_prefix,
@@ -620,7 +620,7 @@ impl PickerPresentation {
                     "marker_unselected" => &mut config.tokens.marker_unselected,
                     "group" => &mut config.tokens.group,
                     "model" => &mut config.tokens.model,
-                    "selected" => config.tokens.selected.get_or_insert_with(String::new),
+                    "selected" => config.tokens.selected.insert(token),
                     "provider" => &mut config.tokens.provider,
                     "account" => &mut config.tokens.account,
                     "connection" => &mut config.tokens.connection,
@@ -634,7 +634,7 @@ impl PickerPresentation {
                     "hint" => &mut config.tokens.hint,
                     other => anyhow::bail!("picker unknown token role '{other}'"),
                 };
-                *slot = token.to_string();
+                *slot = token;
             }
         }
         Ok(config)
@@ -675,7 +675,7 @@ pub(super) fn picker_line(spans: Vec<Span>) -> StyledLine {
 pub(super) fn highlight_spans(
     spans: Vec<Span>,
     terms: &[String],
-    token: &str,
+    token: SemanticToken,
     attributes: Attributes,
 ) -> Vec<Span> {
     if terms.is_empty() {
@@ -725,7 +725,7 @@ pub(super) fn highlight_spans(
             if is_match {
                 out.push(Span {
                     text,
-                    token: Token::new(token),
+                    token: Token::from(token),
                     attributes,
                     background: span.background.clone(),
                     url: span.url.clone(),
@@ -757,7 +757,7 @@ impl ModelPicker {
         let title_text = sanitize_text(&presentation.title);
         let title = picker_line(vec![Span::new(
             title_text.clone(),
-            Token::new(presentation.tokens.title.clone()),
+            Token::from(presentation.tokens.title),
         )]);
         let title = clip_styled_line(&title, width);
         let query_prefix = truncate_tail(
@@ -770,20 +770,14 @@ impl ModelPicker {
             .saturating_sub(1);
         let query_text = truncate_tail(&sanitize_text(self.query()), query_budget);
         let query = picker_line(vec![
-            Span::new(
-                query_prefix,
-                Token::new(presentation.tokens.query_prefix.clone()),
-            ),
-            Span::new(
-                query_text,
-                Token::new(presentation.tokens.query_text.clone()),
-            ),
-            Span::new(" ", Token::new(presentation.tokens.query_text.clone()))
+            Span::new(query_prefix, Token::from(presentation.tokens.query_prefix)),
+            Span::new(query_text, Token::from(presentation.tokens.query_text)),
+            Span::new(" ", Token::from(presentation.tokens.query_text))
                 .with_attributes(Attributes::caret(Caret::Default)),
         ]);
         let hint = picker_line(vec![Span::new(
             sanitize_text(&presentation.hint),
-            Token::new(presentation.tokens.hint.clone()),
+            Token::from(presentation.tokens.hint),
         )]);
         let hint = clip_styled_line(&hint, width);
 
@@ -824,7 +818,7 @@ impl ModelPicker {
             let row = clip_styled_line(
                 &picker_line(vec![Span::new(
                     sanitize_text(message),
-                    Token::new(presentation.tokens.empty.clone()),
+                    Token::from(presentation.tokens.empty),
                 )]),
                 width,
             );
@@ -871,26 +865,26 @@ impl ModelPicker {
         for (_, entries) in &groups {
             if let Some((_, first)) = entries.first() {
                 let mut header_spans = vec![
-                    Span::new("▸ ", Token::new(presentation.tokens.group.clone())),
+                    Span::new("▸ ", Token::from(presentation.tokens.group)),
                     Span::new(
                         sanitize_text(&first.provider),
-                        Token::new(presentation.tokens.provider.clone()),
+                        Token::from(presentation.tokens.provider),
                     ),
                 ];
                 if let Some(account) = &first.account_label {
                     header_spans.push(Span::new(
                         " · ",
-                        Token::new(presentation.tokens.connection.clone()),
+                        Token::from(presentation.tokens.connection),
                     ));
                     header_spans.push(Span::new(
                         sanitize_text(account),
-                        Token::new(presentation.tokens.account.clone()),
+                        Token::from(presentation.tokens.account),
                     ));
                 }
                 let header_spans = highlight_spans(
                     header_spans,
                     &terms,
-                    &presentation.tokens.highlight,
+                    presentation.tokens.highlight,
                     highlight_attrs,
                 );
                 rows.push(clip_styled_line(&picker_line(header_spans), width));
@@ -903,66 +897,61 @@ impl ModelPicker {
                     &presentation.marker_unselected
                 };
                 let marker_token = if selected {
-                    &presentation.tokens.marker_selected
+                    presentation.tokens.marker_selected
                 } else {
-                    &presentation.tokens.marker_unselected
+                    presentation.tokens.marker_unselected
                 };
                 let mut spans = vec![
                     Span::new(
                         format!("{} ", sanitize_text(marker)),
-                        Token::new(marker_token.clone()),
+                        Token::from(marker_token),
                     ),
                     Span::new(
                         sanitize_text(&entry.key.model),
-                        Token::new(
-                            presentation
-                                .tokens
-                                .name(selected, entry.available)
-                                .to_string(),
-                        ),
+                        Token::from(presentation.tokens.name(selected, entry.available)),
                     ),
-                    Span::new(" — ", Token::new(presentation.tokens.connection.clone())),
+                    Span::new(" — ", Token::from(presentation.tokens.connection)),
                     Span::new(
                         sanitize_text(&entry.provider),
-                        Token::new(presentation.tokens.provider.clone()),
+                        Token::from(presentation.tokens.provider),
                     ),
                 ];
                 if let Some(account) = &entry.account_label {
                     spans.push(Span::new(
                         " · ",
-                        Token::new(presentation.tokens.connection.clone()),
+                        Token::from(presentation.tokens.connection),
                     ));
                     spans.push(Span::new(
                         sanitize_text(account),
-                        Token::new(presentation.tokens.account.clone()),
+                        Token::from(presentation.tokens.account),
                     ));
                 }
                 if entry.key.connection != entry.provider {
                     spans.push(Span::new(
                         " · ",
-                        Token::new(presentation.tokens.connection.clone()),
+                        Token::from(presentation.tokens.connection),
                     ));
                     spans.push(Span::new(
                         sanitize_text(&entry.key.connection),
-                        Token::new(presentation.tokens.connection.clone()),
+                        Token::from(presentation.tokens.connection),
                     ));
                 }
                 if entry.available {
                     spans.push(Span::new(
                         " [available]",
-                        Token::new(presentation.tokens.state.clone()),
+                        Token::from(presentation.tokens.state),
                     ));
                 }
                 if self.current_model.as_ref() == Some(&entry.key) {
                     spans.push(Span::new(
                         format!(" {} current", sanitize_text(&presentation.marker_current)),
-                        Token::new(presentation.tokens.badge_current.clone()),
+                        Token::from(presentation.tokens.badge_current),
                     ));
                 }
                 if self.default_model.as_ref() == Some(&entry.key) {
                     spans.push(Span::new(
                         format!(" {} default", sanitize_text(&presentation.marker_default)),
-                        Token::new(presentation.tokens.badge_default.clone()),
+                        Token::from(presentation.tokens.badge_default),
                     ));
                 }
                 if !entry.available {
@@ -971,13 +960,13 @@ impl ModelPicker {
                             " {} unavailable",
                             sanitize_text(&presentation.marker_unavailable)
                         ),
-                        Token::new(presentation.tokens.badge_unavailable.clone()),
+                        Token::from(presentation.tokens.badge_unavailable),
                     ));
                 }
                 let spans = highlight_spans(
                     spans,
                     &terms,
-                    &presentation.tokens.highlight,
+                    presentation.tokens.highlight,
                     highlight_attrs,
                 );
                 if selected {
@@ -1047,16 +1036,16 @@ pub fn masked_prompt_frame(
     let bullets_width = super::styled::display_width(&bullets);
     let column = (prefix_width + bullets_width).min(width.saturating_sub(1));
     let line = picker_line(vec![
-        Span::new(prefix, Token::new("text.secondary")),
-        Span::new(bullets, Token::new("text.primary")),
-        Span::new(" ", Token::new("composer.prompt"))
+        Span::new(prefix, Token::new(tokens::TEXT_SECONDARY)),
+        Span::new(bullets, Token::new(tokens::TEXT_PRIMARY)),
+        Span::new(" ", Token::new(tokens::COMPOSER_PROMPT))
             .with_attributes(Attributes::caret(Caret::Default)),
     ]);
     let mut lines = vec![line];
     if height > 1 {
         let hint = picker_line(vec![Span::new(
             "input hidden — Enter submit · Esc cancel",
-            Token::new("text.muted"),
+            Token::new(tokens::TEXT_MUTED),
         )]);
         lines.push(clip_styled_line(&hint, width));
     }

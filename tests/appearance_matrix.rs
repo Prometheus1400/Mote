@@ -22,12 +22,12 @@ use mote::extensions::host::{self, Loaded};
 use mote::providers::catalog::management::{ModelEntry, ModelKey};
 use mote::terminal::frontend::composer::KeyStroke;
 use mote::terminal::frontend::theme::{
-    BUNDLED_THEME_NAMES, ColorCapability, DEFAULT_THEME, SEMANTIC_TOKENS, ThemeSession,
+    BUNDLED_THEME_NAMES, ColorCapability, DEFAULT_THEME, ThemeSession,
 };
 use mote::terminal::{
     Attached, CaptureSink, Color, InputEvent, LoopConfig, ManualClock, Palette, QueueInput,
-    ResolvedStyle, SessionPort, StyledLine, TypedTraceEntry, WriteKind, run_terminal_with_theme,
-    tokens,
+    ResolvedStyle, SemanticToken, SessionPort, StyledLine, TypedTraceEntry, WriteKind,
+    run_terminal_with_theme, tokens,
 };
 
 #[allow(dead_code)]
@@ -1022,7 +1022,8 @@ async fn invariants_across_sizes_all_bundled_themes_and_no_color() {
                 capability,
             );
             assert_eq!(session.active(), theme);
-            for token in SEMANTIC_TOKENS {
+            for token in SemanticToken::ALL {
+                let token = token.as_str();
                 let style = session
                     .palette()
                     .resolve(&mote::terminal::Token::new(token));
