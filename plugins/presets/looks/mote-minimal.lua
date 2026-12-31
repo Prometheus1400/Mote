@@ -109,6 +109,8 @@ return function(mote)
 			label = call.kind == "shell" and "$" or clean(call.label)
 		end
 		local argument = clean(call.argument)
+		-- A tool Mote knows nothing about has no argument, only all of them.
+		if argument == "" and verb == "" then argument = clean(call.arguments) end
 		local detail, detail_token = fold_detail(call)
 		local head = concat(
 			span(" "),

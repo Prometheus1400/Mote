@@ -45,7 +45,7 @@ These are the defaults. Give only what you want to change; a list replaces the d
 ```
 
 - `working = false` or `summary = false` leaves that row blank. `view = false` draws nothing and keeps the exports and the event.
-- `working.call = true` shows the running call instead of the tool names: its icon, from a [Nerd Font](https://www.nerdfonts.com), then the command, path or other argument that identifies it, its own time from one second on, and `+2` when two more wait. The last call stays, with a red icon if it failed, until the next reply. Give a table to change `icons` and `tokens`, by tool name.
+- `working.call = true` shows the running call instead of the tool names: its icon, from a [Nerd Font](https://www.nerdfonts.com), then its command or path, or else all its arguments, its own time from one second on, and `+2` when two more wait. The last call stays, with a red icon if it failed, until the next reply. Give a table to change `icons` and `tokens`, by tool name.
 
   ```text
   ⡠⠛ 12s · 1.2K out ·  cargo test --lib · 3s · +1

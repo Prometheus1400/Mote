@@ -152,16 +152,22 @@ return function(mote, options, helpers)
 					helpers.sp(" " .. helpers.one_line(call.argument or ""), "tool.argument"),
 				}
 			elseif loose then
-				-- Unknown and MCP tools: identifying argument, then the
-				-- summary, then the remaining arguments. Details are dropped
-				-- from the end when the row is tight, so `arguments` goes first.
+				-- Unknown and MCP tools: what was called, then the summary.
+				-- Details are dropped from the end when the row is tight, so
+				-- the arguments go before a summary only when there is no
+				-- argument to say it.
 				-- A cancelled call that its tool describes has one text as both.
 				local summary = call.summary ~= call.arguments and call.summary or ""
-				for _, piece in ipairs({
-					{ text = helpers.one_line(call.argument or ""), token = "tool.argument" },
+				local argument = helpers.one_line(call.argument or "")
+				local pieces = {
+					{ text = argument, token = "tool.argument" },
 					{ text = helpers.one_line(summary), token = "text.secondary" },
 					{ text = helpers.one_line(call.arguments or ""), token = "text.muted" },
-				}) do
+				}
+				if argument == "" then
+					pieces[2], pieces[3] = pieces[3], pieces[2]
+				end
+				for _, piece in ipairs(pieces) do
 					if piece.text ~= "" then out[#out + 1] = { helpers.sp(piece.text, piece.token) } end
 				end
 			elseif kind == "shell" and type(call.command_spans) == "table" and #call.command_spans > 0 then
@@ -333,7 +339,7 @@ return function(mote, options, helpers)
 			local part = chip(group)
 			local only = group.calls[1]
 			if #group.calls == 1 and only ~= nil and (only.kind == "generic" or only.kind == "mcp") then
-				-- One unknown or MCP call: its identifying argument, then the
+				-- One unknown or MCP call: its argument, if it has one, then the
 				-- rest. A row that is too wide falls back to the expanded form,
 				-- which drops `arguments` first.
 				local argument = helpers.one_line(only.argument or "")

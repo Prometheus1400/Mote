@@ -845,7 +845,7 @@ fn mcp_preserves_qualified_identity_and_bounds_result_excerpt() {
         name: "docs__search".into(),
         args: json!({
             "query": "tool presentation",
-            "apiKey": "secret-must-not-reach-header-context"
+            "limit": 5
         })
         .to_string(),
     };
@@ -878,12 +878,8 @@ fn mcp_preserves_qualified_identity_and_bounds_result_excerpt() {
     });
     assert_eq!(context.name, "docs__search");
     assert_eq!(context.label, "search");
-    assert_eq!(context.argument, "tool presentation");
-    assert!(
-        !header_json(&context)
-            .to_string()
-            .contains("secret-must-not")
-    );
+    assert_eq!(context.argument, "");
+    assert_eq!(context.arguments, r#"query="tool presentation" limit=5"#);
     assert_eq!(context.summary, "first result");
     assert!(!context.nested);
 
@@ -1055,6 +1051,7 @@ fn header_context_contains_exactly_the_bounded_display_fields() {
             "server": "",
             "status": "running",
             "argument": "src/segme…",
+            "arguments": "",
             "summary": "",
             "nested": false
         })

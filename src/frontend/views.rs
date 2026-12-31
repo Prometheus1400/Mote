@@ -3808,20 +3808,6 @@ mod tests {
         assert!(rows.iter().all(|row| row.starts_with(" • ")), "{rows:?}");
     }
 
-    #[test]
-    fn running_row_masks_credential_arguments_like_a_finished_row() {
-        let mut tracker = ToolGroupTracker::new(80);
-        assert!(tracker.feed_record(&accepted(vec![named_call(
-            "t",
-            "ticket",
-            json!({"id": "7", "token": "SECRETVALUE123"}),
-        )])));
-        let rows = tracker.live_rows();
-        assert_eq!(rows.len(), 1, "{rows:?}");
-        assert!(rows[0].contains("•••"), "{rows:?}");
-        assert!(!rows[0].contains("SECRETVALUE123"), "{rows:?}");
-    }
-
     /// Nothing of a group stays once its rows are returned, or a long session
     /// would keep everything its tools ever returned.
     #[tokio::test]

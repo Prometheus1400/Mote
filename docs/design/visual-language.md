@@ -89,10 +89,14 @@ Header: `glyph label argument rest  meta`.
 
 - **label**: the display hint's `label`, the MCP tool name without its server,
   or the registered name. Shell calls show `$` instead of a label.
-- **argument**: the argument that identifies the call. The display hint names
-  it; otherwise it is inferred (`path`, `command`, `query`, `url`, …, then the
-  first text argument).
-- **rest**: remaining arguments as `key=value`, muted, first to be cut.
+- **argument**: the `path` of a `read`, `edit` or `write` call and the
+  `command` of a `shell` call. No other call has one: Mote does not guess which
+  argument matters.
+- **rest**: for a call with no such argument, all of them as `key=<JSON>`, in the
+  order given, muted. First to be cut: it ends in `…`, and is left out only when
+  there is an argument to keep. This is how [pi](../../third_party/pi/README.md)
+  shows a tool it knows nothing about. Expanded output of a finished call lists
+  them under the header instead, one `key: value` to a line.
   A tool can [describe its calls](terminal-appearance.md#tools-that-describe-their-calls):
   its verb, in lower case, then stands in for the label, its subject for the
   argument, and its detail for the rest, after a `·`.
@@ -123,8 +127,7 @@ as one-row calls indented under their parent.
 
 **Calls being written.** While the model writes a call, its header holds the
 one row the call will take: the tool's name, then each argument once it is
-complete. A value still arriving is never drawn, so credentials are masked here
-too. This row uses the native look in every preset. Nothing is drawn for it
+complete. A value still arriving is never drawn. This row uses the native look in every preset. Nothing is drawn for it
 under an open group of calls.
 
 **Running calls.** A call gets its row as soon as the model names it, before it
@@ -144,9 +147,8 @@ the group above themselves, and a later call starts a new one. A redraw from
 history puts the calls in the same order. A notice does not end a group: one
 posted while calls are grouped prints above them, and a redraw draws it there.
 
-Argument values under names that look like credentials (`token`, `password`,
-`secret`, `api_key`, `authorization`) are shown as `•••`. Shell commands are
-shown as run.
+Arguments are shown as they are, secrets included, as shell commands are. Hiding
+them by name missed the ones under other names, and pi does not try.
 
 ## Messages from plugins
 

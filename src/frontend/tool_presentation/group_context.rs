@@ -260,6 +260,7 @@ fn group_call_context_raw(tool: &ToolPresentation, limits: &PresentationLimits) 
         status,
         verb,
         argument,
+        arguments,
         summary,
         exit,
         nested,
@@ -276,8 +277,6 @@ fn group_call_context_raw(tool: &ToolPresentation, limits: &PresentationLimits) 
     } else {
         "none"
     };
-    let arguments = tool.header_rest(limits);
-
     let mut context = serde_json::json!({
         "name": name,
         "label": label,
@@ -608,7 +607,15 @@ mod tests {
         let header = serde_json::to_value(tool.header_context()).expect("header serializes");
         let object = context.as_object().expect("context object");
         for key in [
-            "name", "label", "kind", "server", "status", "argument", "summary", "nested",
+            "name",
+            "label",
+            "kind",
+            "server",
+            "status",
+            "argument",
+            "arguments",
+            "summary",
+            "nested",
         ] {
             assert_eq!(object.get(key), header.get(key), "field {key}");
         }

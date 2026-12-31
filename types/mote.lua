@@ -437,8 +437,10 @@
 ---Presentation hints for one tool. Each field is optional and must be a
 ---non-empty string. `kind` must be one of the listed kinds; it applies only
 ---when the recorded arguments fit that kind, and otherwise the call stays
----`generic`. The label and argument hints still apply. Unknown fields are
----an error.
+---`generic`. The label still applies. Unknown fields are an error.
+---
+---A call of a kind Mote does not know shows all its arguments as they were
+---given.
 ---
 ---`describe` says what one call does, and every look draws it its own way. It
 ---runs whenever the call is drawn, so derive the answer from the call alone.
@@ -447,7 +449,6 @@
 ---@class MoteToolDisplay
 ---@field label? string Shown instead of the tool name.
 ---@field kind? MoteToolDisplayKind
----@field argument? string Argument name that identifies a call.
 ---@field describe? fun(call: MoteDescribeCall): MoteToolDescription?
 
 ---@class MoteDescribeCall
@@ -960,7 +961,8 @@
 ---@field server string MCP server name; empty for every other tool.
 ---@field status MoteToolStatus
 ---@field verb? string What the call does, such as "Started", when its tool describes it. `argument` and `summary` are then the tool's subject and detail.
----@field argument string Identifying argument: the declared `display.argument`, else a known name (`path`, `command`, `query`, ...), else the only or first string value. Single line, bounded.
+---@field argument string The `path` of a `read`, `edit` or `write` call, or the `command` of a `shell` call; empty for every other kind. Single line, bounded. The tool's subject when it describes the call.
+---@field arguments string Every argument as `key=<JSON>`, single line, bounded. Filled when the call has no `argument` and no code; empty otherwise. The tool's detail when it describes the call.
 ---@field summary string
 ---@field nested boolean
 ---@field exit? string
@@ -981,7 +983,6 @@
 ---@field status MoteToolStatus
 
 ---@class MoteToolGroupCall: MoteToolHeader
----@field arguments string Remaining `key=value` arguments, single line. Filled only for `generic` and `mcp` calls; empty otherwise. The tool's detail when it describes the call.
 ---@field body "diff"|"code"|"text"|"none" Which body the call has: `diff` rows, `code` (shell/codemode), `text` output, or `none`.
 ---@field path string
 ---@field command string
@@ -1674,7 +1675,7 @@ function mote.history.prompts(opts) end
 ---        type = "object",
 ---        properties = { label = { type = "string", description = "only this label" } },
 ---    },
----    display = { label = "Issues", argument = "label" },
+---    display = { label = "Issues" },
 ---    handler = function(call)
 ---        local command = "gh issue list"
 ---        local label = call.args.label
@@ -2630,7 +2631,7 @@ mote.ui = {}
 ---@field turn integer its number
 ---@field step integer  model replies in this turn so far
 ---@field pos integer position of the reply
----@field calls {id: string, name: string, argument?: string}[]  tools the model asked for, in the order they run. `argument` is the one that says what the call is about, such as its command or path, in one line of at most 200 bytes; a secret is masked
+---@field calls {id: string, name: string, argument?: string, arguments?: string}[]  tools the model asked for, in the order they run. `argument` is the `path`, `command` or `code` of one of Mote's kinds of tool; any other call has `arguments`, all of them as `key=<JSON>`. Each is one line of at most 200 bytes
 ---@field usage? MoteUsage  this reply, when the provider reported it
 ---@field turn_usage? MoteUsage  the turn so far
 ---@field model? string who replied

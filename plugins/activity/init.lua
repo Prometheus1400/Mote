@@ -149,6 +149,7 @@ return {
 					id = call.id,
 					name = call.name,
 					argument = call.argument,
+					arguments = call.arguments,
 					status = "running",
 					waiting = #calls - 1,
 				}
@@ -232,8 +233,9 @@ return {
 			local token = call.status == "failed" and style.tokens.failed
 				or style.tokens[call.name]
 				or style.tokens.other
-			local text = call.argument or call.name
-			if not known and call.argument then text = call.name .. " " .. text end
+			local subject = call.argument or call.arguments
+			local text = subject or call.name
+			if not known and subject then text = call.name .. " " .. text end
 			local tail = ""
 			if call.elapsed_ms >= 1000 then tail = opts.separator .. duration(call.elapsed_ms) end
 			if call.waiting > 0 then tail = tail .. opts.separator .. "+" .. call.waiting end

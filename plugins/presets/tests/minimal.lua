@@ -534,3 +534,10 @@ test("a tool that describes its calls keeps its detail on the line", function()
 	eq(rows, { " • folded 2 ranges  parser, store", " • search_issues repo:mote" })
 	eq(token_of(spans[1], "parser, store"), "text.muted")
 end)
+
+test("a call of an unknown tool folds to its name and arguments", function()
+	local rows = draw(start(), {
+		{ kind = "generic", label = "lookup", argument = "", arguments = 'query="retry"', status = "success" },
+	})
+	has(table.concat(rows, "\n"), 'lookup query="retry"')
+end)

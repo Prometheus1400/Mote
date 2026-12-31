@@ -56,6 +56,8 @@ return function(mote, kit, look)
 		end
 		-- A described call says the rest in the row below.
 		local argument, rest = kit.argument(call), kit.verb(call) and "" or kit.rest(call)
+		-- With no argument, the rest is all that says what was called: cut it.
+		if argument == "" then return kit.fit(concat(lead, parens("", rest, "")), width) end
 		return kit.choose(width, concat(lead, parens(argument, rest, ", ")), concat(lead, parens(argument, "", "")))
 	end
 
@@ -99,6 +101,7 @@ return function(mote, kit, look)
 			)
 		end
 		local name = { span(name_of(call), tokens.name, BOLD) }
+		if argument == "" and rest ~= "" then return kit.fit(concat(lead, name, parens("", rest, "")), width) end
 		local short = parens(argument, "", "")
 		return kit.choose(
 			width,

@@ -136,7 +136,7 @@ mote.tools.register({
         properties = { id = { type = "string" } },
         required = { "id" },
     },
-    display = { label = "Ticket", argument = "id" },
+    display = { label = "Ticket" },
     handler = function(call)
         return "ticket " .. tostring(call.args.id)
     end,
@@ -144,10 +144,10 @@ mote.tools.register({
 ```
 
 - `label` replaces the tool name in the header. Without one, MCP tools show the name without their server.
-- `argument` names the argument that identifies a call. Without it, Mote looks for `path`, `command`, `query` and similar names, then falls back to the first string.
+- Without a `kind` or `describe`, a header shows every argument as it was given, such as `Ticket id="42"`. Expanded output lists them one to a line.
 - `kind` (`read`, `edit`, `write`, `shell`, `codemode`) changes the layout, but only when the recorded arguments fit it: `read` needs `path`, `edit` needs `path`, `old` and `new`, `write` needs `path` and `content`, `shell` needs `command`, `codemode` needs `code`. Otherwise the call stays generic.
 - `describe` says what each call does, such as "Started web", so that every look can draw it well. Tools in this repository must have one, and a case in their plugin's `tests/words.lua`, such as [this one](todo/tests/words.lua). [How it works](../docs/design/terminal-appearance.md#tools-that-describe-their-calls).
-- Sensitive keys such as tokens and passwords are masked in the display, unless `describe` returns them.
+- Arguments are shown as they are, tokens and passwords included. `describe` decides what a header says instead.
 
 Change the display of a tool you do not own with `mote.ui.register_tool_display("name", { label = "..." })`. An explicit call wins over the hint given to `mote.tools.register`.
 

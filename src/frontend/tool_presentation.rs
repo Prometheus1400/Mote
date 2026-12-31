@@ -29,7 +29,7 @@ use super::spacing::{DEFAULT_GAP, is_unpainted_blank};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::call_arguments::{DisplayArguments, display_arguments};
+use crate::call_arguments::argument_line;
 use crate::contracts::{
     AgentMessage, Call, Entry, Image, Outcome, Pos, Record, Reply, Status, ToolPreview,
 };
@@ -463,14 +463,23 @@ impl ToolPresentation {
         }
     }
 
-    /// Arguments split for display from the recorded JSON object.
-    pub fn display_arguments(&self, max_bytes: usize) -> DisplayArguments {
-        let parsed: Option<Value> = serde_json::from_str(&self.raw_args).ok();
-        display_arguments(
-            parsed.as_ref().and_then(Value::as_object),
-            self.display.argument.as_deref(),
-            max_bytes,
-        )
+    /// The argument a call of a known kind is about. `None` means the call
+    /// shows all of its arguments.
+    fn known_argument(&self) -> Option<&str> {
+        match &self.input {
+            ToolInput::Read { path, .. }
+            | ToolInput::Edit { path, .. }
+            | ToolInput::Write { path, .. } => path.as_deref(),
+            ToolInput::Shell { command } => command.as_deref(),
+            // The code itself is the presentation; no argument names it.
+            ToolInput::CodeMode { code } => code.as_ref().map(|_| ""),
+            ToolInput::Generic { .. } | ToolInput::Mcp { .. } => None,
+        }
+    }
+
+    /// Whether expanded output lists the arguments one by one.
+    pub(crate) fn lists_arguments(&self) -> bool {
+        self.described.is_none() && self.known_argument().is_none()
     }
 
     /// Pair one recorded assistant call with the outcome recorded for the
@@ -515,15 +524,16 @@ impl ToolPresentation {
         }
     }
 
-    /// What follows the identifying argument in a row: the tool's own words,
-    /// or the remaining arguments of a tool Mote knows nothing about.
+    /// What follows the label and the argument in a row: the tool's own
+    /// words, or all the arguments when none is known to say what the call is
+    /// about.
     pub fn header_rest(&self, limits: &PresentationLimits) -> String {
-        match (&self.described, self.kind) {
-            (Some(described), _) => truncate_inline(&described.detail, limits.max_argument_bytes),
-            (None, ToolKind::Generic | ToolKind::Mcp) => {
-                self.display_arguments(limits.max_argument_bytes).rest
+        match &self.described {
+            Some(described) => truncate_inline(&described.detail, limits.max_argument_bytes),
+            None if self.lists_arguments() => {
+                argument_line(&self.raw_args, limits.max_argument_bytes)
             }
-            (None, _) => String::new(),
+            None => String::new(),
         }
     }
 
@@ -671,8 +681,8 @@ impl ToolPresentation {
     }
 
     /// Narrow display-only context for the `tools` UI callback. It
-    /// contains `{name, label, kind, server, status, verb, argument, summary,
-    /// nested}` plus an optional
+    /// contains `{name, label, kind, server, status, verb, argument, arguments,
+    /// summary, nested}` plus an optional
     /// formatted `exit` for shell outcomes when an exit line was recorded:
     /// bounded, single-line display strings and booleans, never raw
     /// arguments, raw results or structured tool data.
@@ -709,6 +719,7 @@ impl ToolPresentation {
                     truncate_inline(&described.verb, limits.max_argument_bytes)
                 }),
             argument,
+            arguments: self.header_rest(limits),
             summary: summary_text,
             exit,
             nested: !self.children.is_empty(),
@@ -716,26 +727,11 @@ impl ToolPresentation {
     }
 
     fn header_argument(&self, limits: &PresentationLimits) -> String {
-        if let Some(described) = &self.described {
-            return truncate_inline(&described.subject, limits.max_argument_bytes);
-        }
-        let known = match &self.input {
-            ToolInput::Read { path, .. }
-            | ToolInput::Edit { path, .. }
-            | ToolInput::Write { path, .. } => path.as_deref(),
-            ToolInput::Shell { command } => command.as_deref(),
-            // The code itself is the presentation; no argument names it.
-            ToolInput::CodeMode { code: Some(_) } => Some(""),
-            ToolInput::CodeMode { code: None }
-            | ToolInput::Generic { .. }
-            | ToolInput::Mcp { .. } => None,
+        let text = match &self.described {
+            Some(described) => described.subject.as_str(),
+            None => self.known_argument().unwrap_or_default(),
         };
-        match known {
-            Some(known) if self.display.argument.is_none() => {
-                truncate_inline(known, limits.max_argument_bytes)
-            }
-            _ => self.display_arguments(limits.max_argument_bytes).primary,
-        }
+        truncate_inline(text, limits.max_argument_bytes)
     }
 }
 
@@ -969,6 +965,10 @@ pub struct ToolHeaderContext {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub verb: String,
     pub argument: String,
+    /// All the arguments as `key=<JSON>`, when none is known to say what the
+    /// call is about. The tool's detail when it describes the call.
+    #[serde(default)]
+    pub arguments: String,
     pub summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<String>,
@@ -1699,6 +1699,13 @@ fn fallback_header(tool: &ToolPresentation, context: &ToolHeaderContext) -> Styl
         spans.push(Span::new(
             context.argument.clone(),
             Token::new(tokens::TOOL_ARGUMENT),
+        ));
+    }
+    // A described call has one text as both.
+    if !context.arguments.is_empty() && context.arguments != context.summary {
+        spans.push(Span::new(
+            format!(" {}", context.arguments),
+            Token::new(tokens::TEXT_MUTED),
         ));
     }
     if !context.summary.is_empty() {

@@ -211,8 +211,8 @@ full list and the surface hooks are in [terminal appearance](../../docs/design/t
 the active look. Its `native` layout is Mote's own rendering. `blocks` gives
 each call a header and output below it, while `summary` groups routine calls
 and shows edit previews. Ctrl+O (or F2) expands any layout in place. A
-plugin tool can provide `label`, an identifying `argument`, a layout `kind`
-and a `describe` sentence for looks. `mote.ui.register_tool_display(name, ...)`
+plugin tool can provide `label`, a layout `kind` and a `describe` sentence for
+looks. `mote.ui.register_tool_display(name, ...)`
 changes the display of a tool you do not own, while `mote.ui.register_tool_detail`
 fills an expanded body. The options and examples are in
 [the tool plugin](../../plugins/tools/README.md) and the
