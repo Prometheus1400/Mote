@@ -6,12 +6,14 @@ use std::net::TcpStream;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tempfile::TempDir;
 
 use crate::fixture_provider;
+use crate::listener::Listener;
 use fixture_provider::{FixtureProvider, SELECT};
 
 const DEFAULT_DATABASE: &str = "home/data/mote/sessions/sessions.sqlite3";
@@ -362,15 +364,16 @@ fn drop_within_limit<T: Send + 'static>(value: T) {
 }
 
 #[test]
-fn dropping_an_idle_fixture_closes_its_port() {
-    let provider = FixtureProvider::start();
-    let address = provider.addr();
-    assert!(
-        TcpStream::connect(address).is_ok(),
-        "a live fixture accepts"
-    );
-    drop_within_limit(provider);
-    assert!(TcpStream::connect(address).is_err(), "the port is closed");
+fn dropping_an_idle_listener_ends_its_thread() {
+    // The accept thread owns the handler and the socket. A port cannot be
+    // probed for this, because another test may be given it next.
+    let held = Arc::new(());
+    let in_handler = Arc::clone(&held);
+    let listener = Listener::start(move |_, _| {
+        let _keep = &in_handler;
+    });
+    drop_within_limit(listener);
+    assert_eq!(Arc::strong_count(&held), 1, "the handler is gone");
 }
 
 #[test]
