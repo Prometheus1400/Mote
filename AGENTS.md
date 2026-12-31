@@ -63,6 +63,7 @@ cargo run --locked --                       # opens Mote; connect a model with /
 - **A change to one plugin stays in `plugins/NAME/`**, its tests included, which are Lua. Other folders follow only when something it offers them changes: rows, exports, events, or an option that a look sets. If it breaks a test elsewhere that asserts how this plugin draws or behaves, that test is coupled to it: move it, don't update its expected text. ([tests/](tests/AGENTS.md))
 - **Keep native scrollback.** Finished output leaves the live area, and routine redraws never revisit it.
 - **Imported code keeps its attribution.** Record the commit, paths and changes under `third_party/`, with the licence. Codex is the first place to look for terminal code, and Pi for extension design.
+- **Never suppress a lint or weaken a lint setting only to make CI pass.** Fix the cause. If following the lint would make the code worse, put `#[expect(clippy::name, reason = "…")]` on the smallest item and give the tradeoff. Remove an expectation once it is no longer met; don't replace it with `#[allow]`. A change to lint settings, or a broad exception, is reviewed on its own merits.
 - Raise it with Kaleb when a change conflicts with one of these rules or a settled design choice.
 
 ## Worktrees
@@ -80,6 +81,8 @@ Every change reaches `main` through a pull request that is squashed into one com
 1. Push the branch and open the pull request with `gh pr create`.
 2. Wait for the `ci` and `title` checks: `gh pr checks`. Fix what fails. Never weaken a test or a check to get past it. The tests run on macOS only every night and for a release. For a change that depends on the system, run them on a Mac first, or start them with `gh workflow run rust.yml --ref BRANCH`.
 3. Merge only when Kaleb asks: `gh pr merge --squash`. Then update the main checkout with `git pull --ff-only`, and remove the worktree and the branch. Git does not see a squashed branch as merged, so this takes `git branch -D`; first check that the pull request is merged and the branch has nothing newer.
+
+**Stack pull requests that depend on each other**, with the [`gh stack` extension](https://github.com/github/gh-stack): one branch and pull request per change, each based on the one below. After changing a lower branch, run `gh stack rebase`, check the branches above again and `gh stack push`. A stack merges from the bottom, and merging a pull request takes every open one below it. So check `ci`, `title` and review for that whole range, and ask Kaleb to approve the range. Merge it with `gh stack merge NUMBER --squash`, where NUMBER is the top pull request of the range; it does not ask before merging when it is not run from a terminal, so never run it before Kaleb approves. Each pull request becomes one commit.
 
 **The title becomes the commit on `main`, and release notes will be made from those.** Write `type: What changed`, or `type(scope): What changed`, for someone who uses Mote:
 

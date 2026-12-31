@@ -15,3 +15,6 @@ Read the rules for the component even when the file sits beside its directory:
 - Keep interfaces small. Pass only the capabilities a caller needs. Prefer an enum with data on its variants to a tag and several optional fields that must agree.
 - For each spawned task, identify its owner, what stops it and who cleans up if the caller goes away. Dropping a future doesn't stop blocking work that has started.
 - Know what bounds a queue or cache and when it releases its contents. If it can grow without a limit, explain why. Check the cost of cloning or converting a large result at each boundary.
+- Parse a closed set of names once, into an enum, and derive help, completion and dispatch from it. If adding a case means finding a second list, join them. Names that users or plugins add stay open strings, and flags that vary independently stay separate.
+- Match every case of a decision, nested ones too. A wildcard arm hides the next variant.
+- A module that grows should still have one owner, one job you can name and tests for it. Past about 1,500 lines of implementation, name that job in the pull request; past 2,500, split it or say why it stays together. Move code to a private child when the child can keep its own invariant, not by widening visibility or adding a lock.
