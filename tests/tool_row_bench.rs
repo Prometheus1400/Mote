@@ -90,15 +90,20 @@ async fn cost_of_a_redraw() {
     for name in LOOKS {
         let loaded = look(name).await;
         let long = "x".repeat(100) + "\n";
-        let output: &'static str = format!(
+        let output = format!(
             "Process web (p1): running, pid 7.\nOutput:\n{}",
             long.repeat(150)
-        )
-        .leak();
+        );
         let args = json!({"action": "start", "name": "web", "command": "npm run dev"});
         for tool in ["process", "unknown"] {
             let calls: Vec<_> = (0..10)
-                .map(|_| (tool, args.clone(), Some((Status::Succeeded, output))))
+                .map(|_| {
+                    (
+                        tool,
+                        args.clone(),
+                        Some((Status::Succeeded, output.as_str())),
+                    )
+                })
                 .collect();
             let mut times = Vec::new();
             for _ in 0..50 {
