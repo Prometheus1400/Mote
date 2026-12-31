@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -140,42 +140,47 @@ enum SplitCall {
 /// adapters join instructions into the system prompt and send no extension
 /// entry.
 fn check_call_pairs(input: &[Message]) -> Result<(), SplitCall> {
+    // The current reply's calls, by ID: `true` once a result has answered it.
+    let mut answers: HashMap<&str, bool> = HashMap::new();
     let mut calls: &[Call] = &[];
-    let mut unanswered: Vec<&str> = Vec::new();
     for message in input {
         let Message::Conversation(entry) = message else {
             continue;
         };
         match entry {
-            Entry::Tool(outcome) => {
-                if let Some(index) = unanswered.iter().position(|id| *id == outcome.id) {
-                    unanswered.remove(index);
-                } else if calls.iter().any(|call| call.id == outcome.id) {
+            Entry::Tool(outcome) => match answers.get_mut(outcome.id.as_str()) {
+                None => return Err(SplitCall::Orphan(outcome.id.clone())),
+                Some(answered) if *answered => {
                     return Err(SplitCall::Duplicate(outcome.id.clone()));
-                } else {
-                    return Err(SplitCall::Orphan(outcome.id.clone()));
                 }
-            }
+                Some(answered) => *answered = true,
+            },
             Entry::User(_) | Entry::Message(_) | Entry::Assistant(_) => {
-                if let Some(id) = unanswered.first() {
-                    return Err(SplitCall::Unanswered(id.to_string()));
-                }
+                all_answered(calls, &answers)?;
+                answers.clear();
                 calls = match entry {
                     Entry::Assistant(reply) => &reply.calls,
                     _ => &[],
                 };
                 for call in calls {
-                    if unanswered.contains(&call.id.as_str()) {
+                    if answers.insert(call.id.as_str(), false).is_some() {
                         return Err(SplitCall::SharedId(call.id.clone()));
                     }
-                    unanswered.push(&call.id);
                 }
             }
             Entry::Extension(_) => {}
         }
     }
-    match unanswered.first() {
-        Some(id) => Err(SplitCall::Unanswered(id.to_string())),
+    all_answered(calls, &answers)
+}
+
+/// Names the first call of a reply, in reply order, that no result answered.
+fn all_answered(calls: &[Call], answers: &HashMap<&str, bool>) -> Result<(), SplitCall> {
+    match calls
+        .iter()
+        .find(|call| answers.get(call.id.as_str()) == Some(&false))
+    {
+        Some(call) => Err(SplitCall::Unanswered(call.id.clone())),
         None => Ok(()),
     }
 }
@@ -994,6 +999,10 @@ mod tests {
         Err(SplitCall::Duplicate(id.into()))
     }
 
+    fn shared_id(id: &str) -> Result<(), SplitCall> {
+        Err(SplitCall::SharedId(id.into()))
+    }
+
     #[test]
     fn answered_call_groups_pass() {
         for input in [
@@ -1059,6 +1068,53 @@ mod tests {
     fn a_second_result_is_named() {
         let twice = [calls(&["a"]), result("a"), result("a")];
         assert_eq!(check_call_pairs(&twice), duplicate("a"));
+    }
+
+    #[test]
+    fn the_first_unanswered_call_of_a_reply_in_reply_order_is_named() {
+        // Results may arrive in any order; the report still follows the reply.
+        let out_of_order = [calls(&["a", "b", "c"]), result("c"), result("a")];
+        assert_eq!(check_call_pairs(&out_of_order), unanswered("b"));
+        let later_answered_first = [calls(&["a", "b", "c"]), result("c"), asked("more")];
+        assert_eq!(check_call_pairs(&later_answered_first), unanswered("a"));
+        let at_the_end = [calls(&["a", "b", "c"]), result("c")];
+        assert_eq!(check_call_pairs(&at_the_end), unanswered("a"));
+    }
+
+    #[test]
+    fn a_shared_id_is_named_at_its_first_repeat_in_call_order() {
+        let second_pair = [calls(&["a", "b", "b", "a"])];
+        assert_eq!(check_call_pairs(&second_pair), shared_id("b"));
+        // Found when the reply arrives, before any result after it.
+        let before_results = [calls(&["a", "a"]), result("b")];
+        assert_eq!(check_call_pairs(&before_results), shared_id("a"));
+    }
+
+    #[test]
+    fn a_second_result_and_an_unknown_result_are_named_in_input_order() {
+        let unknown_then_second = [calls(&["a"]), result("a"), result("b"), result("a")];
+        assert_eq!(check_call_pairs(&unknown_then_second), orphan("b"));
+        let second_then_unknown = [calls(&["a"]), result("a"), result("a"), result("b")];
+        assert_eq!(check_call_pairs(&second_then_unknown), duplicate("a"));
+    }
+
+    #[test]
+    fn an_id_reused_by_a_later_reply_is_checked_against_that_reply() {
+        let open_again = [calls(&["a"]), result("a"), calls(&["a"])];
+        assert_eq!(check_call_pairs(&open_again), unanswered("a"));
+        // The earlier reply's answered call does not answer the later one.
+        let answered_by_old_reply = [calls(&["a"]), result("a"), calls(&["b"]), result("a")];
+        assert_eq!(check_call_pairs(&answered_by_old_reply), orphan("a"));
+    }
+
+    #[test]
+    fn the_first_problem_in_input_order_is_named() {
+        let orphan_before_end = [calls(&["a", "b"]), result("x")];
+        assert_eq!(check_call_pairs(&orphan_before_end), orphan("x"));
+        let boundary_before_shared = [calls(&["a"]), asked("more"), calls(&["b", "b"])];
+        assert_eq!(check_call_pairs(&boundary_before_shared), unanswered("a"));
+        let duplicate_before_end = [calls(&["a", "b"]), result("b"), result("b"), result("a")];
+        assert_eq!(check_call_pairs(&duplicate_before_end), duplicate("b"));
     }
 
     #[tokio::test]
