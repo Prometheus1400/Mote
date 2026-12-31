@@ -509,7 +509,7 @@ impl StyledBlock {
                 .collect()
         };
         let last = content_lines.len().saturating_sub(1);
-        let make_row = |content_glyphs: Vec<StyledGlyph>, background: Option<Token>| {
+        let make_row = |content: Vec<Span>, background: Option<Token>| {
             let mut spans = Vec::new();
             if has_border {
                 spans.push(Span::new(vertical.to_string(), border_token.clone()));
@@ -517,7 +517,7 @@ impl StyledBlock {
             if pad_left > 0 {
                 spans.push(Span::new(" ".repeat(pad_left), Token::default()));
             }
-            spans.extend(glyphs_to_spans(&content_glyphs));
+            spans.extend(content);
             if pad_right > 0 {
                 spans.push(Span::new(" ".repeat(pad_right), Token::default()));
             }
@@ -533,14 +533,14 @@ impl StyledBlock {
         };
         for (index, line) in content_lines.into_iter().enumerate() {
             let fitted = if content_width > 0 {
-                fit_glyphs(&line, content_width)
+                fit_spans(&line, content_width)
             } else {
                 Vec::new()
             };
             out.push(make_row(fitted, line.background.clone()));
             if let (Some(rule), true) = (&self.separator, index < last) {
                 let fitted = if content_width > 0 {
-                    fit_glyphs(&rule_line(rule, content_width), content_width)
+                    fit_spans(&rule_line(rule, content_width), content_width)
                 } else {
                     Vec::new()
                 };
@@ -557,28 +557,28 @@ impl StyledBlock {
     }
 }
 
-/// Fit a line's sanitized glyphs into exactly `width` cells, preserving
+/// Fit a line's sanitized text into exactly `width` cells, preserving
 /// tokens/attributes/backgrounds, alignment and line padding.
-fn fit_glyphs(line: &StyledLine, width: usize) -> Vec<StyledGlyph> {
+fn fit_spans(line: &StyledLine, width: usize) -> Vec<Span> {
     let width = width.max(1);
-    let blank = || StyledGlyph {
-        text: " ".to_string(),
-        width: 1,
-        style: GlyphStyle {
-            token: Token::default(),
-            attributes: Attributes::NONE,
-            background: line.background.clone(),
-            url: None,
-        },
+    let fill = Span {
+        background: line.background.clone(),
+        ..Span::new("", Token::default())
     };
-    let mut slots: Vec<Option<StyledGlyph>> = (0..width).map(|_| Some(blank())).collect();
+    let blank = StyledGlyph {
+        text: " ",
+        width: 1,
+        style: &fill,
+    };
+    let joined = JoinedSpans::new(&line.spans);
+    let mut slots = vec![Some(blank); width];
     let left = line.padding.left.min(width);
     let right = line.padding.right.min(width - left);
     let content_width = width - left - right;
     if content_width == 0 {
-        return slots.into_iter().flatten().collect();
+        return glyphs_to_spans(&slots.into_iter().flatten().collect::<Vec<_>>());
     }
-    let glyphs = flattened_glyphs(line);
+    let glyphs = joined.glyphs();
     let mut kept = Vec::new();
     let mut used = 0usize;
     for glyph in glyphs {
@@ -612,7 +612,7 @@ fn fit_glyphs(line: &StyledLine, width: usize) -> Vec<StyledGlyph> {
         }
         column += glyph_width;
     }
-    slots.into_iter().flatten().collect()
+    glyphs_to_spans(&slots.into_iter().flatten().collect::<Vec<_>>())
 }
 
 /// The text of `lines` with `‸` before the cell that holds the caret, so that a
@@ -739,64 +739,62 @@ pub fn sanitize_styled_lines(lines: &[StyledLine]) -> Vec<StyledLine> {
         .collect()
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct GlyphStyle {
-    token: Token,
-    attributes: Attributes,
-    background: Option<Token>,
-    url: Option<Link>,
-}
-
-#[derive(Clone, Debug)]
-struct StyledGlyph {
-    text: String,
+/// One grapheme of a line. It borrows its text and its style, so that laying
+/// out a long line allocates a few times and not once or more for each of its
+/// characters.
+#[derive(Clone, Copy, Debug)]
+struct StyledGlyph<'a> {
+    text: &'a str,
     width: usize,
-    style: GlyphStyle,
+    /// The span that gives the style. Its text is not this glyph's.
+    style: &'a Span,
 }
 
-fn flattened_glyphs(line: &StyledLine) -> Vec<StyledGlyph> {
-    // Concatenate sanitized span text, remembering the style of each
-    // char's span. Grapheme segmentation runs over the concatenation so
-    // combining marks / emoji sequences split across span boundaries
-    // stay whole; the first char's style owns the grapheme.
-    let mut combined = String::new();
-    let mut char_styles: Vec<GlyphStyle> = Vec::new();
-    for span in &line.spans {
-        let clean = sanitize_cow(&span.text);
-        for ch in clean.chars() {
-            combined.push(ch);
-            char_styles.push(GlyphStyle {
-                token: span.token.clone(),
-                attributes: span.attributes,
-                background: span.background.clone(),
-                url: span.url.clone(),
+/// The sanitized text of a line's spans in one piece, so that combining marks
+/// and emoji sequences split across span boundaries stay whole.
+struct JoinedSpans<'a> {
+    text: String,
+    /// Each span that has text, and where its part of `text` ends.
+    spans: Vec<(usize, &'a Span)>,
+}
+
+impl<'a> JoinedSpans<'a> {
+    fn new(spans: &'a [Span]) -> JoinedSpans<'a> {
+        let mut text = String::with_capacity(spans.iter().map(|span| span.text.len()).sum());
+        let mut ends = Vec::with_capacity(spans.len());
+        for span in spans {
+            let start = text.len();
+            text.push_str(&sanitize_cow(&span.text));
+            if text.len() > start {
+                ends.push((text.len(), span));
+            }
+        }
+        JoinedSpans { text, spans: ends }
+    }
+
+    /// The graphemes, each in the style of the span it starts in.
+    fn glyphs(&self) -> Vec<StyledGlyph<'_>> {
+        // There is at most one grapheme for each byte. The capacity is rounded
+        // up because an open paragraph is wrapped again for each delta, a
+        // little longer each time: the allocator reuses a freed block for a
+        // request of the same size, and keeps one of each size otherwise.
+        let mut glyphs = Vec::with_capacity(self.text.len().next_power_of_two());
+        let mut span = 0usize;
+        for (start, grapheme) in self.text.grapheme_indices(true) {
+            while self.spans[span].0 <= start {
+                span += 1;
+            }
+            glyphs.push(StyledGlyph {
+                text: grapheme,
+                width: UnicodeWidthStr::width(grapheme),
+                style: self.spans[span].1,
             });
         }
+        glyphs
     }
-    let mut glyphs = Vec::new();
-    let mut char_index = 0usize;
-    for grapheme in combined.graphemes(true) {
-        let char_count = grapheme.chars().count();
-        let style = char_styles
-            .get(char_index)
-            .cloned()
-            .unwrap_or_else(|| GlyphStyle {
-                token: Token::default(),
-                attributes: Attributes::NONE,
-                background: None,
-                url: None,
-            });
-        char_index += char_count;
-        glyphs.push(StyledGlyph {
-            text: grapheme.to_string(),
-            width: UnicodeWidthStr::width(grapheme),
-            style,
-        });
-    }
-    glyphs
 }
 
-fn glyphs_to_spans(glyphs: &[StyledGlyph]) -> Vec<Span> {
+fn glyphs_to_spans(glyphs: &[StyledGlyph<'_>]) -> Vec<Span> {
     let mut spans: Vec<Span> = Vec::new();
     for glyph in glyphs {
         match spans.last_mut() {
@@ -806,10 +804,10 @@ fn glyphs_to_spans(glyphs: &[StyledGlyph]) -> Vec<Span> {
                     && last.background == glyph.style.background
                     && last.url == glyph.style.url =>
             {
-                last.text.push_str(&glyph.text);
+                last.text.push_str(glyph.text);
             }
             _ => spans.push(Span {
-                text: glyph.text.clone(),
+                text: glyph.text.to_string(),
                 token: glyph.style.token.clone(),
                 attributes: glyph.style.attributes,
                 background: glyph.style.background.clone(),
@@ -826,7 +824,7 @@ fn glyphs_to_spans(glyphs: &[StyledGlyph]) -> Vec<Span> {
 // `codex-rs/tui/src/bottom_pane/textarea/wrapping.rs` (breakable/hangable
 // whitespace, preserved indentation and trailing spaces) and
 // `codex-rs/tui/src/wrapping.rs` (URL recognition and word-boundary
-// wrapping). Modified for Mote's owned span/glyph model: no textwrap or url
+// wrapping). Modified for Mote's span/glyph model: no textwrap or url
 // dependency, styles stay attached to graphemes across span boundaries, and
 // overlong tokens hard-break only when they cannot fit an entire row.
 fn is_breakable_space(ch: char) -> bool {
@@ -841,15 +839,15 @@ fn is_hangable_space(ch: char) -> bool {
         )
 }
 
-fn glyph_is_breakable_space(glyph: &StyledGlyph) -> bool {
+fn glyph_is_breakable_space(glyph: &StyledGlyph<'_>) -> bool {
     !glyph.text.is_empty() && glyph.text.chars().all(is_breakable_space)
 }
 
-fn glyph_is_hangable_space(glyph: &StyledGlyph) -> bool {
+fn glyph_is_hangable_space(glyph: &StyledGlyph<'_>) -> bool {
     !glyph.text.is_empty() && glyph.text.chars().all(is_hangable_space)
 }
 
-fn glyph_ends_soft_word_break(glyph: &StyledGlyph) -> bool {
+fn glyph_ends_soft_word_break(glyph: &StyledGlyph<'_>) -> bool {
     glyph
         .text
         .chars()
@@ -988,15 +986,15 @@ fn is_url_like_token(raw_token: &str) -> bool {
     !token.is_empty() && (has_valid_scheme_prefix(token) || is_bare_url_like(token))
 }
 
-struct WrapBuffer {
-    rows: Vec<Vec<StyledGlyph>>,
-    current: Vec<StyledGlyph>,
+struct WrapBuffer<'a> {
+    rows: Vec<Vec<StyledGlyph<'a>>>,
+    current: Vec<StyledGlyph<'a>>,
     current_width: usize,
     line_limit: usize,
     has_text: bool,
 }
 
-fn flush_wrap_row(buffer: &mut WrapBuffer) {
+fn flush_wrap_row(buffer: &mut WrapBuffer<'_>) {
     if !buffer.current.is_empty() {
         buffer.rows.push(std::mem::take(&mut buffer.current));
     }
@@ -1004,9 +1002,9 @@ fn flush_wrap_row(buffer: &mut WrapBuffer) {
     buffer.has_text = false;
 }
 
-fn place_wrap_segment(
-    glyphs: &[StyledGlyph],
-    buffer: &mut WrapBuffer,
+fn place_wrap_segment<'a>(
+    glyphs: &[StyledGlyph<'a>],
+    buffer: &mut WrapBuffer<'a>,
     start: usize,
     end: usize,
     segment_width: usize,
@@ -1030,13 +1028,18 @@ fn place_wrap_segment(
         if !buffer.current.is_empty() && buffer.current_width + glyph.width > buffer.line_limit {
             flush_wrap_row(buffer);
         }
-        buffer.current.push(glyph.clone());
+        buffer.current.push(*glyph);
         buffer.current_width += glyph.width;
         buffer.has_text = true;
     }
 }
 
-fn place_overlong_word(glyphs: &[StyledGlyph], start: usize, end: usize, buffer: &mut WrapBuffer) {
+fn place_overlong_word<'a>(
+    glyphs: &[StyledGlyph<'a>],
+    start: usize,
+    end: usize,
+    buffer: &mut WrapBuffer<'a>,
+) {
     if !buffer.current.is_empty() && buffer.has_text {
         flush_wrap_row(buffer);
     }
@@ -1111,7 +1114,8 @@ fn place_overlong_word(glyphs: &[StyledGlyph], start: usize, end: usize, buffer:
 /// in the number of spans and graphemes.
 pub fn wrap_styled_line(line: &StyledLine, width: usize) -> Vec<StyledLine> {
     let width = width.max(1);
-    let glyphs = flattened_glyphs(line);
+    let joined = JoinedSpans::new(&line.spans);
+    let glyphs = joined.glyphs();
     if glyphs.is_empty() {
         return vec![StyledLine {
             spans: Vec::new(),
@@ -1136,6 +1140,7 @@ pub fn wrap_styled_line(line: &StyledLine, width: usize) -> Vec<StyledLine> {
         has_text: false,
     };
     let mut index = 0usize;
+    let mut word_text = String::new();
 
     while index < glyphs.len() {
         let glyph = &glyphs[index];
@@ -1148,7 +1153,7 @@ pub fn wrap_styled_line(line: &StyledLine, width: usize) -> Vec<StyledLine> {
             {
                 flush_wrap_row(&mut buffer);
             }
-            buffer.current.push(glyph.clone());
+            buffer.current.push(*glyph);
             buffer.current_width += glyph.width;
             index += 1;
             continue;
@@ -1161,10 +1166,8 @@ pub fn wrap_styled_line(line: &StyledLine, width: usize) -> Vec<StyledLine> {
             word_width += glyphs[word_end].width;
             word_end += 1;
         }
-        let word_text: String = glyphs[word_start..word_end]
-            .iter()
-            .map(|glyph| glyph.text.as_str())
-            .collect();
+        word_text.clear();
+        word_text.extend(glyphs[word_start..word_end].iter().map(|glyph| glyph.text));
         let is_url = is_url_like_token(&word_text);
         if is_url || word_width <= line_limit {
             place_wrap_segment(&glyphs, &mut buffer, word_start, word_end, word_width);
@@ -1220,8 +1223,9 @@ pub fn layout_styled_line(line: &StyledLine, width: usize, palette: &dyn Palette
     if content_width == 0 {
         return TypedLine::new(cells);
     }
-    let glyphs = flattened_glyphs(line);
-    let mut resolved: Vec<(StyledGlyph, ResolvedStyle)> = glyphs
+    let joined = JoinedSpans::new(&line.spans);
+    let glyphs = joined.glyphs();
+    let mut resolved: Vec<(StyledGlyph<'_>, ResolvedStyle)> = glyphs
         .into_iter()
         .map(|glyph| {
             let mut style = palette.resolve(&glyph.style.token);
@@ -1261,7 +1265,7 @@ pub fn layout_styled_line(line: &StyledLine, width: usize, palette: &dyn Palette
             break;
         }
         if let Some(cell) = cells.get_mut(column) {
-            cell.symbol = glyph.text;
+            cell.symbol = glyph.text.to_string();
             cell.style = style;
             cell.link = glyph.style.url.clone();
         }
@@ -1292,7 +1296,8 @@ pub fn layout_styled_lines(
 /// Display width of styled spans, segmented into graphemes across span
 /// boundaries after terminal controls are sanitized.
 pub fn spans_width(spans: &[Span]) -> usize {
-    flattened_glyphs(&StyledLine::new(spans.to_vec()))
+    JoinedSpans::new(spans)
+        .glyphs()
         .iter()
         .map(|glyph| glyph.width)
         .sum()
@@ -1316,7 +1321,8 @@ pub fn truncate_spans(spans: &[Span], max_width: usize, ellipsis: bool) -> Vec<S
     if max_width == 0 {
         return Vec::new();
     }
-    let glyphs = flattened_glyphs(&StyledLine::new(spans.to_vec()));
+    let joined = JoinedSpans::new(spans);
+    let glyphs = joined.glyphs();
     let total: usize = glyphs.iter().map(|glyph| glyph.width).sum();
     if total <= max_width {
         return glyphs_to_spans(&glyphs);
@@ -1326,6 +1332,7 @@ pub fn truncate_spans(spans: &[Span], max_width: usize, ellipsis: bool) -> Vec<S
     } else {
         (max_width, false)
     };
+    let muted = Span::new("", Token::new(tokens::TEXT_MUTED));
     let mut kept = Vec::new();
     let mut used = 0usize;
     for glyph in glyphs {
@@ -1336,17 +1343,9 @@ pub fn truncate_spans(spans: &[Span], max_width: usize, ellipsis: bool) -> Vec<S
         kept.push(glyph);
     }
     if marker {
-        let style = kept
-            .last()
-            .map(|glyph| glyph.style.clone())
-            .unwrap_or(GlyphStyle {
-                token: Token::new(tokens::TEXT_MUTED),
-                attributes: Attributes::NONE,
-                background: None,
-                url: None,
-            });
+        let style = kept.last().map_or(&muted, |glyph| glyph.style);
         kept.push(StyledGlyph {
-            text: "…".to_string(),
+            text: "…",
             width: 1,
             style,
         });
