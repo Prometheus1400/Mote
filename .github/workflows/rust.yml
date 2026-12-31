@@ -33,15 +33,21 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Check the selection rules and installation instructions
+      - name: Check the selection rules, the size report and installation instructions
         run: |
           (cd .github && python3 -B -m unittest test_rust_checks)
+          (cd .github && python3 -B -m unittest test_rust_size)
           .github/from_source.sh --check-only
       - name: Select checks for the whole change
         id: plan
         env:
           BEFORE: ${{ github.event.before }}
         run: python3 -B .github/rust_checks.py | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+      # Advisory: it only writes the summary, and a failure cannot fail ci.
+      - name: Report the growth of Rust files and functions
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: python3 -B .github/rust_size.py HEAD^1 HEAD >> "$GITHUB_STEP_SUMMARY"
 
   examples:
     needs: plan
