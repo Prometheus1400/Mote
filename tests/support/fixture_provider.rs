@@ -5,12 +5,14 @@
 
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+
+use crate::listener::{Listener, Stop};
 
 /// The arguments that select the fixture's model.
 pub const SELECT: [&str; 4] = ["--connection", "fixture", "--model", "m"];
@@ -41,14 +43,18 @@ impl Hold {
         self.0.lock().unwrap().hung_up
     }
 
-    /// Wait on the server's side. False once the program is gone.
-    fn wait(&self, stream: &mut TcpStream) -> bool {
+    /// Wait on the server's side. False once the program is gone or the
+    /// fixture is dropped.
+    fn wait(&self, stream: &mut TcpStream, stop: &Stop) -> bool {
         stream
             .set_read_timeout(Some(Duration::from_millis(5)))
             .unwrap();
         loop {
             if self.0.lock().unwrap().released {
                 return true;
+            }
+            if stop.stopping() {
+                return false;
             }
             // The program sends nothing more, so this times out or ends.
             match stream.read(&mut [0; 1]) {
@@ -58,7 +64,10 @@ impl Hold {
                         ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
                     ) => {}
                 _ => {
-                    self.0.lock().unwrap().hung_up = true;
+                    // The listener's shutdown also ends the read, after `stop` is set.
+                    if !stop.stopping() {
+                        self.0.lock().unwrap().hung_up = true;
+                    }
                     return false;
                 }
             }
@@ -75,25 +84,24 @@ struct State {
 }
 
 pub struct FixtureProvider {
-    origin: String,
     state: Arc<Mutex<State>>,
+    /// Serves until this is dropped, which closes the port and ends the
+    /// connections, held replies included.
+    listener: Listener,
 }
 
 impl FixtureProvider {
-    /// Serve on a free loopback port until the test process ends.
+    /// Serve on a free loopback port until this is dropped.
     pub fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-        let origin = format!("http://{}", listener.local_addr().unwrap());
         let state = Arc::new(Mutex::new(State::default()));
         let shared = Arc::clone(&state);
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { continue };
-                let shared = Arc::clone(&shared);
-                std::thread::spawn(move || answer(&mut stream, &shared));
-            }
-        });
-        Self { origin, state }
+        let listener = Listener::start(move |stream, stop| answer(stream, &shared, stop));
+        Self { state, listener }
+    }
+
+    /// Where it serves.
+    pub fn addr(&self) -> SocketAddr {
+        self.listener.addr()
     }
 
     /// Like [`Self::start`], but answers `echo: ` and the newest message, for
@@ -111,7 +119,7 @@ impl FixtureProvider {
         std::fs::create_dir_all(&directory).unwrap();
         let connections = json!({"fixture": {
             "api": "openai-chat",
-            "base_url": format!("{}/v1", self.origin),
+            "base_url": format!("http://{}/v1", self.addr()),
             "auth": "none",
             "models": [{"id": "m"}],
         }});
@@ -206,7 +214,7 @@ fn newest(body: &Value) -> &str {
     text.unwrap_or_default()
 }
 
-fn answer(stream: &mut TcpStream, state: &Mutex<State>) {
+fn answer(stream: &mut TcpStream, state: &Mutex<State>, stop: &Stop) {
     let Some(body) = read_body(stream) else {
         return;
     };
@@ -229,7 +237,7 @@ fn answer(stream: &mut TcpStream, state: &Mutex<State>) {
     let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
     let _ = stream.write_all(format!("{head}{}", reply.events).as_bytes());
     if let Some((hold, rest)) = reply.held
-        && hold.wait(stream)
+        && hold.wait(stream, stop)
     {
         let _ = stream.write_all(rest.as_bytes());
     }
