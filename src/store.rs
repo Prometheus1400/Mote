@@ -16,7 +16,7 @@
 //! backend is ever invoked for list/create/open.
 
 use anyhow::Context as _;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 #[cfg(unix)]
@@ -97,16 +97,35 @@ impl ForkEntry {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum ForkState {
-    Ok,
+/// Why a fork may not end at a record.
+#[derive(Clone, Copy)]
+enum Refusal {
+    /// Two calls were open under one ID, so their results can't be told apart.
+    /// A fork would keep them, so nothing that follows repairs this.
+    SharedId,
     Splits,
     Incomplete,
 }
 
+impl Refusal {
+    fn describe(self, through: Pos) -> String {
+        match self {
+            Refusal::SharedId => {
+                format!("fork through {through} keeps two tool calls with one ID")
+            }
+            Refusal::Splits => format!("fork through {through} splits a call group"),
+            Refusal::Incomplete => format!(
+                "fork through {through} is not a complete boundary (bare user prompt or incomplete turn)"
+            ),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct CallTracker {
-    pending: HashSet<String>,
+    /// How many calls wait for a result, by ID. Each takes one of its own.
+    pending: HashMap<String, usize>,
+    shared_id: bool,
     complete: bool,
 }
 
@@ -143,35 +162,43 @@ impl CallTracker {
         let mut any_calls = false;
         for call in calls {
             any_calls = true;
-            self.pending.insert(call.to_string());
+            let open = self.pending.entry(call.to_string()).or_default();
+            self.shared_id |= *open > 0;
+            *open += 1;
         }
         self.complete = !any_calls;
     }
 
     fn observe_tool(&mut self, id: Option<&str>) {
         if let Some(id) = id
-            && self.pending.remove(id)
+            && let Some(open) = self.pending.get_mut(id)
         {
+            *open -= 1;
+            if *open == 0 {
+                self.pending.remove(id);
+            }
             self.complete = self.pending.is_empty();
         }
     }
 
     /// Whether a fork may end after what has been observed.
     pub(crate) fn is_boundary(&self) -> bool {
-        self.fork_state() == ForkState::Ok
+        self.check_fork().is_ok()
     }
 
     fn has_open_calls(&self) -> bool {
         !self.pending.is_empty()
     }
 
-    fn fork_state(&self) -> ForkState {
-        if self.has_open_calls() {
-            ForkState::Splits
+    fn check_fork(&self) -> Result<(), Refusal> {
+        if self.shared_id {
+            Err(Refusal::SharedId)
+        } else if self.has_open_calls() {
+            Err(Refusal::Splits)
         } else if !self.complete {
-            ForkState::Incomplete
+            Err(Refusal::Incomplete)
         } else {
-            ForkState::Ok
+            Ok(())
         }
     }
 }
@@ -220,16 +247,6 @@ pub(crate) fn canonicalize_record_json(record: &mut JsonValue) {
     }
 }
 
-fn fork_state_error(through: Pos, state: ForkState) -> String {
-    match state {
-        ForkState::Splits => format!("fork through {through} splits a call group"),
-        ForkState::Incomplete => format!(
-            "fork through {through} is not a complete boundary (bare user prompt or incomplete turn)"
-        ),
-        ForkState::Ok => String::new(),
-    }
-}
-
 pub(crate) fn validate_fork_entries(entries: &[ForkEntry], through: Pos) -> anyhow::Result<()> {
     let through_usize = usize::try_from(through).unwrap_or(usize::MAX);
     if through_usize == 0 || entries.len() < through_usize {
@@ -239,10 +256,9 @@ pub(crate) fn validate_fork_entries(entries: &[ForkEntry], through: Pos) -> anyh
     for entry in &entries[..through_usize] {
         tracker.observe_meta(entry);
     }
-    match tracker.fork_state() {
-        ForkState::Ok => Ok(()),
-        state => Err(anyhow::anyhow!(fork_state_error(through, state))),
-    }
+    tracker
+        .check_fork()
+        .map_err(|refusal| anyhow::anyhow!(refusal.describe(through)))
 }
 
 pub struct LuaSessionBackend {
@@ -1906,6 +1922,54 @@ mod tests {
         assert_eq!(
             history_boundaries(&records),
             vec![true, false, false, false, true, true, true, true]
+        );
+    }
+
+    /// Whether a fork may end after each record.
+    fn forkable(records: &[Record]) -> Vec<bool> {
+        let entries: Vec<ForkEntry> = records
+            .iter()
+            .map(|record| {
+                let data = serde_json::to_value(RecordData::from(record)).unwrap();
+                ForkEntry::from_record_json(&data).unwrap()
+            })
+            .collect();
+        (1..=records.len() as u64)
+            .map(|through| validate_fork_entries(&entries, through).is_ok())
+            .collect()
+    }
+
+    #[test]
+    fn two_calls_with_one_id_take_two_results_and_are_never_forked_over() {
+        let records = vec![
+            assistant(1, "hello", &[]),
+            assistant(2, "calling", &[("a", "read"), ("a", "read")]),
+            tool(3, "a", "one"),
+            tool(4, "a", "two"),
+            assistant(5, "done", &[]),
+        ];
+        // A summary may cut once both have a result, and drop the group.
+        assert_eq!(
+            history_boundaries(&records),
+            vec![true, false, false, true, true]
+        );
+        // A fork would keep the group, whatever follows it.
+        assert_eq!(forkable(&records), vec![true, false, false, false, false]);
+    }
+
+    #[test]
+    fn a_later_group_may_use_an_id_again() {
+        let records = vec![
+            assistant(1, "calling", &[("a", "read")]),
+            tool(2, "a", "one"),
+            assistant(3, "done", &[]),
+            user(4, "again"),
+            assistant(5, "calling", &[("a", "read")]),
+            tool(6, "a", "two"),
+        ];
+        assert_eq!(
+            forkable(&records),
+            vec![false, true, true, false, false, true]
         );
     }
 

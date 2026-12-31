@@ -909,6 +909,79 @@ async fn histories_mote_writes_keep_each_call_with_its_result() {
     within(hl.shutdown()).await;
 }
 
+/// The results of two calls under one ID can't be told apart, so no fork keeps
+/// such a reply, and the store is not asked to make one.
+#[tokio::test]
+async fn no_fork_keeps_two_calls_with_one_id() {
+    let fx = Fixture::new();
+    fx.write("work/README.md", ALPHA);
+    let model = QueueModel::new();
+    let (hl, _r) = fx.headless(model.clone(), None, big_limits(), events_log());
+    within(hl.create("s1")).await.unwrap();
+    model.reply("first", vec![]);
+    turn_ok(&hl, "one").await;
+    let before = hl.confirmed_through();
+
+    // The calls run, and the request with their results is refused.
+    let read = || call("same", "read", json!({ "path": "README.md" }));
+    model.reply("", vec![read(), read()]);
+    within(hl.turn("two".to_string())).await.unwrap_err();
+
+    let saved = || std::fs::read_dir(&fx.store_root).unwrap().count();
+    let sessions = saved();
+    let fault = within(hl.fork(hl.confirmed_through(), None))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&fault, Fault::Invalid(message) if message.contains("one ID")),
+        "{fault:?}"
+    );
+    assert_eq!(saved(), sessions, "the store made no fork");
+
+    // Rewinding goes back to before the reply, which works.
+    let prompts = within(hl.rewind_targets()).await.unwrap();
+    assert_eq!(prompts[1].fork_at, Some(before));
+    within(hl.fork(before, None)).await.unwrap();
+    model.check_exhausted();
+    within(hl.shutdown()).await;
+}
+
+/// Recovery gives every call a result of its own, also two under one ID.
+#[tokio::test]
+async fn resume_records_a_result_for_each_call_without_one() {
+    let fx = Fixture::new();
+    let model = QueueModel::new();
+    model.reply("first", vec![]);
+    let (hl, _r) = fx.headless(model.clone(), None, big_limits(), events_log());
+    within(hl.create("s1")).await.unwrap();
+    turn_ok(&hl, "one").await;
+    within(hl.shutdown()).await;
+
+    // Closed after one of the two calls had its result.
+    let pos = session_records(&fx.store_root, "s1.jsonl").len() + 1;
+    let call = json!({ "id": "d", "name": "read", "args": "{}" });
+    let saved = [
+        json!({ "pos": pos, "entry": { "kind": "assistant",
+            "reply": { "text": "", "calls": [call, call] } } }),
+        json!({ "pos": pos + 1, "entry": { "kind": "tool",
+            "outcome": { "id": "d", "status": "succeeded", "content": "read" } } }),
+    ];
+    {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(fx.store_root.join("s1.jsonl"))
+            .unwrap();
+        for record in saved {
+            writeln!(file, "{record}").unwrap();
+        }
+    }
+    let (hl, _r) = fx.headless(model.clone(), None, big_limits(), events_log());
+    within(hl.resume("s1")).await.unwrap();
+    assert_eq!(hl.last_recovery(), [pos as u64 + 2]);
+    within(hl.shutdown()).await;
+}
+
 /// A minimal but real Lua session store over `mote.store.io`
 /// (file "c-<id>.dat": header line + RecordData lines). `hold_pos`
 /// makes append of that position poll for a "release-hold" marker

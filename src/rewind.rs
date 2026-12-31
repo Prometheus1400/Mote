@@ -28,14 +28,19 @@ pub struct Rewound {
     pub original: Option<String>,
 }
 
-/// Every prompt in `records`, oldest first.
+/// The prompts in `records` that can be gone back to, oldest first. That is
+/// every one, unless some reply leaves no place to fork after it: a prompt is
+/// then left out if going back to it would drop an answered one.
 pub fn rewind_targets(records: &[Record]) -> Vec<RewindTarget> {
     let mut tracker = CallTracker::default();
     let mut targets = Vec::new();
     let mut boundary = None;
     let mut unanswered = 0;
+    let mut would_drop_an_answer = false;
     for record in records {
-        if let Entry::User(text) = &record.entry {
+        if let Entry::User(text) = &record.entry
+            && !would_drop_an_answer
+        {
             targets.push(RewindTarget {
                 prompt: record.pos,
                 text: text.text.clone(),
@@ -48,6 +53,10 @@ pub fn rewind_targets(records: &[Record]) -> Vec<RewindTarget> {
         if tracker.is_boundary() {
             boundary = Some(record.pos);
             unanswered = 0;
+            would_drop_an_answer = false;
+        } else {
+            would_drop_an_answer |=
+                matches!(&record.entry, Entry::Assistant(reply) if reply.calls.is_empty());
         }
     }
     targets
@@ -184,5 +193,25 @@ mod tests {
             [(1, None, 0), (3, None, 1), (4, None, 2), (6, Some(5), 0)]
         );
         assert!(rewind_targets(&[]).is_empty());
+    }
+
+    #[test]
+    fn no_prompt_is_listed_if_going_back_to_it_would_drop_an_answer() {
+        let history = records(vec![
+            user("one"),
+            answer(&[]),
+            // No fork can keep this reply or anything after it.
+            user("two"),
+            answer(&["d", "d"]),
+            result("d"),
+            result("d"),
+            user("three"),
+            answer(&[]),
+            user("four"),
+        ]);
+        assert_eq!(
+            points(&history),
+            [(1, None, 0), (3, Some(2), 0), (7, Some(2), 1)]
+        );
     }
 }
