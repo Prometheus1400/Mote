@@ -59,6 +59,15 @@ too_many_arguments = "allow"
 type_complexity = "allow"
 # Test suites share files with `#[path]`.
 duplicate_mod = "allow"
+# Catch debugging leftovers, panicking conversions, work that disappears in
+# release builds, discarded results and surprising path replacement.
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+unused_result_ok = "warn"
+fallible_impl_from = "warn"
+debug_assert_with_mut_call = "warn"
+path_buf_push_overwrite = "warn"
 
 [[test]]
 name = "agent"
