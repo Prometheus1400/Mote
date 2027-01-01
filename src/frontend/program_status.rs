@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::core::TerminalCore;
 use super::input::InputEvent;
-use crate::contracts::{Fault, InvokeOutcome, LiveEvent, PendingKind, ResultOf, Status, WaitKind};
+use crate::contracts::{Fault, InvokeOutcome, LiveEvent, ResultOf, Status, WaitKind};
 use crate::user_shell::ShellDone;
 
 /// Where the program stands.
@@ -209,8 +209,7 @@ impl StatusTracker {
         // The session ends one turn before it starts the next with a follow-up.
         // After a failure it holds them only with its next event, so how the
         // turn ended is kept until the queue says which it is.
-        let next = (core.pending_input().iter())
-            .any(|input| input.kind == PendingKind::FollowUp && !input.held);
+        let next = (core.pending_input().iter()).any(|input| input.starts_a_turn());
         if core.masked_prompt().is_some() {
             ProgramStatus::Blocked(WaitKind::Auth)
         } else if let Some(kind) = wait {
@@ -232,7 +231,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::contracts::{ControlReply, EffortState, PendingInput, Phase, Snapshot};
+    use crate::contracts::{ControlReply, EffortState, PendingInput, PendingKind, Phase, Snapshot};
     use crate::terminal::frontend::picker::ProviderActionReply;
     use crate::terminal::frontend::writer::{OutputSink as _, RatatuiSink};
     use crate::user_shell::{ShellCommand, ShellResult};
@@ -467,14 +466,13 @@ mod tests {
             self.status()
         }
 
-        fn queue(&mut self, kind: PendingKind, held: bool) -> ProgramStatus {
+        fn queue(&mut self, kind: PendingKind) -> ProgramStatus {
             self.live(LiveEvent::PendingInput {
                 pending_input: vec![PendingInput {
                     id: 1,
                     kind,
                     text: "next".into(),
                     chips: Vec::new(),
-                    held,
                 }],
             })
         }
@@ -575,21 +573,21 @@ mod tests {
         use ProgramStatus::*;
         let mut at = Frontend::attached(None);
         at.starts(1);
-        assert_eq!(at.queue(PendingKind::FollowUp, false), Working);
+        assert_eq!(at.queue(PendingKind::FollowUp { held: false }), Working);
         // The session ends the turn, then starts the next one.
         assert_eq!(at.live(completed(1)), Working);
         assert_eq!(at.starts(2), Working);
-        assert_eq!(at.queue(PendingKind::FollowUp, true), Working);
+        assert_eq!(at.queue(PendingKind::FollowUp { held: true }), Working);
         assert_eq!(at.live(completed(2)), Done);
 
         // A failure is told before the queue says that it is held.
         at.starts(3);
-        at.queue(PendingKind::FollowUp, false);
+        at.queue(PendingKind::FollowUp { held: false });
         assert_eq!(at.live(failed(3)), Working);
-        assert_eq!(at.queue(PendingKind::FollowUp, true), Error);
+        assert_eq!(at.queue(PendingKind::FollowUp { held: true }), Error);
 
         at.starts(4);
-        assert_eq!(at.queue(PendingKind::Steering, false), Working);
+        assert_eq!(at.queue(PendingKind::Steering), Working);
         assert_eq!(at.live(completed(4)), Done);
     }
 

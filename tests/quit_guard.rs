@@ -47,9 +47,8 @@ fn queue(core: &mut TerminalCore, texts: &[&str]) {
             .map(|(id, text)| PendingInput {
                 id: id as u64,
                 chips: Vec::new(),
-                kind: PendingKind::FollowUp,
+                kind: PendingKind::FollowUp { held: true },
                 text: text.to_string(),
-                held: true,
             })
             .collect(),
     });

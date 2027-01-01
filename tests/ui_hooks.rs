@@ -72,10 +72,9 @@ fn active_core() -> TerminalCore {
         confirmed_through: 0,
         pending_input: vec![mote::contracts::PendingInput {
             id: 1,
-            kind: mote::contracts::PendingKind::FollowUp,
+            kind: mote::contracts::PendingKind::FollowUp { held: false },
             text: "follow up".to_string(),
             chips: Vec::new(),
-            held: false,
         }],
         partial_reply: String::new(),
         partial_thinking: String::new(),

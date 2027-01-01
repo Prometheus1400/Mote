@@ -38,10 +38,9 @@ fn active_core() -> TerminalCore {
         confirmed_through: 0,
         pending_input: vec![mote::contracts::PendingInput {
             id: 1,
-            kind: mote::contracts::PendingKind::FollowUp,
+            kind: mote::contracts::PendingKind::FollowUp { held: false },
             text: "follow up".to_string(),
             chips: Vec::new(),
-            held: false,
         }],
         partial_reply: String::new(),
         partial_thinking: String::new(),
@@ -851,10 +850,9 @@ async fn a_crowded_narrow_picker_keeps_query_and_highlight_over_live_and_hint() 
         confirmed_through: 0,
         pending_input: vec![mote::contracts::PendingInput {
             id: 1,
-            kind: mote::contracts::PendingKind::FollowUp,
+            kind: mote::contracts::PendingKind::FollowUp { held: false },
             text: "queued".to_string(),
             chips: Vec::new(),
-            held: false,
         }],
         partial_reply: String::new(),
         partial_thinking: String::new(),

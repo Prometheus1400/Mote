@@ -492,10 +492,9 @@ impl Screen {
     async fn queue(&mut self, texts: &[&str]) -> String {
         let waiting = |(id, text): (usize, &&str)| PendingInput {
             id: id as u64 + 1,
-            kind: PendingKind::FollowUp,
+            kind: PendingKind::FollowUp { held: false },
             text: text.to_string(),
             chips: Vec::new(),
-            held: false,
         };
         let waiting = texts.iter().enumerate().map(waiting).collect();
         self.core.on_pending_input(waiting);

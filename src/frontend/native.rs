@@ -97,7 +97,7 @@ pub fn queue_lines(pending: &[PendingInput], width: usize, gutter: usize) -> Vec
     let width = width.max(1);
     let mut out = Vec::new();
     let indent = " ".repeat(gutter);
-    if pending.iter().any(|item| item.held) {
+    if pending.iter().any(|item| item.is_held()) {
         let line = StyledLine::new(vec![Span::new(
             format!("{indent}paused · /resume-followups runs the queue"),
             Token::new(tokens::TEXT_MUTED),
@@ -108,7 +108,7 @@ pub fn queue_lines(pending: &[PendingInput], width: usize, gutter: usize) -> Vec
     for item in pending {
         let label = match item.kind {
             PendingKind::Steering => String::new(),
-            PendingKind::FollowUp => {
+            PendingKind::FollowUp { .. } => {
                 number += 1;
                 format!("{number}. ")
             }
@@ -1121,18 +1121,17 @@ mod tests {
 
     #[test]
     fn queue_rows() {
-        let item = |kind, text: &str, held| PendingInput {
+        let item = |kind, text: &str| PendingInput {
             id: 1,
             kind,
             text: text.to_string(),
             chips: Vec::new(),
-            held,
         };
         let queued = queue_lines(
             &[
-                item(PendingKind::Steering, "next", false),
-                item(PendingKind::FollowUp, "first", false),
-                item(PendingKind::FollowUp, "second", false),
+                item(PendingKind::Steering, "next"),
+                item(PendingKind::FollowUp { held: false }, "first"),
+                item(PendingKind::FollowUp { held: false }, "second"),
             ],
             100,
             1,
@@ -1145,7 +1144,11 @@ mod tests {
                 " ↳ 2. second".to_string(),
             ]
         );
-        let held = queue_lines(&[item(PendingKind::FollowUp, "later", true)], 100, 1);
+        let held = queue_lines(
+            &[item(PendingKind::FollowUp { held: true }, "later")],
+            100,
+            1,
+        );
         assert_eq!(
             plain(&held),
             vec![

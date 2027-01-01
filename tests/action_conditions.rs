@@ -77,10 +77,9 @@ async fn a_shortcut_matches_only_while_its_conditions_hold() {
 
     screen.core.on_pending_input(vec![PendingInput {
         id: 1,
-        kind: PendingKind::FollowUp,
+        kind: PendingKind::FollowUp { held: false },
         text: "later".into(),
         chips: Vec::new(),
-        held: false,
     }]);
     let shown = screen.press("ctrl+t").await;
     assert!(shown.contains("panel idle"), "{shown}");

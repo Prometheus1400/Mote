@@ -741,7 +741,7 @@ async fn session_with_held_follow_up(
     .await;
     within(hl.interrupt(turn)).await.unwrap();
     wait_idle(&hl).await;
-    assert!(hl.queue()[0].held, "{:?}", hl.queue());
+    assert!(hl.queue()[0].is_held(), "{:?}", hl.queue());
     hl
 }
 

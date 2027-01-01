@@ -3944,7 +3944,7 @@ impl TerminalCore {
                     let shown = self
                         .pending_input
                         .iter()
-                        .filter(|item| item.kind == PendingKind::FollowUp)
+                        .filter(|item| matches!(item.kind, PendingKind::FollowUp { .. }))
                         .nth(number - 1)
                         .map(|item| item.id);
                     match shown {
@@ -5349,10 +5349,9 @@ mod tests {
         let _ = core.on_attached(idle_snapshot(0));
         let effects = core.on_pending_input(vec![PendingInput {
             id: 1,
-            kind: PendingKind::FollowUp,
+            kind: PendingKind::FollowUp { held: false },
             text: "run the tests".to_string(),
             chips: Vec::new(),
-            held: false,
         }]);
         assert!(commits(&effects).is_empty());
         assert!(
@@ -5448,13 +5447,12 @@ mod tests {
         assert!(!core.is_quit());
     }
 
-    fn queued(kind: PendingKind, text: &str, held: bool) -> PendingInput {
+    fn queued(kind: PendingKind, text: &str) -> PendingInput {
         PendingInput {
             id: 1,
             kind,
             text: text.to_string(),
             chips: Vec::new(),
-            held,
         }
     }
 
@@ -5629,12 +5627,12 @@ mod tests {
         let _ = core.on_control_reply(Ok(ControlReply::Started(4)));
         let _ = core.on_live(LiveEvent::PendingInput {
             pending_input: vec![
-                queued(PendingKind::Steering, "lost", false),
-                queued(PendingKind::FollowUp, "held", true),
+                queued(PendingKind::Steering, "lost"),
+                queued(PendingKind::FollowUp { held: true }, "held"),
             ],
         });
         let _ = core.on_live(LiveEvent::PendingInput {
-            pending_input: vec![queued(PendingKind::FollowUp, "held", true)],
+            pending_input: vec![queued(PendingKind::FollowUp { held: true }, "held")],
         });
         let _ = core.on_live(LiveEvent::Failed {
             turn: 4,
@@ -5644,7 +5642,7 @@ mod tests {
         assert_eq!(core.draft(), "lost");
         assert_eq!(
             core.pending_input(),
-            &[queued(PendingKind::FollowUp, "held", true)]
+            &[queued(PendingKind::FollowUp { held: true }, "held")]
         );
     }
 
@@ -5769,11 +5767,14 @@ mod tests {
         let mut core = TerminalCore::new(60, 12);
         let _ = core.on_attached(idle_snapshot(0));
         let _ = core.on_pending_input(vec![
-            queued(PendingKind::Steering, "next step", false),
-            queued(PendingKind::FollowUp, "first", false),
+            queued(PendingKind::Steering, "next step"),
+            queued(PendingKind::FollowUp { held: false }, "first"),
             PendingInput {
                 id: 13,
-                ..queued(PendingKind::FollowUp, "second\n  with a long tail", false)
+                ..queued(
+                    PendingKind::FollowUp { held: false },
+                    "second\n  with a long tail",
+                )
             },
         ]);
         let rows = core.live_frame();
@@ -5797,7 +5798,7 @@ mod tests {
     fn remove_followup_without_that_follow_up_warns_and_sends_nothing() {
         let mut core = TerminalCore::new(60, 12);
         let _ = core.on_attached(idle_snapshot(0));
-        let _ = core.on_pending_input(vec![queued(PendingKind::Steering, "only steering", false)]);
+        let _ = core.on_pending_input(vec![queued(PendingKind::Steering, "only steering")]);
         for c in "/remove-followup 1".chars() {
             let _ = core.on_input(InputEvent::Char(c));
         }
@@ -5915,21 +5916,18 @@ mod tests {
                 kind: PendingKind::Steering,
                 text: "steer".to_string(),
                 chips: Vec::new(),
-                held: false,
             },
             PendingInput {
                 id: 1,
-                kind: PendingKind::FollowUp,
+                kind: PendingKind::FollowUp { held: false },
                 text: "first".to_string(),
                 chips: Vec::new(),
-                held: false,
             },
             PendingInput {
                 id: 1,
-                kind: PendingKind::FollowUp,
+                kind: PendingKind::FollowUp { held: false },
                 text: "second".to_string(),
                 chips: Vec::new(),
-                held: false,
             },
         ]);
         for c in "/remove-followup 2".chars() {
@@ -6033,10 +6031,9 @@ mod tests {
         let _ = core.on_live(LiveEvent::PendingInput {
             pending_input: vec![PendingInput {
                 id: 1,
-                kind: PendingKind::FollowUp,
+                kind: PendingKind::FollowUp { held: false },
                 text: "after this".to_string(),
                 chips: Vec::new(),
-                held: false,
             }],
         });
         let frame = core.live_frame();
@@ -6261,14 +6258,12 @@ mod tests {
                     kind: PendingKind::Steering,
                     text: "steer this".to_string(),
                     chips: Vec::new(),
-                    held: false,
                 },
                 PendingInput {
                     id: 1,
-                    kind: PendingKind::FollowUp,
+                    kind: PendingKind::FollowUp { held: true },
                     text: "later".to_string(),
                     chips: Vec::new(),
-                    held: true,
                 },
             ],
         });
@@ -7417,10 +7412,9 @@ mod tests {
         core.composer_mut().set_cursor(3);
         let queue = vec![PendingInput {
             id: 1,
-            kind: PendingKind::FollowUp,
+            kind: PendingKind::FollowUp { held: false },
             text: "later".into(),
             chips: Vec::new(),
-            held: false,
         }];
         core.on_live(LiveEvent::PendingInput {
             pending_input: queue.clone(),
