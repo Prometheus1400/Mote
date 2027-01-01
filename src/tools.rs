@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
@@ -471,6 +471,12 @@ impl CheckedTools {
                 source: ToolSource::Native,
             })
             .collect();
+        // Claimed name → its position in `resolved`. The first entry
+        // with a name keeps it, as a linear `find` did.
+        let mut position: HashMap<String, usize> = HashMap::new();
+        for (index, entry) in resolved.iter().enumerate() {
+            position.entry(entry.name.clone()).or_insert(index);
+        }
         for def in self.shared.plugin_tools.iter().filter(|def| {
             self.plugin_def(&def.name)
                 .is_some_and(|d| d.owner == def.owner)
@@ -482,31 +488,36 @@ impl CheckedTools {
                 availability: def.availability,
                 source: ToolSource::Lua(def.clone()),
             };
-            match resolved.iter_mut().find(|e| e.name == entry.name) {
-                Some(existing) => *existing = entry,
-                None => resolved.push(entry),
+            match position.get(&entry.name).copied() {
+                Some(index) => resolved[index] = entry,
+                None => {
+                    position.insert(entry.name.clone(), resolved.len());
+                    resolved.push(entry);
+                }
             }
         }
         for server in self.shared.mcp_servers.snapshot() {
             for discovered in &server.tools {
                 let reference = discovered.reference.clone();
                 let name = reference.qualified_name();
-                if resolved.iter().any(|e| e.name == name) {
+                if position.contains_key(&name) {
                     continue;
                 }
+                position.insert(name.clone(), resolved.len());
                 resolved.push(ResolvedTool {
                     name,
                     description: discovered.description.clone(),
                     schema: discovered.input_schema.to_string(),
-                    availability: reference.definition(&discovered.input_schema).availability,
+                    availability: McpToolRef::AVAILABILITY,
                     source: ToolSource::Mcp(Arc::clone(&server), reference),
                 });
             }
         }
         let codemode_name = codemode::CODEMODE_TOOL_NAME;
-        match resolved.iter_mut().find(|e| e.name == codemode_name) {
-            Some(existing) if matches!(existing.source, ToolSource::Lua(_)) => {}
-            Some(existing) => {
+        match position.get(codemode_name).copied() {
+            Some(index) if matches!(resolved[index].source, ToolSource::Lua(_)) => {}
+            Some(index) => {
+                let existing = &mut resolved[index];
                 existing.source = ToolSource::CodeMode;
                 let def = codemode::definition();
                 existing.description = def.description;
@@ -2371,6 +2382,217 @@ mod tests {
         let outside = [("srv__edit", Availability::OutsideCodeModeOnly)];
         let (names, _) = declared(&registry(Exposure::CodeMode, &[], &outside)).await;
         assert_eq!(names, ["read", "codemode", "srv__edit"]);
+    }
+
+    /// A selected plugin definition replaces the native entry where it
+    /// stands; a plugin addition follows the natives.
+    #[tokio::test]
+    async fn plugin_replacement_keeps_the_native_position() {
+        use crate::contracts::ToolScope;
+        let plugin = |name: &str| ToolDef {
+            description: format!("plugin {name}"),
+            owner: "plug".to_string(),
+            name: name.to_string(),
+            schema: "{}".to_string(),
+            availability: crate::contracts::Availability::Everywhere,
+        };
+        let tools = CheckedTools::new(
+            Arc::new(ScopedInner {
+                dispatched: Arc::new(Mutex::new(Vec::new())),
+            }) as Arc<dyn Tools>,
+            None,
+            vec![],
+            vec![plugin("read"), plugin("extra")],
+            vec![
+                ("read".to_string(), "plug".to_string()),
+                ("extra".to_string(), "plug".to_string()),
+            ],
+        );
+        let listed = tools
+            .definitions_scoped(&ctx_for("t", ToolScope::OutsideCodeMode))
+            .await;
+        let names = listed
+            .iter()
+            .map(|def| def.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["read", "codemode", "extra"]);
+        assert_eq!(listed[0].description, "plugin read");
+    }
+
+    /// Inner double with one native tool named like an MCP tool.
+    struct NativeNamedTool;
+
+    impl Tools for NativeNamedTool {
+        fn definitions(&self) -> Vec<Definition> {
+            vec![Definition::new("srv__edit", "{}")]
+        }
+
+        fn run(&self, call: Call) -> Pending<'_, Outcome> {
+            Box::pin(async move {
+                Outcome {
+                    children: Vec::new(),
+                    images: Vec::new(),
+                    id: call.id,
+                    status: Status::Succeeded,
+                    content: "native".to_string(),
+                }
+            })
+        }
+    }
+
+    /// An MCP tool never takes a name a native or plugin tool holds, in
+    /// listing or dispatch, and of two equal MCP tools the first keeps it.
+    #[tokio::test]
+    async fn mcp_tools_never_take_a_claimed_name() {
+        use crate::contracts::ToolScope;
+        let (host, _allow, plugin_calls) = registry_host();
+        let generation = host.generation();
+        let first_calls = Arc::new(Mutex::new(Vec::new()));
+        let second_calls = Arc::new(Mutex::new(Vec::new()));
+        let mut first = mcp_entry(Arc::new(FakeMcpClient {
+            calls: first_calls.clone(),
+        }));
+        first.tools[0].description = "first MCP tool".to_string();
+        let options = ToolOptions {
+            mcp_servers: vec![
+                first,
+                mcp_entry(Arc::new(FakeMcpClient {
+                    calls: second_calls.clone(),
+                })),
+            ]
+            .into(),
+            ..ToolOptions::default()
+        };
+        let plugin = ToolDef {
+            description: "plugin srv__edit".to_string(),
+            owner: "plug".to_string(),
+            name: "srv__edit".to_string(),
+            schema: "{}".to_string(),
+            availability: crate::contracts::Availability::Everywhere,
+        };
+        let native = CheckedTools::new_with_options(
+            Arc::new(NativeNamedTool) as Arc<dyn Tools>,
+            None,
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            options.clone(),
+        );
+        let planned = CheckedTools::new_with_options(
+            Arc::new(ScopedInner {
+                dispatched: Arc::new(Mutex::new(Vec::new())),
+            }) as Arc<dyn Tools>,
+            Some(host),
+            vec![],
+            vec![],
+            vec![plugin],
+            vec![("srv__edit".to_string(), "plug".to_string())],
+            options.clone(),
+        );
+
+        // Native: the listing keeps one entry, and dispatch runs the native.
+        let listed = native
+            .definitions_scoped(&ctx_for("t", ToolScope::OutsideCodeMode))
+            .await;
+        assert_eq!(
+            listed.iter().filter(|def| def.name == "srv__edit").count(),
+            1
+        );
+        let outcome = native.run(call("n1", "srv__edit", json!({}))).await;
+        assert_eq!(outcome.content, "native");
+        assert!(first_calls.lock().unwrap().is_empty());
+
+        // Plugin: the listing shows the plugin's entry, and dispatch runs it.
+        let mut listing_ctx = ctx_for("t", ToolScope::OutsideCodeMode);
+        listing_ctx.generation = generation;
+        let listed = planned.definitions_scoped(&listing_ctx).await;
+        let edits = listed
+            .iter()
+            .filter(|def| def.name == "srv__edit")
+            .collect::<Vec<_>>();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].description, "plugin srv__edit");
+        let outcome = planned.run(call("p1", "srv__edit", json!({}))).await;
+        assert_eq!(outcome.content, "ran");
+        assert_eq!(plugin_calls.lock().unwrap().len(), 1);
+        assert!(first_calls.lock().unwrap().is_empty());
+        assert!(second_calls.lock().unwrap().is_empty());
+
+        let mcp_only = CheckedTools::new_with_options(
+            Arc::new(ScopedInner {
+                dispatched: Arc::new(Mutex::new(Vec::new())),
+            }),
+            None,
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            options,
+        );
+        let listed = mcp_only
+            .definitions_scoped(&ctx_for("t", ToolScope::OutsideCodeMode))
+            .await;
+        let descriptions: Vec<_> = listed
+            .iter()
+            .filter(|def| def.name == "srv__edit")
+            .map(|def| def.description.as_str())
+            .collect();
+        assert_eq!(descriptions, ["first MCP tool"]);
+        let outcome = mcp_only
+            .run(call("m1", "srv__edit", json!({"path": "x"})))
+            .await;
+        assert_eq!(outcome.status, Status::Succeeded, "{}", outcome.content);
+        assert_eq!(first_calls.lock().unwrap().len(), 1);
+        assert!(second_calls.lock().unwrap().is_empty());
+    }
+
+    /// MCP tools discovered after the registry was built appear in the
+    /// next listing, and dispatch to them.
+    #[tokio::test]
+    async fn mcp_tools_discovered_later_appear_on_the_next_listing() {
+        use crate::contracts::ToolScope;
+        let client_calls = Arc::new(Mutex::new(Vec::new()));
+        let servers = McpServers::default();
+        let options = ToolOptions {
+            mcp_servers: servers.clone(),
+            ..ToolOptions::default()
+        };
+        let tools = CheckedTools::new_with_options(
+            Arc::new(ScopedInner {
+                dispatched: Arc::new(Mutex::new(Vec::new())),
+            }) as Arc<dyn Tools>,
+            None,
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            options,
+        );
+        async fn listed_names(tools: &CheckedTools) -> Vec<String> {
+            tools
+                .definitions_scoped(&ctx_for("t", ToolScope::OutsideCodeMode))
+                .await
+                .into_iter()
+                .map(|def| def.name)
+                .collect()
+        }
+        assert_eq!(listed_names(&tools).await, ["read", "codemode"]);
+        servers.set(
+            vec![Arc::new(mcp_entry(Arc::new(FakeMcpClient {
+                calls: client_calls.clone(),
+            })))],
+            false,
+        );
+        assert_eq!(
+            listed_names(&tools).await,
+            ["read", "codemode", "srv__edit"]
+        );
+        let outcome = tools
+            .run(call("m1", "srv__edit", json!({"path": "x"})))
+            .await;
+        assert_eq!(outcome.status, Status::Succeeded, "{}", outcome.content);
+        assert_eq!(client_calls.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

@@ -41,18 +41,17 @@ pub fn resolve_role(
     candidate_owners: &[String],
     builtin_present: bool,
 ) -> RoleChoice {
-    let mut unique: Vec<String> = BTreeSet::from_iter(candidate_owners.iter().cloned())
-        .into_iter()
-        .collect();
-    unique.dedup();
     if let Some(owner) = explicit {
-        if unique.iter().any(|candidate| candidate == owner) {
+        if candidate_owners.iter().any(|candidate| candidate == owner) {
             return RoleChoice::Selected(owner.to_string());
         }
         return RoleChoice::MissingExplicit {
             owner: owner.to_string(),
         };
     }
+    let mut unique: Vec<String> = BTreeSet::from_iter(candidate_owners.iter().cloned())
+        .into_iter()
+        .collect();
     match unique.len() {
         0 => RoleChoice::None,
         1 => RoleChoice::SoleAuto(unique.remove(0)),
@@ -131,6 +130,20 @@ mod tests {
         );
         assert_eq!(
             resolve_role(Some("ghost"), &owners(&["a"]), true),
+            RoleChoice::MissingExplicit {
+                owner: "ghost".into()
+            }
+        );
+    }
+
+    #[test]
+    fn explicit_choice_ignores_duplicate_candidates() {
+        assert_eq!(
+            resolve_role(Some("solo"), &owners(&["solo", "solo"]), true),
+            RoleChoice::Selected("solo".into())
+        );
+        assert_eq!(
+            resolve_role(Some("ghost"), &owners(&["a", "a", "b"]), true),
             RoleChoice::MissingExplicit {
                 owner: "ghost".into()
             }
