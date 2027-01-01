@@ -2019,8 +2019,8 @@ pub trait Prepare: Send + Sync {
 
     /// Resolve a frozen selection against this immutable request route.
     /// Existing injected preparations default to provider-default behavior.
-    fn resolve_effort(&self, _choice: EffortChoice) -> ResultOf<ResolvedEffort> {
-        Ok(ResolvedEffort::default())
+    fn resolve_effort(&self, _choice: EffortChoice) -> ResolvedEffort {
+        ResolvedEffort::default()
     }
 
     /// Preparation entry point with the already-frozen effort settings.

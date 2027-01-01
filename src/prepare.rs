@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::contracts::{EffortBoundary, Pending, Pos, Prepare, Reply, Request, ResultOf};
-use crate::effort::{EffortChoice, ResolveMode, ResolvedEffort};
+use crate::effort::{EffortChoice, ResolvedEffort};
 use crate::extensions::host::prompt::PromptContributor;
 use crate::extensions::host::{ReportFailure, callback_error};
 use crate::providers::EffortRoute;
@@ -523,7 +523,7 @@ impl ContextAdapter {
             idle_appender: None,
             idle_check: None,
             directory: None,
-            effort_route: EffortRoute::unknown(),
+            effort_route: EffortRoute::Unknown,
             preparations: AtomicUsize::new(0),
             gate: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             report: None,
@@ -566,10 +566,8 @@ impl ContextAdapter {
         self
     }
 
-    fn resolve_for(&self, choice: EffortChoice) -> ResultOf<ResolvedEffort> {
-        self.effort_route
-            .resolve(&self.model, choice, ResolveMode::Restored)
-            .map_err(|_| Fault::Invalid("effort resolution failed".into()))
+    fn resolve_for(&self, choice: EffortChoice) -> ResolvedEffort {
+        self.effort_route.resolve_restored(&self.model, choice)
     }
 
     /// Who the agent of this session is, as whoever started it said.
@@ -800,7 +798,7 @@ impl ContextAdapter {
         let Some(manager) = &self.manager else {
             return Ok(None);
         };
-        let effort = self.resolve_for(EffortChoice::ProviderDefault)?;
+        let effort = self.resolve_for(EffortChoice::ProviderDefault);
         let budget = self.remaining_budget(&tools, &effort)?;
         tracing::Span::current().record("input_budget", budget);
         let (generation, cancel) = self.generation_cancel();
@@ -964,12 +962,12 @@ impl Prepare for ContextAdapter {
         tools: Vec<Definition>,
     ) -> Pending<'a, ResultOf<Request>> {
         Box::pin(async move {
-            let effort = self.resolve_for(EffortChoice::ProviderDefault)?;
+            let effort = self.resolve_for(EffortChoice::ProviderDefault);
             self.build_frozen(view, through, tools, effort, None).await
         })
     }
 
-    fn resolve_effort(&self, choice: EffortChoice) -> ResultOf<ResolvedEffort> {
+    fn resolve_effort(&self, choice: EffortChoice) -> ResolvedEffort {
         self.resolve_for(choice)
     }
 

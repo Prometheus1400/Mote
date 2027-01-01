@@ -186,11 +186,6 @@ pub struct ResolvedEffort {
     pub adjustment: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ResolveMode {
-    Explicit,
-    Restored,
-}
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum EffortResolveError {
     #[error("it is not known which effort levels the model has")]
@@ -219,80 +214,72 @@ pub fn resolve_explicit(
     choice: EffortChoice,
     support: &EffortSupport,
 ) -> Result<ResolvedEffort, EffortResolveError> {
-    resolve(choice, support, ResolveMode::Explicit)
-}
-pub fn resolve_restored(
-    choice: EffortChoice,
-    support: &EffortSupport,
-) -> Result<ResolvedEffort, EffortResolveError> {
-    resolve(choice, support, ResolveMode::Restored)
+    let EffortChoice::Level(level) = choice else {
+        return Ok(resolved(choice, None));
+    };
+    match support {
+        EffortSupport::Unknown => Err(EffortResolveError::UnknownSupport),
+        EffortSupport::Unsupported => Err(EffortResolveError::Unsupported),
+        EffortSupport::Levels(levels) if levels.contains(level) => {
+            Ok(resolved(choice, Some(level)))
+        }
+        EffortSupport::Levels(_) => Err(EffortResolveError::UnsupportedLevel(level)),
+    }
 }
 
-fn resolve(
-    choice: EffortChoice,
-    support: &EffortSupport,
-    mode: ResolveMode,
-) -> Result<ResolvedEffort, EffortResolveError> {
+/// Resolve a choice that was made earlier, perhaps for another model. It never
+/// fails: a level the route lacks becomes the nearest one above it, or else the
+/// nearest below, and `adjustment` says what changed.
+pub fn resolve_restored(choice: EffortChoice, support: &EffortSupport) -> ResolvedEffort {
+    let EffortChoice::Level(level) = choice else {
+        return resolved(choice, None);
+    };
     let levels = match support {
-        EffortSupport::Unknown | EffortSupport::Unsupported
-            if choice == EffortChoice::ProviderDefault =>
-        {
-            return Ok(ResolvedEffort {
-                requested: choice,
-                ..ResolvedEffort::default()
-            });
-        }
-        EffortSupport::Unknown if mode == ResolveMode::Restored => {
-            return Ok(unavailable_retained(
+        EffortSupport::Unknown => {
+            return unavailable_retained(
                 choice,
                 "route capability is unknown; provider default is used",
-            ));
+            );
         }
-        EffortSupport::Unsupported if mode == ResolveMode::Restored => {
-            return Ok(unavailable_retained(
+        EffortSupport::Unsupported => {
+            return unavailable_retained(
                 choice,
                 "route does not support an effort setting; provider default is used",
-            ));
+            );
         }
-        EffortSupport::Unknown => return Err(EffortResolveError::UnknownSupport),
-        EffortSupport::Unsupported => return Err(EffortResolveError::Unsupported),
-        EffortSupport::Levels(levels) => levels,
+        EffortSupport::Levels(levels) if levels.contains(level) => {
+            return resolved(choice, Some(level));
+        }
+        EffortSupport::Levels(levels) => levels.levels(),
     };
-    let (effective, adjustment) = match choice {
-        EffortChoice::ProviderDefault => (None, None),
-        EffortChoice::Level(level) if levels.contains(level) => (Some(level), None),
-        EffortChoice::Level(level) if mode == ResolveMode::Explicit => {
-            return Err(EffortResolveError::UnsupportedLevel(level));
-        }
-        EffortChoice::Level(level) => {
-            let replacement = levels
-                .levels()
+    let replacement = levels
+        .iter()
+        .copied()
+        .filter(|v| v.order() >= level.order())
+        .min_by_key(|v| v.order())
+        .or_else(|| {
+            levels
                 .iter()
                 .copied()
-                .filter(|v| v.order() >= level.order())
-                .min_by_key(|v| v.order())
-                .or_else(|| {
-                    levels
-                        .levels()
-                        .iter()
-                        .copied()
-                        .filter(|v| v.order() < level.order())
-                        .max_by_key(|v| v.order())
-                })
-                .expect("validated support is nonempty");
-            (
-                Some(replacement),
-                Some(format!("{level:?} is unavailable; using {replacement:?}")),
-            )
-        }
-    };
-    Ok(ResolvedEffort {
+                .filter(|v| v.order() < level.order())
+                .max_by_key(|v| v.order())
+        })
+        .expect("validated support is nonempty");
+    ResolvedEffort {
+        adjustment: Some(format!("{level:?} is unavailable; using {replacement:?}")),
+        ..resolved(choice, Some(replacement))
+    }
+}
+
+/// `effective` as the level to send, in the form an adapter takes as it is.
+fn resolved(choice: EffortChoice, effective: Option<EffortLevel>) -> ResolvedEffort {
+    ResolvedEffort {
         requested: choice,
         effective,
         native: effective.map(NativeEffort::Level).unwrap_or_default(),
         output_reserve: 0,
-        adjustment,
-    })
+        adjustment: None,
+    }
 }
 
 fn unavailable_retained(choice: EffortChoice, adjustment: &str) -> ResolvedEffort {
@@ -305,36 +292,23 @@ fn unavailable_retained(choice: EffortChoice, adjustment: &str) -> ResolvedEffor
     }
 }
 
-/// Resolve a concrete provider protocol and exact model, including its native wire representation and output reserve.
-pub fn resolve_for_route(
-    provider: &str,
+/// Put a resolved level into the wire form of a built-in protocol, with the
+/// output room it needs. Every protocol takes the level as it is, except that
+/// Anthropic turns thinking off with a flag and some of its models take a budget.
+pub(crate) fn on_protocol(
     protocol: &str,
     model: &str,
-    choice: EffortChoice,
-    mode: ResolveMode,
-) -> Result<ResolvedEffort, EffortResolveError> {
-    let support = capability(provider, protocol, model);
-    let mut resolved = resolve(choice, &support, mode)?;
+    mut resolved: ResolvedEffort,
+) -> ResolvedEffort {
     let Some(level) = resolved.effective else {
-        return Ok(resolved);
+        return resolved;
     };
-    match (protocol, model, level) {
-        (OPENAI_RESPONSES_API_KEY | OPENAI_RESPONSES_CHATGPT, _, EffortLevel::Off) => {
-            resolved.native = NativeEffort::Level(EffortLevel::Off)
-        }
-        (OPENAI_RESPONSES_API_KEY | OPENAI_RESPONSES_CHATGPT, _, level) => {
-            resolved.native = NativeEffort::Level(level)
-        }
+    if protocol != ANTHROPIC_GENAI_MESSAGES {
+        return resolved;
+    }
+    match (model, level) {
+        (_, EffortLevel::Off) => resolved.native = NativeEffort::Boolean(false),
         (
-            ANTHROPIC_GENAI_MESSAGES,
-            "claude-opus-4-5"
-            | "claude-opus-4-5-20251101"
-            | "claude-sonnet-4-5"
-            | "claude-sonnet-4-5-20250929",
-            EffortLevel::Off,
-        ) => resolved.native = NativeEffort::Boolean(false),
-        (
-            ANTHROPIC_GENAI_MESSAGES,
             "claude-opus-4-5"
             | "claude-opus-4-5-20251101"
             | "claude-sonnet-4-5"
@@ -345,19 +319,14 @@ pub fn resolve_for_route(
                 EffortLevel::Minimal => 1024,
                 EffortLevel::Low => 2048,
                 EffortLevel::Medium => 8192,
-                EffortLevel::High => 16384,
                 _ => 16384,
             };
             resolved.native = NativeEffort::Budget(budget);
             resolved.output_reserve = budget as usize + 1024;
         }
-        (ANTHROPIC_GENAI_MESSAGES, _, EffortLevel::Off) => {
-            resolved.native = NativeEffort::Boolean(false)
-        }
-        (ANTHROPIC_GENAI_MESSAGES, _, level) => resolved.native = NativeEffort::Level(level),
         _ => {}
     }
-    Ok(resolved)
+    resolved
 }
 
 /// Exact route capability table. Unknown routes remain usable only at provider default.
@@ -443,15 +412,13 @@ mod tests {
     }
 
     #[test]
-    fn route_resolution_assigns_native_budget_and_output_room() {
-        let resolved = resolve_for_route(
-            "anthropic",
+    fn a_budget_model_gets_its_budget_and_output_room() {
+        let support = capability("anthropic", ANTHROPIC_GENAI_MESSAGES, "claude-opus-4-5");
+        let resolved = on_protocol(
             ANTHROPIC_GENAI_MESSAGES,
             "claude-opus-4-5",
-            EffortChoice::Level(EffortLevel::Low),
-            ResolveMode::Explicit,
-        )
-        .unwrap();
+            resolve_restored(EffortChoice::Level(EffortLevel::Low), &support),
+        );
         assert_eq!(resolved.native, NativeEffort::Budget(2048));
         assert_eq!(resolved.output_reserve, 3072);
     }

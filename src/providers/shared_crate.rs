@@ -3105,7 +3105,8 @@ mod tests {
     // that replays scripted SSE bodies and records each request body. No
     // real service, credential or network route is involved.
 
-    use crate::effort::{ANTHROPIC_GENAI_MESSAGES, EffortChoice, ResolveMode, resolve_for_route};
+    use crate::effort::EffortChoice;
+    use crate::providers::EffortRoute;
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::time::Duration;
@@ -3173,14 +3174,9 @@ mod tests {
     }
 
     fn effort_for(model: &str, level: EffortLevel) -> ResolvedEffort {
-        resolve_for_route(
-            ANTHROPIC_PROVIDER,
-            ANTHROPIC_GENAI_MESSAGES,
-            model,
-            EffortChoice::Level(level),
-            ResolveMode::Explicit,
-        )
-        .expect("route resolves")
+        EffortRoute::Anthropic
+            .resolve_explicit(model, EffortChoice::Level(level))
+            .expect("route resolves")
     }
 
     fn user(text: &str) -> Message {

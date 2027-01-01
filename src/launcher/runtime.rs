@@ -1110,7 +1110,7 @@ impl Runtime {
         let deps = self.state.composite_deps(go_spec.clone());
         let effort = match &go_spec {
             Some(spec) => {
-                mote::providers::EffortRoute::opencode_go(GoCatalog::from_specs(vec![spec.clone()]))
+                mote::providers::EffortRoute::OpenCodeGo(GoCatalog::from_specs(vec![spec.clone()]))
             }
             None => self.state.endpoints.effort_route(&key.connection),
         };

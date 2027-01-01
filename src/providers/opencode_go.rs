@@ -851,7 +851,7 @@ mod tests {
         Availability, Call, CancelToken, Definition, Entry, ExtensionEntry, Limits, Message, Model,
         Outcome, Preview, ProviderReplay, Reply, Status, ToolPreview, Usage,
     };
-    use crate::effort::{EffortChoice, ResolveMode, ResolvedEffort};
+    use crate::effort::{EffortChoice, ResolvedEffort};
     use crate::providers::{
         Credential, ExpectedRequest, FixtureTransport, ProviderClient, SessionUpdate,
         StaticCatalog, StaticCredentialSource,
@@ -1124,17 +1124,13 @@ mod tests {
     fn non_deepseek_chat_sends_only_supported_native_effort() {
         let spec = GoCatalog::bundled().lookup("glm-5.3").unwrap();
         let route =
-            crate::providers::EffortRoute::opencode_go(GoCatalog::from_specs(vec![spec.clone()]));
+            crate::providers::EffortRoute::OpenCodeGo(GoCatalog::from_specs(vec![spec.clone()]));
         let mut resolved = resolved(ConnectionKind::ApiKey);
         resolved.model_id = spec.id.clone();
         let mut req = request();
         req.model = spec.id.clone();
         req.effort = route
-            .resolve(
-                &spec.id,
-                EffortChoice::Level(EffortLevel::High),
-                ResolveMode::Explicit,
-            )
+            .resolve_explicit(&spec.id, EffortChoice::Level(EffortLevel::High))
             .unwrap();
         let decoder = OpenCodeGoDecoder::new(spec, "session");
         let encoded = decoder.encode(&resolved, &req).unwrap();
@@ -2198,7 +2194,7 @@ mod tests {
 
     fn effort_for(level: EffortLevel) -> ResolvedEffort {
         crate::providers::EffortRoute::for_connection(CONNECTION_ID)
-            .resolve(MODEL_ID, EffortChoice::Level(level), ResolveMode::Explicit)
+            .resolve_explicit(MODEL_ID, EffortChoice::Level(level))
             .expect("Go route supports this level")
     }
 
