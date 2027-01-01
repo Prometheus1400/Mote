@@ -49,15 +49,15 @@ use crate::terminal::frontend::session_port::{Attached, SessionPort};
 use crate::terminal::frontend::shown::Stage;
 use crate::terminal::frontend::spacing::BlockKind;
 use crate::terminal::frontend::styled::{DefaultPalette, StyledLine};
-use crate::terminal::frontend::theme::{
-    ColorCapability, ThemeSession, load_preference, save_preference,
-};
+use crate::terminal::frontend::theme::{ColorCapability, ThemeSession, load_preference};
 use crate::terminal::frontend::tool_presentation::{self, ToolHistorySummaryState};
 use crate::terminal::frontend::ui::UiBridge;
 use crate::terminal::frontend::writer::OutputSink;
 use crate::tools::mcp::hub::Overview as McpOverview;
 use crate::user_shell::ShellDone;
 
+#[path = "loop/theme_selection.rs"]
+mod theme_selection;
 #[path = "loop/ui_hooks.rs"]
 mod ui_hooks;
 
@@ -424,6 +424,25 @@ fn apply_theme_palette(sink: &mut impl OutputSink, theme: &ThemeSession, has_the
     }
 }
 
+fn apply_theme_change(
+    change: theme_selection::Change,
+    theme: &ThemeSession,
+    host_has_themes: bool,
+    sink: &mut impl OutputSink,
+    bridge: &mut UiBridge,
+    core: &mut TerminalCore,
+) -> Effect {
+    if change.apply_palette {
+        apply_theme_palette(sink, theme, host_has_themes);
+        bridge.set_theme(theme.active());
+        bridge.mark_dirty();
+    }
+    for (level, message) in change.notices {
+        core.post_notice(format!("theme: {message}"), level);
+    }
+    core.render_live()
+}
+
 async fn resolve_live_frame<S: OutputSink>(
     bridge: &mut UiBridge,
     core: &mut TerminalCore,
@@ -643,9 +662,7 @@ where
         Some(root) => load_preference(root),
         None => (None, None),
     };
-    // Latest confirmed selection in process memory (updated even when no
-    // settings root was supplied) so a host reload keeps the user's choice.
-    let mut confirmed_theme = saved_theme;
+    let mut theme_selection = theme_selection::Selection::new(saved_theme);
     let mut startup_theme_diagnostics: Vec<String>;
     let (mut theme, mut host_has_themes, mut theme_host) = {
         // Scoped so the initial host Arc is not held across the event loop
@@ -656,8 +673,11 @@ where
             host.set_image_cell(sink.image_cell());
         }
         let theme_host = initial_host.as_ref().map(Arc::downgrade);
-        let (theme, has_themes, diagnostics) =
-            resolve_theme(initial_host.as_deref(), confirmed_theme.clone(), capability);
+        let (theme, has_themes, diagnostics) = resolve_theme(
+            initial_host.as_deref(),
+            theme_selection.confirmed().map(str::to_owned),
+            capability,
+        );
         startup_theme_diagnostics = Vec::new();
         if has_themes {
             startup_theme_diagnostics.extend(preference_diagnostic);
@@ -669,9 +689,6 @@ where
         apply_theme_palette(&mut sink, &theme, host_has_themes);
         bridge.set_theme(theme.active());
     }
-    // Theme active when the picker opened; cancel restores exactly this
-    // choice even after several live previews.
-    let mut theme_before_picker: Option<String> = None;
     let _ = &mut input;
     // Mouse capture is enabled only while a view, not the
     // composer, has focus; off by default so native
@@ -783,8 +800,11 @@ where
             ui_hooks_loaded = false;
             ui_hooks_key = None;
             theme_host = current_host.as_ref().map(Arc::downgrade);
-            let (next_theme, has_themes, diagnostics) =
-                resolve_theme(current_host.as_deref(), confirmed_theme.clone(), capability);
+            let (next_theme, has_themes, diagnostics) = resolve_theme(
+                current_host.as_deref(),
+                theme_selection.confirmed().map(str::to_owned),
+                capability,
+            );
             theme = next_theme;
             host_has_themes = has_themes;
             apply_theme_palette(&mut sink, &theme, host_has_themes);
@@ -1150,7 +1170,7 @@ where
                         pending_effects.extend(effects);
                     }
                     Effect::ThemeOpen => {
-                        theme_before_picker = Some(theme.active().to_string());
+                        theme_selection.open(&theme);
                         let names = theme.names();
                         let active = theme.active().to_string();
                         core.open_theme_picker(names, &active);
@@ -1169,91 +1189,40 @@ where
                         }
                         pending_effects.push(core.render_live());
                     }
-                    Effect::ThemePreview { name } => match theme.preview(&name) {
-                        Ok(()) => {
-                            apply_theme_palette(&mut sink, &theme, host_has_themes);
-                            bridge.set_theme(theme.active());
-                            let diagnostics = theme.take_diagnostics();
-                            if !diagnostics.is_empty() {
-                                core.post_notice(
-                                    format!("theme: {}", diagnostics.join("; ")),
-                                    NoticeLevel::Warning,
-                                );
-                            }
-                            bridge.mark_dirty();
-                            pending_effects.push(core.render_live());
-                        }
-                        Err(error) => {
-                            let diagnostics = theme.take_diagnostics();
-                            let message = if diagnostics.is_empty() {
-                                format!("{error:#}")
-                            } else {
-                                format!("{error:#}; {}", diagnostics.join("; "))
-                            };
-                            core.post_notice(format!("theme: {message}"), NoticeLevel::Error);
-                            pending_effects.push(core.render_live());
-                        }
-                    },
+                    Effect::ThemePreview { name } => {
+                        let change = theme_selection::preview(&mut theme, &name);
+                        pending_effects.push(apply_theme_change(
+                            change,
+                            &theme,
+                            host_has_themes,
+                            &mut sink,
+                            &mut bridge,
+                            &mut core,
+                        ));
+                    }
                     Effect::ThemeCancel => {
-                        let previous = theme_before_picker
-                            .take()
-                            .unwrap_or_else(|| theme.active().to_string());
-                        if let Err(error) = theme.restore(&previous) {
-                            core.post_notice(format!("theme: {error:#}"), NoticeLevel::Error);
-                        }
-                        apply_theme_palette(&mut sink, &theme, host_has_themes);
-                        bridge.set_theme(theme.active());
-                        bridge.mark_dirty();
-                        pending_effects.push(core.render_live());
+                        let change = theme_selection.cancel(&mut theme);
+                        pending_effects.push(apply_theme_change(
+                            change,
+                            &theme,
+                            host_has_themes,
+                            &mut sink,
+                            &mut bridge,
+                            &mut core,
+                        ));
                     }
                     Effect::ThemeConfirm { name } => {
-                        let previous = theme_before_picker
-                            .take()
-                            .unwrap_or_else(|| theme.active().to_string());
-                        match theme.preview(&name) {
-                            Ok(()) => {
-                                let changed = theme.active() != previous;
-                                let saved = match &settings_root {
-                                    Some(root) => match save_preference(root, theme.active()) {
-                                        Ok(()) => true,
-                                        Err(error) => {
-                                            core.post_notice(
-                                                format!("theme: {error:#}"),
-                                                NoticeLevel::Error,
-                                            );
-                                            false
-                                        }
-                                    },
-                                    None => true,
-                                };
-                                if saved {
-                                    confirmed_theme = Some(theme.active().to_string());
-                                    apply_theme_palette(&mut sink, &theme, host_has_themes);
-                                    bridge.set_theme(theme.active());
-                                    bridge.mark_dirty();
-                                    if changed {
-                                        theme_rebuild_pending = true;
-                                    }
-                                } else {
-                                    let restore_error = theme.restore(&previous).err();
-                                    apply_theme_palette(&mut sink, &theme, host_has_themes);
-                                    bridge.set_theme(theme.active());
-                                    bridge.mark_dirty();
-                                    if let Some(error) = restore_error {
-                                        core.post_notice(
-                                            format!(
-                                                "theme: save failed; restore failed: {error:#}"
-                                            ),
-                                            NoticeLevel::Error,
-                                        );
-                                    }
-                                }
-                            }
-                            Err(error) => {
-                                core.post_notice(format!("theme: {error:#}"), NoticeLevel::Error);
-                            }
-                        }
-                        pending_effects.push(core.render_live());
+                        let change =
+                            theme_selection.confirm(&mut theme, &name, settings_root.as_deref());
+                        theme_rebuild_pending |= change.rebuild;
+                        pending_effects.push(apply_theme_change(
+                            change,
+                            &theme,
+                            host_has_themes,
+                            &mut sink,
+                            &mut bridge,
+                            &mut core,
+                        ));
                     }
                     Effect::FetchDefinitions => {
                         let reply = port.command_definitions().await;

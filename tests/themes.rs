@@ -1810,7 +1810,7 @@ async fn slash_theme_previews_cancels_confirms_persists_and_keeps_committed_hist
 }
 
 #[tokio::test]
-async fn cancel_restores_prior_live_theme_and_never_persists_preview() {
+async fn cancel_after_resize_restores_prior_live_theme_and_never_persists_preview() {
     let loaded = load_themes(Some(("test.theme-probe", PROBE_PLUGIN))).await;
     let dir = tempfile::tempdir().unwrap();
     let sink = CaptureSink::new(Arc::new(ManualClock::new()));
@@ -1818,6 +1818,10 @@ async fn cancel_restores_prior_live_theme_and_never_persists_preview() {
     let mut inputs = keys("/theme");
     inputs.push(InputEvent::Enter);
     inputs.extend(keys("default-light"));
+    inputs.push(InputEvent::Resize {
+        width: 76,
+        height: 20,
+    });
     inputs.push(InputEvent::Escape);
     run_terminal_with_theme(
         Arc::new(ScriptPort {
