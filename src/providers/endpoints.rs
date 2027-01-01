@@ -22,10 +22,7 @@ use serde::Deserialize;
 use crate::context_usage::WindowSource;
 use crate::contracts::{Limits, ModelError, Request};
 use crate::effort::{EffortLevel, EffortSupport, SupportedEfforts};
-use crate::providers::ANTHROPIC_CONNECTION_ID;
-use crate::providers::catalog::{
-    API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID, OPENCODE_GO_CONNECTION_ID,
-};
+use crate::providers::catalog::{BuiltinConnection, OPENCODE_GO_CONNECTION_ID};
 use crate::providers::chat_completions::{ChatCompletionsDecoder, ChatSession, Dialect};
 use crate::providers::model_sizes::{self, UNLISTED_LIMITS};
 use crate::providers::openai::{OpenAiDecoder, encode_body};
@@ -42,14 +39,6 @@ pub const CONNECTIONS_FILE: &str = "connections.json";
 
 /// Identifies Mote to an endpoint, unless the entry sets its own.
 const USER_AGENT: &str = concat!("mote/", env!("CARGO_PKG_VERSION"));
-
-/// Connections whose entry may only set model sizes.
-const BUILT_IN: [&str; 4] = [
-    ANTHROPIC_CONNECTION_ID,
-    API_KEY_CONNECTION_ID,
-    CHATGPT_CONNECTION_ID,
-    OPENCODE_GO_CONNECTION_ID,
-];
 
 /// Names that already mean a built-in connection or provider, including the
 /// spellings `/login` accepts.
@@ -566,7 +555,7 @@ impl Endpoints {
     }
 
     fn add(&mut self, name: &str, value: serde_json::Value) -> anyhow::Result<()> {
-        if BUILT_IN.contains(&name) {
+        if BuiltinConnection::from_id(name).is_some() {
             let spec = serde_json::from_value(value).map_err(|error| {
                 anyhow::anyhow!("{error}; an entry for a built-in connection only sets the context_window of its models")
             })?;
@@ -898,6 +887,53 @@ mod tests {
         ] {
             let text = format!(r#"{{"{name}": {{"api": "openai-chat", "base_url": "http://x"}}}}"#);
             assert!(Endpoints::parse(&text).is_err(), "{name:?} was accepted");
+        }
+    }
+
+    #[test]
+    fn connections_json_names_follow_the_built_in_and_reserved_spellings() {
+        let endpoint = r#"{"api": "openai-chat", "base_url": "http://x"}"#;
+        for name in ["chatgpt", "api-key", "anthropic", "opencode-go"] {
+            let error = format!(
+                "{:#}",
+                Endpoints::parse(&format!("{{\"{name}\": {endpoint}}}")).unwrap_err()
+            );
+            assert!(
+                error.contains("only sets the context_window"),
+                "{name}: {error}"
+            );
+            let sizes =
+                format!(r#"{{"{name}": {{"models": [{{"id": "m", "context_window": 9000}}]}}}}"#);
+            assert_eq!(
+                Endpoints::parse(&sizes).unwrap().iter().count(),
+                0,
+                "{name}"
+            );
+        }
+        for name in [
+            "openai",
+            "openai-api-key",
+            "openai-chatgpt",
+            "claude",
+            "opencode",
+            "go",
+            "offline",
+        ] {
+            let error = format!(
+                "{:#}",
+                Endpoints::parse(&format!("{{\"{name}\": {endpoint}}}")).unwrap_err()
+            );
+            assert!(
+                error.contains("belongs to a built-in connection"),
+                "{name}: {error}"
+            );
+        }
+        for name in ["api_key", "opencode_go", "CHATGPT", "Claude"] {
+            let error = format!(
+                "{:#}",
+                Endpoints::parse(&format!("{{\"{name}\": {endpoint}}}")).unwrap_err()
+            );
+            assert!(error.contains("a name is 1 to 64"), "{name}: {error}");
         }
     }
 
