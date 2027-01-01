@@ -58,7 +58,7 @@
 //! context layer turns anything model-facing into instructions or
 //! conversation items before building a [`Request`]).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
@@ -215,7 +215,7 @@ pub(super) fn encode_body(
 /// model sees). Fails before sending on an unparseable or non-object
 /// schema, an empty name, or a duplicate name.
 fn encode_tools(definitions: &[Definition]) -> Result<Vec<Value>, ModelError> {
-    let mut seen: Vec<&str> = Vec::with_capacity(definitions.len());
+    let mut seen: HashSet<&str> = HashSet::with_capacity(definitions.len());
     let mut tools = Vec::with_capacity(definitions.len());
     for definition in definitions {
         let name = definition.name.trim();
@@ -226,14 +226,13 @@ fn encode_tools(definitions: &[Definition]) -> Result<Vec<Value>, ModelError> {
                 "tool definition has an empty name",
             ));
         }
-        if seen.contains(&name) {
+        if !seen.insert(name) {
             return Err(ModelError::with_code(
                 Stop::Failed,
                 "duplicate_tool_name",
                 format!("duplicate tool definition `{name}`"),
             ));
         }
-        seen.push(name);
         let schema: Value = serde_json::from_str(&definition.schema).map_err(|_| {
             ModelError::with_code(
                 Stop::Failed,
@@ -1483,25 +1482,26 @@ impl OpenAiSession {
         // exactly as completed. Well-formed but schema-invalid
         // arguments complete here; tool validation at dispatch
         // rejects those, and the decoder never rewrites them.
-        let mut calls: Vec<Call> = Vec::with_capacity(final_calls.len());
-        let mut seen_ids: Vec<String> = Vec::with_capacity(final_calls.len());
-        for final_call in final_calls {
-            let call = final_call.call;
-            if seen_ids.contains(&call.id) {
+        let mut seen_ids: HashSet<&str> = HashSet::with_capacity(final_calls.len());
+        for final_call in &final_calls {
+            let call = &final_call.call;
+            if !seen_ids.insert(call.id.as_str()) {
                 return Some(self.stop(malformed(
                     "inconsistent_call",
                     "completed response repeats a call id",
                 )));
             }
-            seen_ids.push(call.id.clone());
             if serde_json::from_str::<Value>(&call.args).is_err() {
                 return Some(self.stop(malformed(
                     "malformed_call_arguments",
                     "completed call arguments are not valid JSON",
                 )));
             }
-            calls.push(call);
         }
+        let calls: Vec<Call> = final_calls
+            .into_iter()
+            .map(|final_call| final_call.call)
+            .collect();
 
         let usage = response
             .and_then(|response| response.get("usage"))
@@ -2446,6 +2446,49 @@ description: String::new(),
                 "status field: {status_field}"
             );
         }
+    }
+
+    #[test]
+    fn completed_calls_keep_output_order_and_refuse_a_repeated_call_id() {
+        fn completed_with(output: &[String]) -> String {
+            format!(
+                "event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp_1\",\"status\":\"completed\",\"model\":\"gpt-fake\",\"output\":[{}]}}}}\n\n",
+                output.join(",")
+            )
+        }
+        // `args` is the JSON text inside the arguments string, already escaped.
+        fn function_call(call_id: &str, args: &str) -> String {
+            format!(
+                r#"{{"type":"function_call","id":"fc_{call_id}","call_id":"{call_id}","name":"read","arguments":"{args}"}}"#
+            )
+        }
+        let ok = r#"{\"path\":\"a\"}"#;
+
+        let stream = completed_with(&[function_call("call_2", ok), function_call("call_1", ok)]);
+        let reply = completed(run_stream(&stream, ConnectionKind::ApiKey));
+        let ids: Vec<&str> = reply.calls.iter().map(|call| call.id.as_str()).collect();
+        assert_eq!(ids, ["call_2", "call_1"]);
+
+        let repeated = completed_with(&[function_call("call_1", ok), function_call("call_1", ok)]);
+        let error = stopped(run_stream(&repeated, ConnectionKind::ApiKey));
+        assert_eq!(error.code.as_deref(), Some("inconsistent_call"));
+
+        // The repeat is reported before a later call's bad arguments...
+        let repeat_then_bad = completed_with(&[
+            function_call("call_1", ok),
+            function_call("call_1", ok),
+            function_call("call_3", "{nope"),
+        ]);
+        let error = stopped(run_stream(&repeat_then_bad, ConnectionKind::ApiKey));
+        assert_eq!(error.code.as_deref(), Some("inconsistent_call"));
+
+        // ...and a bad earlier call is reported before the later repeat.
+        let bad_then_repeat = completed_with(&[
+            function_call("call_1", "{nope"),
+            function_call("call_1", ok),
+        ]);
+        let error = stopped(run_stream(&bad_then_repeat, ConnectionKind::ApiKey));
+        assert_eq!(error.code.as_deref(), Some("malformed_call_arguments"));
     }
 
     #[test]

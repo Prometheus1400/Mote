@@ -18,7 +18,7 @@
 //! and neither does one whose arguments are not JSON. Provider error text is
 //! never copied into an error.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
@@ -109,7 +109,7 @@ pub(super) fn no_web_search(req: &Request) -> Result<(), ModelError> {
 /// verbatim and failing before send on empty/duplicate names or invalid
 /// schemas.
 pub(super) fn encode_tools(definitions: &[Definition]) -> Result<Vec<Value>, ModelError> {
-    let mut seen: Vec<&str> = Vec::with_capacity(definitions.len());
+    let mut seen: HashSet<&str> = HashSet::with_capacity(definitions.len());
     let mut tools = Vec::with_capacity(definitions.len());
     for definition in definitions {
         let name = definition.name.trim();
@@ -120,14 +120,13 @@ pub(super) fn encode_tools(definitions: &[Definition]) -> Result<Vec<Value>, Mod
                 "tool definition has an empty name",
             ));
         }
-        if seen.contains(&name) {
+        if !seen.insert(name) {
             return Err(ModelError::with_code(
                 Stop::Failed,
                 "duplicate_tool_name",
                 format!("duplicate tool definition `{name}`"),
             ));
         }
-        seen.push(name);
         let schema: Value = serde_json::from_str(&definition.schema).map_err(|_| {
             ModelError::with_code(
                 Stop::Failed,
@@ -1189,27 +1188,26 @@ fn validate_calls(
         ));
     }
     let mut calls = Vec::with_capacity(fragments.len());
-    let mut seen_ids: Vec<String> = Vec::with_capacity(fragments.len());
+    let mut seen_ids: HashSet<&str> = HashSet::with_capacity(fragments.len());
     for fragment in fragments.values() {
-        let Some(id) = fragment.id.clone().filter(|id| !id.is_empty()) else {
+        let Some(id) = fragment.id.as_deref().filter(|id| !id.is_empty()) else {
             return Err(malformed(
                 "incomplete_tool_call",
                 "streamed tool call is missing an id",
             ));
         };
-        let Some(name) = fragment.name.clone().filter(|name| !name.is_empty()) else {
+        let Some(name) = fragment.name.as_deref().filter(|name| !name.is_empty()) else {
             return Err(malformed(
                 "incomplete_tool_call",
                 "streamed tool call is missing a name",
             ));
         };
-        if seen_ids.contains(&id) {
+        if !seen_ids.insert(id) {
             return Err(malformed(
                 "inconsistent_call",
                 "streamed response repeats a call id",
             ));
         }
-        seen_ids.push(id.clone());
         // Compatible servers send no arguments for a tool that takes none.
         let args = match dialect {
             Dialect::Compatible if fragment.args.trim().is_empty() => "{}",
@@ -1228,8 +1226,8 @@ fn validate_calls(
             ));
         }
         calls.push(Call {
-            id,
-            name,
+            id: id.to_string(),
+            name: name.to_string(),
             args: args.to_string(),
         });
     }
@@ -1469,6 +1467,53 @@ mod tests {
         ]);
         assert_eq!(reply.calls.len(), 1);
         assert_eq!(reply.calls[0].args, "{\"n\":1}");
+    }
+
+    #[test]
+    fn a_tool_name_defined_twice_is_refused_before_sending() {
+        let tools = [Definition::new("read", "{}"), Definition::new("read", "{}")];
+        let error = encode_tools(&tools).expect_err("duplicate tool");
+        assert_eq!(error.code.as_deref(), Some("duplicate_tool_name"));
+
+        // The duplicate is reported before the second definition's bad schema.
+        let tools = [
+            Definition::new("read", "{}"),
+            Definition::new("read", "{nope"),
+        ];
+        let error = encode_tools(&tools).expect_err("duplicate tool");
+        assert_eq!(error.code.as_deref(), Some("duplicate_tool_name"));
+    }
+
+    #[test]
+    fn a_call_id_streamed_twice_releases_nothing() {
+        let indexed = |index: u64, args: &str| json!({"index": index, "id": "a", "type": "function", "function": {"name": "read", "arguments": args}});
+        let twice = delta(json!({"tool_calls": [indexed(0, "{}"), indexed(1, "{}")]}));
+        assert_eq!(
+            error_code(run(Dialect::Compatible, &[twice, finish("tool_calls")])),
+            "inconsistent_call"
+        );
+
+        // The repeated id is reported before the later call's bad arguments.
+        // A later call's missing name is reported before the repeated id.
+        let duplicate_with_bad_args =
+            delta(json!({"tool_calls": [indexed(0, "{}"), indexed(1, "{nope")]}));
+        assert_eq!(
+            error_code(run(
+                Dialect::Compatible,
+                &[duplicate_with_bad_args, finish("tool_calls")]
+            )),
+            "inconsistent_call"
+        );
+        let nameless =
+            json!({"index": 1, "id": "a", "type": "function", "function": {"arguments": "{}"}});
+        let duplicate_without_name = delta(json!({"tool_calls": [indexed(0, "{}"), nameless]}));
+        assert_eq!(
+            error_code(run(
+                Dialect::Compatible,
+                &[duplicate_without_name, finish("tool_calls")]
+            )),
+            "incomplete_tool_call"
+        );
     }
 
     #[test]
