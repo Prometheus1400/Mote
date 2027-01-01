@@ -622,6 +622,31 @@ async fn script_failure_still_attaches_settled_children() {
     within(hl.shutdown()).await;
 }
 
+/// What is cut from a long result is cut from the history and from the next
+/// request alike.
+#[tokio::test]
+async fn long_script_output_is_saved_and_sent_without_its_middle() {
+    let (fx, _init) = guard_fixture();
+    let model = QueueModel::new();
+    let code = "output('START'); output('m'.repeat(200000)); return 'END';";
+    model.reply("", vec![call("c1", "codemode", json!({ "code": code }))]);
+    model.reply("done", vec![]);
+
+    let hl = fx.headless(model.clone(), None, ToolOptions::default());
+    within(hl.create("s1")).await.unwrap();
+    turn_ok(&hl, "print a lot").await;
+
+    let records = session_records(&fx.store_root, "s1.jsonl");
+    let outcome = outcome_of(&records, "c1");
+    assert_eq!(outcome["status"], json!("succeeded"));
+    let saved = outcome["content"].as_str().unwrap();
+    assert!(saved.starts_with("START\nm") && saved.ends_with("m\nEND"));
+    assert!(saved.contains("[truncated ") && saved.len() < 128 * 1024 + 40);
+    assert!(request_joined(&model.requests()[1]).contains(saved));
+    model.check_exhausted();
+    within(hl.shutdown()).await;
+}
+
 /// `tool_result_accepted` tells plugins the outcome as the history has it,
 /// with what the script had done before it failed.
 #[tokio::test]

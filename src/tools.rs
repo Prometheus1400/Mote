@@ -23,6 +23,7 @@ use crate::tools::mcp::{
 pub mod codemode;
 pub mod discovery;
 pub mod files;
+mod head_tail;
 pub mod mcp;
 pub mod shell;
 

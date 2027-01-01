@@ -31,7 +31,6 @@
 //! be found and may keep running.
 
 use anyhow::Context as _;
-use std::collections::VecDeque;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,6 +43,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
+use super::head_tail::HeadTailBuffer;
 use crate::contracts::{Call, CancelToken, Outcome, Status};
 
 /// Sink for streamed output chunks. `NativeTools` builds one per
@@ -949,63 +949,6 @@ fn cancelled(id: &str) -> Outcome {
         id: id.to_string(),
         status: Status::Cancelled,
         content: "cancelled".to_string(),
-    }
-}
-
-/// Bounded retention of one stream: the first and last bytes under a
-/// total budget, with the dropped count reported when truncated.
-struct HeadTailBuffer {
-    budget: usize,
-    head_cap: usize,
-    tail_cap: usize,
-    head: Vec<u8>,
-    tail: VecDeque<u8>,
-    total: usize,
-}
-
-impl HeadTailBuffer {
-    fn new(budget: usize) -> HeadTailBuffer {
-        let head_cap = budget / 2;
-        HeadTailBuffer {
-            budget,
-            head_cap,
-            tail_cap: budget - head_cap,
-            head: Vec::new(),
-            tail: VecDeque::new(),
-            total: 0,
-        }
-    }
-
-    fn push(&mut self, bytes: &[u8]) {
-        self.total += bytes.len();
-        if self.head.len() < self.head_cap {
-            let take = (self.head_cap - self.head.len()).min(bytes.len());
-            self.head.extend_from_slice(&bytes[..take]);
-        }
-        self.tail.extend(bytes.iter().copied());
-        while self.tail.len() > self.tail_cap {
-            self.tail.pop_front();
-        }
-    }
-
-    fn render(&self) -> String {
-        if self.total <= self.budget {
-            if self.head.len() >= self.total {
-                return String::from_utf8_lossy(&self.head[..self.total]).into_owned();
-            }
-            // total exceeds the head but fits the budget: the tail
-            // overlaps the head; append only the non-overlapping part.
-            let tail_start = self.total - self.tail.len();
-            let skip = self.head.len().saturating_sub(tail_start);
-            let mut bytes = self.head.clone();
-            bytes.extend(self.tail.iter().skip(skip));
-            bytes.truncate(self.total);
-            return String::from_utf8_lossy(&bytes).into_owned();
-        }
-        let head = String::from_utf8_lossy(&self.head);
-        let tail_bytes: Vec<u8> = self.tail.iter().copied().collect();
-        let tail = String::from_utf8_lossy(&tail_bytes);
-        format!("{head}[truncated {} bytes]{tail}", self.total - self.budget)
     }
 }
 
