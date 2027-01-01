@@ -27,6 +27,10 @@ use crate::contracts::{NOTICE_KIND, NOTICE_OWNER};
 use crate::effort::{EffortChoice, ResolvedEffort};
 use crate::store::BackendWriter;
 
+mod history;
+
+use history::{AcceptedHistory, HistorySource};
+
 type Submitted = (TurnId, Pos, Arc<dyn ActiveTurn>);
 
 #[derive(Clone)]
@@ -210,10 +214,7 @@ pub struct Session {
     writer: JoinHandle<ResultOf<()>>,
     save_rx: watch::Receiver<Option<Fault>>,
     confirmed_rx: watch::Receiver<Pos>,
-    history: Arc<Mutex<AcceptedHistory>>,
-    confirmed: Arc<AtomicU64>,
-    backend: Option<Arc<dyn SessionBackend>>,
-    session_id: Option<SessionId>,
+    history: HistorySource,
     active: Arc<AtomicBool>,
     context_use: Arc<Mutex<ContextUse>>,
     queue: Arc<Mutex<Vec<PendingInput>>>,
@@ -286,9 +287,12 @@ fn start_inner(
     let (report_tx, report_rx) = mpsc::unbounded_channel::<Report>();
     let (save_tx, save_rx) = watch::channel(None);
     let (confirmed_tx, confirmed_rx) = watch::channel(start_confirmed);
-    let history = Arc::new(Mutex::new(history_init));
-
-    let confirmed = Arc::new(AtomicU64::new(start_confirmed));
+    let history = HistorySource {
+        records: Arc::new(Mutex::new(history_init)),
+        confirmed: Arc::new(AtomicU64::new(start_confirmed)),
+        backend,
+        id: session_id.clone(),
+    };
     let active = Arc::new(AtomicBool::new(false));
     let context_use = Arc::default();
     let queue = Arc::default();
@@ -308,14 +312,11 @@ fn start_inner(
         "session.writer"
     );
     let state = InboxState::new(
-        Arc::clone(&history),
-        Arc::clone(&confirmed),
+        history.clone(),
         observe,
         live,
         start_confirmed,
         release_on_ack,
-        backend.clone(),
-        session_id.clone(),
         Arc::clone(&active),
         Arc::clone(&context_use),
         Arc::clone(&queue),
@@ -346,9 +347,6 @@ fn start_inner(
         save_rx,
         confirmed_rx,
         history,
-        confirmed,
-        backend,
-        session_id,
         active,
         queue,
         context_use,
@@ -570,7 +568,7 @@ impl Session {
         cursor: Pos,
         limit: usize,
     ) -> ResultOf<Page> {
-        if session != self.session_id {
+        if session != self.history.id {
             return Err(Fault::Invalid(
                 "page session does not match this session".into(),
             ));
@@ -583,6 +581,7 @@ impl Session {
         }
         let accepted = self
             .history
+            .records
             .lock()
             .expect("accepted records lock poisoned")
             .accepted_max();
@@ -598,13 +597,7 @@ impl Session {
                 next: None,
             });
         }
-        let view = bound_view(
-            Arc::clone(&self.history),
-            Arc::clone(&self.confirmed),
-            self.backend.clone(),
-            self.session_id.clone(),
-            through,
-        );
+        let view = self.history.view(through);
         view.read_page(cursor, through, limit.min(MAX_PAGE_ENTRIES))
             .await
     }
@@ -635,13 +628,7 @@ impl Session {
 
     /// Fixed read-only view through `through` (clamped to accepted).
     pub fn view(&self, through: Pos) -> Arc<dyn HistoryView> {
-        bound_view(
-            Arc::clone(&self.history),
-            Arc::clone(&self.confirmed),
-            self.backend.clone(),
-            self.session_id.clone(),
-            through,
-        )
+        self.history.view(through)
     }
 
     /// Whether a turn is currently active (submitted but not finished,
@@ -657,13 +644,7 @@ impl Session {
     /// callback paths (tool checks, listeners) that must see in-turn entries;
     /// ordinary preparation uses [`Session::view`] bounds instead.
     pub fn accepted_view(&self) -> Arc<dyn HistoryView> {
-        bound_view(
-            Arc::clone(&self.history),
-            Arc::clone(&self.confirmed),
-            self.backend.clone(),
-            self.session_id.clone(),
-            Pos::MAX,
-        )
+        self.history.view(Pos::MAX)
     }
 
     /// How full the context is, as of the newest accepted entry.
@@ -774,10 +755,11 @@ impl Session {
     pub fn confirmed_through(&self) -> Pos {
         let accepted = self
             .history
+            .records
             .lock()
             .expect("accepted records lock poisoned")
             .accepted_max();
-        self.confirmed.load(Ordering::SeqCst).min(accepted)
+        self.history.confirmed.load(Ordering::SeqCst).min(accepted)
     }
 
     /// Append an entry outside a turn. Busy while a turn is active.
@@ -954,12 +936,9 @@ fn join_result<T>(result: Result<ResultOf<T>, JoinError>) -> ResultOf<T> {
 struct TurnHandle {
     turn: TurnId,
     tx: mpsc::UnboundedSender<Command>,
-    history: Arc<Mutex<AcceptedHistory>>,
-    confirmed: Arc<AtomicU64>,
+    history: HistorySource,
     confirmed_rx: watch::Receiver<Pos>,
     save_rx: watch::Receiver<Option<Fault>>,
-    backend: Option<Arc<dyn SessionBackend>>,
-    session_id: Option<SessionId>,
     cancel: CancelToken,
     turn_span: tracing::Span,
 }
@@ -970,13 +949,7 @@ impl ActiveTurn for TurnHandle {
     }
 
     fn view(&self, through: Pos) -> Arc<dyn HistoryView> {
-        bound_view(
-            Arc::clone(&self.history),
-            Arc::clone(&self.confirmed),
-            self.backend.clone(),
-            self.session_id.clone(),
-            through,
-        )
+        self.history.view(through)
     }
 
     fn record(&self, entry: Entry) -> Pending<'_, ResultOf<Record>> {
@@ -1083,237 +1056,8 @@ impl ActiveTurn for TurnHandle {
     }
 }
 
-/// Locally held suffix of accepted entries: `[first, first + len)`.
-/// In backend mode `first` starts after the persisted prefix and advances
-/// as acknowledgements release entries; in memory mode it stays at 1.
-#[derive(Debug)]
-struct AcceptedHistory {
-    first: Pos,
-    records: Vec<Record>,
-}
-
-impl AcceptedHistory {
-    fn new(first: Pos) -> AcceptedHistory {
-        AcceptedHistory {
-            first,
-            records: Vec::new(),
-        }
-    }
-
-    fn accepted_max(&self) -> Pos {
-        if self.records.is_empty() {
-            self.first - 1
-        } else {
-            self.first + self.records.len() as u64 - 1
-        }
-    }
-
-    fn push(&mut self, record: Record) {
-        debug_assert_eq!(record.pos, self.first + self.records.len() as u64);
-        self.records.push(record);
-    }
-
-    fn pop_last(&mut self) {
-        self.records.pop();
-    }
-
-    fn drop_through(&mut self, pos: Pos) {
-        if pos < self.first {
-            return;
-        }
-        let drop_count = ((pos - self.first + 1) as usize).min(self.records.len());
-        self.records.drain(..drop_count);
-        self.first += drop_count as u64;
-    }
-
-    /// Records in `[first, last]`, which must lie inside the held window.
-    fn slice(&self, first: Pos, last: Pos) -> Vec<Record> {
-        let from = (first - self.first) as usize;
-        let to = (last - self.first + 1) as usize;
-        self.records[from..to].to_vec()
-    }
-}
-
-fn bound_view(
-    history: Arc<Mutex<AcceptedHistory>>,
-    confirmed: Arc<AtomicU64>,
-    backend: Option<Arc<dyn SessionBackend>>,
-    session_id: Option<SessionId>,
-    through: Pos,
-) -> Arc<dyn HistoryView> {
-    let accepted = history
-        .lock()
-        .expect("accepted records lock poisoned")
-        .accepted_max();
-    Arc::new(BoundView {
-        history,
-        confirmed,
-        through: through.min(accepted),
-        backend,
-        session_id,
-    })
-}
-
-struct BoundView {
-    history: Arc<Mutex<AcceptedHistory>>,
-    confirmed: Arc<AtomicU64>,
-    through: Pos,
-    backend: Option<Arc<dyn SessionBackend>>,
-    session_id: Option<SessionId>,
-}
-
-impl BoundView {
-    fn validate(&self, first: Pos, last: Pos) -> ResultOf<()> {
-        if first == 0 || last == 0 || first > last {
-            return Err(Fault::Read(format!(
-                "invalid history range {first}..={last}"
-            )));
-        }
-        if last > self.through {
-            return Err(Fault::Read(format!(
-                "history range {first}..={last} exceeds view bound {}",
-                self.through
-            )));
-        }
-        let accepted = self
-            .history
-            .lock()
-            .map_err(|_| Fault::Read("history view poisoned".into()))?
-            .accepted_max();
-        if last > accepted {
-            return Err(Fault::Read(format!(
-                "history range {first}..={last} exceeds accepted history {accepted}"
-            )));
-        }
-        Ok(())
-    }
-
-    /// Merge the persisted prefix (served by the backend, when this is a
-    /// backend-backed view) with the locally held pending suffix. Only the
-    /// requested range is read from the backend; the lock is never held
-    /// across the backend call.
-    async fn fetch(&self, first: Pos, last: Pos) -> ResultOf<Vec<Record>> {
-        let (window_first, pending) = {
-            let history = self
-                .history
-                .lock()
-                .map_err(|_| Fault::Read("history view poisoned".into()))?;
-            let from = first.max(history.first);
-            let to = last.min(history.accepted_max());
-            let pending = if from <= to {
-                history.slice(from, to)
-            } else {
-                Vec::new()
-            };
-            (history.first, pending)
-        };
-        let mut records = Vec::new();
-        if first < window_first {
-            let backend_end = last.min(window_first - 1);
-            let (backend, id) = match (&self.backend, &self.session_id) {
-                (Some(backend), Some(id)) => (backend, id),
-                _ => {
-                    return Err(Fault::Read(format!(
-                        "history range {first}..={backend_end} is not held locally"
-                    )));
-                }
-            };
-            let page = backend.read(id, first, backend_end).await.map_err(|err| {
-                Fault::Read(format!(
-                    "backend read {first}..={backend_end} failed: {err:?}"
-                ))
-            })?;
-            let expected = (backend_end - first + 1) as usize;
-            if page.records.len() != expected
-                || page
-                    .records
-                    .iter()
-                    .enumerate()
-                    .any(|(index, record)| record.pos != first + index as u64)
-            {
-                return Err(Fault::Read(format!(
-                    "backend read {first}..={backend_end} returned a mismatched page"
-                )));
-            }
-            records.extend(page.records);
-        }
-        records.extend(pending);
-        Ok(records)
-    }
-}
-
-impl HistoryView for BoundView {
-    fn bound(&self) -> Pos {
-        self.through
-    }
-
-    fn confirmed_through(&self) -> Pos {
-        self.confirmed.load(Ordering::SeqCst).min(self.through)
-    }
-
-    fn read(&self, first: Pos, last: Pos) -> Pending<'_, ResultOf<Vec<Record>>> {
-        Box::pin(async move {
-            self.validate(first, last)?;
-            self.fetch(first, last).await
-        })
-    }
-
-    fn read_page(&self, first: Pos, last: Pos, limit: usize) -> Pending<'_, ResultOf<Page>> {
-        Box::pin(async move {
-            if limit == 0 {
-                return Err(Fault::Invalid("read_page limit must be positive".into()));
-            }
-            self.validate(first, last)?;
-            let end = last.min(first.saturating_add(limit as u64 - 1));
-            let records = self.fetch(first, end).await?;
-            Ok(Page {
-                records,
-                next: if end < last { Some(end + 1) } else { None },
-            })
-        })
-    }
-
-    fn latest(&self, owner: &str, key: &str) -> Pending<'_, ResultOf<Option<Record>>> {
-        let owner = owner.to_string();
-        let key = key.to_string();
-        Box::pin(async move {
-            let matches = |record: &Record| match &record.entry {
-                Entry::Extension(ext) => ext.owner == owner && ext.payload.get(&key).is_some(),
-                _ => false,
-            };
-            let (window_first, found) = {
-                let history = self
-                    .history
-                    .lock()
-                    .map_err(|_| Fault::Read("history view poisoned".into()))?;
-                let found = history
-                    .records
-                    .iter()
-                    .filter(|record| record.pos <= self.through)
-                    .rev()
-                    .find(|record| matches(record))
-                    .cloned();
-                (history.first, found)
-            };
-            if found.is_some() {
-                return Ok(found);
-            }
-            if let (Some(backend), Some(id)) = (&self.backend, &self.session_id) {
-                let end = self.through.min(window_first.saturating_sub(1));
-                if end > 0 {
-                    return backend.latest(id, end, &owner, &key).await;
-                }
-            }
-            Ok(None)
-        })
-    }
-}
-
 struct InboxState {
-    history: Arc<Mutex<AcceptedHistory>>,
-    confirmed: Arc<AtomicU64>,
-    backend: Option<Arc<dyn SessionBackend>>,
-    session_id: Option<SessionId>,
+    history: HistorySource,
     release_on_ack: bool,
     observe: Observe,
     live: Option<LiveHook>,
@@ -1390,14 +1134,11 @@ struct Subscriber {
 
 impl InboxState {
     fn new(
-        history: Arc<Mutex<AcceptedHistory>>,
-        confirmed: Arc<AtomicU64>,
+        history: HistorySource,
         observe: Observe,
         live: Option<LiveHook>,
         start_confirmed: Pos,
         release_on_ack: bool,
-        backend: Option<Arc<dyn SessionBackend>>,
-        session_id: Option<SessionId>,
         active_flag: Arc<AtomicBool>,
         context_use: Arc<Mutex<ContextUse>>,
         queue: Arc<Mutex<Vec<PendingInput>>>,
@@ -1407,9 +1148,6 @@ impl InboxState {
     ) -> InboxState {
         InboxState {
             history,
-            confirmed,
-            backend,
-            session_id,
             release_on_ack,
             observe,
             live,
@@ -1619,7 +1357,7 @@ impl InboxState {
         if let Some(token) = &self.turn_cancel {
             token.cancel();
         }
-        let session_id = self.session_id.clone().unwrap_or_default();
+        let session_id = self.history.id.clone().unwrap_or_default();
         let span = self.trace_span();
         tracing::debug!(
             name: "turn.cancel",
@@ -1635,7 +1373,7 @@ impl InboxState {
     fn snapshot(&self) -> Snapshot {
         let running = self.active.is_some() || self.held.is_some();
         Snapshot {
-            session: self.session_id.clone(),
+            session: self.history.id.clone(),
             ended_undelivered: self.ended_undelivered.clone(),
             turn: self.active,
             phase: if self.held.is_some() {
@@ -1709,7 +1447,7 @@ impl InboxState {
             self.turn_span.clone().expect("active turn has a span")
         };
         SaveOrigin {
-            session_id: self.session_id.clone().unwrap_or_default(),
+            session_id: self.history.id.clone().unwrap_or_default(),
             turn_id,
             span,
         }
@@ -1720,7 +1458,7 @@ impl InboxState {
             .turn_started
             .map(|started| started.elapsed().as_millis() as u64)
             .unwrap_or(0);
-        let session_id = self.session_id.clone().unwrap_or_default();
+        let session_id = self.history.id.clone().unwrap_or_default();
         let turn_id = self.active_turn_id();
         let span = self.trace_span();
         span.record("outcome", outcome);
@@ -1747,7 +1485,7 @@ impl InboxState {
         self.cancelling = false;
         self.resume_requested = false;
         self.steering.clear();
-        let session_id = self.session_id.clone().unwrap_or_default();
+        let session_id = self.history.id.clone().unwrap_or_default();
         let span = tracing::info_span!(
             target: "mote::session",
             parent: &self.session_span,
@@ -1821,12 +1559,9 @@ impl InboxState {
         Arc::new(TurnHandle {
             turn,
             tx,
-            history: Arc::clone(&self.history),
-            confirmed: Arc::clone(&self.confirmed),
+            history: self.history.clone(),
             confirmed_rx: self.confirmed_tx.subscribe(),
             save_rx: self.save_rx.clone(),
-            backend: self.backend.clone(),
-            session_id: self.session_id.clone(),
             cancel: self.turn_cancel.clone().unwrap_or_default(),
             turn_span: self.trace_span(),
         }) as Arc<dyn ActiveTurn>
@@ -2054,7 +1789,7 @@ impl InboxState {
                 elapsed_ms = elapsed_ms
             );
         } else {
-            let session_id = self.session_id.clone().unwrap_or_default();
+            let session_id = self.history.id.clone().unwrap_or_default();
             tracing::warn!(
                 name: "session.save_failed",
                 target: "mote::session",
@@ -2106,11 +1841,12 @@ impl InboxState {
         let previous = self.confirmed_through;
         let batch_size = ack.saturating_sub(previous);
         self.confirmed_through = ack;
-        self.confirmed.store(ack, Ordering::SeqCst);
+        self.history.confirmed.store(ack, Ordering::SeqCst);
         let _ = self.confirmed_tx.send(ack);
         self.apply_effort_confirmed(ack);
         if self.release_on_ack {
             self.history
+                .records
                 .lock()
                 .expect("accepted records lock poisoned")
                 .drop_through(ack);
@@ -2156,6 +1892,7 @@ impl InboxState {
         let pos = self.next_pos;
         let record = Record { pos, entry };
         self.history
+            .records
             .lock()
             .expect("accepted records lock poisoned")
             .push(record.clone());
@@ -2169,6 +1906,7 @@ impl InboxState {
         };
         if writer_tx.send(queued).is_err() {
             self.history
+                .records
                 .lock()
                 .expect("accepted records lock poisoned")
                 .pop_last();
@@ -2806,7 +2544,7 @@ async fn inbox_task(
                     Command::Cancel { turn, reply } => {
                         let result = state.cancel(turn);
                         if let Err(fault) = &result {
-                            let session_id = state.session_id.clone().unwrap_or_default();
+                            let session_id = state.history.id.clone().unwrap_or_default();
                             let span = state.trace_span();
                             tracing::debug!(
                                 name: "turn.cancel",
@@ -4139,11 +3877,7 @@ pub(crate) mod tests {
 
         // Acknowledged entries are released locally and now served by the
         // backend on demand.
-        {
-            let history = session.history.lock().unwrap();
-            assert!(history.records.is_empty());
-            assert_eq!(history.first, 4);
-        }
+        assert_eq!(session.history.records.lock().unwrap().window(), (4, 0));
         reads.lock().unwrap().clear();
         let records = view.read(3, 3).await.unwrap();
         assert_eq!(records.len(), 1);
@@ -4162,7 +3896,7 @@ pub(crate) mod tests {
         let req4 = next_append(&mut store_rx).await;
         req4.reply.send(Ok(4)).unwrap();
         assert_eq!(next_event(&mut event_rx).await, (1, Event::Confirmed(4)));
-        assert!(session.history.lock().unwrap().records.is_empty());
+        assert_eq!(session.history.records.lock().unwrap().window().1, 0);
 
         let latest = turn
             .view(4)
@@ -5170,14 +4904,16 @@ pub(crate) mod tests {
         let (_, save_rx) = watch::channel(None);
         let active = Arc::new(AtomicBool::new(false));
         let state = InboxState::new(
-            Arc::new(Mutex::new(AcceptedHistory::new(1))),
-            Arc::default(),
+            HistorySource {
+                records: Arc::new(Mutex::new(AcceptedHistory::new(1))),
+                confirmed: Arc::default(),
+                backend: None,
+                id: None,
+            },
             Arc::new(|_, _| {}),
             None,
             0,
             false,
-            None,
-            None,
             Arc::clone(&active),
             Arc::default(),
             Arc::default(),
@@ -5245,6 +4981,35 @@ pub(crate) mod tests {
             }
             assert_eq!(seen, ["1 started", "1 failed"], "queued: {queued}");
         }
+    }
+
+    #[tokio::test]
+    async fn view_past_a_refused_final_record_errors_and_earlier_positions_read() {
+        let history = HistorySource {
+            records: Arc::new(Mutex::new(AcceptedHistory::new(1))),
+            confirmed: Arc::default(),
+            backend: None,
+            id: None,
+        };
+        for pos in 1..=3 {
+            history.records.lock().unwrap().push(Record {
+                pos,
+                entry: Entry::User(format!("entry {pos}").into()),
+            });
+        }
+        let view = history.view(3);
+        // The writer refuses the last record: accept removes it, and the
+        // save fault ends the held turn.
+        history.records.lock().unwrap().pop_last();
+        match view.read(3, 3).await {
+            Err(Fault::Read(message)) => {
+                assert_eq!(message, "history range 3..=3 exceeds accepted history 2")
+            }
+            other => panic!("expected a read error, got {other:?}"),
+        }
+        let earlier = view.read(1, 2).await.unwrap();
+        assert_eq!(earlier.len(), 2);
+        assert_eq!(earlier[1].pos, 2);
     }
 
     async fn submit_confirmed(
