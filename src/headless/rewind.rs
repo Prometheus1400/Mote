@@ -40,7 +40,7 @@ impl HeadlessCore {
         let records = self.history(&session).await?;
         // The newest name may still be on its way to the store.
         let name = session
-            .live_view()
+            .accepted_view()
             .latest(SESSION_OWNER, SESSION_TITLE_KEY)
             .await?
             .as_ref()
