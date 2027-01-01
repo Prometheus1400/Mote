@@ -65,8 +65,8 @@ use super::views::{
 use crate::context_usage::{FILLING_PERCENT, NEARLY_FULL_PERCENT, percent, short_count};
 use crate::contracts::SessionId;
 use crate::contracts::{
-    ActionState, CallActivity, Fault, PendingInput, PendingKind, Record, ViewActionRegistration,
-    ViewData,
+    ActionState, CallActivity, Fault, PendingInput, PendingKind, Phase, Record,
+    ViewActionRegistration, ViewData,
 };
 use crate::extensions::host::{AfterRequest, Loaded, UiComponent};
 use crate::retry::retry_reason;
@@ -95,6 +95,20 @@ fn queue_data(pending: &[PendingInput]) -> Vec<JsonValue> {
         rows.push(row);
     }
     rows
+}
+
+/// Format the typed session phase for UI data. An active turn with an idle
+/// snapshot is still shown as working while its live events catch up.
+fn phase_label(phase: Phase, active_turn: bool) -> &'static str {
+    match phase {
+        Phase::Idle if active_turn => "working",
+        Phase::Idle => "idle",
+        Phase::Preparing => "preparing",
+        Phase::Executing => "executing",
+        Phase::Cancelling => "cancelling",
+        Phase::Running => "running",
+        Phase::Closing => "closing",
+    }
 }
 
 /// Every view there is: Mote's own first, then those of plugins.
@@ -1311,7 +1325,7 @@ impl UiBridge {
                 "title": shown.title,
                 "detail": shown.detail,
                 "active": active,
-                "phase": core.phase_label(),
+                "phase": phase_label(core.phase(), core.active_turn().is_some()),
                 "step": core.step(),
             })
         });
@@ -1349,7 +1363,7 @@ impl UiBridge {
             active,
             thinking_visible: core.thinking_visible(),
             another: core.shown().is_some(),
-            phase: core.phase_label().to_string(),
+            phase: phase_label(core.phase(), core.active_turn().is_some()).to_string(),
             step: core.step(),
             attempt: core.attempt(),
             appearance: self.appearance.clone(),
@@ -1393,7 +1407,7 @@ impl UiBridge {
         };
         let mut turn = json!({
             "active": core.active_turn().is_some(),
-            "phase": core.phase_label(),
+            "phase": phase_label(core.phase(), core.active_turn().is_some()),
             "step": core.step(),
             "attempt": core.attempt(),
         });
@@ -1517,7 +1531,7 @@ impl UiBridge {
             "detail": shown.detail,
             "token": shown.token().as_str(),
             "active": core.active_turn().is_some(),
-            "phase": core.phase_label(),
+            "phase": phase_label(core.phase(), core.active_turn().is_some()),
             "width": core.width(),
             "theme": self.theme,
         });
@@ -2350,6 +2364,20 @@ fn tie_text(resolution: &ShortcutResolution, key: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn phase_projection_formats_typed_phases_and_active_idle_as_working() {
+        use super::phase_label;
+        use crate::contracts::Phase;
+
+        assert_eq!(phase_label(Phase::Idle, false), "idle");
+        assert_eq!(phase_label(Phase::Idle, true), "working");
+        assert_eq!(phase_label(Phase::Preparing, false), "preparing");
+        assert_eq!(phase_label(Phase::Executing, false), "executing");
+        assert_eq!(phase_label(Phase::Cancelling, false), "cancelling");
+        assert_eq!(phase_label(Phase::Running, false), "running");
+        assert_eq!(phase_label(Phase::Closing, false), "closing");
+    }
+
     #[test]
     fn default_footer_shows_the_effort_badge_beside_the_model() {
         use super::super::session_port::EffortDisplay;
