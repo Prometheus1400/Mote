@@ -74,6 +74,32 @@ pub type Pending<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub type ResultOf<T> = Result<T, Fault>;
 pub type JsonValue = serde_json::Value;
 
+/// Severity of a notice. This spelling is shared by Lua and saved history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+impl NoticeLevel {
+    pub const ALL: [NoticeLevel; 3] = [NoticeLevel::Info, NoticeLevel::Warning, NoticeLevel::Error];
+
+    /// Parse one of the public notice level names.
+    pub fn parse(name: &str) -> Option<NoticeLevel> {
+        Self::ALL.into_iter().find(|level| level.as_str() == name)
+    }
+
+    /// The canonical name used by Lua and saved history.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            NoticeLevel::Info => "info",
+            NoticeLevel::Warning => "warning",
+            NoticeLevel::Error => "error",
+        }
+    }
+}
+
 /// Entry kind recorded for completion-check workflow feedback.
 pub const FEEDBACK_KIND: &str = "workflow.feedback";
 /// Entry kind recorded for a context-manager summary (owner is the manager).

@@ -35,9 +35,9 @@ pub use pick::PickChoice;
 
 use crate::commands::{COMMAND_MCP, CommandDefinition, CommandTarget, command_text};
 use crate::contracts::{
-    Call, ControlReply, Entry, Fault, InvokeOutcome, LiveEvent, Page, PendingInput, PendingKind,
-    Phase, Pos, PreviewState, QueueId, Record, ResultOf, SessionId, Snapshot, ToolPreview, TurnId,
-    Undelivered, UserText,
+    Call, ControlReply, Entry, Fault, InvokeOutcome, LiveEvent, NoticeLevel, Page, PendingInput,
+    PendingKind, Phase, Pos, PreviewState, QueueId, Record, ResultOf, SessionId, Snapshot,
+    ToolPreview, TurnId, Undelivered, UserText,
 };
 use crate::providers::catalog::management::ModelKey;
 use crate::sanitize::sanitize_text;
@@ -434,21 +434,6 @@ fn keep_live_tail(mut rows: Vec<StyledLine>, height: usize) -> Vec<StyledLine> {
     rows
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ReplayNoticeTone {
-    Muted,
-    Warning,
-    Error,
-}
-
-/// Severity of a notice. Colour follows it; the text is the whole message.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NoticeLevel {
-    Info,
-    Warning,
-    Error,
-}
-
 /// One notice on the single notice path. `owner` is `None` for notices
 /// Mote itself posts. `persist` asks for the notice to be saved with the
 /// session.
@@ -509,7 +494,7 @@ pub(super) struct ReplayNotice {
     pub after: Pos,
     pub order: u64,
     pub text: String,
-    pub tone: ReplayNoticeTone,
+    pub level: NoticeLevel,
     pub owner: Option<String>,
     pub persist: bool,
     /// Posted while calls were grouped, so printed above that group.
@@ -517,17 +502,6 @@ pub(super) struct ReplayNotice {
     /// A persisted notice whose save has succeeded. It is drawn once more,
     /// then left out of the in-memory list: replay reads it from the session.
     pub saved: bool,
-}
-
-impl ReplayNotice {
-    /// The public level of this notice, for the notifier.
-    pub fn level(&self) -> NoticeLevel {
-        match self.tone {
-            ReplayNoticeTone::Muted => NoticeLevel::Info,
-            ReplayNoticeTone::Warning => NoticeLevel::Warning,
-            ReplayNoticeTone::Error => NoticeLevel::Error,
-        }
-    }
 }
 
 /// Stable streamed source printed for an attempt that was later discarded
@@ -1010,7 +984,7 @@ impl TerminalCore {
         session: Option<SessionId>,
         after: Pos,
         mut text: String,
-        tone: ReplayNoticeTone,
+        level: NoticeLevel,
         owner: Option<String>,
         persist: bool,
     ) -> u64 {
@@ -1026,7 +1000,7 @@ impl TerminalCore {
             after,
             order,
             text,
-            tone,
+            level,
             owner,
             persist,
             above_group: self.group_open,
@@ -1302,15 +1276,11 @@ impl TerminalCore {
         if text.is_empty() {
             return None;
         }
-        let tone = match notice.level {
-            NoticeLevel::Info => ReplayNoticeTone::Muted,
-            NoticeLevel::Warning => ReplayNoticeTone::Warning,
-            NoticeLevel::Error => ReplayNoticeTone::Error,
-        };
         let after = self.printed_here();
         let session = self.session.clone();
         let persist = notice.persist;
-        let order = self.push_replay_notice(session, after, text, tone, notice.owner, persist);
+        let order =
+            self.push_replay_notice(session, after, text, notice.level, notice.owner, persist);
         if persist {
             self.persist_queue.push(order);
         }
@@ -1333,11 +1303,7 @@ impl TerminalCore {
             .replay_notices
             .iter()
             .find(|record| record.order == order)?;
-        let level = match record.level() {
-            NoticeLevel::Info => "info",
-            NoticeLevel::Warning => "warning",
-            NoticeLevel::Error => "error",
-        };
+        let level = record.level.as_str();
         Some(serde_json::json!({
             "text": record.text,
             "level": level,
@@ -4868,7 +4834,7 @@ mod tests {
         let levels: Vec<NoticeLevel> = core
             .replay_notices
             .iter()
-            .map(|notice| notice.level())
+            .map(|notice| notice.level)
             .collect();
         assert_eq!(levels, vec![NoticeLevel::Info, NoticeLevel::Error]);
 

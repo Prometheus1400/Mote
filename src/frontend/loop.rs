@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 
 use crate::commands::{COMMAND_COMPACT, COMMAND_HELP, COMMAND_RELOAD, HelpFocus, help_report};
+use crate::contracts::NoticeLevel;
 use crate::contracts::{
     Call, CallActivity, CancelToken, Entry, Fault, InvokeOutcome, LiveEvent, Pending, QueueChange,
     Record, ResultOf, WaitKind,
@@ -37,8 +38,8 @@ use crate::terminal::frontend::clock::{
 };
 use crate::terminal::frontend::composer::{ComposerStyle, parse_composer_style};
 use crate::terminal::frontend::core::{
-    Effect, NoticeLevel, PagePurpose, PageToken, ReplayView, TerminalCore, TranscriptBoundary,
-    TranscriptReplay, is_provider_global_shortcut,
+    Effect, PagePurpose, PageToken, ReplayView, TerminalCore, TranscriptBoundary, TranscriptReplay,
+    is_provider_global_shortcut,
 };
 use crate::terminal::frontend::external_editor::ExternalEditor;
 use crate::terminal::frontend::input::{InputEvent, InputSource};

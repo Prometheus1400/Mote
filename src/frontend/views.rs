@@ -3174,7 +3174,7 @@ mod tests {
         }
         let notices = loaded.take_notices();
         assert_eq!(notices.len(), 1, "one explanation: {notices:?}");
-        assert_eq!(notices[0].level, "warning");
+        assert_eq!(notices[0].level, crate::contracts::NoticeLevel::Warning);
         assert!(notices[0].text.contains("available: high"), "{notices:?}");
     }
 

@@ -86,9 +86,9 @@ use crate::contracts::{
     ActionCondition, ActionScope, AgentMessage, AutocompleteContributorRef, AutocompleteFilterRef,
     AutocompleteRankerRef, Availability, CancelToken, CharEstimator, Definition, DirectRequest,
     EditorRef, Entry, ExtensionEntry, Fault, Generation, JsonValue, MessageData, MessageDisplay,
-    NATIVE_OWNER, PasteHandlerRef, Pending, PendingInput, RecordData, RefreshRequest, ReplyData,
-    ResultOf, TokenEstimator, ToolImagesRef, ViewActionRegistration, ViewData, ViewRegistration,
-    ViewSnapshot, ViewWhen,
+    NATIVE_OWNER, NoticeLevel, PasteHandlerRef, Pending, PendingInput, RecordData, RefreshRequest,
+    ReplyData, ResultOf, TokenEstimator, ToolImagesRef, ViewActionRegistration, ViewData,
+    ViewRegistration, ViewSnapshot, ViewWhen,
 };
 use crate::effort::{EffortChoice, EffortSupport};
 use crate::extensions::host::prompt::PromptContributor;
@@ -597,7 +597,7 @@ impl Loaded {
         if !self.report_diagnostic(Some(owner), message) {
             return false;
         }
-        self.notice(format!("{owner}: {message}"), "warning");
+        self.notice(format!("{owner}: {message}"), NoticeLevel::Warning);
         true
     }
 
@@ -784,11 +784,11 @@ impl Loaded {
     }
 
     /// Queue a notice from Mote itself, shown like one from `mote.ui.notify`.
-    pub fn notice(&self, text: String, level: &str) {
+    pub fn notice(&self, text: String, level: NoticeLevel) {
         self.shared.notices.lock().unwrap().push(PendingNotice {
             owner: None,
             text,
-            level: level.to_string(),
+            level,
             persist: false,
         });
         // An idle terminal draws only when something asks for it.
@@ -1305,7 +1305,7 @@ pub const NOTIFY_WINDOW: Duration = Duration::from_secs(5);
 pub struct PendingNotice {
     pub owner: Option<String>,
     pub text: String,
-    pub level: String,
+    pub level: NoticeLevel,
     pub persist: bool,
 }
 
@@ -2778,7 +2778,7 @@ impl PluginCtx {
                 self.shared.notices.lock().unwrap().push(PendingNotice {
                     owner: None,
                     text: format!("{}: {message}", self.owner),
-                    level: "warning".to_string(),
+                    level: NoticeLevel::Warning,
                     persist: false,
                 });
             }
@@ -2789,7 +2789,7 @@ impl PluginCtx {
     /// Queue a notice from `mote.ui.notify`. Rate-limited per owner: after
     /// [`NOTIFY_LIMIT`] notices in one [`NOTIFY_WINDOW`] the rest are dropped,
     /// and one warning says so.
-    fn notify(&self, text: String, level: String, persist: bool) {
+    fn notify(&self, text: String, level: NoticeLevel, persist: bool) {
         let now = Instant::now();
         let mut windows = self.shared.notify_windows.lock().unwrap();
         let window = windows.entry(self.owner.clone()).or_insert(NotifyWindow {
@@ -2822,7 +2822,7 @@ impl PluginCtx {
                     self.owner,
                     NOTIFY_WINDOW.as_secs()
                 ),
-                level: "warning".to_string(),
+                level: NoticeLevel::Warning,
                 persist: false,
             });
         }
@@ -10459,9 +10459,11 @@ return {
                 r#"return { setup = function()
                     local bad_level = pcall(mote.ui.notify, "dropped", { level = "loud" })
                     local bad_text = pcall(mote.ui.notify, "")
+                    local bad_level_type = pcall(mote.ui.notify, "dropped", { level = 1 })
+                    local bad_level_case = pcall(mote.ui.notify, "dropped", { level = "Warning" })
                     mote.ui.notify("kept", { level = "warning" })
                     for i = 1, 10 do mote.ui.notify("n" .. i) end
-                    assert(not bad_level and not bad_text)
+                    assert(not bad_level and not bad_text and not bad_level_type and not bad_level_case)
                 end }"#,
             )]),
         )
@@ -10471,7 +10473,7 @@ return {
         let texts: Vec<&str> = notices.iter().map(|n| n.text.as_str()).collect();
         assert!(!texts.contains(&"dropped"), "{texts:?}");
         let kept = notices.iter().find(|n| n.text == "kept").unwrap();
-        assert_eq!(kept.level, "warning");
+        assert_eq!(kept.level, NoticeLevel::Warning);
         assert_eq!(kept.owner.as_deref(), Some("chatty"));
         assert!(!kept.persist);
         // The window keeps 8 notices per owner (kept plus n1..n7). The rest
@@ -10487,7 +10489,7 @@ return {
             .iter()
             .find(|n| n.owner.is_none())
             .expect("one Mote warning for the dropped notices");
-        assert_eq!(warning.level, "warning");
+        assert_eq!(warning.level, NoticeLevel::Warning);
         assert!(warning.text.contains("chatty"), "{}", warning.text);
         assert_eq!(
             notices.iter().filter(|n| n.owner.is_none()).count(),

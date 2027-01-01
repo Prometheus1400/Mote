@@ -26,11 +26,11 @@ use std::time::Instant;
 
 use super::shell::LocalRun;
 use super::{
-    HistoryDepth, REPLAY_NOTICE_BYTE_BUDGET, REPLAY_NOTICE_LIMIT, ReplayNotice, ReplayNoticeTone,
-    ReplayStats, ReplayStream, ReplayView, TRANSCRIPT_STREAM_BYTE_BUDGET, TranscriptBoundary,
-    TranscriptReplay, bounded_suffix, record_block_kind,
+    HistoryDepth, REPLAY_NOTICE_BYTE_BUDGET, REPLAY_NOTICE_LIMIT, ReplayNotice, ReplayStats,
+    ReplayStream, ReplayView, TRANSCRIPT_STREAM_BYTE_BUDGET, TranscriptBoundary, TranscriptReplay,
+    bounded_suffix, record_block_kind,
 };
-use crate::contracts::{Call, Entry, Fault, MAX_PAGE_ENTRIES, Pos, Record, ResultOf};
+use crate::contracts::{Call, Entry, Fault, MAX_PAGE_ENTRIES, NoticeLevel, Pos, Record, ResultOf};
 use crate::extensions::host::Loaded;
 use crate::terminal::frontend::render::markdown::{self, MarkdownStyle};
 use crate::terminal::frontend::render::{
@@ -1208,7 +1208,7 @@ async fn assemble_replay(
                 after: 0,
                 order: u64::MAX,
                 text: OLDER_HISTORY_NOTICE.to_string(),
-                tone: ReplayNoticeTone::Muted,
+                level: NoticeLevel::Info,
                 owner: None,
                 persist: false,
                 above_group: false,
@@ -1279,11 +1279,13 @@ pub(super) fn persisted_notices(
                 return None;
             }
             let text = ext.payload.get("text")?.as_str()?.to_string();
-            let tone = match ext.payload.get("level").and_then(|level| level.as_str()) {
-                Some("warning") => ReplayNoticeTone::Warning,
-                Some("error") => ReplayNoticeTone::Error,
-                _ => ReplayNoticeTone::Muted,
-            };
+            // A malformed saved level keeps the existing unaccented rendering.
+            let level = ext
+                .payload
+                .get("level")
+                .and_then(|level| level.as_str())
+                .and_then(NoticeLevel::parse)
+                .unwrap_or(NoticeLevel::Info);
             let owner = ext
                 .payload
                 .get("owner")
@@ -1299,7 +1301,7 @@ pub(super) fn persisted_notices(
                 after: record.pos,
                 order: record.pos,
                 text,
-                tone,
+                level,
                 owner,
                 persist: true,
                 above_group,
@@ -1317,10 +1319,10 @@ pub(super) fn replay_notice_rows(
     gutter: usize,
 ) -> Vec<StyledLine> {
     let width = width.saturating_sub(gutter);
-    let token = match notice.tone {
-        ReplayNoticeTone::Muted => tokens::TEXT_MUTED,
-        ReplayNoticeTone::Warning => tokens::WARNING,
-        ReplayNoticeTone::Error => tokens::ERROR,
+    let token = match notice.level {
+        NoticeLevel::Info => tokens::TEXT_MUTED,
+        NoticeLevel::Warning => tokens::WARNING,
+        NoticeLevel::Error => tokens::ERROR,
     };
     notice
         .text
@@ -1407,6 +1409,55 @@ mod tests {
     };
     use crate::extensions::assets::BundledSources;
     use crate::terminal::frontend::session_port::SessionPort;
+
+    #[test]
+    fn persisted_notice_levels_use_the_shared_vocabulary_and_malformed_levels_are_info() {
+        let levels = [
+            Some(serde_json::json!("info")),
+            Some(serde_json::json!("warning")),
+            Some(serde_json::json!("error")),
+            None,
+            Some(serde_json::Value::Null),
+            Some(serde_json::json!("Warning")),
+            Some(serde_json::json!("loud")),
+        ];
+        let records = levels
+            .iter()
+            .enumerate()
+            .map(|(index, level)| {
+                let mut payload = serde_json::json!({"text": format!("notice {index}")});
+                if let Some(level) = level {
+                    payload["level"] = level.clone();
+                }
+                Record {
+                    pos: index as Pos + 1,
+                    entry: Entry::Extension(ExtensionEntry {
+                        owner: NOTICE_OWNER.to_string(),
+                        kind: NOTICE_KIND.to_string(),
+                        payload,
+                    }),
+                }
+            })
+            .collect::<Vec<_>>();
+
+        let notices = persisted_notices(&records, None);
+        let actual = notices
+            .iter()
+            .map(|notice| notice.level)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actual,
+            [
+                NoticeLevel::Info,
+                NoticeLevel::Warning,
+                NoticeLevel::Error,
+                NoticeLevel::Info,
+                NoticeLevel::Info,
+                NoticeLevel::Info,
+                NoticeLevel::Info,
+            ]
+        );
+    }
 
     struct PageOnlyPort(Vec<Record>);
 
@@ -1670,7 +1721,7 @@ mod tests {
                     after: 5,
                     order: 1,
                     text: "transient note".to_string(),
-                    tone: ReplayNoticeTone::Muted,
+                    level: NoticeLevel::Info,
                     owner: None,
                     persist: false,
                     above_group: false,
@@ -1681,7 +1732,7 @@ mod tests {
                     after: 9,
                     order: 2,
                     text: "above group transient".to_string(),
-                    tone: ReplayNoticeTone::Warning,
+                    level: NoticeLevel::Warning,
                     owner: None,
                     persist: false,
                     above_group: true,
