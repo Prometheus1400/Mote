@@ -148,16 +148,6 @@ impl ToolSource {
     }
 }
 
-fn status_label(status: &Status) -> &'static str {
-    match status {
-        Status::Succeeded => "succeeded",
-        Status::Rejected => "rejected",
-        Status::Failed => "failed",
-        Status::Cancelled => "cancelled",
-        Status::Unresolved => "unresolved",
-    }
-}
-
 /// Metadata-only span/outcome for one tool dispatch. Dropping the dispatch
 /// future before it settles records `unresolved` when its cancellation token
 /// fired, else `cancelled`.
@@ -175,11 +165,7 @@ struct ToolTrace {
 impl ToolTrace {
     fn begin(call: &Call, ctx: &ToolContext, dispatched: Arc<AtomicBool>) -> ToolTrace {
         let parent_call_id = ctx.parent.clone().unwrap_or_default();
-        let scope = if ctx.scope.inside_code_mode() {
-            "inside_code_mode"
-        } else {
-            "outside_code_mode"
-        };
+        let scope = ctx.scope.as_str();
         let span = tracing::debug_span!(
             target: "mote::tools",
             "tool",
@@ -208,8 +194,7 @@ impl ToolTrace {
         if self.done {
             return;
         }
-        let label = status_label(status);
-        self.emit(label);
+        self.emit(status.as_str());
     }
 
     fn emit(&mut self, label: &'static str) {
@@ -239,9 +224,9 @@ impl Drop for ToolTrace {
         let label = if self.dispatched.load(Ordering::SeqCst) {
             // An implementation may already have taken effect; never
             // downgrade a dropped dispatched call to a plain cancellation.
-            "unresolved"
+            Status::Unresolved.as_str()
         } else if self.cancel.is_cancelled() {
-            "cancelled"
+            Status::Cancelled.as_str()
         } else {
             "incomplete"
         };
@@ -600,11 +585,7 @@ impl CheckedTools {
             vec![json!({
                 "name": resolved.name,
                 "source": resolved.source.as_str(),
-                "scope": if ctx.scope.inside_code_mode() {
-                    "inside_code_mode"
-                } else {
-                    "outside_code_mode"
-                },
+                "scope": ctx.scope.as_str(),
                 "server": server,
                 "original_name": original_name,
             })],
@@ -680,7 +661,8 @@ impl CheckedTools {
                 JsonValue::Object(object)
                     if object.get("rejected").and_then(Value::as_bool) == Some(true)
                         || object.get("allowed").and_then(Value::as_bool) == Some(false)
-                        || object.get("status").and_then(Value::as_str) == Some("rejected") =>
+                        || object.get("status").and_then(Value::as_str)
+                            == Some(Status::Rejected.as_str()) =>
                 {
                     let reason = object
                         .get("content")
@@ -699,7 +681,8 @@ impl CheckedTools {
                 }
                 JsonValue::Object(object)
                     if object.get("allowed").and_then(Value::as_bool) == Some(true)
-                        || object.get("status").and_then(Value::as_str) == Some("succeeded") =>
+                        || object.get("status").and_then(Value::as_str)
+                            == Some(Status::Succeeded.as_str()) =>
                 {
                     Ok(true)
                 }
@@ -789,11 +772,7 @@ impl Tools for CheckedTools {
             shared: Arc::clone(&self.shared),
         };
         let ctx = ctx.clone();
-        let scope = if ctx.scope.inside_code_mode() {
-            "inside_code_mode"
-        } else {
-            "outside_code_mode"
-        };
+        let scope = ctx.scope.as_str();
         let started = Instant::now();
         let span = tracing::debug_span!(
             target: "mote::tools",
@@ -2153,7 +2132,7 @@ mod tests {
                 "direct": req.services.direct_model.is_some(),
                 "appender": req.services.appender.is_some(),
                 "scope": req.services.tool_context.as_ref().map(|c| {
-                    if c.scope.inside_code_mode() { "inside_code_mode" } else { "outside_code_mode" }
+                    c.scope.as_str()
                 }),
             }));
             let verdict = if req.export == "filter_tool" {
