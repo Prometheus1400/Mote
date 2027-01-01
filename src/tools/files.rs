@@ -20,6 +20,60 @@ pub struct NativeTools {
     files: Arc<FileLock>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum NativeOperation {
+    Read,
+    Edit,
+    Write,
+    Shell,
+}
+
+impl NativeOperation {
+    const ALL: [Self; 4] = [Self::Read, Self::Edit, Self::Write, Self::Shell];
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|operation| operation.name() == name)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Edit => "edit",
+            Self::Write => "write",
+            Self::Shell => "shell",
+        }
+    }
+
+    fn schema(self) -> Value {
+        match self {
+            Self::Read => read_schema(),
+            Self::Edit => edit_schema(),
+            Self::Write => write_schema(),
+            Self::Shell => shell_schema(),
+        }
+    }
+
+    fn definition(self) -> Definition {
+        let description = match self {
+            Self::Read => {
+                "Read a file. Returns the whole text of a UTF-8 file, or shows you an image, up to 10 MiB. Fails on a directory."
+            }
+            Self::Edit => {
+                "Replace one piece of text in a file. `old` must match the file exactly, with its whitespace, and occur only once: add surrounding lines until it does. Use this and not `write` to change part of a file."
+            }
+            Self::Write => {
+                "Create a file, or replace everything in one. Creates missing parent directories. To change part of a file, use `edit`."
+            }
+            Self::Shell => {
+                "Run a shell command in the workspace root and return its output and exit status. Each call starts a new shell, so `cd` and variables do not last. There is no terminal, so a command cannot ask for input. Of long output you get the start and the end."
+            }
+        };
+        Definition::new(self.name(), self.schema().to_string()).described(description)
+    }
+}
+
 /// Held by `edit` from its read to its replacement, and by `write` while it
 /// replaces, so that parallel calls cannot drop each other's changes. One lock
 /// for every path also covers symlinks and hard links to a file. Other
@@ -83,32 +137,27 @@ impl NativeTools {
     fn dispatch(
         &self,
         call: &Call,
+        operation: Option<NativeOperation>,
         cancel: &CancelToken,
         before_commit: impl FnOnce(&Path),
     ) -> Outcome {
-        let schema = match call.name.as_str() {
-            "read" => read_schema(),
-            "edit" => edit_schema(),
-            "write" => write_schema(),
-            "shell" => shell_schema(),
-            other => {
-                return failed(&call.id, format!("unknown tool `{other}`"));
-            }
+        let Some(operation) = operation else {
+            return failed(&call.id, format!("unknown tool `{}`", call.name));
         };
-        let args = match validate_args(&schema, &call.args) {
+        let args = match validate_args(&operation.schema(), &call.args) {
             Ok(args) => args,
             Err(error) => return failed(&call.id, format!("{error:#}")),
         };
-        if call.name == "shell" {
-            // Shell runs as a process; `run_ctx` dispatches it async.
-            return failed(&call.id, "shell tool must run via run_ctx".to_string());
-        }
         let text = |done: Option<String>| done.map(|content| (content, Vec::new()));
         // `None` is a change that was cancelled before it began.
-        let result = match call.name.as_str() {
-            "read" => self.read(&args).map(Some),
-            "write" => self.write(&args, cancel).map(text),
-            _ => self.edit(&args, cancel, before_commit).map(text),
+        let result = match operation {
+            NativeOperation::Read => self.read(&args).map(Some),
+            NativeOperation::Edit => self.edit(&args, cancel, before_commit).map(text),
+            NativeOperation::Write => self.write(&args, cancel).map(text),
+            // Shell runs as a process; `run_ctx` dispatches it async.
+            NativeOperation::Shell => {
+                return failed(&call.id, "shell tool must run via run_ctx".to_string());
+            }
         };
         match result {
             Ok(None) => NativeTools::cancelled(&call.id),
@@ -227,20 +276,10 @@ impl NativeTools {
 
 impl Tools for NativeTools {
     fn definitions(&self) -> Vec<Definition> {
-        vec![
-            Definition::new("read", read_schema().to_string()).described(
-                "Read a file. Returns the whole text of a UTF-8 file, or shows you an image, up to 10 MiB. Fails on a directory.",
-            ),
-            Definition::new("edit", edit_schema().to_string()).described(
-                "Replace one piece of text in a file. `old` must match the file exactly, with its whitespace, and occur only once: add surrounding lines until it does. Use this and not `write` to change part of a file.",
-            ),
-            Definition::new("write", write_schema().to_string()).described(
-                "Create a file, or replace everything in one. Creates missing parent directories. To change part of a file, use `edit`.",
-            ),
-            Definition::new("shell", shell_schema().to_string()).described(
-                "Run a shell command in the workspace root and return its output and exit status. Each call starts a new shell, so `cd` and variables do not last. There is no terminal, so a command cannot ask for input. Of long output you get the start and the end.",
-            ),
-        ]
+        NativeOperation::ALL
+            .into_iter()
+            .map(NativeOperation::definition)
+            .collect()
     }
 
     fn run(&self, call: Call) -> Pending<'_, Outcome> {
@@ -265,7 +304,8 @@ impl Tools for NativeTools {
             if ctx.cancel.is_cancelled() {
                 return NativeTools::cancelled(&call.id);
             }
-            if call.name == "shell" {
+            let operation = NativeOperation::parse(&call.name);
+            if operation == Some(NativeOperation::Shell) {
                 // Attribute streamed chunks to this call at dispatch
                 // time: the per-call sink captures the call's
                 // id/name/parent, so reports stay correctly labelled
@@ -288,7 +328,9 @@ impl Tools for NativeTools {
             }
             let id = call.id.clone();
             let cancel = ctx.cancel.clone();
-            let task = tokio::task::spawn_blocking(move || tools.dispatch(&call, &cancel, |_| {}));
+            let task = tokio::task::spawn_blocking(move || {
+                tools.dispatch(&call, operation, &cancel, |_| {})
+            });
             match task.await {
                 Ok(mut outcome) => {
                     if ctx.scope.inside_code_mode() && !outcome.images.is_empty() {
@@ -1152,9 +1194,14 @@ mod tests {
         let other = b"Another writer changed this.\n".to_vec();
         let other_for_hook = other.clone();
 
-        let outcome = tools.dispatch(&edit, &CancelToken::new(), move |path| {
-            std::fs::write(path, &other_for_hook).unwrap();
-        });
+        let outcome = tools.dispatch(
+            &edit,
+            NativeOperation::parse(&edit.name),
+            &CancelToken::new(),
+            move |path| {
+                std::fs::write(path, &other_for_hook).unwrap();
+            },
+        );
         assert_eq!(outcome.id, "e1");
         assert_eq!(outcome.status, Status::Failed);
         assert!(
@@ -1206,10 +1253,15 @@ mod tests {
                 let tools = Arc::clone(&tools);
                 move || {
                     let args = json!({"path": "file.txt", "old": "alpha", "new": "ALPHA"});
-                    tools.dispatch(&call("first", "edit", args), &CancelToken::new(), |_| {
-                        reached.send(()).unwrap();
-                        released.recv_timeout(DEADLOCK).unwrap();
-                    })
+                    tools.dispatch(
+                        &call("first", "edit", args),
+                        Some(NativeOperation::Edit),
+                        &CancelToken::new(),
+                        |_| {
+                            reached.send(()).unwrap();
+                            released.recv_timeout(DEADLOCK).unwrap();
+                        },
+                    )
                 }
             });
             held.await.unwrap();
@@ -1359,6 +1411,7 @@ mod tests {
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             tools.dispatch(
                 &call("e1", "edit", args.clone()),
+                Some(NativeOperation::Edit),
                 &CancelToken::new(),
                 |_| panic!("broken edit"),
             )
@@ -1396,6 +1449,47 @@ mod tests {
             .await;
         assert_eq!(unknown.id, "u1");
         assert_eq!(unknown.status, Status::Failed);
+    }
+
+    #[tokio::test]
+    async fn native_operations_drive_definitions_and_unknown_edit_shaped_calls_do_not_write() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("README.md");
+        std::fs::write(&path, "alpha beta\n").unwrap();
+        let tools = NativeTools::new(dir.path().to_path_buf());
+
+        let definitions = tools.definitions();
+        assert_eq!(
+            definitions
+                .iter()
+                .map(|definition| definition.name.as_str())
+                .collect::<Vec<_>>(),
+            ["read", "edit", "write", "shell"]
+        );
+        let expected_schemas = [read_schema(), edit_schema(), write_schema(), shell_schema()];
+        for ((operation, definition), expected_schema) in NativeOperation::ALL
+            .into_iter()
+            .zip(&definitions)
+            .zip(expected_schemas)
+        {
+            assert_eq!(NativeOperation::parse(&definition.name), Some(operation));
+            assert_eq!(
+                serde_json::from_str::<Value>(&definition.schema).unwrap(),
+                expected_schema
+            );
+            assert!(!definition.description.is_empty());
+        }
+
+        let unknown = run(
+            &tools,
+            "u1",
+            "edit_v2",
+            json!({"path": "README.md", "old": "alpha", "new": "changed"}),
+        )
+        .await;
+        assert_eq!(unknown.status, Status::Failed);
+        assert!(unknown.content.contains("unknown tool `edit_v2`"));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "alpha beta\n");
     }
 
     const DEADLOCK: Duration = Duration::from_secs(10);
