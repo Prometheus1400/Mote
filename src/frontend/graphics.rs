@@ -261,10 +261,15 @@ pub fn place(path: &Path, cell: Cell, columns: u16, rows: u16) -> anyhow::Result
     let mut source = Vec::new();
     file.take(MAX_FILE_BYTES).read_to_end(&mut source)?;
     // This checks the format and size, and turns a photo the right way up.
-    let prepared = crate::images::prepare(source)?;
-    let data = prepared.image.data.unwrap_or_default();
-    let mut decoded = image::load_from_memory(&data)
-        .map_err(|error| anyhow::anyhow!("cannot be read: {error}"))?;
+    let (prepared, pixels) = crate::images::prepare_with_pixels(source)?;
+    let mut decoded = match pixels {
+        Some(pixels) => pixels,
+        None => {
+            let data = prepared.image.data.unwrap_or_default();
+            image::load_from_memory(&data)
+                .map_err(|error| anyhow::anyhow!("cannot be read: {error}"))?
+        }
+    };
     let (columns, rows) = fit(decoded.width(), decoded.height(), cell, columns, rows);
     // Twice the cells' size stays sharp on a dense screen.
     let most = |cells: u16, size: u16| u32::from(cells) * u32::from(size) * 2;

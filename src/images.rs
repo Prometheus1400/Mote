@@ -100,6 +100,15 @@ impl Prepared {
 /// Check and, where needed, scale or rotate one image file, identified by its
 /// content. The error completes a sentence that starts with the file's name.
 pub fn prepare(source: Vec<u8>) -> anyhow::Result<Prepared> {
+    prepare_with_pixels(source).map(|(prepared, _)| prepared)
+}
+
+/// [`prepare`], also returning the decoded pixels when the prepared bytes are
+/// the source unchanged. Any other result is `None`, because its bytes were
+/// made here and the pixels of them were never decoded.
+pub(crate) fn prepare_with_pixels(
+    source: Vec<u8>,
+) -> anyhow::Result<(Prepared, Option<DynamicImage>)> {
     let (format, media) = sniff(&source).context("is not a PNG, JPEG, GIF or WebP image")?;
     // Its text has its cause already, so it is not kept as one.
     let unreadable = |error: image::ImageError| anyhow::anyhow!("cannot be read: {error}");
@@ -118,10 +127,9 @@ pub fn prepare(source: Vec<u8>) -> anyhow::Result<Prepared> {
     decoded.apply_orientation(orientation);
     let original = (decoded.width(), decoded.height());
     let too_long = original.0 > MAX_SIDE || original.1 > MAX_SIDE;
-    let (data, media) = if !too_long
-        && source.len() <= MAX_SENT_BYTES
-        && orientation == Orientation::NoTransforms
-    {
+    let unchanged =
+        !too_long && source.len() <= MAX_SENT_BYTES && orientation == Orientation::NoTransforms;
+    let (data, media) = if unchanged {
         (source, media)
     } else {
         if too_long {
@@ -143,7 +151,7 @@ pub fn prepare(source: Vec<u8>) -> anyhow::Result<Prepared> {
         }
         (data, media_type(format).expect("PNG and JPEG are accepted"))
     };
-    Ok(Prepared {
+    let prepared = Prepared {
         image: Image {
             sha256: digest(&data),
             media_type: media.to_string(),
@@ -153,7 +161,8 @@ pub fn prepare(source: Vec<u8>) -> anyhow::Result<Prepared> {
             data: Some(data.into()),
         },
         source: original,
-    })
+    };
+    Ok((prepared, unchanged.then_some(decoded)))
 }
 
 fn digest(data: &[u8]) -> String {
@@ -364,6 +373,10 @@ mod tests {
             assert_eq!(prepared.describe("a"), "Read image a: 3×2");
             assert_eq!(prepared.image.media_type, media);
             assert_eq!(prepared.image.data.as_deref(), Some(source.as_slice()));
+            let (again, pixels) = prepare_with_pixels(source.clone()).unwrap();
+            assert_eq!(again.image.data, prepared.image.data);
+            let pixels = pixels.expect("unchanged source keeps its pixels");
+            assert_eq!(pixels, image::load_from_memory(&source).unwrap());
         }
         assert!(!is_image(b"plain text"));
         let damaged = file(30, 30, ImageFormat::Png)[..40].to_vec();
@@ -375,7 +388,7 @@ mod tests {
 
     #[test]
     fn a_long_side_is_scaled_down_keeping_the_shape() {
-        let prepared = prepare(file(4000, 1000, ImageFormat::Png)).unwrap();
+        let (prepared, pixels) = prepare_with_pixels(file(4000, 1000, ImageFormat::Png)).unwrap();
         assert_eq!(
             prepared.describe("wide.png"),
             "Read image wide.png: 2000×500, scaled down from 4000×1000"
@@ -384,6 +397,47 @@ mod tests {
         let sent = image::load_from_memory(prepared.image.data.as_deref().unwrap()).unwrap();
         assert_eq!((sent.width(), sent.height()), (2000, 500));
         assert_eq!(prepared.image.estimated_tokens(), 72 * 18);
+        assert!(pixels.is_none());
+    }
+
+    /// A JPEG of 3 by 2 pixels whose Exif orientation turns it a quarter turn.
+    fn turned_jpeg() -> Vec<u8> {
+        let jpeg = file(3, 2, ImageFormat::Jpeg);
+        // A little-endian TIFF holding one Orientation entry, 6: rotate 90°.
+        let mut tiff = b"II*\0\x08\0\0\0\x01\0".to_vec();
+        tiff.extend([0x12, 0x01, 0x03, 0x00, 0x01, 0, 0, 0, 0x06, 0x00, 0, 0]);
+        tiff.extend([0, 0, 0, 0]);
+        let mut segment = b"Exif\0\0".to_vec();
+        segment.extend(tiff);
+        let length = u16::try_from(segment.len() + 2).unwrap();
+        let mut out = jpeg[..2].to_vec();
+        out.extend([0xFF, 0xE1]);
+        out.extend(length.to_be_bytes());
+        out.extend(segment);
+        out.extend(&jpeg[2..]);
+        out
+    }
+
+    #[test]
+    fn a_turned_picture_is_made_again_and_has_no_source_pixels() {
+        let (prepared, pixels) = prepare_with_pixels(turned_jpeg()).unwrap();
+        assert_eq!(
+            (prepared.image.width, prepared.image.height),
+            (2, 3),
+            "the orientation is applied"
+        );
+        assert!(pixels.is_none());
+    }
+
+    #[test]
+    fn a_file_over_the_sent_limit_is_made_again_and_has_no_source_pixels() {
+        // Trailing bytes after the end of a JPEG make it too big to send as it is.
+        let mut source = file(3, 2, ImageFormat::Jpeg);
+        source.resize(MAX_SENT_BYTES + 1, 0);
+        let (prepared, pixels) = prepare_with_pixels(source.clone()).unwrap();
+        assert_ne!(prepared.image.data.as_deref(), Some(source.as_slice()));
+        assert!(prepared.image.bytes <= MAX_SENT_BYTES as u64);
+        assert!(pixels.is_none());
     }
 
     #[test]
