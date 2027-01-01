@@ -8721,6 +8721,7 @@ return {
             generation: loaded.host.generation(),
             cancel: loaded.host.cancel_token(),
             parent: Some("turn-1".to_string()),
+            report: None,
         });
         let invoke = InvokeRequest::new(
             loaded.host.generation(),

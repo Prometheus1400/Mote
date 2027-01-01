@@ -47,7 +47,7 @@ use crate::contracts::{
     ControlReply, DirectModel, DirectRequest, Entry, ExtensionEntry, Fault, ForkRequest,
     InvokeOutcome, Limits, Model, ModelAddress, ModelResolver, Observe, OutcomeData, Pending,
     PendingInput, PendingTurn, Pos, Preview, QueueChange, Record, Request, ResultOf, Services,
-    SessionBackend, SessionDescriptor, Status, StepEnd, Tools, UserText,
+    SessionBackend, SessionDescriptor, Status, StepEnd, Tools, UserText, turn_reporter,
 };
 use crate::effort::{EffortChoice, EffortLevel};
 use crate::extensions::host::{
@@ -2088,6 +2088,7 @@ impl HeadlessCore {
                     HostServices::new(generation, cancel.clone(), Arc::new(CharEstimator));
                 services.history = Some(turn.view(through));
                 services.appender = Some(turn_appender(Arc::clone(&turn)));
+                services.report = Some(turn_reporter(Arc::clone(&turn)));
                 services.tools = Some(Arc::new(tools) as Arc<dyn Tools>);
                 services.direct_model = direct_model;
                 let mut outcomes = Vec::new();
@@ -2264,6 +2265,7 @@ impl HeadlessCore {
                 let mut services =
                     HostServices::new(generation, cancel.clone(), Arc::new(CharEstimator));
                 services.history = Some(view);
+                services.report = Some(turn_reporter(Arc::clone(&listener_turn)));
                 services.appender = Some(turn_appender(listener_turn));
                 services.tools = Some(Arc::new(listener_tools) as Arc<dyn Tools>);
                 services.direct_model = listener_direct;

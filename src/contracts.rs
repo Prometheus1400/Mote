@@ -1680,6 +1680,15 @@ pub trait HistoryView: Send + Sync {
     }
 }
 
+/// Where the activity of dispatched calls goes: the provisional and settled
+/// reports of nested calls, and streamed progress.
+pub type CallReporter = Arc<dyn Fn(CallReport) + Send + Sync>;
+
+/// The reporter of the calls that `turn` dispatches.
+pub fn turn_reporter(turn: Arc<dyn ActiveTurn>) -> CallReporter {
+    Arc::new(move |report| turn.report_call(report))
+}
+
 #[derive(Clone)]
 pub struct ToolContext {
     pub call_id: String,
@@ -1690,6 +1699,10 @@ pub struct ToolContext {
     /// `OutsideCodeMode` for top-level and ordinary nested calls;
     /// `InsideCodeMode` for every descendant of a Code Mode call.
     pub scope: ToolScope,
+    /// Where this call, and every call made on its behalf, reports. It stays
+    /// with the dispatch, so a call that outlives its turn still reports to
+    /// that turn and never to a later one. `None` reports nowhere.
+    pub report: Option<CallReporter>,
 }
 
 impl ToolContext {
@@ -1706,12 +1719,13 @@ impl ToolContext {
             cancel,
             parent,
             scope,
+            report: None,
         }
     }
 
     /// Context for a Rust-assigned child of this call: same
     /// generation, same (linked) cancellation token, this call as
-    /// parent, and this call's scope inherited unchanged.
+    /// parent, and this call's scope and reporter inherited unchanged.
     pub fn child_context(&self, call_id: String) -> ToolContext {
         ToolContext {
             call_id,
@@ -1719,6 +1733,7 @@ impl ToolContext {
             cancel: self.cancel.clone(),
             parent: Some(self.call_id.clone()),
             scope: self.scope,
+            report: self.report.clone(),
         }
     }
 }
@@ -1825,18 +1840,9 @@ pub trait Tools: Send + Sync {
             cancel,
             parent: None,
             scope: ToolScope::OutsideCodeMode,
+            report: None,
         }
     }
-
-    /// Install (or clear, with `None`) the sink for provisional and
-    /// settled tool-activity reports, including nested calls dispatched
-    /// through this router. The agent loop installs the active turn's
-    /// report channel around a run. Native tools emit streamed
-    /// progress as provisional reports through this sink; the
-    /// dispatching `run_ctx` captures the call's id/name/parent, so
-    /// each report stays attributed to its own call even when calls
-    /// overlap. Default: reports are dropped.
-    fn set_report_sink(&self, _sink: Option<Arc<dyn Fn(CallReport) + Send + Sync>>) {}
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -47,7 +47,7 @@ use tokio::task::JoinHandle;
 use crate::contracts::{Call, CancelToken, Outcome, Status};
 
 /// Sink for streamed output chunks. `NativeTools` builds one per
-/// dispatch from the installed report sink, capturing the call's
+/// dispatch from the call's reporter, capturing the call's
 /// id/name/parent so each chunk is reported as a provisional report
 /// attributed to its own call.
 pub type StreamSink = Arc<dyn Fn(String) + Send + Sync>;
@@ -1367,22 +1367,22 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn native_tools_dispatch_shell_with_report_sink() {
+    async fn native_shell_streams_its_output_to_the_dispatch_reporter() {
         let dir = tempfile::tempdir().unwrap();
         let tools = NativeTools::new(dir.path().to_path_buf());
         let reports = Arc::new(std::sync::Mutex::new(
             Vec::<crate::contracts::CallReport>::new(),
         ));
-        tools.set_report_sink(Some({
-            let reports = Arc::clone(&reports);
-            Arc::new(move |report| reports.lock().unwrap().push(report))
-        }));
         let ctx = ToolContext {
             scope: crate::contracts::ToolScope::OutsideCodeMode,
             call_id: "s1".to_string(),
             generation: 0,
             cancel: CancelToken::new(),
             parent: Some("p1".to_string()),
+            report: Some({
+                let reports = Arc::clone(&reports);
+                Arc::new(move |report| reports.lock().unwrap().push(report))
+            }),
         };
         let outcome = tools
             .run_ctx(
@@ -1510,6 +1510,7 @@ mod tests {
             generation: 0,
             cancel: cancel.clone(),
             parent: None,
+            report: None,
         };
         let running = tokio::spawn(async move { tools.run_ctx(call, ctx).await });
         let pids = wait_for_pids(pids_path, count).await;

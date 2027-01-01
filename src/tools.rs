@@ -289,7 +289,6 @@ struct CheckedShared {
     appender: Mutex<Option<Arc<dyn Appender>>>,
     direct_model: Option<Arc<dyn DirectModel>>,
     estimator: Arc<dyn TokenEstimator>,
-    report_sink: Mutex<Option<Arc<dyn Fn(CallReport) + Send + Sync>>>,
     /// Sequence for Rust-assigned child call ids (`<parent>:<seq>`)
     /// minted by `invoke_child`. Scoped to this router, so ids are
     /// deterministic within a turn's checked dispatch.
@@ -351,7 +350,6 @@ impl CheckedTools {
                 appender: Mutex::new(None),
                 direct_model: None,
                 estimator: Arc::new(crate::contracts::CharEstimator),
-                report_sink: Mutex::new(None),
                 child_seq: AtomicU64::new(1),
                 availability_overrides: options.availability,
                 hidden: options.hidden,
@@ -397,33 +395,6 @@ impl CheckedTools {
     /// plugin-tool callbacks for the current turn.
     pub fn set_appender(&self, appender: Option<Arc<dyn Appender>>) {
         *self.shared.appender.lock().unwrap() = appender;
-    }
-
-    /// Forward the report sink to the inner tool so native streamed
-    /// progress reaches this router as already-attributed provisional
-    /// reports: the inner `run_ctx` captures the call's id/name/parent
-    /// when it builds its per-call sink, so no shared "current call"
-    /// tracking is needed here (which misattributed overlapping
-    /// dispatches and went stale when a dispatch future was dropped).
-    fn forward_report_sink(&self) {
-        let sink = self.shared.report_sink.lock().unwrap().clone();
-        match sink {
-            Some(sink) => {
-                // Pin the sink current at forward time: the inner
-                // tool captures this closure per dispatch, so a call
-                // still settling after the router's sink is replaced
-                // (the next turn installed its own) reports to the
-                // sink it was dispatched under, never the new turn's
-                // sink. The closure captures only the sink — no
-                // router back-reference, so no ownership cycle.
-                self.shared
-                    .inner
-                    .set_report_sink(Some(Arc::new(move |report| {
-                        sink(report);
-                    })));
-            }
-            None => self.shared.inner.set_report_sink(None),
-        }
     }
 
     fn services_for(&self, ctx: &ToolContext) -> HostServices {
@@ -937,6 +908,7 @@ impl Tools for CheckedTools {
             generation,
             cancel,
             parent: None,
+            report: None,
         };
         self.run_ctx(call, ctx)
     }
@@ -945,14 +917,10 @@ impl Tools for CheckedTools {
         let this = CheckedTools {
             shared: Arc::clone(&self.shared),
         };
-        // Pin the sink at dispatch: a child still settling after
-        // the router's sink is replaced (the next turn installed
-        // its own) reports to the sink it started under — never
-        // the new turn's sink.
-        let sink = self.shared.report_sink.lock().unwrap().clone();
+        let reporter = ctx.report.clone();
         let report = move |report: CallReport| {
-            if let Some(sink) = &sink {
-                sink(report);
+            if let Some(reporter) = &reporter {
+                reporter(report);
             }
         };
         let dispatched = Arc::new(AtomicBool::new(false));
@@ -1002,12 +970,8 @@ impl Tools for CheckedTools {
             generation: self.shared.generation.unwrap_or(0),
             cancel: linked,
             parent: None,
+            report: None,
         }
-    }
-
-    fn set_report_sink(&self, sink: Option<Arc<dyn Fn(CallReport) + Send + Sync>>) {
-        *self.shared.report_sink.lock().unwrap() = sink;
-        self.forward_report_sink();
     }
 }
 
@@ -1348,6 +1312,7 @@ impl CheckedTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contracts::CallReporter;
     use tempfile::tempdir;
 
     fn call(id: &str, name: &str, args: Value) -> Call {
@@ -1426,6 +1391,7 @@ mod tests {
             generation: stale_generation,
             cancel: stale_cancel,
             parent: None,
+            report: None,
         };
         let nested = tools
             .run_ctx(
@@ -1533,26 +1499,31 @@ mod tests {
         assert_eq!(stale.status, Status::Cancelled);
     }
 
+    /// A reporter, and what it has been told.
+    fn collector() -> (CallReporter, Arc<Mutex<Vec<CallReport>>>) {
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&reports);
+        let reporter: CallReporter = Arc::new(move |report| kept.lock().unwrap().push(report));
+        (reporter, reports)
+    }
+
     #[tokio::test]
-    async fn nested_call_reports_provisional_and_settled_to_sink() {
+    async fn nested_call_reports_provisional_and_settled_to_its_reporter() {
         let dir = tempdir().unwrap();
         std::fs::write(dir.path().join("README.md"), "alpha\n").unwrap();
         let tools = checked_native(&dir, None, vec![]);
-        let reports = Arc::new(Mutex::new(Vec::new()));
-        tools.set_report_sink(Some({
-            let reports = Arc::clone(&reports);
-            Arc::new(move |report| reports.lock().unwrap().push(report))
-        }));
+        let (reporter, reports) = collector();
 
         // Nested calls (parent set, as `mote.tools.call` builds them
         // through the shared services tools) report provisional then
-        // settled activity to the turn's sink.
+        // settled activity to the reporter they inherit.
         let ctx = ToolContext {
             scope: crate::contracts::ToolScope::OutsideCodeMode,
             call_id: "n1".to_string(),
             generation: 0,
             cancel: CancelToken::new(),
             parent: Some("parent-1".to_string()),
+            report: Some(Arc::clone(&reporter)),
         };
         let outcome = tools
             .run_ctx(call("n1", "read", json!({"path": "README.md"})), ctx)
@@ -1577,7 +1548,13 @@ mod tests {
         // Top-level calls report only their settled outcome.
         reports.lock().unwrap().clear();
         let top = tools
-            .run(call("t1", "read", json!({"path": "README.md"})))
+            .run_ctx(
+                call("t1", "read", json!({"path": "README.md"})),
+                ToolContext {
+                    report: Some(reporter),
+                    ..tools.context_for("t1", CancelToken::new())
+                },
+            )
             .await;
         assert_eq!(top.status, Status::Succeeded);
         assert_eq!(
@@ -1589,13 +1566,10 @@ mod tests {
         );
     }
 
-    /// Inner native tool double that emits streamed progress as
-    /// provisional reports through the report sink installed by the
-    /// checked router, capturing id/name/parent from its `run_ctx`
-    /// context exactly like `NativeTools` does.
-    struct StreamingInner {
-        report_sink: Mutex<Option<Arc<dyn Fn(CallReport) + Send + Sync>>>,
-    }
+    /// Inner native tool double that streams progress to the reporter of its
+    /// `run_ctx` context, capturing id/name/parent exactly like `NativeTools`
+    /// does.
+    struct StreamingInner;
 
     impl Tools for StreamingInner {
         fn definitions(&self) -> Vec<Definition> {
@@ -1614,14 +1588,14 @@ mod tests {
                 generation: 0,
                 cancel: CancelToken::new(),
                 parent: None,
+                report: None,
             };
             self.run_ctx(call, ctx)
         }
 
         fn run_ctx(&self, call: Call, ctx: ToolContext) -> Pending<'_, Outcome> {
-            let report = self.report_sink.lock().unwrap().clone();
             Box::pin(async move {
-                if let Some(report) = report {
+                if let Some(report) = &ctx.report {
                     for chunk in ["chunk-1", "chunk-2"] {
                         report(CallReport::Provisional {
                             id: ctx.call_id.clone(),
@@ -1640,45 +1614,18 @@ mod tests {
                 }
             })
         }
-
-        fn set_report_sink(&self, sink: Option<Arc<dyn Fn(CallReport) + Send + Sync>>) {
-            *self.report_sink.lock().unwrap() = sink;
-        }
     }
 
     #[tokio::test]
-    async fn dropping_router_releases_inner_despite_installed_report_sink() {
-        // The sink closure lives inside the inner tool; if it captured
-        // a strong reference back to the router, router and inner
-        // would cycle and neither would ever drop.
-        let inner: Arc<dyn Tools> = Arc::new(StreamingInner {
-            report_sink: Mutex::new(None),
-        });
-        let weak_inner = Arc::downgrade(&inner);
-        let tools = CheckedTools::new(inner, None, vec![], vec![], vec![]);
-        tools.set_report_sink(Some(Arc::new(|_| {})));
-        let outcome = tools.run(call("s1", "shell", json!({}))).await;
-        assert_eq!(outcome.status, Status::Succeeded);
-        drop(tools);
-        assert!(
-            weak_inner.upgrade().is_none(),
-            "inner must drop with the router: no Arc cycle through the report sink"
-        );
-    }
+    async fn streamed_native_progress_reaches_the_dispatch_reporter_as_provisional_reports() {
+        let tools = CheckedTools::new(Arc::new(StreamingInner), None, vec![], vec![], vec![]);
+        let (reporter, reports) = collector();
 
-    #[tokio::test]
-    async fn streamed_native_progress_reaches_active_turn_as_provisional_reports() {
-        let inner = Arc::new(StreamingInner {
-            report_sink: Mutex::new(None),
-        });
-        let tools = CheckedTools::new(inner, None, vec![], vec![], vec![]);
-        let reports = Arc::new(Mutex::new(Vec::new()));
-        tools.set_report_sink(Some({
-            let reports = Arc::clone(&reports);
-            Arc::new(move |report| reports.lock().unwrap().push(report))
-        }));
-
-        let outcome = tools.run(call("s1", "shell", json!({}))).await;
+        let ctx = ToolContext {
+            report: Some(reporter),
+            ..tools.context_for("s1", CancelToken::new())
+        };
+        let outcome = tools.run_ctx(call("s1", "shell", json!({})), ctx).await;
         assert_eq!(outcome.status, Status::Succeeded);
         assert_eq!(
             *reports.lock().unwrap(),
@@ -1702,12 +1649,29 @@ mod tests {
             ]
         );
 
-        // Clearing the report sink clears the inner report sink too.
-        tools.set_report_sink(None);
+        // A call dispatched without a reporter reaches no earlier one.
         reports.lock().unwrap().clear();
         let again = tools.run(call("s2", "shell", json!({}))).await;
         assert_eq!(again.status, Status::Succeeded);
         assert!(reports.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn dropping_router_releases_inner_after_a_reported_call() {
+        let inner: Arc<dyn Tools> = Arc::new(StreamingInner);
+        let weak_inner = Arc::downgrade(&inner);
+        let tools = CheckedTools::new(inner, None, vec![], vec![], vec![]);
+        let ctx = ToolContext {
+            report: Some(collector().0),
+            ..tools.context_for("s1", CancelToken::new())
+        };
+        let outcome = tools.run_ctx(call("s1", "shell", json!({})), ctx).await;
+        assert_eq!(outcome.status, Status::Succeeded);
+        drop(tools);
+        assert!(
+            weak_inner.upgrade().is_none(),
+            "inner must drop with the router: a dispatch keeps nothing alive"
+        );
     }
 
     /// Load a real Lua extension (through the host loader) whose
@@ -1777,19 +1741,20 @@ mod tests {
         let tools = Arc::new(checked_native(&dir, None, vec![]));
         let reports = Arc::new(Mutex::new(Vec::<CallReport>::new()));
         let signalled = Arc::new(tokio::sync::Notify::new());
-        tools.set_report_sink(Some({
+        let reporter: CallReporter = Arc::new({
             let reports = Arc::clone(&reports);
             let signalled = Arc::clone(&signalled);
-            Arc::new(move |report| {
+            move |report| {
                 reports.lock().unwrap().push(report);
                 signalled.notify_one();
-            })
-        }));
+            }
+        });
         let spawn_gated = |id: &'static str,
                            parent: &'static str,
                            gate: &'static str,
                            text: &'static str| {
             let tools = Arc::clone(&tools);
+            let reporter = Arc::clone(&reporter);
             tokio::spawn(async move {
                 let ctx = ToolContext {
                     scope: crate::contracts::ToolScope::OutsideCodeMode,
@@ -1797,6 +1762,7 @@ mod tests {
                     generation: 0,
                     cancel: CancelToken::new(),
                     parent: Some(parent.to_string()),
+                    report: Some(reporter),
                 };
                 tools
                     .run_ctx(
@@ -1815,7 +1781,7 @@ mod tests {
         std::fs::write(dir.path().join("gate-b"), "").unwrap();
 
         // Wait until B's streamed chunk arrives (synchronized on the
-        // report sink, never on time).
+        // reporter, never on time).
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let seen = reports.lock().unwrap().iter().any(|report| {
@@ -1916,6 +1882,7 @@ mod tests {
                     generation: 0,
                     cancel: CancelToken::new(),
                     parent: None,
+                    report: None,
                 },
             )
         }
@@ -1965,6 +1932,7 @@ mod tests {
             generation: 0,
             cancel: CancelToken::new(),
             parent: None,
+            report: None,
         }
     }
 
@@ -1992,12 +1960,11 @@ mod tests {
     async fn invoke_child_assigns_ids_inherits_scope_and_reports() {
         use crate::contracts::ToolScope;
         let (tools, dispatched) = scoped_tools();
-        let reports: Arc<Mutex<Vec<CallReport>>> = Arc::new(Mutex::new(Vec::new()));
-        let sink_reports = reports.clone();
-        tools.set_report_sink(Some(Arc::new(move |report| {
-            sink_reports.lock().unwrap().push(report);
-        })));
-        let parent = ctx_for("p1", ToolScope::InsideCodeMode);
+        let (reporter, reports) = collector();
+        let parent = ToolContext {
+            report: Some(reporter),
+            ..ctx_for("p1", ToolScope::InsideCodeMode)
+        };
         let first = tools
             .invoke_child(parent.clone(), "js_only".to_string(), "{}".to_string())
             .await;
@@ -2038,7 +2005,7 @@ mod tests {
     }
 
     /// Inner double whose dispatch waits on a gate the test opens,
-    /// so a child can be held in flight across a sink replacement.
+    /// so a child can be held in flight while another is dispatched.
     struct GatedInner {
         entered: Arc<tokio::sync::Notify>,
         gate: tokio::sync::watch::Receiver<bool>,
@@ -2058,6 +2025,7 @@ mod tests {
                     generation: 0,
                     cancel: CancelToken::new(),
                     parent: None,
+                    report: None,
                 },
             )
         }
@@ -2081,7 +2049,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn held_child_reports_to_dispatch_time_sink_not_replacement() {
+    async fn held_child_reports_to_its_own_dispatch_not_a_later_one() {
         use crate::contracts::ToolScope;
         let entered = Arc::new(tokio::sync::Notify::new());
         let (gate_tx, gate_rx) = tokio::sync::watch::channel(false);
@@ -2095,15 +2063,14 @@ mod tests {
             vec![],
             vec![],
         );
-        let first_reports: Arc<Mutex<Vec<CallReport>>> = Arc::new(Mutex::new(Vec::new()));
-        let sink_reports = Arc::clone(&first_reports);
-        tools.set_report_sink(Some(Arc::new(move |report| {
-            sink_reports.lock().unwrap().push(report);
-        })));
+        let (first_reporter, first_reports) = collector();
 
-        // Dispatch a child under the first sink and hold it gated.
+        // Dispatch a child under the first reporter and hold it gated.
         let drive = tools.clone();
-        let parent = ctx_for("p1", ToolScope::InsideCodeMode);
+        let parent = ToolContext {
+            report: Some(first_reporter),
+            ..ctx_for("p1", ToolScope::InsideCodeMode)
+        };
         let task = tokio::spawn(async move {
             drive
                 .invoke_child(parent, "read".to_string(), "{}".to_string())
@@ -2112,20 +2079,19 @@ mod tests {
         entered.notified().await;
         assert_eq!(first_reports.lock().unwrap().len(), 1, "provisional only");
 
-        // Replace the sink (next turn) while the child is held, then
-        // let it settle: nothing may reach the new sink.
-        let second_reports: Arc<Mutex<Vec<CallReport>>> = Arc::new(Mutex::new(Vec::new()));
-        let sink_reports = Arc::clone(&second_reports);
-        tools.set_report_sink(Some(Arc::new(move |report| {
-            sink_reports.lock().unwrap().push(report);
-        })));
+        // A later turn dispatches while the child is held.
+        let (second_reporter, second_reports) = collector();
+        let parent = ToolContext {
+            report: Some(second_reporter),
+            ..ctx_for("p1", ToolScope::InsideCodeMode)
+        };
         gate_tx.send(true).unwrap();
         let outcome = task.await.unwrap();
         assert_eq!(outcome.id, "p1:1");
         assert_eq!(outcome.status, Status::Succeeded);
         assert!(
             second_reports.lock().unwrap().is_empty(),
-            "held child leaked into the replacement sink"
+            "held child leaked into the later reporter"
         );
         let settled: Vec<String> = first_reports
             .lock()
@@ -2138,8 +2104,6 @@ mod tests {
             .collect();
         assert_eq!(settled, vec!["p1:1"]);
 
-        // A fresh dispatch under the replacement sink reports there.
-        let parent = ctx_for("p1", ToolScope::InsideCodeMode);
         let fresh = tools
             .invoke_child(parent, "read".to_string(), "{}".to_string())
             .await;

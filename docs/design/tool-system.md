@@ -92,6 +92,8 @@ For shared code, prefer an [exported function](extension-host.md#working-togethe
 
 Any tool can call another with `mote.tools.call`. The caller pauses, so the VM is free to run the child. Children keep their own ID and a link to the parent. You can [inspect every child](../decisions/0038-nested-tool-visibility.md), including one that was blocked while the parent succeeded. The model gets only the parent's result. History keeps the parent's result and a compact record of each child, without its output. A parent that failed or was cancelled [names in its result](session-runtime-and-agent-loop.md#cancelling) the children that ran.
 
+The terminal lists each call under the turn it was made for. The turn's reporter travels with the dispatch, so a child that outlives its turn never shows in a later one. A tool check, a `tool_result_accepted` listener and a completion check make their calls for the turn, and so do the listeners of an event that one of them emits. A command or a timer that no turn started makes calls that no turn lists.
+
 ## Code Mode
 
 Direct calls run one at a time. For parallel work the model writes a JavaScript function body, which runs in a [fresh runtime inside Mote](../decisions/0013-in-process-code-mode.md) limited to 256 MiB:

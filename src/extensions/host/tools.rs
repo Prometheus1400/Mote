@@ -202,6 +202,7 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                             generation: services.generation,
                             cancel: services.cancel.clone(),
                             parent: None,
+                            report: None,
                         });
                     let offered = tools.definitions_scoped(&context).await;
                     Ok(offered.iter().any(|definition| definition.name == name))
@@ -252,6 +253,7 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                                 generation: services.generation,
                                 cancel: services.cancel.clone(),
                                 parent: None,
+                                report: services.report.clone(),
                             };
                             tools
                                 .run_ctx(
