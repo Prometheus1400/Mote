@@ -1789,7 +1789,9 @@ const MAX_TOOL_DETAIL_TEXT_BYTES: usize = 2 * 1024 * 1024;
 /// Whether a `tools` UI hook is registered. Without one, the native look
 /// draws tool groups and the per-call hook path is skipped.
 pub(crate) fn tools_hook_registered(loaded: &Loaded) -> bool {
-    loaded.ui_component("tools").is_some()
+    loaded
+        .ui_component(crate::extensions::host::UiSurface::Tools)
+        .is_some()
 }
 
 /// What the `tool_group` hook gave for one group.
@@ -1808,7 +1810,7 @@ pub(crate) async fn render_timed_tool_group(
     elapsed_ms: &HashMap<String, u64>,
     expanded: bool,
 ) -> GroupRows {
-    let Some(component) = loaded.ui_component("tool_group") else {
+    let Some(component) = loaded.ui_component(crate::extensions::host::UiSurface::ToolGroup) else {
         return GroupRows::Failed;
     };
     let width = width.max(1);
@@ -1920,7 +1922,7 @@ pub(crate) async fn render_agent_message(
     prefixes: &MessagePrefixes,
 ) -> Vec<StyledLine> {
     let width = width.max(1);
-    if let Some(component) = loaded.ui_component("agent_message") {
+    if let Some(component) = loaded.ui_component(crate::extensions::host::UiSurface::AgentMessage) {
         let parts = message.parts();
         let shown = serde_json::json!({
             "from": message.from,
@@ -1968,7 +1970,7 @@ impl ToolStyleCache {
         }
         self.source = Some(source);
         self.headers.clear();
-        self.component = loaded.ui_component("tools");
+        self.component = loaded.ui_component(crate::extensions::host::UiSurface::Tools);
     }
 
     pub(crate) fn source_changed(&mut self, loaded: &Loaded) -> bool {

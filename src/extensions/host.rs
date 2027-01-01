@@ -644,10 +644,11 @@ impl Loaded {
     }
 
     /// The committed component for one UI surface, if any.
-    pub fn ui_component(&self, surface: &str) -> Option<UiComponent> {
-        let (rank, order, component) = self.shared.effective_ui(surface)?;
-        if surface == "tool_group"
-            && let Some((tools_rank, tools_order, tools)) = self.shared.effective_ui("tools")
+    pub fn ui_component(&self, surface: UiSurface) -> Option<UiComponent> {
+        let (rank, order, component) = self.shared.effective_ui(surface.as_str())?;
+        if surface == UiSurface::ToolGroup
+            && let Some((tools_rank, tools_order, tools)) =
+                self.shared.effective_ui(UiSurface::Tools.as_str())
         {
             let same_owner = component.owner().is_some() && component.owner() == tools.owner();
             if !same_owner && (tools_rank, tools_order) > (rank, order) {
@@ -1272,23 +1273,72 @@ const LOOK_REFRESH_TARGET: &str = "<look>";
 const SHOWN_REFRESH_TARGET: &str = "<shown>";
 const NOTICE_REFRESH_TARGET: &str = "<notice>";
 
-/// Surface names a UI hook can replace. These are the fields of
-/// `mote.ui` that accept components; `display_width` is a helper.
-const UI_SURFACES: [&str; 13] = [
-    "composer",
-    "messages",
-    "agent_message",
-    "tools",
-    "tool_group",
-    "startup",
-    "status",
-    "picker",
-    "markdown",
-    "transcript",
-    "notice",
-    "shown",
-    "layout",
-];
+/// The fixed set of replaceable UI hooks. Tool-detail names and view areas are
+/// user supplied strings and intentionally do not belong to this set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiSurface {
+    Composer,
+    Messages,
+    AgentMessage,
+    Tools,
+    ToolGroup,
+    Startup,
+    Status,
+    Picker,
+    Markdown,
+    Transcript,
+    Notice,
+    Shown,
+    Layout,
+}
+
+impl UiSurface {
+    pub const ALL: [UiSurface; 13] = [
+        Self::Composer,
+        Self::Messages,
+        Self::AgentMessage,
+        Self::Tools,
+        Self::ToolGroup,
+        Self::Startup,
+        Self::Status,
+        Self::Picker,
+        Self::Markdown,
+        Self::Transcript,
+        Self::Notice,
+        Self::Shown,
+        Self::Layout,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Composer => "composer",
+            Self::Messages => "messages",
+            Self::AgentMessage => "agent_message",
+            Self::Tools => "tools",
+            Self::ToolGroup => "tool_group",
+            Self::Startup => "startup",
+            Self::Status => "status",
+            Self::Picker => "picker",
+            Self::Markdown => "markdown",
+            Self::Transcript => "transcript",
+            Self::Notice => "notice",
+            Self::Shown => "shown",
+            Self::Layout => "layout",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|surface| surface.as_str() == name)
+    }
+}
+
+impl std::fmt::Display for UiSurface {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
 
 /// Reserved refresh target that re-renders the footer (`status` surface).
 /// It cannot be a view ID: view IDs never contain `<` or `>`.
@@ -6137,12 +6187,19 @@ mote.extensions.export("probe", {
         let export = call_ok(&loaded, "probe", "late", CallbackKind::Export, vec![]).await;
         assert_eq!(export, json!("export"));
         assert!(loaded.tool_display("late").is_some());
-        assert!(loaded.ui_component("status").is_some());
+        assert!(
+            loaded
+                .ui_component(crate::extensions::host::UiSurface::Status)
+                .is_some()
+        );
         // The terminal reads its hooks again when this changes.
         assert!(loaded.ui_revision() > revision);
     }
 
     async fn shown(loaded: &Loaded, surface: &str) -> String {
+        let Some(surface) = UiSurface::parse(surface) else {
+            return String::new();
+        };
         let Some(component) = loaded.ui_component(surface) else {
             return String::new();
         };
@@ -6272,7 +6329,11 @@ error("setup fails")
         )
         .await
         .unwrap();
-        assert!(loaded.ui_component("status").is_none());
+        assert!(
+            loaded
+                .ui_component(crate::extensions::host::UiSurface::Status)
+                .is_none()
+        );
     }
 
     const SETTINGS_PROBE: &str = r#"
@@ -9814,7 +9875,7 @@ return {
         )
         .await
         .unwrap();
-        let selected = loaded.ui_component("tool_group");
+        let selected = loaded.ui_component(crate::extensions::host::UiSurface::ToolGroup);
         assert!(
             selected.is_none(),
             "bundled group must yield to custom tools: {selected:?}"
@@ -9832,7 +9893,7 @@ return {
         .await
         .unwrap();
         let selected = loaded
-            .ui_component("tool_group")
+            .ui_component(crate::extensions::host::UiSurface::ToolGroup)
             .expect("tool group selected");
         assert_eq!(selected.owner(), Some("./custom-group.lua"));
         assert_eq!(
@@ -9861,7 +9922,9 @@ return {
         .await
         .unwrap();
         assert!(
-            loaded.ui_component("tool_group").is_none(),
+            loaded
+                .ui_component(crate::extensions::host::UiSurface::ToolGroup)
+                .is_none(),
             "same-tier tools registered after the group suppress it"
         );
 
@@ -9873,7 +9936,7 @@ return {
         .unwrap();
         assert_eq!(
             loaded
-                .ui_component("tool_group")
+                .ui_component(crate::extensions::host::UiSurface::ToolGroup)
                 .and_then(|component| component.owner().map(str::to_string)),
             Some("mote.test.look".to_string()),
             "same-tier group registered after tools remains selected"
@@ -9891,7 +9954,7 @@ return {
         let loaded = load(Some(&init), bundled(&[])).await.unwrap();
         assert_eq!(
             loaded
-                .ui_component("tool_group")
+                .ui_component(crate::extensions::host::UiSurface::ToolGroup)
                 .and_then(|component| component.owner().map(str::to_string)),
             Some("./own.lua".to_string()),
             "the same owner registering tools and a group keeps the group"
@@ -9906,7 +9969,9 @@ return {
         );
         let loaded = load(Some(&init), bundled(&[])).await.unwrap();
         assert!(
-            loaded.ui_component("tool_group").is_none(),
+            loaded
+                .ui_component(crate::extensions::host::UiSurface::ToolGroup)
+                .is_none(),
             "plugin tools registered after a plugin group suppress it"
         );
     }
@@ -9939,7 +10004,9 @@ return {
         );
         let loaded = load(Some(&init), bundled(&[])).await.unwrap();
         assert!(
-            loaded.ui_component("tool_group").is_none(),
+            loaded
+                .ui_component(crate::extensions::host::UiSurface::ToolGroup)
+                .is_none(),
             "inline tools outrank and suppress a plugin group"
         );
 
@@ -9954,7 +10021,7 @@ return {
         let loaded = load(Some(&init), bundled(&[])).await.unwrap();
         assert_eq!(
             loaded
-                .ui_component("tool_group")
+                .ui_component(crate::extensions::host::UiSurface::ToolGroup)
                 .and_then(|component| component.owner().map(str::to_string)),
             Some("init".to_string()),
             "plugin tools do not suppress an inline group"
@@ -9980,7 +10047,7 @@ return {
         let first = load(Some(&init), bundled(&[("mote.test.look", bundled_group)]))
             .await
             .unwrap();
-        let selected = first.ui_component("tool_group");
+        let selected = first.ui_component(crate::extensions::host::UiSurface::ToolGroup);
         assert!(
             selected.is_none(),
             "bundled group must yield to custom tools: {selected:?}"
@@ -9992,7 +10059,7 @@ return {
             .await
             .unwrap();
         let selected = reloaded
-            .ui_component("tool_group")
+            .ui_component(crate::extensions::host::UiSurface::ToolGroup)
             .expect("bundled group selected");
         assert_eq!(selected.owner(), Some("mote.test.look"));
         assert_eq!(

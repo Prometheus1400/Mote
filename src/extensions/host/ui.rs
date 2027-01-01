@@ -5,7 +5,7 @@ use std::sync::Arc;
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
 use super::{
-    Clock, DELAY_MAX_MS, PendingView, PluginCtx, ROLE_COMPOSER_EDITOR, UI_SURFACES, domain,
+    Clock, DELAY_MAX_MS, PendingView, PluginCtx, ROLE_COMPOSER_EDITOR, UiSurface, domain,
     json_to_lua, lua_to_json, only_fields, runtime_err, tool_detail_ui_key,
     tool_display_from_value, ui_diff_style_options, ui_parse_spans, ui_span_rows_to_lua,
     ui_spans_to_lua, ui_width, waits,
@@ -366,11 +366,11 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
         )?;
     }
     {
-        for surface in UI_SURFACES {
+        for surface in UiSurface::ALL {
             let c = ctx.clone();
-            let name = surface.to_string();
+            let name = surface.as_str().to_string();
             table.raw_set(
-                format!("register_{surface}"),
+                format!("register_{}", surface.as_str()),
                 lua.create_function(move |_lua, value: Value| {
                     c.add_ui(name.clone(), value)?;
                     Ok(())

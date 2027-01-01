@@ -31,7 +31,7 @@ use crate::contracts::{
     Call, CallActivity, CancelToken, Entry, Fault, InvokeOutcome, LiveEvent, Pending, QueueChange,
     Record, ResultOf, WaitKind,
 };
-use crate::extensions::host::{Loaded, UiComponent};
+use crate::extensions::host::{Loaded, UiComponent, UiSurface};
 use crate::prompt_history::SavedPrompt;
 use crate::terminal::frontend::clock::{
     Clock, TRANSCRIPT_REFLOW_DEBOUNCE, TranscriptGeometry, TranscriptReflowState,
@@ -421,7 +421,7 @@ fn resolve_theme(
 
 async fn invoke_ui_callback(
     host: &Loaded,
-    surface: &str,
+    surface: UiSurface,
     component: &UiComponent,
     args: Vec<serde_json::Value>,
 ) -> Result<serde_json::Value, UiHookFailure> {
@@ -430,7 +430,7 @@ async fn invoke_ui_callback(
         .await
         .map_err(|fault| UiHookFailure {
             owner,
-            message: format!("ui.{surface} callback failed: {fault:?}"),
+            message: format!("ui.{} callback failed: {fault:?}", surface.as_str()),
         })
 }
 
@@ -441,10 +441,17 @@ struct UiHookFailure {
     message: String,
 }
 
-fn invalid_ui_output(surface: &str, owner: Option<&str>, error: anyhow::Error) -> UiHookFailure {
+fn invalid_ui_output(
+    surface: UiSurface,
+    owner: Option<&str>,
+    error: anyhow::Error,
+) -> UiHookFailure {
     UiHookFailure {
         owner: owner.map(str::to_string),
-        message: format!("ui.{surface} callback returned invalid data: {error:#}"),
+        message: format!(
+            "ui.{} callback returned invalid data: {error:#}",
+            surface.as_str()
+        ),
     }
 }
 
@@ -481,41 +488,44 @@ fn apply_ui_option<T>(
 }
 
 async fn load_ui_markdown_style(host: &Loaded) -> Result<Option<MarkdownStyle>, UiHookFailure> {
-    let Some(component) = host.ui_component("markdown") else {
+    let surface = UiSurface::Markdown;
+    let Some(component) = host.ui_component(surface) else {
         return Ok(None);
     };
     let owner = component.owner().map(str::to_string);
     let value = invoke_ui_callback(
         host,
-        "markdown",
+        surface,
         &component,
-        vec![serde_json::json!({ "surface": "markdown" })],
+        vec![serde_json::json!({ "surface": surface.as_str() })],
     )
     .await?;
     markdown::parse_style_choices(&value)
         .map(Some)
-        .map_err(|error| invalid_ui_output("markdown", owner.as_deref(), error))
+        .map_err(|error| invalid_ui_output(surface, owner.as_deref(), error))
 }
 
 async fn load_ui_transcript_style(host: &Loaded) -> Result<Option<TranscriptStyle>, UiHookFailure> {
-    let Some(component) = host.ui_component("transcript") else {
+    let surface = UiSurface::Transcript;
+    let Some(component) = host.ui_component(surface) else {
         return Ok(None);
     };
     let owner = component.owner().map(str::to_string);
     let value = invoke_ui_callback(
         host,
-        "transcript",
+        surface,
         &component,
-        vec![serde_json::json!({ "surface": "transcript" })],
+        vec![serde_json::json!({ "surface": surface.as_str() })],
     )
     .await?;
     parse_transcript_style(&value)
         .map(Some)
-        .map_err(|error| invalid_ui_output("transcript", owner.as_deref(), error))
+        .map_err(|error| invalid_ui_output(surface, owner.as_deref(), error))
 }
 
 async fn load_ui_message_prefixes(host: &Loaded) -> Result<Option<MessagePrefixes>, UiHookFailure> {
-    let Some(component) = host.ui_component("messages") else {
+    let surface = UiSurface::Messages;
+    let Some(component) = host.ui_component(surface) else {
         return Ok(None);
     };
     let owner = component.owner().map(str::to_string);
@@ -523,13 +533,13 @@ async fn load_ui_message_prefixes(host: &Loaded) -> Result<Option<MessagePrefixe
     for role in ["user", "assistant", "message"] {
         let value = invoke_ui_callback(
             host,
-            "messages",
+            surface,
             &component,
             vec![serde_json::json!({ "role": role })],
         )
         .await?;
         let lines = parse_ui_lines(&value)
-            .map_err(|error| invalid_ui_output("messages", owner.as_deref(), error))?;
+            .map_err(|error| invalid_ui_output(surface, owner.as_deref(), error))?;
         prefix.push(lines);
     }
     // A look may not know this role, and an unmarked message would pass for
@@ -548,13 +558,14 @@ async fn load_ui_message_prefixes(host: &Loaded) -> Result<Option<MessagePrefixe
 }
 
 async fn load_ui_thinking_prefix(host: &Loaded) -> Result<Option<Vec<StyledLine>>, UiHookFailure> {
-    let Some(component) = host.ui_component("messages") else {
+    let surface = UiSurface::Messages;
+    let Some(component) = host.ui_component(surface) else {
         return Ok(None);
     };
     let owner = component.owner().map(str::to_string);
     let value = invoke_ui_callback(
         host,
-        "messages",
+        surface,
         &component,
         vec![serde_json::json!({ "role": "thinking" })],
     )
@@ -563,42 +574,44 @@ async fn load_ui_thinking_prefix(host: &Loaded) -> Result<Option<Vec<StyledLine>
         return Ok(None);
     }
     let lines = parse_ui_lines(&value)
-        .map_err(|error| invalid_ui_output("messages", owner.as_deref(), error))?;
+        .map_err(|error| invalid_ui_output(surface, owner.as_deref(), error))?;
     Ok((!lines.is_empty()).then_some(lines))
 }
 
 async fn load_ui_composer_style(host: &Loaded) -> Result<Option<ComposerStyle>, UiHookFailure> {
-    let Some(component) = host.ui_component("composer") else {
+    let surface = UiSurface::Composer;
+    let Some(component) = host.ui_component(surface) else {
         return Ok(None);
     };
     let owner = component.owner().map(str::to_string);
     let value = invoke_ui_callback(
         host,
-        "composer",
+        surface,
         &component,
-        vec![serde_json::json!({ "surface": "composer" })],
+        vec![serde_json::json!({ "surface": surface.as_str() })],
     )
     .await?;
     parse_composer_style(&value)
         .map(Some)
-        .map_err(|error| invalid_ui_output("composer", owner.as_deref(), error))
+        .map_err(|error| invalid_ui_output(surface, owner.as_deref(), error))
 }
 
 async fn load_ui_picker_style(host: &Loaded) -> Result<Option<PickerStyle>, UiHookFailure> {
-    let Some(component) = host.ui_component("picker") else {
+    let surface = UiSurface::Picker;
+    let Some(component) = host.ui_component(surface) else {
         return Ok(None);
     };
     let owner = component.owner().map(str::to_string);
     let value = invoke_ui_callback(
         host,
-        "picker",
+        surface,
         &component,
-        vec![serde_json::json!({ "surface": "picker" })],
+        vec![serde_json::json!({ "surface": surface.as_str() })],
     )
     .await?;
     parse_picker_style(&value)
         .map(Some)
-        .map_err(|error| invalid_ui_output("picker", owner.as_deref(), error))
+        .map_err(|error| invalid_ui_output(surface, owner.as_deref(), error))
 }
 
 fn apply_theme_palette(sink: &mut impl OutputSink, theme: &ThemeSession, has_themes: bool) {
@@ -1099,9 +1112,11 @@ where
             .session_id()
             .is_none_or(|id| core.session_id() == Some(id))
         {
-            let footer = current_host
-                .as_deref()
-                .is_some_and(|loaded| loaded.ui_component("status").is_some());
+            let footer = current_host.as_deref().is_some_and(|loaded| {
+                loaded
+                    .ui_component(crate::extensions::host::UiSurface::Status)
+                    .is_some()
+            });
             pending_effects.extend(core.watch_context(bridge.appearance(), footer));
         }
         drop(current_host);
