@@ -509,8 +509,7 @@ async fn run_on_blocking_thread(
     // under the lock) and cancellation.
     let scripted = context
         .async_with(async move |ctx| {
-            // The script engine keeps all of this on one thread at a time, under its runtime lock.
-            #[allow(clippy::arc_with_non_send_sync)]
+            #[expect(clippy::arc_with_non_send_sync, reason = "the script engine keeps these on one thread at a time, under its runtime lock")]
             let resolvers: Arc<Mutex<HashMap<u64, (Function<'_>, Function<'_>)>>> =
                 Arc::new(Mutex::new(HashMap::new()));
             let next_seq = Arc::new(AtomicU64::new(1));
@@ -1650,7 +1649,9 @@ mod tests {
 
     /// Peak resident set size of this process, in bytes.
     fn peak_rss_bytes() -> u64 {
+        // SAFETY: `rusage` is plain numbers, for which all zeroes is a value.
         let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        // SAFETY: `usage` is a live `rusage` for the call to write.
         unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
         let max = usage.ru_maxrss as u64;
         // macOS reports bytes; Linux reports kilobytes.

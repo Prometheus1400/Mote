@@ -1454,6 +1454,8 @@ mod tests {
             rlim_cur: (before + 64) as libc::rlim_t,
             rlim_max: libc::RLIM_INFINITY,
         };
+        // SAFETY: ignoring a signal installs no handler, and `limit` is a live,
+        // initialised `rlimit`.
         unsafe {
             libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
             assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);

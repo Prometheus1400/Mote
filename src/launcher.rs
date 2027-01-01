@@ -24,8 +24,10 @@ use mote::contracts::{
     CancelToken, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending, Preview, Reply,
     Request, ResultOf, Stop,
 };
+#[cfg(test)]
+use mote::providers::auth::ApiKeyCredentialSource;
 use mote::providers::auth::{
-    AccountRecord, AccountSource, AccountState, ApiKeyCredentialSource, AuthFailure, ModelDiscovery,
+    AccountRecord, AccountSource, AccountState, AuthFailure, ModelDiscovery,
 };
 use mote::providers::catalog::{
     API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID, ConfiguredCatalog, OPENAI_PROVIDER,
@@ -35,7 +37,9 @@ use mote::providers::model_sizes::UNLISTED_LIMITS;
 use mote::providers::opencode_go::{
     CONNECTION_ID as OPENCODE_GO_CONNECTION_ID, PROVIDER as OPENCODE_GO_PROVIDER,
 };
-use mote::providers::shared_crate::{ANTHROPIC_PROVIDER, AnthropicGenaiModel};
+use mote::providers::shared_crate::ANTHROPIC_PROVIDER;
+#[cfg(test)]
+use mote::providers::shared_crate::AnthropicGenaiModel;
 use mote::providers::{
     ANTHROPIC_CONNECTION_ID, AliasResolver, ConnectionKind, CredentialSource, ProviderClient,
     ProviderDecoder, Transport,
@@ -52,11 +56,11 @@ pub mod runtime;
 pub struct BuiltLauncher {
     /// Retained for inspection/diagnostics; routing uses the same
     /// catalog through `resolver` and the client.
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code, reason = "only tests read it"))]
     pub catalog: Arc<ConfiguredCatalog>,
     pub model: Arc<dyn Model>,
     pub resolver: Arc<dyn ModelResolver>,
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code, reason = "only tests read it"))]
     pub alias: String,
     pub limits: Limits,
 }
@@ -224,7 +228,7 @@ fn finish(
 /// `api-key` connection. `key` must come from the caller, which reads
 /// `OPENAI_API_KEY` only when this route was explicitly chosen; this
 /// builder never reads the environment itself.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn build_api_key_launcher(
     model_id: &str,
     key: String,
@@ -261,7 +265,7 @@ pub fn build_api_key_launcher(
 /// The model is the genai-backed adapter (direct requests reach it
 /// through the same injected-direct-model path as the OpenAI
 /// routes: catalog alias resolution, then `Model::attempt`).
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn build_anthropic_launcher(
     model_id: &str,
     key: String,
@@ -433,7 +437,7 @@ async fn prepare_chatgpt_launcher(
     Ok(finish(catalog, credentials, deps))
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub async fn build_chatgpt_launcher(
     model_id: &str,
     account: Option<&str>,

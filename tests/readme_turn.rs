@@ -1,5 +1,9 @@
 use crate::prepare as local;
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    unused_imports,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod support;
 
 use std::{

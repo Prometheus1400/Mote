@@ -1095,7 +1095,6 @@ async fn replay_yields_during_fetch_of_one_indivisible_group() {
     );
 }
 
-#[allow(dead_code)]
 fn _assert_contract(
     core: &TerminalCore,
     port: Arc<ReplayPort>,

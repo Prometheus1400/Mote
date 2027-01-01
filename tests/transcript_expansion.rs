@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 //! Expanded transcript replay (Ctrl+O, `/history`): budgets, notices and
 //! page splits, checked offline against a scripted session port. The small
 //! scripted port is copied from `reflow_source.rs`, which another change owns.

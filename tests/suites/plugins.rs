@@ -7,57 +7,104 @@
 
 // Helpers, once for the whole suite. No suite uses all of each.
 #[path = "../support/caret.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod caret;
 #[path = "../support/editor_cases.rs"]
-#[allow(dead_code)]
 mod editor_cases;
 #[path = "../support/escapes.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod escapes;
 #[path = "../support/fixture_provider.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod fixture_provider;
 #[path = "../support/jsonl.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod jsonl;
 #[path = "../support/listener.rs"]
 mod listener;
 #[path = "../support/loopback.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod loopback;
 #[path = "../support/lua_driver.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod lua_driver;
 #[path = "../support/lua_program.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod lua_program;
 #[path = "../support/plugin_session.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod plugin_session;
 #[path = "../support/plugin_terminal.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod plugin_terminal;
 #[path = "../support/program.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod program;
 #[path = "../support/pty.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod pty;
 #[path = "../support/rex.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod rex;
 #[path = "../support/saves.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod saves;
 #[path = "../support/scripted.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod scripted;
 #[path = "../support/statuses.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod statuses;
 #[path = "../support/wait.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod wait;
 
 #[path = "../doc_examples.rs"]

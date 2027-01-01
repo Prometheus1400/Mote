@@ -913,28 +913,8 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    /// Open a single explicit fixture root for settings, credentials,
-    /// accounts and cache. Production uses [`Runtime::open_paths`].
-    #[allow(dead_code)]
-    pub fn open(
-        settings_root: PathBuf,
-        conversation: String,
-        headless: bool,
-        deps: RuntimeDeps,
-    ) -> Result<Arc<Runtime>, SettingsError> {
-        Self::open_roots(
-            settings_root.clone(),
-            settings_root.clone(),
-            settings_root,
-            conversation,
-            headless,
-            deps,
-        )
-    }
-
     /// Open production XDG roots: settings under config, credentials and
     /// accounts under data, catalog cache under cache.
-    #[allow(dead_code)]
     pub fn open_paths(
         config_root: PathBuf,
         data_root: PathBuf,
@@ -1015,17 +995,6 @@ impl Runtime {
         }))
     }
 
-    /// Kick off the shared account validation + discovery refresh in
-    /// the background (interactive startup). Safe to call repeatedly.
-    /// Resolve an explicit CLI route or the saved global default.
-    #[allow(dead_code)]
-    pub fn launch_key(&self, explicit: Option<ModelKey>) -> ResultOf<Option<ModelKey>> {
-        match explicit {
-            Some(key) => Ok(Some(key)),
-            None => self.default_model(),
-        }
-    }
-
     /// Stable conversation header for OpenCode Go: same project and
     /// session yield the same visible-ASCII token across restarts;
     /// different projects (or sessions) get different tokens.
@@ -1046,6 +1015,8 @@ impl Runtime {
         )
     }
 
+    /// Kick off the shared account validation + discovery refresh in
+    /// the background (interactive startup). Safe to call repeatedly.
     pub fn start_background_refresh(&self) {
         if self.state.headless || self.background_started.swap(true, Ordering::SeqCst) {
             return;
@@ -1230,7 +1201,6 @@ impl Runtime {
 
     /// Whether `--connection NAME` can work: a built-in connection, or one
     /// from `connections.json`.
-    #[allow(dead_code)]
     pub fn knows_connection(&self, connection: &str) -> bool {
         BuiltinConnection::from_id(connection).is_some()
             || self.state.endpoints.get(connection).is_some()

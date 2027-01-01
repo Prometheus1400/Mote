@@ -101,7 +101,6 @@ pub fn neutral_request() -> Request {
 }
 
 /// The core reply the `tool_exchange` events must produce.
-#[allow(dead_code)] // for 6D suites; lib tests load JSON directly
 pub fn expected_tool_reply() -> Reply {
     Reply {
         thinking: String::new(),
@@ -132,27 +131,23 @@ pub fn expected_tool_reply() -> Reply {
 
 /// Events of `tests/data/anthropic/tool_exchange.json`: a tool-use
 /// completion with cumulative tool-call chunks.
-#[allow(dead_code)] // for 6D suites; lib tests load JSON directly
 pub fn tool_exchange_events() -> Vec<ChatStreamEvent> {
     load_fixture_events("tool_exchange")
 }
 
 /// Events of `tests/data/anthropic/text_complete.json`: a plain
 /// `end_turn` text completion.
-#[allow(dead_code)] // for 6D suites; lib tests load JSON directly
 pub fn text_complete_events() -> Vec<ChatStreamEvent> {
     load_fixture_events("text_complete")
 }
 
 /// Events of `tests/data/anthropic/truncated_max_tokens.json`: a
 /// tidy `End` whose stop reason is the only truncation evidence.
-#[allow(dead_code)] // for 6D suites; lib tests load JSON directly
 pub fn truncated_events() -> Vec<ChatStreamEvent> {
     load_fixture_events("truncated_max_tokens")
 }
 
 /// The tool-exchange stream cut off before its `End` event.
-#[allow(dead_code)] // for 6D suites; lib tests load JSON directly
 pub fn interrupted_events() -> Vec<ChatStreamEvent> {
     tool_exchange_events()
         .into_iter()

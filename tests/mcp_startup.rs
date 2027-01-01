@@ -118,6 +118,7 @@ fn wait_for_exit(child: &mut Child, deadline: Duration) -> Option<ExitStatus> {
 
 /// Whether `pid` is running, zombies excluded.
 fn pid_alive(pid: i32) -> bool {
+    // SAFETY: `kill` takes no pointers, and signal 0 only asks about `pid`.
     if unsafe { libc::kill(pid, 0) } != 0 {
         return false;
     }
@@ -207,6 +208,7 @@ fn interrupted_startup_leaves_no_server(name: &str, signal: libc::c_int) {
     let server = read_pid(&pid_file, Duration::from_secs(20)).expect("server never started");
     guard.servers.push(server);
     let mote_pid = guard.mote.as_ref().unwrap().id() as i32;
+    // SAFETY: `kill` takes no pointers.
     assert_eq!(unsafe { libc::kill(mote_pid, signal) }, 0);
 
     let child = guard.mote.as_mut().unwrap();

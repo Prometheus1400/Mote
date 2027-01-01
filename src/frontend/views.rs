@@ -2569,7 +2569,6 @@ impl ViewManager {
 }
 
 // Keep the host's refresh DTO reachable from this module's docs.
-#[allow(dead_code)]
 fn _refresh_request_shape(req: &RefreshRequest) -> (String, String) {
     (req.owner.clone(), req.view_id.clone())
 }

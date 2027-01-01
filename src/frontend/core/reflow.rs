@@ -111,7 +111,10 @@ struct SegmentOutput {
 }
 
 // Keep the explicit `+ Send`: the replay future is boxed as `dyn Future + Send`.
-#[allow(clippy::manual_async_fn)]
+#[expect(
+    clippy::manual_async_fn,
+    reason = "the future must be Send, which `async fn` cannot promise here"
+)]
 pub(super) fn prepare_replay<P: SessionPort + 'static>(
     port: Arc<P>,
     host: Option<Arc<Loaded>>,

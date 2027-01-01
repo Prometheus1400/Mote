@@ -2377,7 +2377,6 @@ pub struct ComposerCursor {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 // There is one at a time, so its size does not matter.
-#[allow(clippy::large_enum_variant)]
 pub enum ComposerStyle {
     Structured(ComposerPresentation),
     Legacy(Vec<StyledLine>),

@@ -10,8 +10,6 @@
 //! a cancelled or failed parent tells the model which nested calls
 //! ran, with an unknown outcome where one has none.
 
-#![allow(dead_code)]
-
 use crate::mcp as fake;
 use crate::scripted::{QueueModel, Resolver};
 

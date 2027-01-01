@@ -24,7 +24,10 @@ static STREAMS: AtomicU64 = AtomicU64::new(1);
 
 impl LuaReplyFilter {
     /// `None` without filters, so unfiltered replies pay nothing.
-    #[allow(clippy::new_ret_no_self)]
+    #[expect(
+        clippy::new_ret_no_self,
+        reason = "it returns the filter behind the trait it is used as"
+    )]
     pub fn new(
         host: HostHandle,
         filters: &[ReplyFilterRef],

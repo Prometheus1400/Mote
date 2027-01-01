@@ -365,7 +365,6 @@ async fn spinner_ticks_short_vs_long_history() {
 }
 
 // Keep the JSON import used even if fixture shapes evolve.
-#[allow(dead_code)]
 fn _value_shape() -> Value {
     json!({"kind": "user"})
 }

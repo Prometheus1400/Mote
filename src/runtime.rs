@@ -186,7 +186,10 @@ pub trait VmOwner: Send + 'static {
 }
 
 // Nearly every command is an `Invoke`, so a box would only add a step.
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "boxing `Invoke` would allocate for nearly every command"
+)]
 enum OwnerCommand {
     Invoke {
         req: InvokeRequest,
@@ -638,7 +641,6 @@ pub fn definition(name: impl Into<String>, schema: impl Into<String>) -> Definit
 }
 
 // Keep `Message` referenced for documentation of the pass-through shapes.
-#[allow(dead_code)]
 fn _message_shape(_: &Message) {}
 
 #[cfg(test)]

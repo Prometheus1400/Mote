@@ -5,19 +5,26 @@
 
 // Helpers, once for the whole suite. No suite uses all of each.
 #[path = "../support/jsonl.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod jsonl;
 #[path = "../support/measure.rs"]
-#[allow(dead_code)]
 mod measure;
 #[path = "../support/plugin_session.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod plugin_session;
 #[path = "../support/scripted.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod scripted;
 #[path = "../support/seeded_store.rs"]
-#[allow(dead_code)]
 mod seeded_store;
 
 #[path = "../file_mentions_bench.rs"]

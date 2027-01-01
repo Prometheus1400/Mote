@@ -19,6 +19,7 @@
 //! prompt rendering and no input is submitted.
 
 #[path = "../src/launcher.rs"]
+#[expect(dead_code, reason = "this suite uses part of the binary's launcher")]
 mod launcher;
 
 use mote::headless::PreparedRoute;
@@ -391,8 +392,15 @@ async fn provider_startup_probe() {
         go_discovery: Arc::new(mote::providers::opencode_go::NoopGoDiscovery),
     };
     let conversation = Runtime::conversation_id(&work_dir, "s1");
-    let runtime = Runtime::open(settings_root, conversation, false, deps)
-        .expect("open offline probe runtime");
+    let runtime = Runtime::open_paths(
+        settings_root.clone(),
+        settings_root.clone(),
+        settings_root,
+        conversation,
+        false,
+        deps,
+    )
+    .expect("open offline probe runtime");
     let actions: Arc<dyn ProviderActions> = runtime.clone();
 
     let launch_key: Option<ModelKey> = match scenario.as_str() {
