@@ -1940,9 +1940,9 @@ impl TerminalCore {
         if switched && turning {
             self.swap_draft(&snapshot.session);
         }
-        self.session = snapshot.session.clone();
+        self.session = snapshot.session;
         self.restore_batch(&snapshot.ended_undelivered);
-        self.effort = snapshot.effort.clone();
+        self.effort = snapshot.effort;
         if switched {
             // `/history` depth lasts until the session changes. Display
             // modes belong to the terminal and stay.
@@ -1961,7 +1961,7 @@ impl TerminalCore {
             self.replay_truncated = false;
             // The banner is posted once the new session is current, so its
             // replay record belongs to that session and sits at its start.
-            let id = snapshot
+            let id = self
                 .session
                 .clone()
                 .unwrap_or_else(|| "(in-memory)".to_string());
@@ -1976,7 +1976,7 @@ impl TerminalCore {
         self.buffered.clear();
         self.buffered_rendered.clear();
         self.buffered_tail_rendered.clear();
-        self.pending_input = snapshot.pending_input.clone();
+        self.pending_input = snapshot.pending_input;
         self.phase_label = phase_label(&snapshot.phase).to_string();
         self.step = snapshot.step;
         self.attempt = snapshot.attempt;
@@ -2016,11 +2016,11 @@ impl TerminalCore {
         }
         if same_attempt {
             if snapshot.partial_reply.len() >= self.partial.len() {
-                self.partial = snapshot.partial_reply.clone();
+                self.partial = snapshot.partial_reply;
             }
             self.printed_source = self.markdown.committed_offset();
         } else {
-            self.partial = snapshot.partial_reply.clone();
+            self.partial = snapshot.partial_reply;
             self.printed_source = 0;
             self.preview_key = snapshot
                 .turn
@@ -2037,7 +2037,7 @@ impl TerminalCore {
             let presentation = ToolPresentation::from_preview(&tool);
             (tool, presentation)
         });
-        self.calls = snapshot.calls.clone();
+        self.calls = snapshot.calls;
         self.active_turn = snapshot.turn;
         if matches!(snapshot.phase, Phase::Idle) {
             // An idle snapshot supersedes any pre-overflow status
@@ -4095,11 +4095,12 @@ impl TerminalCore {
             Ok(InvokeOutcome::MissingArgs) => {
                 self.submitted_text = None;
                 // Resume collection with the arguments already given.
-                let args = match &self.invoking {
-                    Some((invoked, args)) if invoked == name => args.clone(),
-                    _ => Vec::new(),
-                };
-                self.invoking = None;
+                let args = self
+                    .invoking
+                    .take()
+                    .filter(|(invoked, _)| invoked == name)
+                    .map(|(_, args)| args)
+                    .unwrap_or_default();
                 self.collecting = Some(Collecting {
                     name: name.to_string(),
                     args,
@@ -4298,12 +4299,12 @@ impl TerminalCore {
                 NoticeLevel::Warning,
             );
         }
+        self.replace_token(token_start, &candidates[0]);
         self.completion = Some(Completion {
-            candidates: candidates.clone(),
+            candidates,
             index: 0,
             token_start,
         });
-        self.replace_token(token_start, &candidates[0].clone());
         vec![self.live()]
     }
 
@@ -6225,6 +6226,43 @@ mod tests {
         assert_eq!(core.draft(), "/goal fix");
         let _ = core.on_input(InputEvent::Tab);
         assert_eq!(core.draft(), "/goal file");
+    }
+
+    #[test]
+    fn stale_argument_completion_does_not_replace_the_current_draft() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_definitions(Ok(vec![definition("goal", CommandTarget::Session, 1)]));
+        let _ = core.on_input(InputEvent::Paste("/goal fi".to_string()));
+        let _ = core.on_input(InputEvent::Tab);
+        let _ = core.submit_composer(false);
+        let _ = core.on_input(InputEvent::Paste("new draft".to_string()));
+
+        let _ = core.on_completions(Ok(vec!["fix".to_string()]));
+
+        assert_eq!(core.draft(), "new draft");
+    }
+
+    #[test]
+    fn reattach_keeps_a_newer_same_attempt_preview_than_the_snapshot() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_live(LiveEvent::Preview {
+            turn: 5,
+            step: 1,
+            attempt: 1,
+            preview: Preview::Text("first\n\nnewer tail".to_string()).into(),
+        });
+
+        let mut snapshot = idle_snapshot(0);
+        snapshot.turn = Some(5);
+        snapshot.phase = Phase::Executing;
+        snapshot.step = 1;
+        snapshot.attempt = 1;
+        snapshot.partial_reply = "first\n\nold".to_string();
+        let _ = core.on_attached(snapshot);
+
+        assert_eq!(core.partial, "first\n\nnewer tail");
     }
 
     #[test]
