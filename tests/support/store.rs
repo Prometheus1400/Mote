@@ -65,15 +65,15 @@ impl ControlledStore {
     pub async fn received_pos(&self, pos: Pos) -> Record {
         let mut rx = self.changed.subscribe();
         loop {
-            if let Some(record) = self
+            let found = self
                 .state
                 .lock()
                 .unwrap()
                 .actual
                 .iter()
                 .find(|record| record.pos == pos)
-                .cloned()
-            {
+                .cloned();
+            if let Some(record) = found {
                 return record;
             }
             if rx.changed().await.is_err() {

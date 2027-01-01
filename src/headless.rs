@@ -3189,7 +3189,8 @@ impl HeadlessCore {
 
     /// Capability of the active route; unknown without an installed route.
     fn current_effort_support(&self) -> crate::effort::EffortSupport {
-        match self.state.lock().unwrap().route.clone() {
+        let route = self.state.lock().unwrap().route.clone();
+        match route {
             Some(route) => route.effort.support(&route.address.model),
             None => crate::effort::EffortSupport::Unknown,
         }
@@ -3286,7 +3287,8 @@ impl HeadlessCore {
 
     /// Route identity and capability of the active route, plus its model.
     fn effort_route_identity(&self) -> (EffortRoute, String, crate::effort::EffortSupport) {
-        match self.state.lock().unwrap().route.clone() {
+        let route = self.state.lock().unwrap().route.clone();
+        match route {
             Some(route) => {
                 let support = route.effort.support(&route.address.model);
                 (route.effort, route.address.model, support)

@@ -872,7 +872,8 @@ async fn wait_for_refresh(
     rx: &mut watch::Receiver<Option<Result<(), SettingsError>>>,
 ) -> Result<(), SettingsError> {
     loop {
-        if let Some(result) = rx.borrow_and_update().clone() {
+        let done = rx.borrow_and_update().clone();
+        if let Some(result) = done {
             return result;
         }
         if rx.changed().await.is_err() {

@@ -2456,7 +2456,8 @@ mod tests {
         hooks.after_outcome = Some(Arc::new(move |_call, _record| {
             let entered = Arc::clone(&entered);
             Box::pin(async move {
-                if let Some(entered) = entered.lock().unwrap().take() {
+                let held = entered.lock().unwrap().take();
+                if let Some(entered) = held {
                     let _ = entered.send(());
                 }
                 std::future::pending::<ResultOf<()>>().await
@@ -2530,7 +2531,8 @@ mod tests {
 
         fn run_ctx(&self, call: Call, ctx: ToolContext) -> Pending<'_, Outcome> {
             self.calls.lock().unwrap().push(call.clone());
-            if let Some(entered) = self.entered.lock().unwrap().take() {
+            let held = self.entered.lock().unwrap().take();
+            if let Some(entered) = held {
                 let _ = entered.send(());
             }
             Box::pin(async move {
@@ -2906,7 +2908,8 @@ mod tests {
             _cancel: CancelToken,
             _emit: Arc<dyn Fn(Preview) + Send + Sync>,
         ) -> Pending<'_, Result<Reply, ModelError>> {
-            if let Some(entered) = self.entered.lock().unwrap().take() {
+            let held = self.entered.lock().unwrap().take();
+            if let Some(entered) = held {
                 let _ = entered.send(());
             }
             Box::pin(async move { std::future::pending().await })
@@ -3119,7 +3122,8 @@ mod tests {
         fn run_ctx(&self, call: Call, _ctx: ToolContext) -> Pending<'_, Outcome> {
             self.dispatched.lock().unwrap().push(call.id.clone());
             if call.id == "e2" {
-                if let Some(entered) = self.entered_second.lock().unwrap().take() {
+                let held = self.entered_second.lock().unwrap().take();
+                if let Some(entered) = held {
                     let _ = entered.send(());
                 }
                 Box::pin(async move { std::future::pending::<Outcome>().await })
@@ -3356,7 +3360,8 @@ mod tests {
             _through: Pos,
             tools: Vec<Definition>,
         ) -> Pending<'a, ResultOf<Request>> {
-            if let Some(entered) = self.entered.lock().unwrap().take() {
+            let held = self.entered.lock().unwrap().take();
+            if let Some(entered) = held {
                 let _ = entered.send(());
             }
             let release = self.release.lock().unwrap().take();

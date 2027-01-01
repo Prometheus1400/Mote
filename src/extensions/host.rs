@@ -2488,7 +2488,8 @@ impl Shared {
         if let Some(services) = services {
             return (services.generation, services.cancel.clone());
         }
-        if let Some(handle) = self.handle.lock().unwrap().as_ref().and_then(Weak::upgrade) {
+        let handle = self.handle.lock().unwrap().as_ref().and_then(Weak::upgrade);
+        if let Some(handle) = handle {
             return handle.generation_scope();
         }
         (1, CancelToken::new())
@@ -5752,7 +5753,8 @@ mote.extensions.export("api_probe", {
             let mut entries = self.entries.lock().unwrap();
             entries.push(entry);
             let pos = entries.len() as u64;
-            if let Some(sender) = self.signal.lock().unwrap().take() {
+            let held = self.signal.lock().unwrap().take();
+            if let Some(sender) = held {
                 let _ = sender.send(());
             }
             Box::pin(async move { Ok(pos) })

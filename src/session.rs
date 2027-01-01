@@ -906,7 +906,8 @@ async fn confirmation(
         if *confirmed_rx.borrow() >= pos {
             return Ok(());
         }
-        if let Some(fault) = save_rx.borrow().clone() {
+        let fault = save_rx.borrow().clone();
+        if let Some(fault) = fault {
             return Err(fault);
         }
         tokio::select! {

@@ -177,7 +177,8 @@ impl AuthCoordinator {
             if let Some(flight) = existing {
                 let mut receiver = flight.result.clone();
                 let outcome = loop {
-                    if let Some(result) = receiver.borrow_and_update().clone() {
+                    let done = receiver.borrow_and_update().clone();
+                    if let Some(result) = done {
                         break Some(result);
                     }
                     tokio::select! {
