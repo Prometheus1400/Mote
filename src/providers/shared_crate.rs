@@ -78,7 +78,7 @@ use super::endpoints::Endpoint;
 use super::transport::is_silence;
 use super::{
     ConnectionKind, CredentialSource, RequestTrace, ResolvedModel, SessionUpdate,
-    default_http_error, stamp,
+    default_http_error, early_eof, stamp,
 };
 
 /// Catalog `provider` value an Anthropic route must resolve to.
@@ -764,7 +764,7 @@ pub struct AnthropicStreamTranslator {
     text: String,
     thinking: String,
     calls: Vec<CallFragment>,
-    terminal: Option<SessionUpdate>,
+    terminal: Option<Result<Reply, ModelError>>,
 }
 
 impl AnthropicStreamTranslator {
@@ -782,53 +782,51 @@ impl AnthropicStreamTranslator {
     /// text and tool argument snapshots become whole.
     pub fn push(&mut self, event: ChatStreamEvent, emit: &dyn Fn(Preview)) -> SessionUpdate {
         if let Some(terminal) = &self.terminal {
-            return terminal.clone();
+            return terminal.clone().into();
         }
-        let update = match event {
-            ChatStreamEvent::Start | ChatStreamEvent::Heartbeat => SessionUpdate::Pending,
-            ChatStreamEvent::ThoughtSignatureChunk(_) => SessionUpdate::Pending,
+        let end = match event {
+            ChatStreamEvent::Start | ChatStreamEvent::Heartbeat => return SessionUpdate::Pending,
+            ChatStreamEvent::ThoughtSignatureChunk(_) => return SessionUpdate::Pending,
             ChatStreamEvent::ReasoningChunk(chunk) => {
                 if !chunk.content.is_empty() {
                     self.thinking.push_str(&chunk.content);
                     emit(Preview::Thinking(self.thinking.clone()));
                 }
-                SessionUpdate::Pending
+                return SessionUpdate::Pending;
             }
             ChatStreamEvent::Chunk(chunk) => {
                 self.text.push_str(&chunk.content);
                 emit(Preview::Text(self.text.clone()));
-                SessionUpdate::Pending
+                return SessionUpdate::Pending;
             }
             ChatStreamEvent::ToolCallChunk(ToolChunk { tool_call }) => {
-                self.push_tool_chunk(tool_call, emit)
+                match self.push_tool_chunk(tool_call, emit) {
+                    Ok(()) => return SessionUpdate::Pending,
+                    Err(error) => Err(error),
+                }
             }
             ChatStreamEvent::End(end) => self.on_end(&end),
         };
-        if !matches!(update, SessionUpdate::Pending) {
-            self.terminal = Some(update.clone());
-        }
-        update
+        self.terminal = Some(end.clone());
+        end.into()
     }
 
     /// The event stream ended. Without a terminal `End` this is the
-    /// identified transient interruption; a cached terminal update
+    /// identified transient interruption; a cached terminal result
     /// is returned unchanged.
-    pub fn finish(&mut self) -> SessionUpdate {
-        if let Some(terminal) = &self.terminal {
-            return terminal.clone();
-        }
-        let update = SessionUpdate::Stopped(ModelError::with_code(
-            Stop::Transient,
-            "early_eof",
-            "provider stream ended before a complete response",
-        ));
-        self.terminal = Some(update.clone());
-        update
+    pub fn finish(&mut self) -> Result<Reply, ModelError> {
+        self.terminal
+            .get_or_insert_with(|| Err(early_eof()))
+            .clone()
     }
 
-    fn push_tool_chunk(&mut self, tool_call: ToolCall, emit: &dyn Fn(Preview)) -> SessionUpdate {
+    fn push_tool_chunk(
+        &mut self,
+        tool_call: ToolCall,
+        emit: &dyn Fn(Preview),
+    ) -> Result<(), ModelError> {
         if tool_call.call_id.trim().is_empty() || tool_call.fn_name.trim().is_empty() {
-            return stopped(ModelError::with_code(
+            return Err(ModelError::with_code(
                 Stop::Failed,
                 "malformed_tool_call",
                 "tool call chunk is missing its id or name",
@@ -847,7 +845,7 @@ impl AnthropicStreamTranslator {
         {
             Some(index) => {
                 if self.calls[index].fn_name != tool_call.fn_name {
-                    return stopped(ModelError::with_code(
+                    return Err(ModelError::with_code(
                         Stop::Failed,
                         "inconsistent_call",
                         "tool call chunk changed the name for a call id",
@@ -867,15 +865,15 @@ impl AnthropicStreamTranslator {
         self.calls[index].args = snapshot;
         let call = &self.calls[index];
         emit(Preview::Tool(ToolPreview::new(&call.fn_name, &call.args)));
-        SessionUpdate::Pending
+        Ok(())
     }
 
     /// Judge an `End` event: completing stop evidence plus the
     /// captured-content cross-checks decide between a dispatchable
     /// reply and a typed stop that releases no calls.
-    fn on_end(&self, end: &StreamEnd) -> SessionUpdate {
+    fn on_end(&self, end: &StreamEnd) -> Result<Reply, ModelError> {
         let Some(stop_reason) = &end.captured_stop_reason else {
-            return stopped(ModelError::with_code(
+            return Err(ModelError::with_code(
                 Stop::Failed,
                 "malformed_completion",
                 "stream end carries no stop reason",
@@ -889,27 +887,27 @@ impl AnthropicStreamTranslator {
                 // MaxTokens; per the model contract it is a context
                 // overflow, not an output truncation.
                 if raw == "model_context_window_exceeded" {
-                    return stopped(ModelError::with_code(
+                    return Err(ModelError::with_code(
                         Stop::ContextOverflow,
                         raw,
                         "input exceeds the model context window",
                     ));
                 }
-                return stopped(ModelError::with_code(
+                return Err(ModelError::with_code(
                     Stop::Truncated,
                     nonempty_or(raw, "max_tokens"),
                     "response was truncated at the provider token limit",
                 ));
             }
             StopReason::ContentFilter(raw) => {
-                return stopped(ModelError::with_code(
+                return Err(ModelError::with_code(
                     Stop::Failed,
                     nonempty_or(raw, "content_filter"),
                     "provider refused the response content",
                 ));
             }
             StopReason::Other(raw) => {
-                return stopped(ModelError::with_code(
+                return Err(ModelError::with_code(
                     Stop::Failed,
                     nonempty_or(raw, "unknown_stop_reason"),
                     "provider reported an unrecognized stop reason",
@@ -917,33 +915,27 @@ impl AnthropicStreamTranslator {
             }
         };
 
-        let final_calls = match self.final_calls(end) {
-            Ok(calls) => calls,
-            Err(error) => return stopped(error),
-        };
+        let final_calls = self.final_calls(end)?;
         if !expects_calls && !final_calls.is_empty() {
             // end_turn/stop_sequence evidence with tool calls in
             // the completion: the calls are not dispatchable
             // success, whatever the content cross-checks say.
-            return stopped(ModelError::with_code(
+            return Err(ModelError::with_code(
                 Stop::Failed,
                 "inconsistent_stop",
                 "stream carries tool calls but the stop reason is not tool_use",
             ));
         }
         if expects_calls && final_calls.is_empty() {
-            return stopped(ModelError::with_code(
+            return Err(ModelError::with_code(
                 Stop::Failed,
                 "malformed_completion",
                 "tool_use stop reason without any tool calls",
             ));
         }
 
-        let replay = match captured_replay(&self.resolved, end.captured_content.as_ref()) {
-            Ok(replay) => replay,
-            Err(error) => return stopped(error),
-        };
-        SessionUpdate::Completed(Reply {
+        let replay = captured_replay(&self.resolved, end.captured_content.as_ref())?;
+        Ok(Reply {
             thinking: self.thinking.clone(),
             // Added by `attempt`, which sees the citations.
             sources: Vec::new(),
@@ -1071,10 +1063,6 @@ impl AnthropicStreamTranslator {
         }
         Ok(calls)
     }
-}
-
-fn stopped(error: ModelError) -> SessionUpdate {
-    SessionUpdate::Stopped(error)
 }
 
 fn nonempty_or<'a>(raw: &'a str, fallback: &'a str) -> &'a str {
@@ -1936,7 +1924,7 @@ impl AnthropicGenaiModel {
         let stream = response.stream;
         futures_util::pin_mut!(stream);
         let mut translator = AnthropicStreamTranslator::new(resolved.clone());
-        loop {
+        let end = loop {
             tokio::select! {
                 biased;
                 _ = &mut cancelled => {
@@ -1946,27 +1934,15 @@ impl AnthropicGenaiModel {
                 item = stream.next() => match item {
                     Some(Ok(event)) => match translator.push(event, &*emit) {
                         SessionUpdate::Pending => {}
-                        SessionUpdate::Completed(reply) => return Ok(finished(reply)),
-                        SessionUpdate::Stopped(error) => return Err(stamp(error, resolved)),
+                        SessionUpdate::Completed(reply) => break Ok(reply),
+                        SessionUpdate::Stopped(error) => break Err(error),
                     },
-                    Some(Err(error)) => return Err(stamp(classify_genai_error(&error), resolved)),
-                    None => match translator.finish() {
-                        SessionUpdate::Completed(reply) => return Ok(finished(reply)),
-                        SessionUpdate::Stopped(error) => return Err(stamp(error, resolved)),
-                        SessionUpdate::Pending => {
-                            return Err(stamp(
-                                ModelError::with_code(
-                                    Stop::Transient,
-                                    "early_eof",
-                                    "provider stream ended before a complete response",
-                                ),
-                                resolved,
-                            ));
-                        }
-                    },
+                    Some(Err(error)) => break Err(classify_genai_error(&error)),
+                    None => break translator.finish(),
                 },
             }
-        }
+        };
+        end.map(finished).map_err(|error| stamp(error, resolved))
     }
 }
 
@@ -2491,7 +2467,7 @@ mod tests {
                 SessionUpdate::Pending
             ));
         }
-        let update = translator.finish();
+        let update = translator.finish().into();
         let (stop, code) = stopped_parts(&update);
         assert_eq!(stop, Stop::Transient);
         assert!(matches!(stop, Stop::Transient));
@@ -2504,7 +2480,7 @@ mod tests {
 
         // Empty stream: same identified interruption.
         let mut translator = AnthropicStreamTranslator::new(resolved());
-        let (stop, code) = stopped_parts(&translator.finish());
+        let (stop, code) = stopped_parts(&translator.finish().into());
         assert_eq!(stop, Stop::Transient);
         assert_eq!(code.as_deref(), Some("early_eof"));
     }

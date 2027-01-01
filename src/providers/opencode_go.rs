@@ -1589,7 +1589,7 @@ mod tests {
             session.push(b"data: {\"late\":true}\n\n", &|_| {}),
             SessionUpdate::Completed(_)
         ));
-        assert!(matches!(session.finish(), SessionUpdate::Completed(_)));
+        assert!(session.finish().is_ok());
     }
 
     #[test]
@@ -1620,11 +1620,11 @@ mod tests {
         let (update, previews) = feed(&mut session, &bytes, 5);
         assert_eq!(update, SessionUpdate::Pending);
         assert!(previews.contains(&Preview::Tool(ToolPreview::new("read", "{\"path\":\"a\""))));
-        let error = stopped(session.finish());
+        let error = session.finish().unwrap_err();
         assert_eq!(error.stop, Stop::Transient);
         assert_eq!(error.code.as_deref(), Some("early_eof"));
         // Sticky failure on further EOF/input.
-        assert!(matches!(session.finish(), SessionUpdate::Stopped(_)));
+        assert!(session.finish().is_err());
         assert!(matches!(
             session.push(b"data: [DONE]\n\n", &|_| {}),
             SessionUpdate::Stopped(_)
@@ -1655,7 +1655,7 @@ mod tests {
         let mut session = decoder.session(&resolved(ConnectionKind::ApiKey));
         let (update, _) = feed(&mut session, stream.as_bytes(), 11);
         assert_eq!(update, SessionUpdate::Pending);
-        let error = stopped(session.finish());
+        let error = session.finish().unwrap_err();
         assert_eq!(error.stop, Stop::Transient);
         assert_eq!(error.code.as_deref(), Some("early_eof"));
     }
@@ -1671,7 +1671,7 @@ mod tests {
         assert_eq!(error.code.as_deref(), Some("insufficient_quota"));
         assert!(!error_text(&error).contains("secret"));
         assert!(!format!("{error:?}").contains("secret"));
-        assert!(matches!(session.finish(), SessionUpdate::Stopped(_)));
+        assert!(session.finish().is_err());
     }
 
     #[test]

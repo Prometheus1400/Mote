@@ -1580,9 +1580,6 @@ impl DecodeSession for OneShotSession {
     fn push(&mut self, _chunk: &[u8], _emit: &dyn Fn(Preview)) -> SessionUpdate {
         self.outcome.take().unwrap_or(SessionUpdate::Pending)
     }
-    fn finish(&mut self) -> SessionUpdate {
-        self.outcome.take().unwrap_or(SessionUpdate::Pending)
-    }
 }
 
 #[tokio::test(flavor = "current_thread")]

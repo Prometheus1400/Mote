@@ -522,15 +522,7 @@ impl Model for SyntheticAnthropic {
                     SessionUpdate::Pending => {}
                 }
             }
-            match translator.finish() {
-                SessionUpdate::Completed(reply) => Ok(reply),
-                SessionUpdate::Stopped(error) => Err(error),
-                SessionUpdate::Pending => Err(ModelError::with_code(
-                    Stop::Failed,
-                    "pending_after_finish",
-                    "translator pending after finish",
-                )),
-            }
+            translator.finish()
         })
     }
 }

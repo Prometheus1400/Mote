@@ -28,7 +28,9 @@ use crate::contracts::{
 };
 use crate::images;
 use crate::providers::openai::reasoning_effort_value;
-use crate::providers::{DecodeSession, ResolvedModel, SessionUpdate, default_http_error};
+use crate::providers::{
+    DecodeSession, ResolvedModel, SessionUpdate, default_http_error, early_eof,
+};
 
 /// Upper bound on one SSE frame's accumulated `data:` payload.
 const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -545,7 +547,7 @@ pub struct ChatSession {
     fragments: BTreeMap<u64, Fragment>,
     finish_reason: Option<String>,
     usage: Option<Usage>,
-    terminal: Option<SessionUpdate>,
+    terminal: Option<Result<Reply, ModelError>>,
 }
 
 impl ChatSession {
@@ -575,20 +577,20 @@ impl ChatSession {
         self.dialect == Dialect::Compatible
     }
 
-    fn stop(&mut self, error: ModelError) -> SessionUpdate {
-        let update = SessionUpdate::Stopped(error);
-        self.terminal = Some(update.clone());
-        update
+    fn stop(&mut self, error: ModelError) -> Result<Reply, ModelError> {
+        let end = Err(error);
+        self.terminal = Some(end.clone());
+        end
     }
 
-    fn complete(&mut self, reply: Reply) -> SessionUpdate {
-        let update = SessionUpdate::Completed(reply);
-        self.terminal = Some(update.clone());
-        update
+    fn complete(&mut self, reply: Reply) -> Result<Reply, ModelError> {
+        let end = Ok(reply);
+        self.terminal = Some(end.clone());
+        end
     }
 
     /// Drain every complete SSE line currently buffered.
-    fn drain_lines(&mut self, emit: &dyn Fn(Preview)) -> Option<SessionUpdate> {
+    fn drain_lines(&mut self, emit: &dyn Fn(Preview)) -> Option<Result<Reply, ModelError>> {
         loop {
             if self.terminal.is_some() {
                 return self.terminal.clone();
@@ -613,7 +615,11 @@ impl ChatSession {
         }
     }
 
-    fn process_line(&mut self, line: &[u8], emit: &dyn Fn(Preview)) -> Option<SessionUpdate> {
+    fn process_line(
+        &mut self,
+        line: &[u8],
+        emit: &dyn Fn(Preview),
+    ) -> Option<Result<Reply, ModelError>> {
         let mut text = String::from_utf8_lossy(line).into_owned();
         if self.first_line {
             self.first_line = false;
@@ -650,7 +656,7 @@ impl ChatSession {
         None
     }
 
-    fn dispatch_event(&mut self, emit: &dyn Fn(Preview)) -> Option<SessionUpdate> {
+    fn dispatch_event(&mut self, emit: &dyn Fn(Preview)) -> Option<Result<Reply, ModelError>> {
         let event_name = self.event_name.take();
         let data_lines = std::mem::take(&mut self.data_lines);
         self.data_bytes = 0;
@@ -677,7 +683,11 @@ impl ChatSession {
         self.process_chunk(&value, emit)
     }
 
-    fn process_chunk(&mut self, value: &Value, emit: &dyn Fn(Preview)) -> Option<SessionUpdate> {
+    fn process_chunk(
+        &mut self,
+        value: &Value,
+        emit: &dyn Fn(Preview),
+    ) -> Option<Result<Reply, ModelError>> {
         let Some(object) = value.as_object() else {
             return Some(self.stop(malformed(
                 "malformed_event",
@@ -791,7 +801,11 @@ impl ChatSession {
         None
     }
 
-    fn process_choice(&mut self, choice: &Value, emit: &dyn Fn(Preview)) -> Option<SessionUpdate> {
+    fn process_choice(
+        &mut self,
+        choice: &Value,
+        emit: &dyn Fn(Preview),
+    ) -> Option<Result<Reply, ModelError>> {
         let Some(choice) = choice.as_object() else {
             return Some(self.stop(malformed(
                 "malformed_event",
@@ -930,7 +944,7 @@ impl ChatSession {
         None
     }
 
-    fn on_finish_reason(&mut self, reason: &str) -> Option<SessionUpdate> {
+    fn on_finish_reason(&mut self, reason: &str) -> Option<Result<Reply, ModelError>> {
         match reason {
             "stop" | "tool_calls" => {
                 match &self.finish_reason {
@@ -963,7 +977,7 @@ impl ChatSession {
         }
     }
 
-    fn on_done(&mut self) -> SessionUpdate {
+    fn on_done(&mut self) -> Result<Reply, ModelError> {
         let Some(finish_reason) = self.finish_reason.clone() else {
             return self.stop(malformed(
                 "missing_finish_reason",
@@ -1264,16 +1278,16 @@ fn parse_usage(usage: &Value) -> Result<Usage, ModelError> {
 impl DecodeSession for ChatSession {
     fn push(&mut self, chunk: &[u8], emit: &dyn Fn(Preview)) -> SessionUpdate {
         if let Some(terminal) = &self.terminal {
-            return terminal.clone();
+            return terminal.clone().into();
         }
         self.buf.extend_from_slice(chunk);
         match self.drain_lines(emit) {
-            Some(update) => update,
+            Some(end) => end.into(),
             None => SessionUpdate::Pending,
         }
     }
 
-    fn finish(&mut self) -> SessionUpdate {
+    fn finish(&mut self) -> Result<Reply, ModelError> {
         if let Some(terminal) = &self.terminal {
             return terminal.clone();
         }
@@ -1302,16 +1316,12 @@ impl DecodeSession for ChatSession {
         if self.compatible() && self.finish_reason.is_some() {
             return self.on_done();
         }
-        self.stop(ModelError::with_code(
-            Stop::Transient,
-            "early_eof",
-            "provider stream ended before a complete response",
-        ))
+        self.stop(early_eof())
     }
 
     fn http_error(&mut self, status: u16, body: &[u8]) -> ModelError {
         let error = classify_http_error(status, body);
-        self.terminal = Some(SessionUpdate::Stopped(error.clone()));
+        self.terminal = Some(Err(error.clone()));
         error
     }
 }
@@ -1347,7 +1357,7 @@ mod tests {
                 update => return update,
             }
         }
-        session.finish()
+        session.finish().into()
     }
 
     fn reply(chunks: &[Value]) -> Reply {

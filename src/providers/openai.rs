@@ -70,7 +70,7 @@ use crate::effort::{EffortLevel, NativeEffort, capability};
 use crate::images;
 use crate::providers::{
     ConnectionKind, DecodeSession, EffortRoute, EncodedRequest, ProviderDecoder, RequestAuth,
-    ResolvedModel, SessionUpdate, default_http_error, encode_json,
+    ResolvedModel, SessionUpdate, default_http_error, early_eof, encode_json,
 };
 
 /// The one route both connection kinds post to.
@@ -656,7 +656,7 @@ pub struct OpenAiSession {
     done_items: BTreeMap<u64, Value>,
     fragments: Vec<Fragment>,
     fragment_keys: HashMap<String, usize>,
-    terminal: Option<SessionUpdate>,
+    terminal: Option<Result<Reply, ModelError>>,
 }
 
 impl OpenAiSession {
@@ -681,21 +681,21 @@ impl OpenAiSession {
         }
     }
 
-    fn stop(&mut self, error: ModelError) -> SessionUpdate {
-        let update = SessionUpdate::Stopped(error);
-        self.terminal = Some(update.clone());
-        update
+    fn stop(&mut self, error: ModelError) -> Result<Reply, ModelError> {
+        let end = Err(error);
+        self.terminal = Some(end.clone());
+        end
     }
 
-    fn complete(&mut self, reply: Reply) -> SessionUpdate {
-        let update = SessionUpdate::Completed(reply);
-        self.terminal = Some(update.clone());
-        update
+    fn complete(&mut self, reply: Reply) -> Result<Reply, ModelError> {
+        let end = Ok(reply);
+        self.terminal = Some(end.clone());
+        end
     }
 
     /// Drain every complete line currently buffered. Returns the
     /// terminal update if a dispatched event produced one.
-    fn drain_lines(&mut self, emit: &dyn Fn(Preview)) -> Option<SessionUpdate> {
+    fn drain_lines(&mut self, emit: &dyn Fn(Preview)) -> Option<Result<Reply, ModelError>> {
         loop {
             if self.terminal.is_some() {
                 return self.terminal.clone();
@@ -720,7 +720,11 @@ impl OpenAiSession {
         }
     }
 
-    fn process_line(&mut self, line: &[u8], emit: &dyn Fn(Preview)) -> Option<SessionUpdate> {
+    fn process_line(
+        &mut self,
+        line: &[u8],
+        emit: &dyn Fn(Preview),
+    ) -> Option<Result<Reply, ModelError>> {
         let mut text = String::from_utf8_lossy(line).into_owned();
         if self.first_line {
             self.first_line = false;
@@ -758,7 +762,7 @@ impl OpenAiSession {
         None
     }
 
-    fn dispatch_event(&mut self, emit: &dyn Fn(Preview)) -> Option<SessionUpdate> {
+    fn dispatch_event(&mut self, emit: &dyn Fn(Preview)) -> Option<Result<Reply, ModelError>> {
         let event_name = self.event_name.take();
         let data_lines = std::mem::take(&mut self.data_lines);
         self.data_bytes = 0;
@@ -799,7 +803,7 @@ impl OpenAiSession {
         event_name: Option<&str>,
         value: &Value,
         emit: &dyn Fn(Preview),
-    ) -> Option<SessionUpdate> {
+    ) -> Option<Result<Reply, ModelError>> {
         let obj = value.as_object();
         let kind = obj
             .and_then(|obj| obj.get("type"))
@@ -1065,7 +1069,7 @@ impl OpenAiSession {
 
     /// Validate an `output_item.done` call item against the fragment
     /// assembled so far (name/args consistency).
-    fn check_item(&mut self, index: usize, item: &Value) -> Option<SessionUpdate> {
+    fn check_item(&mut self, index: usize, item: &Value) -> Option<Result<Reply, ModelError>> {
         let fragment = self.fragments.get(index)?;
         if let Some(name) = item.get("name").and_then(Value::as_str)
             && let Some(known) = &fragment.name
@@ -1126,7 +1130,7 @@ impl OpenAiSession {
         }
     }
 
-    fn on_incomplete(&mut self, value: &Value) -> Option<SessionUpdate> {
+    fn on_incomplete(&mut self, value: &Value) -> Option<Result<Reply, ModelError>> {
         let reason = value
             .get("response")
             .and_then(|response| response.get("incomplete_details"))
@@ -1155,7 +1159,7 @@ impl OpenAiSession {
         Some(self.stop(error))
     }
 
-    fn on_completed(&mut self, value: &Value) -> Option<SessionUpdate> {
+    fn on_completed(&mut self, value: &Value) -> Option<Result<Reply, ModelError>> {
         let response = value.get("response");
         let status = response
             .and_then(|response| response.get("status"))
@@ -1655,16 +1659,16 @@ fn classify_stream_failure(code: Option<String>, error_type: Option<&str>) -> Mo
 impl DecodeSession for OpenAiSession {
     fn push(&mut self, chunk: &[u8], emit: &dyn Fn(Preview)) -> SessionUpdate {
         if let Some(terminal) = &self.terminal {
-            return terminal.clone();
+            return terminal.clone().into();
         }
         self.buf.extend_from_slice(chunk);
         match self.drain_lines(emit) {
-            Some(update) => update,
+            Some(end) => end.into(),
             None => SessionUpdate::Pending,
         }
     }
 
-    fn finish(&mut self) -> SessionUpdate {
+    fn finish(&mut self) -> Result<Reply, ModelError> {
         if let Some(terminal) = &self.terminal {
             return terminal.clone();
         }
@@ -1690,11 +1694,7 @@ impl DecodeSession for OpenAiSession {
         if let Some(terminal) = &self.terminal {
             return terminal.clone();
         }
-        self.stop(ModelError::with_code(
-            Stop::Transient,
-            "early_eof",
-            "provider stream ended before a complete response",
-        ))
+        self.stop(early_eof())
     }
 
     fn http_error(&mut self, status: u16, body: &[u8]) -> ModelError {
@@ -2110,7 +2110,7 @@ description: String::new(),
         let stream = b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n";
         let (update, _) = feed(&mut session, stream, 1024);
         assert_eq!(update, SessionUpdate::Pending);
-        let error = stopped(session.finish());
+        let error = session.finish().unwrap_err();
         assert_eq!(error.stop, Stop::Transient);
         assert_eq!(error.code.as_deref(), Some("early_eof"));
         assert!(!format!("{error:?}").contains("hi"), "no reply text leaks");
@@ -2733,7 +2733,7 @@ description: String::new(),
         let (update, previews) = feed(&mut session, stream.as_bytes(), 2);
         assert_eq!(update, SessionUpdate::Pending, "[DONE] never completes");
         assert_eq!(previews, vec![Preview::Text("hi".to_string())]);
-        let error = stopped(session.finish());
+        let error = session.finish().unwrap_err();
         assert_eq!(error.code.as_deref(), Some("early_eof"));
     }
 
