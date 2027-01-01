@@ -909,10 +909,7 @@ where
                 match port.save_notice(payload).await {
                     Ok(_) if core.shown().is_some() => core.notice_saved_elsewhere(order),
                     Ok(_) => core.notice_saved(order),
-                    Err(fault) => core.notice_not_saved(
-                        order,
-                        &crate::terminal::frontend::render::fault_label(&fault),
-                    ),
+                    Err(fault) => core.notice_not_saved(order, &fault.short_label()),
                 }
             }
             after_drawn(&mut effects, core.take_notice_effects());

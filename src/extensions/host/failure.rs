@@ -5,7 +5,6 @@
 use mlua::{Lua, Table, Value};
 
 use crate::contracts::Fault;
-use crate::terminal::frontend::render::fault_label;
 
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
@@ -15,21 +14,6 @@ pub(super) struct LuaFailure {
     message: String,
 }
 
-fn category(fault: &Fault) -> &'static str {
-    match fault {
-        Fault::Busy => "busy",
-        Fault::StaleTurn => "stale_turn",
-        Fault::Cancelled => "cancelled",
-        Fault::Invalid(_) => "invalid",
-        Fault::Extension { .. } => "extension",
-        Fault::Read(_) => "read",
-        Fault::Save(_) => "save",
-        Fault::Model(_) => "model",
-        Fault::Budget => "budget",
-        Fault::NoModel(_) => "no_model",
-    }
-}
-
 fn text(fault: &Fault) -> String {
     match fault {
         Fault::Busy => "a turn is running".into(),
@@ -37,10 +21,10 @@ fn text(fault: &Fault) -> String {
         Fault::Cancelled => "cancelled".into(),
         Fault::Invalid(message) => message.clone(),
         Fault::Model(error) => match &error.message {
-            Some(message) => format!("{}: {message}", fault_label(fault)),
-            None => fault_label(fault),
+            Some(message) => format!("{}: {message}", fault.short_label()),
+            None => fault.short_label(),
         },
-        other => fault_label(other),
+        other => other.short_label(),
     }
 }
 
@@ -68,7 +52,7 @@ pub(super) fn fault_as(fault: &Fault, message: String) -> mlua::Error {
         _ => None,
     };
     mlua::Error::external(LuaFailure {
-        category: category(fault),
+        category: fault.category(),
         code,
         message,
     })
@@ -102,4 +86,41 @@ pub(super) fn install(lua: &Lua, mote: &Table) -> mlua::Result<()> {
         })?,
     )?;
     mote.raw_set("errors", errors)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contracts::{ModelError, Stop};
+
+    #[test]
+    fn model_failure_text_keeps_the_label_and_sanitized_cause() {
+        let fault = Fault::Model(ModelError::with_code(
+            Stop::Limit,
+            "unsafe code!",
+            "quota\u{1b}[31m exhausted",
+        ));
+        let failure = fault_err(fault);
+        assert_eq!(
+            failure.to_string(),
+            "model: usage limit reached: quota[31m exhausted"
+        );
+    }
+
+    #[test]
+    fn model_failure_metadata_uses_the_contract_category_and_code() {
+        let fault = Fault::Model(ModelError::with_code(
+            Stop::Limit,
+            "usage_limit",
+            "quota exhausted",
+        ));
+        let failure = fault_as(&fault, text(&fault));
+        let failure = failure.downcast_ref::<LuaFailure>().unwrap();
+        assert_eq!(failure.category, "model");
+        assert_eq!(failure.code.as_deref(), Some("usage_limit"));
+        assert_eq!(
+            failure.message,
+            "model: usage limit reached (usage_limit): quota exhausted"
+        );
+    }
 }

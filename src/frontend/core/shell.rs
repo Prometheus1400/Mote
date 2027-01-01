@@ -8,7 +8,6 @@ use std::time::Instant;
 use super::{Effect, NoticeLevel, TerminalCore};
 use crate::contracts::{Pos, Record, ResultOf, SessionId};
 use crate::terminal::frontend::input::InputEvent;
-use crate::terminal::frontend::render::fault_label;
 use crate::terminal::frontend::shell_view::{
     DraftState, LiveTail, draft_hint, finished_rows, record_rows, running_rows,
 };
@@ -211,7 +210,7 @@ impl TerminalCore {
                     let draft = format!("{}{}", shell.marker(), shell.command);
                     self.restore_before_draft(&draft);
                 }
-                self.post_notice(fault_label(&fault), NoticeLevel::Error);
+                self.post_notice(fault.short_label(), NoticeLevel::Error);
                 return vec![self.live()];
             }
         };
@@ -229,7 +228,7 @@ impl TerminalCore {
             Ok(None) => vec![self.commit_local(running.shell, done.result), self.live()],
             Err(fault) => {
                 let commit = self.commit_local(running.shell, done.result);
-                self.post_not_saved(&fault_label(&fault));
+                self.post_not_saved(&fault.short_label());
                 vec![commit, self.live()]
             }
         }

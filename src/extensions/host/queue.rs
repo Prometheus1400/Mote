@@ -9,7 +9,6 @@ use serde_json::json;
 
 use super::{PluginCtx, json_to_lua, runtime_err};
 use crate::contracts::{Fault, Pending, PendingInput, QueueChange, QueueId, ResultOf};
-use crate::terminal::frontend::render::fault_label;
 
 pub type ChangeQueue =
     Arc<dyn Fn(QueueChange) -> Pending<'static, ResultOf<Vec<String>>> + Send + Sync>;
@@ -39,7 +38,7 @@ async fn change(ctx: &PluginCtx, change: QueueChange) -> mlua::Result<Vec<String
     };
     changed.map_err(|fault| match fault {
         Fault::Invalid(message) => failed(message),
-        fault => failed(fault_label(&fault)),
+        fault => failed(fault.short_label()),
     })
 }
 

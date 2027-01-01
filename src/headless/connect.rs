@@ -14,7 +14,6 @@ use crate::effort::EffortChoice;
 use crate::providers::catalog::management::ModelKey;
 use crate::session::Session;
 use crate::terminal::frontend::picker::{ProviderActionReply, model_label};
-use crate::terminal::frontend::render::fault_label;
 
 /// Why there is no route when no model has been chosen.
 pub(super) const NO_MODEL: &str = "no model is connected";
@@ -36,9 +35,9 @@ fn cause(fault: &Fault) -> String {
             .message
             .clone()
             .or_else(|| error.code.clone())
-            .unwrap_or_else(|| fault_label(fault)),
+            .unwrap_or_else(|| fault.short_label()),
         Fault::Invalid(message) => message.clone(),
-        other => fault_label(other),
+        other => other.short_label(),
     }
 }
 
@@ -82,7 +81,7 @@ impl HeadlessCore {
         };
         let mut text = format!(
             "a message from {from} waits for the next turn · {}",
-            fault_label(fault)
+            fault.short_label()
         );
         // Some reasons already say what to type.
         if matches!(fault, Fault::NoModel(_)) && !text.contains("/login") {
