@@ -899,9 +899,13 @@ impl ProviderClient {
             body: encoded.body,
             cancel: cancel.clone(),
         });
+        // One wait serves the send and the whole response: every arm that
+        // takes it returns.
+        let cancelled = cancel.cancelled();
+        tokio::pin!(cancelled);
         let mut response = tokio::select! {
             biased;
-            _ = cancel.cancelled() => return Err(ModelError::new(Stop::Cancelled)),
+            _ = &mut cancelled => return Err(ModelError::new(Stop::Cancelled)),
             result = send => result.map_err(|e| stamp(e.into_model_error(), resolved))?,
         };
         let mut session = self.decoder.session(resolved);
@@ -914,7 +918,7 @@ impl ProviderClient {
             while body.len() < MAX_ERROR_BODY {
                 tokio::select! {
                     biased;
-                    _ = cancel.cancelled() => {
+                    _ = &mut cancelled => {
                         return Err(ModelError::new(Stop::Cancelled));
                     }
                     chunk = response.body.next() => match chunk {
@@ -937,7 +941,7 @@ impl ProviderClient {
         loop {
             tokio::select! {
                 biased;
-                _ = cancel.cancelled() => {
+                _ = &mut cancelled => {
                     // Dropping `response` drops the body stream, which
                     // is what actually aborts an in-flight download.
                     return Err(ModelError::new(Stop::Cancelled));
@@ -1300,6 +1304,101 @@ mod tests {
         assert_eq!(error.code.as_deref(), Some("early_eof"));
         assert_eq!(error.connection.as_deref(), Some("conn-1"));
         transport.check().expect("fixture satisfied");
+    }
+
+    #[tokio::test]
+    async fn a_response_of_many_chunks_waits_for_cancellation_once() {
+        let mut chunks: Vec<&[u8]> = vec![b"x"; 50];
+        chunks.push(b"\n");
+        for status in [200, 500] {
+            let transport = Arc::new(FixtureTransport::new());
+            transport.expect(ExpectedRequest::chunks(
+                "conn-1",
+                "/v1/responses",
+                b"fake-request",
+                status,
+                &chunks,
+            ));
+            let (client, _) = make_client(transport.clone(), key_credentials());
+            let (_, emit) = collect();
+            let cancel = CancelToken::new();
+
+            let outcome = client
+                .attempt(Arc::new(step_request()), cancel.clone(), emit)
+                .await;
+
+            assert_eq!(outcome.is_ok(), status == 200);
+            // One for the response and one the transport keeps for the
+            // body, however many chunks arrive.
+            assert_eq!(cancel.waits(), 2, "status {status}");
+        }
+    }
+
+    /// Cancellation wins over a chunk that is ready at the same time.
+    #[tokio::test]
+    async fn cancel_beats_a_ready_chunk() {
+        // The chunk after the cancelling one completes the reply. A choice
+        // without priority would take it about every other time, so one run
+        // proves little.
+        for _ in 0..64 {
+            let transport = Arc::new(FixtureTransport::new());
+            transport.expect(ExpectedRequest::chunks(
+                "conn-1",
+                "/v1/responses",
+                b"fake-request",
+                200,
+                &[b"x", b"\n"],
+            ));
+            let cancel = CancelToken::new();
+            let decoder = Arc::new(CancellingDecoder(cancel.clone()));
+            let client = ProviderClient::new(
+                Arc::new(StaticCatalog::new(vec![resolved()])),
+                Arc::new(key_credentials()),
+                transport,
+                decoder,
+            );
+            let (previews, emit) = collect();
+
+            let error = client
+                .attempt(Arc::new(step_request()), cancel, emit)
+                .await
+                .expect_err("cancelled after the first chunk");
+
+            assert!(error.is_cancelled(), "{error:?}");
+            assert!(
+                previews.lock().unwrap().is_empty(),
+                "no later chunk is read"
+            );
+        }
+    }
+
+    /// Cancels the token as it takes the first chunk.
+    struct CancellingDecoder(CancelToken);
+
+    impl ProviderDecoder for CancellingDecoder {
+        fn encode(
+            &self,
+            resolved: &ResolvedModel,
+            req: &Request,
+        ) -> Result<EncodedRequest, ModelError> {
+            FakeDecoder.encode(resolved, req)
+        }
+
+        fn session(&self, _resolved: &ResolvedModel) -> Box<dyn DecodeSession> {
+            Box::new(CancellingSession(
+                self.0.clone(),
+                FakeSession { buf: Vec::new() },
+            ))
+        }
+    }
+
+    struct CancellingSession(CancelToken, FakeSession);
+
+    impl DecodeSession for CancellingSession {
+        fn push(&mut self, chunk: &[u8], emit: &dyn Fn(Preview)) -> SessionUpdate {
+            self.0.cancel();
+            self.1.push(chunk, emit)
+        }
     }
 
     #[tokio::test]

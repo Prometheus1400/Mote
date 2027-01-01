@@ -1919,9 +1919,13 @@ impl AnthropicGenaiModel {
             .map_err(|e| stamp(classify_genai_error(&e), resolved))?;
 
         let iden = ModelIden::new(AdapterKind::Anthropic, resolved.model_id.clone());
+        // One wait serves the send and every event: each arm that takes it
+        // returns.
+        let cancelled = cancel.cancelled();
+        tokio::pin!(cancelled);
         let response = tokio::select! {
             biased;
-            _ = cancel.cancelled() => return Err(ModelError::new(Stop::Cancelled)),
+            _ = &mut cancelled => return Err(ModelError::new(Stop::Cancelled)),
             result =
                 client.exec_chat_stream(iden, prepared.chat_request, Some(&prepared.options)) =>
             {
@@ -1935,7 +1939,7 @@ impl AnthropicGenaiModel {
         loop {
             tokio::select! {
                 biased;
-                _ = cancel.cancelled() => {
+                _ = &mut cancelled => {
                     // Dropping `stream` aborts the download.
                     return Err(ModelError::new(Stop::Cancelled));
                 }
@@ -3309,6 +3313,23 @@ mod tests {
             assert_eq!(usage.cached_tokens, Some(10_800), "{delta_usage}");
             assert_eq!(usage.context_tokens(), Some(12_300), "{delta_usage}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_stream_of_many_events_waits_for_cancellation_once() {
+        let server = fixture_server(vec![answer_sse("hi")]);
+        let adapter = live(SONNET, &server.base_url);
+        let request = turn_request(SONNET, ResolvedEffort::default(), vec![user("Hi")]);
+        let cancel = CancelToken::new();
+
+        let emit: Arc<dyn Fn(Preview) + Send + Sync> = Arc::new(|_| {});
+        adapter
+            .attempt(Arc::new(request), cancel.clone(), emit)
+            .await
+            .expect("completes");
+
+        // One for the credential and one for the request and all its events.
+        assert_eq!(cancel.waits(), 2);
     }
 
     fn read_request_body(stream: &mut TcpStream) -> String {

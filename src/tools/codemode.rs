@@ -64,6 +64,7 @@ use rquickjs::{
     CatchResultExt, CaughtError, Ctx, Exception, Function, Object, Promise, Type, Value as JsValue,
 };
 use serde_json::{Value, json};
+use tokio::task::JoinSet;
 use tracing::Instrument;
 
 use crate::contracts::{
@@ -403,6 +404,26 @@ async fn run_script(
     Err(Fault::Invalid(result.render()))
 }
 
+/// Wait for every call a script started, or abort them all once `stop` fires.
+async fn drain(mut set: JoinSet<()>, stop: &CancelToken) {
+    let stopped = stop.cancelled();
+    tokio::pin!(stopped);
+    loop {
+        tokio::select! {
+            _ = &mut stopped => {
+                set.abort_all();
+                while set.join_next().await.is_some() {}
+                break;
+            }
+            next = set.join_next() => {
+                if next.is_none() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// Admission state behind one `tools.<name>` binding. Holds no
 /// JS context: `admit` receives the `Ctx` as an injected callback
 /// parameter, so retaining the JS function cannot retain the
@@ -411,7 +432,7 @@ struct ToolBinding<'js> {
     resolvers: Arc<Mutex<HashMap<u64, (Function<'js>, Function<'js>)>>>,
     next_seq: Arc<AtomicU64>,
     closed: Arc<AtomicBool>,
-    joinset: Arc<Mutex<tokio::task::JoinSet<()>>>,
+    joinset: Arc<Mutex<JoinSet<()>>>,
     completion_tx: tokio::sync::mpsc::UnboundedSender<Completion>,
     tools: Arc<dyn Tools>,
     inside: ToolContext,
@@ -523,8 +544,7 @@ async fn run_on_blocking_thread(
     };
 
     let closed = Arc::new(AtomicBool::new(false));
-    let joinset: Arc<Mutex<tokio::task::JoinSet<()>>> =
-        Arc::new(Mutex::new(tokio::task::JoinSet::new()));
+    let joinset: Arc<Mutex<JoinSet<()>>> = Arc::new(Mutex::new(JoinSet::new()));
     let outputs: Arc<Mutex<Output>> = Arc::default();
     let (completion_tx, mut completion_rx) = tokio::sync::mpsc::unbounded_channel::<Completion>();
 
@@ -633,6 +653,9 @@ async fn run_on_blocking_thread(
             };
             let mut script_future = promise.into_future::<JsValue<'_>>();
 
+            let cancelled = cancel_token.cancelled();
+            let stopped = stop_token_root.cancelled();
+            tokio::pin!(cancelled, stopped);
             let outcome = loop {
                 tokio::select! {
                     settled = &mut script_future => {
@@ -673,10 +696,10 @@ async fn run_on_blocking_thread(
                             }
                         }
                     }
-                    _ = cancel_token.cancelled() => {
+                    _ = &mut cancelled => {
                         break ScriptOutcome::Cancelled;
                     }
-                    _ = stop_token_root.cancelled() => {
+                    _ = &mut stopped => {
                         break ScriptOutcome::Cancelled;
                     }
                 }
@@ -715,23 +738,8 @@ async fn run_on_blocking_thread(
     // bounds the wait from outside by dropping the caller future,
     // which sets the stop token and turns this drain into an
     // abort instead.
-    {
-        let mut set = std::mem::take(&mut *joinset.lock().unwrap());
-        loop {
-            tokio::select! {
-                _ = stop_token.cancelled() => {
-                    set.abort_all();
-                    while set.join_next().await.is_some() {}
-                    break;
-                }
-                next = set.join_next() => {
-                    if next.is_none() {
-                        break;
-                    }
-                }
-            }
-        }
-    }
+    let set = std::mem::take(&mut *joinset.lock().unwrap());
+    drain(set, &stop_token).await;
 
     // The script has settled and runs no more jobs, so nothing writes here again.
     let outputs = std::mem::take(&mut *outputs.lock().unwrap());
@@ -1164,6 +1172,44 @@ mod tests {
         assert!(printed.content.contains("Output before the error:\naaa"));
         assert!(printed.content.ends_with(&"b".repeat(KEPT / 2)));
         assert!(thrown.content.ends_with("Output before the error:\nkept"));
+    }
+
+    #[tokio::test]
+    async fn a_script_of_many_calls_waits_for_cancellation_once() {
+        let (tools, _) = fake_tools(immediate_handler());
+        let token = CancelToken::new();
+        let code = "for (let i = 0; i < 20; i++) await tools.read({path: 'a'});";
+
+        let outcome = run_codemode(tools, token.clone(), code).await;
+
+        assert_eq!(outcome.status, Status::Succeeded, "{}", outcome.content);
+        assert_eq!(token.waits(), 1);
+    }
+
+    #[tokio::test]
+    async fn draining_many_calls_waits_for_stop_once() {
+        let mut set = JoinSet::new();
+        for _ in 0..20 {
+            set.spawn(tokio::task::yield_now());
+        }
+        let stop = CancelToken::new();
+
+        drain(set, &stop).await;
+
+        assert_eq!(stop.waits(), 1);
+    }
+
+    #[tokio::test]
+    async fn stop_aborts_calls_that_never_end() {
+        let mut set = JoinSet::new();
+        set.spawn(std::future::pending());
+        set.spawn(tokio::task::yield_now());
+        let stop = CancelToken::new();
+        stop.cancel();
+
+        tokio::time::timeout(Duration::from_secs(10), drain(set, &stop))
+            .await
+            .expect("stop ends the drain");
     }
 
     #[tokio::test]

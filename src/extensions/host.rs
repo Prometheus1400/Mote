@@ -893,6 +893,8 @@ impl Loaded {
     /// setups never queue). No lock is held across the await.
     pub async fn wait_for_refresh(&self) -> bool {
         let (generation, cancel) = self.host.generation_scope();
+        let retired = cancel.cancelled();
+        tokio::pin!(retired);
         loop {
             let notified = self.shared.refresh_notify.notified();
             tokio::pin!(notified);
@@ -908,7 +910,7 @@ impl Loaded {
             }
             tokio::select! {
                 _ = &mut notified => {}
-                _ = cancel.cancelled() => return false,
+                _ = &mut retired => return false,
             }
         }
     }
@@ -11266,6 +11268,23 @@ mote.extensions.export("probe", {
             assert!(refused.contains("the kind is"), "{refused}");
         }
         assert_eq!(loaded.take_wait(), None);
+    }
+
+    #[tokio::test]
+    async fn wakes_without_work_keep_one_wait_for_retirement() {
+        use std::task::Poll;
+        let loaded = load(None, bundled(&[])).await.unwrap();
+        let cancel = loaded.host.generation_scope().1;
+        let mut wait = Box::pin(loaded.wait_for_refresh());
+        assert!(matches!(futures_util::poll!(&mut wait), Poll::Pending));
+        let waits = cancel.waits();
+
+        for _ in 0..10 {
+            loaded.shared.refresh_notify.notify_waiters();
+            assert!(matches!(futures_util::poll!(&mut wait), Poll::Pending));
+        }
+
+        assert_eq!(cancel.waits(), waits);
     }
 
     #[tokio::test]

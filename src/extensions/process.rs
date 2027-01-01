@@ -387,6 +387,8 @@ async fn deliver(
     retired: CancelToken,
 ) {
     let mut listening = true;
+    let retirement = retired.cancelled();
+    tokio::pin!(retirement);
     loop {
         // Read before the lines: nothing is added after the exit is known.
         let ended = *exit.borrow_and_update();
@@ -416,7 +418,7 @@ async fn deliver(
                 }
             }
             changed = exit.changed() => if changed.is_err() { return },
-            _ = retired.cancelled() => return,
+            _ = &mut retirement => return,
         }
     }
 }
@@ -471,6 +473,42 @@ mod tests {
             .iter()
             .map(|(_, text)| text.clone())
             .collect()
+    }
+
+    #[tokio::test]
+    async fn many_deliveries_wait_for_retirement_once() {
+        let output = Arc::new(Mutex::new(Output::default()));
+        let arrived = Arc::new(Notify::new());
+        let (exit, exited) = watch::channel(None);
+        let (heard, mut hears) = tokio::sync::mpsc::unbounded_channel();
+        let listener: Listener = Arc::new(move |update| {
+            heard
+                .send(matches!(update, Update::Lines(..)))
+                .expect("the test listens");
+            Box::pin(async { true })
+        });
+        let retired = CancelToken::new();
+        let delivery = tokio::spawn(deliver(
+            listener,
+            Arc::clone(&output),
+            Arc::clone(&arrived),
+            exited,
+            retired.clone(),
+        ));
+
+        for _ in 0..5 {
+            output.lock().unwrap().line(Stream::Stdout, "a");
+            arrived.notify_one();
+            assert_eq!(hears.recv().await, Some(true));
+        }
+        retired.cancel();
+        tokio::time::timeout(Duration::from_secs(10), delivery)
+            .await
+            .expect("retirement ends delivery")
+            .expect("the task joins");
+        drop(exit);
+
+        assert_eq!(retired.waits(), 1);
     }
 
     #[tokio::test]
