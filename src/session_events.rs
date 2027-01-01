@@ -44,7 +44,7 @@ pub fn hook(loaded: &Arc<Loaded>) -> LiveHook {
         };
         let argument = |call: &Call| {
             let kind = loaded.tool_display(&call.name).and_then(|it| it.kind);
-            event_argument(call, kind.as_deref())
+            event_argument(call, kind.map(|kind| kind.as_str()))
         };
         let mut current = current.lock().expect("turn event lock poisoned");
         if let Some((name, payload)) = translate(&mut current, event, argument) {

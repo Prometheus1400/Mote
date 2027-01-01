@@ -90,6 +90,45 @@ async fn a_turn_says_what_was_asked_what_each_reply_called_and_used_and_how_it_e
 }
 
 #[tokio::test]
+async fn reply_events_use_the_registered_display_kind_for_call_arguments() {
+    let plugin = r#"
+        mote.tools.register("lookup", function() return "ok" end)
+        mote.ui.register_tool_display("lookup", { kind = "shell" })
+        local seen = mote.json.array()
+        mote.on("reply_accepted", function(payload)
+            seen[#seen + 1] = { name = "reply_accepted", payload = payload }
+        end)
+        mote.ui.register_view({ id = "probe", area = "above-composer", render = function()
+            return { text = mote.json.encode(seen) }
+        end })
+    "#;
+    let session = Session::open_with(plugin, "", |_, headless| headless).await;
+    session.model.attempt_with(Attempt::reply(Reply {
+        usage: usage(10, 1),
+        ..reply(
+            "",
+            vec![Call {
+                id: "c1".into(),
+                name: "lookup".into(),
+                args: json!({ "command": "echo hi" }).to_string(),
+            }],
+        )
+    }));
+    session
+        .model
+        .attempt_with(Attempt::reply(reply("done", vec![])));
+    session.drive("go").await.unwrap();
+
+    let replies = events(&session, "reply_accepted").await;
+    assert_eq!(
+        replies[0]["calls"],
+        json!([
+            { "id": "c1", "name": "lookup", "argument": "echo hi" }
+        ])
+    );
+}
+
+#[tokio::test]
 async fn a_wait_before_another_request_says_why_and_for_how_long() {
     let session = open().await;
     session.headless.set_retry_policy(RetryPolicy {
