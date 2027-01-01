@@ -33,7 +33,9 @@ mod startup;
 
 pub use pick::PickChoice;
 
-use crate::commands::{COMMAND_MCP, CommandDefinition, CommandTarget, command_text};
+use crate::commands::{
+    COMMAND_MCP, CommandDefinition, CommandTarget, ProviderCommand, command_text,
+};
 use crate::contracts::{
     Call, ControlReply, Entry, Fault, InvokeOutcome, LiveEvent, NoticeLevel, Page, PendingInput,
     PendingKind, Phase, Pos, PreviewState, QueueId, Record, ResultOf, SessionId, Snapshot,
@@ -3127,26 +3129,26 @@ impl TerminalCore {
 
     fn submit_provider_command(
         &mut self,
-        name: &str,
+        command: ProviderCommand,
         args: Vec<String>,
         original: &str,
     ) -> Vec<Effect> {
-        match name {
-            "effort" => {
+        match command {
+            ProviderCommand::Effort => {
                 // Errors are shown in the status line; the draft is cleared
                 // like any submitted command and never restored from here.
                 self.take_draft();
                 self.submitted_text = None;
                 vec![Effect::Effort { arguments: args }, self.live()]
             }
-            "models" => {
+            ProviderCommand::Models => {
                 let query = args.join(" ");
                 self.take_draft();
                 self.submitted_text = Some(original.trim_end().to_string());
                 self.picker = None;
                 vec![Effect::ProviderOverview { query: Some(query) }, self.live()]
             }
-            "model" if args.is_empty() => {
+            ProviderCommand::Model if args.is_empty() => {
                 self.take_draft();
                 self.submitted_text = Some(original.trim_end().to_string());
                 self.picker = None;
@@ -3157,22 +3159,21 @@ impl TerminalCore {
                     self.live(),
                 ]
             }
-            "model" => {
+            ProviderCommand::Model => {
                 self.take_draft();
                 self.submitted_text = Some(original.trim_end().to_string());
                 vec![Effect::ProviderModel { arguments: args }, self.live()]
             }
-            "login" => {
+            ProviderCommand::Login => {
                 self.take_draft();
                 self.submitted_text = Some(original.trim_end().to_string());
                 vec![Effect::ProviderLogin { arguments: args }, self.live()]
             }
-            "logout" => {
+            ProviderCommand::Logout => {
                 self.take_draft();
                 self.submitted_text = Some(original.trim_end().to_string());
                 vec![Effect::ProviderLogout { arguments: args }, self.live()]
             }
-            _ => vec![self.live()],
         }
     }
 
@@ -3731,6 +3732,7 @@ impl TerminalCore {
         let mut parts = command.split_whitespace();
         let name = parts.next().unwrap_or_default().to_string();
         let args: Vec<String> = parts.map(str::to_string).collect();
+        let provider_command = ProviderCommand::parse(&name);
         self.record_command(&name, original);
         // `/theme` opens the native picker without touching the active
         // turn, focus, or session. A non-builtin registration with the same
@@ -3747,7 +3749,10 @@ impl TerminalCore {
         // the same name: route by its target, and prompt locally
         // for missing required arguments instead of a round-trip.
         if let Some(definition) = self.definition(&name).cloned() {
-            if definition.builtin && self.shown.is_some() && is_for_open_session(&name) {
+            if definition.builtin
+                && self.shown.is_some()
+                && is_for_open_session(&name, provider_command)
+            {
                 self.post_notice(
                     format!("/{name} belongs to the main conversation; esc goes back to it"),
                     NoticeLevel::Warning,
@@ -3763,8 +3768,10 @@ impl TerminalCore {
                 self.post_notice(format!("/{name} needs arguments:"), NoticeLevel::Warning);
                 return vec![self.live()];
             }
-            if definition.builtin && is_provider_command(&name) {
-                return self.submit_provider_command(&name, args, original);
+            if definition.builtin
+                && let Some(command) = provider_command
+            {
+                return self.submit_provider_command(command, args, original);
             }
             if definition.builtin && name == COMMAND_MCP && args.is_empty() {
                 self.take_draft();
@@ -3792,10 +3799,10 @@ impl TerminalCore {
                 CommandTarget::Session => vec![self.invoke_effect(name, args), self.live()],
             };
         }
+        if let Some(command) = provider_command {
+            return self.submit_provider_command(command, args, original);
+        }
         match name.as_str() {
-            "models" | "model" | "login" | "logout" | "effort" => {
-                self.submit_provider_command(&name, args, original)
-            }
             "retry" => self.submit_retry(),
             "history" => {
                 self.take_draft();
@@ -4735,16 +4742,12 @@ impl TerminalCore {
 
 /// Builtin commands that act on the open session, so they are refused while
 /// another one is shown. The others only change the screen.
-fn is_for_open_session(name: &str) -> bool {
-    is_provider_command(name)
+fn is_for_open_session(name: &str, provider_command: Option<ProviderCommand>) -> bool {
+    provider_command.is_some()
         || matches!(
             name,
             "fork" | "compact" | "reload" | "resume" | "new" | "name" | "session"
         )
-}
-
-fn is_provider_command(name: &str) -> bool {
-    matches!(name, "models" | "model" | "login" | "logout" | "effort")
 }
 
 /// The free text after the command word, as typed: the separator
@@ -5936,6 +5939,102 @@ mod tests {
         }
         let effects = core.on_input(InputEvent::Enter);
         assert!(effects.contains(&Effect::RemoveFollowUp { number: 2, id: 1 }));
+    }
+
+    #[test]
+    fn provider_commands_dispatch_empty_and_nonempty_arguments() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+
+        let effects = type_text(&mut core, "/models local query");
+        assert!(effects.contains(&Effect::ProviderOverview {
+            query: Some("local query".to_string()),
+        }));
+        let effects = type_text(&mut core, "/model");
+        assert!(effects.contains(&Effect::ProviderOverview {
+            query: Some(String::new()),
+        }));
+        let effects = type_text(&mut core, "/model openai:gpt-test");
+        assert!(effects.contains(&Effect::ProviderModel {
+            arguments: vec!["openai:gpt-test".to_string()],
+        }));
+        let effects = type_text(&mut core, "/login openai");
+        assert!(effects.contains(&Effect::ProviderLogin {
+            arguments: vec!["openai".to_string()],
+        }));
+        let effects = type_text(&mut core, "/logout openai");
+        assert!(effects.contains(&Effect::ProviderLogout {
+            arguments: vec!["openai".to_string()],
+        }));
+        let effects = type_text(&mut core, "/effort high");
+        assert!(effects.contains(&Effect::Effort {
+            arguments: vec!["high".to_string()],
+        }));
+    }
+
+    #[test]
+    fn provider_command_plugin_override_and_shown_session_restriction() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_definitions(Ok(vec![definition("model", CommandTarget::Session, 0)]));
+        let effects = type_text(&mut core, "/model openai:gpt-test");
+        assert!(effects.contains(&Effect::ProviderModel {
+            arguments: vec!["openai:gpt-test".to_string()],
+        }));
+
+        let mut plugin_override = definition("model", CommandTarget::Session, 0);
+        plugin_override.builtin = false;
+        plugin_override.owner = "model-plugin".to_string();
+        let _ = core.on_definitions(Ok(vec![plugin_override]));
+        let effects = type_text(&mut core, "/model plugin-route");
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Invoke { name, args }
+                if name == "model" && args == &["plugin-route".to_string()]
+        )));
+        assert!(!effects.iter().any(|effect| matches!(
+            effect,
+            Effect::ProviderModel { .. } | Effect::ProviderOverview { .. }
+        )));
+
+        let _ = core.on_definitions(Ok(vec![definition("model", CommandTarget::Session, 0)]));
+        core.show(Some(ShownAs {
+            title: "helper".into(),
+            ..ShownAs::default()
+        }));
+        let effects = type_text(&mut core, "/model");
+        assert!(!effects.iter().any(|effect| matches!(
+            effect,
+            Effect::ProviderModel { .. } | Effect::ProviderOverview { .. }
+        )));
+        assert_eq!(core.draft(), "/model");
+        let _ = core.take_draft();
+        let effects = type_text(&mut core, "/model openai:gpt-test");
+        assert!(!effects.iter().any(|effect| matches!(
+            effect,
+            Effect::ProviderModel { .. } | Effect::ProviderOverview { .. } | Effect::Invoke { .. }
+        )));
+        assert_eq!(core.draft(), "/model openai:gpt-test");
+    }
+
+    #[test]
+    fn unknown_command_stays_on_the_registry_path() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let effects = type_text(&mut core, "/unknown arg");
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Invoke { name, args }
+                if name == "unknown" && args == &["arg".to_string()]
+        )));
+        assert!(!effects.iter().any(|effect| matches!(
+            effect,
+            Effect::ProviderModel { .. }
+                | Effect::ProviderOverview { .. }
+                | Effect::ProviderLogin { .. }
+                | Effect::ProviderLogout { .. }
+                | Effect::Effort { .. }
+        )));
     }
 
     #[test]

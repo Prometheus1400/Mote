@@ -222,6 +222,33 @@ pub const COMMAND_EXIT: &str = "exit";
 pub const COMMAND_RETRY: &str = "retry";
 pub const COMMAND_MCP: &str = "mcp";
 
+/// A built-in command handled by the terminal's provider controls.
+///
+/// Keep provider command recognition here so dispatch and restrictions use
+/// the same closed set as the command registry's built-in names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderCommand {
+    Models,
+    Model,
+    Login,
+    Logout,
+    Effort,
+}
+
+impl ProviderCommand {
+    /// Classify a command name without its leading slash.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            COMMAND_MODELS => Some(Self::Models),
+            COMMAND_MODEL => Some(Self::Model),
+            COMMAND_LOGIN => Some(Self::Login),
+            COMMAND_LOGOUT => Some(Self::Logout),
+            COMMAND_EFFORT => Some(Self::Effort),
+            _ => None,
+        }
+    }
+}
+
 /// Why a command that would drop the messages in the queue does not run, or
 /// `None` when nothing is queued.
 pub fn queued_would_be_lost(queued: usize) -> Option<String> {
@@ -1860,6 +1887,32 @@ mod tests {
         assert!(!is_valid_command_name("bad name"));
         assert!(!is_valid_command_name("a/b"));
         assert_eq!(normalize_command_name(" /fork "), "fork");
+    }
+
+    #[test]
+    fn provider_commands_classify_each_builtin_name_once() {
+        assert_eq!(
+            ProviderCommand::parse(COMMAND_MODELS),
+            Some(ProviderCommand::Models)
+        );
+        assert_eq!(
+            ProviderCommand::parse(COMMAND_MODEL),
+            Some(ProviderCommand::Model)
+        );
+        assert_eq!(
+            ProviderCommand::parse(COMMAND_LOGIN),
+            Some(ProviderCommand::Login)
+        );
+        assert_eq!(
+            ProviderCommand::parse(COMMAND_LOGOUT),
+            Some(ProviderCommand::Logout)
+        );
+        assert_eq!(
+            ProviderCommand::parse(COMMAND_EFFORT),
+            Some(ProviderCommand::Effort)
+        );
+        assert_eq!(ProviderCommand::parse("unknown"), None);
+        assert_eq!(ProviderCommand::parse(""), None);
     }
 }
 
