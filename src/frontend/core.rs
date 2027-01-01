@@ -1494,8 +1494,7 @@ impl TerminalCore {
         if self.provider_modal_active() {
             return Vec::new();
         }
-        self.completion = None;
-        self.pending_completion = None;
+        self.reset_completion();
         vec![Effect::OpenExternalEditor]
     }
 
@@ -1582,8 +1581,7 @@ impl TerminalCore {
     /// Submit the draft as it is. The UI bridge uses this once an editor,
     /// menu or default key has already decided to submit.
     pub fn submit_composer(&mut self, followup: bool) -> Vec<Effect> {
-        self.completion = None;
-        self.pending_completion = None;
+        self.reset_completion();
         self.submit_draft(followup)
     }
 
@@ -1769,8 +1767,7 @@ impl TerminalCore {
     /// Text that was not sent stays with the session it was written in.
     fn swap_draft(&mut self, next: &Option<SessionId>) {
         self.collecting = None;
-        self.completion = None;
-        self.pending_completion = None;
+        self.reset_completion();
         let cursor = self.composer.cursor();
         let draft = self.composer.draft().to_string();
         self.drafts.insert(self.session.clone(), (draft, cursor));
@@ -2866,8 +2863,7 @@ impl TerminalCore {
             &input,
             InputEvent::Tab | InputEvent::Tick | InputEvent::Resize { .. }
         ) {
-            self.completion = None;
-            self.pending_completion = None;
+            self.reset_completion();
         }
         match input {
             InputEvent::Char(c) => {
@@ -4085,6 +4081,14 @@ impl TerminalCore {
         }
     }
 
+    /// Retire completion work tied to the current draft position. The
+    /// active cycle and an outstanding request are independent state, so
+    /// clear both without disturbing collection or composer selection.
+    fn reset_completion(&mut self) {
+        self.completion = None;
+        self.pending_completion = None;
+    }
+
     fn on_tab(&mut self) -> Vec<Effect> {
         if self.completion.is_some() {
             return vec![self.cycle_completion()];
@@ -4166,6 +4170,7 @@ impl TerminalCore {
     /// Insert the first candidate at `token_start` and start the
     /// cycle; an empty list only reports in the status line.
     fn apply_completion(&mut self, candidates: Vec<String>, token_start: usize) -> Vec<Effect> {
+        self.reset_completion();
         if candidates.is_empty() {
             self.post_notice("no completions".to_string(), NoticeLevel::Warning);
             return vec![self.live()];
@@ -6242,6 +6247,63 @@ mod tests {
         let _ = core.on_completions(Ok(vec!["fix".to_string()]));
 
         assert_eq!(core.draft(), "new draft");
+    }
+
+    #[test]
+    fn late_completion_after_cursor_selection_change_is_ignored() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_definitions(Ok(vec![definition("goal", CommandTarget::Session, 1)]));
+        let _ = core.on_input(InputEvent::Paste("/goal fi".to_string()));
+        let _ = core.on_input(InputEvent::Tab);
+
+        core.composer_mut().set_selection(6, 8);
+        let _ = core.on_input(InputEvent::Left);
+        let _ = core.on_completions(Ok(vec!["fix".to_string()]));
+
+        assert_eq!(core.draft(), "/goal fi");
+        assert_eq!(core.composer().selection(), None);
+    }
+
+    #[test]
+    fn late_completion_after_clearing_draft_is_ignored() {
+        let mut core = TerminalCore::new(60, 12);
+        let _ = core.on_attached(idle_snapshot(0));
+        let _ = core.on_definitions(Ok(vec![definition("goal", CommandTarget::Session, 1)]));
+        let _ = core.on_input(InputEvent::Paste("/goal fi".to_string()));
+        let _ = core.on_input(InputEvent::Tab);
+        let _ = core.on_input(InputEvent::Escape);
+
+        let _ = core.on_completions(Ok(vec!["fix".to_string()]));
+
+        assert_eq!(core.draft(), "");
+    }
+
+    #[test]
+    fn resetting_completion_keeps_collection_and_composer_selection() {
+        let mut core = TerminalCore::new(60, 12);
+        core.collecting = Some(Collecting {
+            name: "goal".to_string(),
+            args: vec!["first".to_string()],
+        });
+        core.composer_mut().load_draft("select me", 9);
+        core.composer_mut().set_selection(0, 6);
+        core.completion = Some(Completion {
+            candidates: vec!["one".to_string(), "two".to_string()],
+            index: 0,
+            token_start: 0,
+        });
+        core.pending_completion = Some(PendingCompletion { token_start: 0 });
+
+        core.reset_completion();
+
+        assert!(core.completion.is_none());
+        assert!(core.pending_completion.is_none());
+        assert_eq!(
+            core.collecting.as_ref().map(|value| value.name.as_str()),
+            Some("goal")
+        );
+        assert_eq!(core.composer().selection(), Some((0, 6)));
     }
 
     #[test]
