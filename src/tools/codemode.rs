@@ -13,7 +13,9 @@
 //!   Each call returns a promise resolving to the child's
 //!   `OutcomeData`: `{id, status, content}` with `status` one of
 //!   `succeeded`, `rejected`, `failed`, `cancelled`, `unresolved`.
-//!   Tool outcomes resolve the promise; they never reject it.
+//!   Tool outcomes resolve the promise; they never reject it. A call
+//!   whose task ends without an outcome resolves as `unresolved`, with
+//!   an empty `id`.
 //! - A tool that only scripts can call is not declared to the model,
 //!   so the description says which there are and the script looks
 //!   them up with `search` and `describe` ([`discovery`]).
@@ -228,6 +230,39 @@ struct Completion {
     data: OutcomeData,
 }
 
+/// The one way a child's result leaves its task: it is sent on drop, so a
+/// task that ends without a result, by a panic or an abort, still settles the
+/// call, as one whose effect is unknown.
+struct Reply {
+    seq: u64,
+    data: Option<OutcomeData>,
+    completion_tx: tokio::sync::mpsc::UnboundedSender<Completion>,
+}
+
+impl Reply {
+    fn send(mut self, outcome: &Outcome) {
+        // Dropping `self` here sends it.
+        self.data = Some(OutcomeData::from(outcome));
+    }
+}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        let data = self.data.take().unwrap_or_else(|| OutcomeData {
+            // The child gets its id inside `invoke_child`, which is lost.
+            id: String::new(),
+            status: Status::Unresolved,
+            content: "the call ended without a result. It may have taken effect.".to_string(),
+            images: Vec::new(),
+        });
+        // Nobody receives it once the script has settled.
+        let _ = self.completion_tx.send(Completion {
+            seq: self.seq,
+            data,
+        });
+    }
+}
+
 /// Script result as plain Rust data crossing from the blocking
 /// thread back to the caller: `Done(None)` is an `undefined`
 /// return.
@@ -396,20 +431,20 @@ impl<'js> ToolBinding<'js> {
         // JS call time (its id is minted inside `invoke_child`,
         // on the spawned task), whether or not the returned
         // promise is ever awaited. The task's only way back is
-        // the completion channel, so it holds no JS values and no
-        // resolver handles — no reference cycles through the JS
-        // heap.
+        // its `Reply`, so it holds no JS values and no resolver
+        // handles — no reference cycles through the JS heap.
         let inside = self.inside.clone();
         let name = self.name.clone();
-        let completion_tx = self.completion_tx.clone();
+        let reply = Reply {
+            seq,
+            data: None,
+            completion_tx: self.completion_tx.clone(),
+        };
         let tools = Arc::clone(&self.tools);
         self.joinset.lock().unwrap().spawn(
             async move {
                 let outcome = tools.invoke_child(inside, name, args_string).await;
-                let _ = completion_tx.send(Completion {
-                    seq,
-                    data: OutcomeData::from(&outcome),
-                });
+                reply.send(&outcome);
             }
             .in_current_span(),
         );
@@ -978,6 +1013,46 @@ mod tests {
             name: CODEMODE_TOOL_NAME.to_string(),
             args: json!({ "code": code }).to_string(),
         }
+    }
+
+    /// `write` panics in its task, and every other tool answers.
+    fn dying_write_handler() -> Handler {
+        Arc::new(|call: Call, _ctx: ToolContext| {
+            Box::pin(async move {
+                assert_ne!(call.name, "write", "the tool died");
+                Outcome::new(call.id, Status::Succeeded, "ok")
+            })
+        })
+    }
+
+    #[tokio::test]
+    async fn a_call_whose_task_dies_resolves_as_unresolved() {
+        let (tools, _) = fake_tools(dying_write_handler());
+        let script = run_codemode(
+            tools,
+            CancelToken::new(),
+            "const [lost, kept] = await Promise.all([tools.write({}), tools.read({})]);
+             return [lost.status, lost.content, kept.status];",
+        );
+        // Bounded, as a promise that nothing settles would wait for ever.
+        let outcome = tokio::time::timeout(Duration::from_secs(20), script)
+            .await
+            .expect("the script was left waiting");
+        assert_eq!(outcome.status, Status::Succeeded, "{}", outcome.content);
+        assert_eq!(
+            outcome.content,
+            r#"["unresolved","the call ended without a result. It may have taken effect.","succeeded"]"#
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dead_call_nobody_awaits_does_not_fail_the_script() {
+        let (tools, dispatched) = fake_tools(dying_write_handler());
+        let outcome =
+            run_codemode(tools, CancelToken::new(), "tools.write({}); return 'done';").await;
+        assert_eq!(outcome.status, Status::Succeeded, "{}", outcome.content);
+        assert_eq!(outcome.content, "done");
+        assert_eq!(dispatched.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
