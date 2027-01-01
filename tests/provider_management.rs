@@ -138,6 +138,8 @@ struct FakeAuth {
     sign_out_calls: Mutex<Vec<String>>,
     browser_calls: AtomicUsize,
     discovery_gate: Mutex<Option<watch::Receiver<bool>>>,
+    /// Accounts whose discovery has ended, whether answered or dropped.
+    discovery_ended: Arc<Mutex<Vec<String>>>,
     sign_out_failure: Mutex<Option<AuthFailure>>,
 }
 
@@ -158,6 +160,7 @@ impl FakeAuth {
             sign_out_calls: Mutex::new(Vec::new()),
             browser_calls: AtomicUsize::new(0),
             discovery_gate: Mutex::new(None),
+            discovery_ended: Arc::default(),
             sign_out_failure: Mutex::new(None),
         })
     }
@@ -202,6 +205,18 @@ impl AccountSource for FakeAuth {
     }
 }
 
+/// Records an account when its discovery future goes away.
+struct Ended {
+    account: String,
+    ended: Arc<Mutex<Vec<String>>>,
+}
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.ended.lock().unwrap().push(self.account.clone());
+    }
+}
+
 impl ModelDiscovery for FakeAuth {
     fn models<'a>(
         &'a self,
@@ -218,7 +233,12 @@ impl ModelDiscovery for FakeAuth {
             .get(account_id)
             .cloned()
             .unwrap_or_else(|| Err(AuthFailure::unavailable("no_account", "no such account")));
+        let ended = Ended {
+            account: account_id.to_string(),
+            ended: Arc::clone(&self.discovery_ended),
+        };
         Box::pin(async move {
+            let _ended = ended;
             if let Some(mut gate) = gate {
                 loop {
                     if *gate.borrow() {
@@ -1385,6 +1405,41 @@ fn logout_cancels_account_scope_and_keeps_other_account() {
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].key.account.as_deref(), Some("acct-2"));
         assert_eq!(remaining[0].key.model, "gpt-two");
+        runtime.close().await;
+    });
+}
+
+#[test]
+fn logout_of_one_account_stops_only_its_background_discovery() {
+    block_on(async {
+        let auth = FakeAuth::new(vec![
+            AccountRecord::signed_in("acct-1"),
+            AccountRecord::signed_in("acct-2"),
+        ]);
+        let (_held, gate) = watch::channel(false);
+        *auth.discovery_gate.lock().unwrap() = Some(gate);
+        let root = TempDir::new().unwrap();
+        let runtime = open_runtime(
+            root.path().join("store"),
+            "conv-logout-tasks",
+            false,
+            auth.clone(),
+            TestTransport::new(),
+            Arc::new(Mutex::new(HashMap::new())),
+        );
+        for account in ["acct-1", "acct-2"] {
+            let key = ModelKey::new(CHATGPT, Some(account.to_string()), "gpt-test");
+            within(runtime.prepare_route(&key)).await.unwrap().unwrap();
+        }
+        while auth.discovery_calls.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+        assert!(auth.discovery_ended.lock().unwrap().is_empty());
+        runtime
+            .logout(vec!["chatgpt".to_string(), "acct-1".to_string()])
+            .await
+            .unwrap();
+        assert_eq!(*auth.discovery_ended.lock().unwrap(), ["acct-1"]);
         runtime.close().await;
     });
 }
