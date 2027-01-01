@@ -140,7 +140,7 @@ server:stop()
 ```
 
 - **Output** arrives as whole lines, in order, in batches. A slow callback loses the oldest lines and is told how many. `output()` returns the newest text, about 1 MiB of it.
-- **Stopping** sends SIGTERM, waits 3 seconds, then kills the process and everything it started. A program that detached completely cannot be found.
+- **Stopping** sends SIGTERM, waits 3 seconds, then kills the process and everything it started. A program that detached completely cannot be found, and a search for descendants that had to give up is [logged](diagnostics.md).
 - **Lifetime:** a process belongs to the loaded plugins. Reload, a session change and exit stop it, and wait until it has ended, so a reloaded plugin can use the same port. Its callbacks are not called after that. `spawn` is refused during `setup`.
 - **Waiting:** `wait()` lets a tool wait. Stopping the turn ends the wait and not the process.
 

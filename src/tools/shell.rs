@@ -62,6 +62,8 @@ const READER_GRACE: Duration = Duration::from_secs(1);
 /// Bound on the rounds that search for newly forked descendants.
 #[cfg(unix)]
 const MAX_TREE_ROUNDS: usize = 16;
+/// Added to the output of a stopped command when that search gave up.
+const MAY_BE_RUNNING: &str = "some processes the command started may still be running\n";
 
 pub fn shell_schema() -> Value {
     json!({
@@ -339,25 +341,31 @@ async fn follow(mut process: ShellProcess, cancel: &CancelToken, timeout: Option
             // It had ended before it could be stopped.
             Some(status) => status,
             None => {
-                process.child.kill_group();
+                let all_found = process.child.kill_group();
                 if reap(&mut process.child).await.is_ok() {
                     // Already waited on: disarm so the drop below does not
                     // kill or reap a second time.
                     process.child.disarm();
                 }
                 stop_readers(&mut process).await;
-                let output = output_so_far(&process.stdout_text, &process.stderr_text);
+                let mut output = output_so_far(&process.stdout_text, &process.stderr_text);
+                if !all_found {
+                    output.push_str(MAY_BE_RUNNING);
+                }
                 return End::Cancelled(None, output);
             }
         },
         _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)),
             if deadline.is_some() =>
         {
-            process.child.kill_group();
+            let all_found = process.child.kill_group();
             if reap(&mut process.child).await.is_ok() {
                 process.child.disarm();
             }
-            let output = finish_readers(&mut process).await;
+            let mut output = finish_readers(&mut process).await;
+            if !all_found {
+                output.push_str(MAY_BE_RUNNING);
+            }
             return End::TimedOut(timeout.unwrap_or_default(), output);
         }
         waited = reap(&mut process.child) => match waited {
@@ -472,6 +480,9 @@ pub(crate) struct OwnedChild {
     /// The leader has been waited on, so its pid may be reused and it
     /// no longer anchors the descendant search.
     exited: bool,
+    /// See [`kill_tree`].
+    #[cfg(unix)]
+    search_rounds: usize,
     reaped: Arc<Notify>,
     armed: bool,
 }
@@ -487,6 +498,8 @@ impl OwnedChild {
             #[cfg(unix)]
             pgid,
             exited: false,
+            #[cfg(unix)]
+            search_rounds: MAX_TREE_ROUNDS,
             reaped: Arc::new(Notify::new()),
             armed: true,
         }
@@ -522,7 +535,10 @@ impl OwnedChild {
         Descendants::default()
     }
 
-    pub(crate) fn kill_group(&mut self) {
+    /// Kill the process group and, while the leader is unreaped, the rest
+    /// of its process tree. False when the search for that tree gave up, so
+    /// processes that left the group may still be running.
+    pub(crate) fn kill_group(&mut self) -> bool {
         #[cfg(unix)]
         if let Some(pgid) = self.pgid {
             if self.exited {
@@ -532,13 +548,14 @@ impl OwnedChild {
                     libc::kill(-pgid, libc::SIGKILL);
                 }
             } else {
-                kill_tree(pgid);
+                return kill_tree(pgid, self.search_rounds);
             }
         }
         #[cfg(not(unix))]
         if let Some(child) = self.child.as_mut() {
             let _ = child.start_kill();
         }
+        true
     }
 
     /// The leader has been waited on: drop the handle and signal reapers.
@@ -586,20 +603,27 @@ impl Drop for OwnedChild {
 /// can fork during the search. Each round then stops the processes it
 /// found before searching again. A process only forks while running, so
 /// once a search finds nothing new, every process that could have a child
-/// is stopped and that search saw all of its children. The rounds are
-/// bounded. Every signal is sent only after the target's start time
-/// matches the one seen during the search, so a reused pid is never
-/// signalled. A process that fully detaches (double fork, parent pid 1)
-/// is not found.
+/// is stopped and that search saw all of its children.
+///
+/// There are at most `rounds` of them, so that a tree that forks faster
+/// than it is followed cannot hold up the caller, which may be a
+/// destructor. False when they ran out: what was found is killed, and
+/// there may be more. That is also logged, for the callers that have
+/// nowhere to say it.
+///
+/// Every signal is sent only after the target's start time matches the
+/// one seen during the search, so a reused pid is never signalled. A
+/// process that fully detaches (double fork, parent pid 1) is not found.
 #[cfg(unix)]
-fn kill_tree(pgid: i32) {
+fn kill_tree(pgid: i32, rounds: usize) -> bool {
     let me = std::process::id() as i32;
     let Some(root) = proc_info(pgid) else {
         // SAFETY: numeric pid; ESRCH (already gone) is ignored.
         unsafe {
             libc::kill(-pgid, libc::SIGKILL);
         }
-        return;
+        // Without a leader there is no tree left to search.
+        return true;
     };
     // SAFETY: numeric group id; ESRCH (already gone) is ignored.
     unsafe {
@@ -609,7 +633,8 @@ fn kill_tree(pgid: i32) {
         pid: pgid,
         started: root.started,
     }];
-    for _ in 0..MAX_TREE_ROUNDS {
+    let mut all_found = false;
+    for _ in 0..rounds {
         let mut found = Vec::new();
         for pid in list_pids() {
             if pid <= 1 || pid == me || known.iter().any(|proc| proc.pid == pid) {
@@ -626,6 +651,7 @@ fn kill_tree(pgid: i32) {
             }
         }
         if found.is_empty() {
+            all_found = true;
             break;
         }
         for proc in &found {
@@ -640,6 +666,14 @@ fn kill_tree(pgid: i32) {
     for proc in &known {
         signal_if_same(*proc, libc::SIGKILL);
     }
+    if !all_found {
+        tracing::warn!(
+            name: "process.cleanup_incomplete",
+            target: "mote::tools",
+            pgid,
+        );
+    }
+    all_found
 }
 
 /// Processes started by a leader, for [`OwnedChild::terminate`].
@@ -1631,6 +1665,52 @@ mod tests {
         .expect("cancel did not end the command");
         assert_eq!(outcome.status, Status::Unresolved);
         assert_eq!(outcome.content, format!("begun\n{UNKNOWN}"));
+    }
+
+    /// A search for the process tree that runs out of rounds is said, on a
+    /// cancel and on a time out.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_search_that_gives_up_says_processes_may_be_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = |sink| {
+            let mut process = spawn(
+                dir.path(),
+                "echo begun; sleep 30",
+                DEFAULT_OUTPUT_BUDGET,
+                sink,
+            )
+            .unwrap();
+            process.child.search_rounds = 0;
+            process
+        };
+        let (sink, _chunks, printed) = signalling_sink();
+        let process = start(Some(sink));
+        let cancel = CancelToken::new();
+        let stop = async {
+            printed.notified().await;
+            cancel.cancel();
+        };
+        let (outcome, ()) = tokio::time::timeout(DEADLOCK, async {
+            tokio::join!(execute(process, "s1", &cancel, None), stop)
+        })
+        .await
+        .expect("cancel did not end the command");
+        assert_eq!(outcome.content, format!("begun\n{MAY_BE_RUNNING}{UNKNOWN}"));
+
+        let limit = Duration::from_millis(1);
+        let never = CancelToken::new();
+        let outcome =
+            tokio::time::timeout(DEADLOCK, execute(start(None), "s2", &never, Some(limit)))
+                .await
+                .expect("the time limit did not end the command");
+        assert!(
+            outcome
+                .content
+                .ends_with(&format!("{MAY_BE_RUNNING}timed out after 0 s")),
+            "{}",
+            outcome.content
+        );
     }
 
     #[cfg(unix)]
