@@ -157,7 +157,7 @@ impl StreamGate {
     }
 }
 
-fn floor_char_boundary(text: &str, mut end: usize) -> usize {
+pub(crate) fn floor_char_boundary(text: &str, mut end: usize) -> usize {
     while end > 0 && !text.is_char_boundary(end) {
         end -= 1;
     }

@@ -19,7 +19,7 @@ use tokio::process::{ChildStdin, ChildStdout, Command};
 use tokio::sync::{Notify, watch};
 
 use crate::contracts::{CancelToken, Pending};
-use crate::tools::shell::{OwnedChild, Utf8Decoder, shell_command};
+use crate::tools::shell::{OwnedChild, Utf8Decoder, floor_char_boundary, shell_command};
 
 /// Output kept per process for [`Process::output`], both streams together.
 pub const KEPT_OUTPUT: usize = 1024 * 1024;
@@ -105,7 +105,20 @@ impl Output {
         }
     }
 
-    fn line(&mut self, stream: Stream, text: String) {
+    /// Queues a whole line, delivered in pieces of at most [`MAX_LINE`] bytes.
+    /// An empty line is one empty piece.
+    fn line(&mut self, stream: Stream, mut text: &str) {
+        loop {
+            let piece = &text[..piece_len(text)];
+            text = &text[piece.len()..];
+            self.piece(stream, piece.to_string());
+            if text.is_empty() {
+                return;
+            }
+        }
+    }
+
+    fn piece(&mut self, stream: Stream, text: String) {
         self.waiting_bytes += text.len() + 1;
         self.waiting.push((stream, text));
         if self.waiting_bytes > MAX_WAITING {
@@ -118,6 +131,12 @@ impl Output {
             self.dropped += gone;
         }
     }
+}
+
+/// The length of the piece that starts `text`: the whole characters of it
+/// that fit in [`MAX_LINE`].
+fn piece_len(text: &str) -> usize {
+    floor_char_boundary(text, text.len().min(MAX_LINE))
 }
 
 /// The last `max` bytes of `text`, starting at a character.
@@ -335,12 +354,21 @@ async fn read(
                 let mut start = 0;
                 while let Some(length) = partial[start..].find('\n') {
                     let line = &partial[start..start + length];
-                    output.line(stream, line.strip_suffix('\r').unwrap_or(line).to_string());
+                    output.line(stream, line.strip_suffix('\r').unwrap_or(line));
                     start += length + 1;
                 }
                 partial.drain(..start);
-                if !partial.is_empty() && (ended || partial.len() >= MAX_LINE) {
-                    output.line(stream, std::mem::take(&mut partial));
+                if ended {
+                    if !partial.is_empty() {
+                        output.line(stream, &partial);
+                    }
+                } else {
+                    // A trailing `\r` may be the start of `\r\n`, so it is not
+                    // counted: a full piece waits for the next chunk.
+                    while partial.strip_suffix('\r').unwrap_or(&partial).len() > MAX_LINE {
+                        let length = piece_len(&partial);
+                        output.piece(stream, partial.drain(..length).collect());
+                    }
                 }
             }
         }
@@ -390,5 +418,142 @@ async fn deliver(
             changed = exit.changed() => if changed.is_err() { return },
             _ = retired.cancelled() => return,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    use tokio::io::ReadBuf;
+
+    use super::*;
+
+    /// One chunk per read, as a pipe may deliver them.
+    struct Chunks(VecDeque<Vec<u8>>);
+
+    impl AsyncRead for Chunks {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            if let Some(chunk) = self.0.pop_front() {
+                assert!(chunk.len() <= buf.remaining(), "a chunk must fit one read");
+                buf.put_slice(&chunk);
+            }
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// Splits bytes into reads of at most 8 KiB, the size of `read`'s buffer.
+    fn chunked(bytes: &[u8]) -> Vec<Vec<u8>> {
+        bytes.chunks(8 * 1024).map(<[u8]>::to_vec).collect()
+    }
+
+    /// The text of each line piece `read` queues for a listener, in order.
+    async fn delivered(chunks: Vec<Vec<u8>>) -> Vec<String> {
+        let output = Arc::new(Mutex::new(Output::default()));
+        read(
+            Chunks(chunks.into()),
+            Stream::Stdout,
+            Arc::clone(&output),
+            Arc::new(Notify::new()),
+            true,
+        )
+        .await;
+        let output = output.lock().unwrap();
+        assert_eq!(output.dropped, 0);
+        output
+            .waiting
+            .iter()
+            .map(|(_, text)| text.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn long_terminated_line_is_delivered_in_pieces() {
+        let text = format!("{}\n", "a".repeat(2 * MAX_LINE + 100));
+        assert_eq!(
+            delivered(chunked(text.as_bytes())).await,
+            vec!["a".repeat(MAX_LINE), "a".repeat(MAX_LINE), "a".repeat(100)]
+        );
+    }
+
+    #[tokio::test]
+    async fn line_of_whole_pieces_has_no_empty_piece() {
+        for pieces in [1, 2] {
+            let text = format!("{}\n", "a".repeat(pieces * MAX_LINE));
+            assert_eq!(
+                delivered(chunked(text.as_bytes())).await,
+                vec!["a".repeat(MAX_LINE); pieces]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn line_longer_than_a_piece_ends_in_a_short_chunk() {
+        // The partial line is under the limit when the newline arrives, so
+        // only the split of the complete line can cut it.
+        let chunks = vec![
+            [b"x\n".as_slice(), "a".repeat(8190).as_bytes()].concat(),
+            "a".repeat(8192).into_bytes(),
+            b"aaa\n".to_vec(),
+        ];
+        assert_eq!(
+            delivered(chunks).await,
+            vec!["x".to_string(), "a".repeat(MAX_LINE), "a".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn newline_in_a_later_chunk_after_a_full_piece_adds_no_empty_line() {
+        let full = "a".repeat(MAX_LINE);
+        let bytes = full.as_bytes();
+        let chunks = vec![
+            bytes[..8192].to_vec(),
+            bytes[8192..].to_vec(),
+            b"\n".to_vec(),
+        ];
+        assert_eq!(delivered(chunks).await, vec![full]);
+    }
+
+    #[tokio::test]
+    async fn crlf_split_across_chunks_after_a_full_piece_adds_no_empty_line() {
+        // The full piece fills two reads, then `\r` and `\n` arrive apart.
+        let full = "a".repeat(MAX_LINE);
+        let mut chunks = chunked(full.as_bytes());
+        chunks.push(b"\r".to_vec());
+        chunks.push(b"\n".to_vec());
+        assert_eq!(delivered(chunks).await, vec![full]);
+    }
+
+    #[tokio::test]
+    async fn character_across_the_piece_limit_moves_whole() {
+        // "€" is three bytes. It starts before the limit and ends after it.
+        let text = format!("{}€yy\n", "a".repeat(MAX_LINE - 1));
+        assert_eq!(
+            delivered(chunked(text.as_bytes())).await,
+            vec!["a".repeat(MAX_LINE - 1), "€yy".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_lines_are_kept_in_order() {
+        assert_eq!(
+            delivered(chunked(b"a\n\n\r\nb\n\n")).await,
+            vec!["a", "", "", "b", ""]
+        );
+    }
+
+    #[tokio::test]
+    async fn long_unterminated_final_line_is_delivered_in_pieces() {
+        let text = "a".repeat(2 * MAX_LINE + 5);
+        assert_eq!(
+            delivered(chunked(text.as_bytes())).await,
+            vec!["a".repeat(MAX_LINE), "a".repeat(MAX_LINE), "a".repeat(5)]
+        );
     }
 }
