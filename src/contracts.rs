@@ -767,16 +767,23 @@ mod saved_user_text {
     use super::{Chip, UserText};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    #[derive(Serialize, Deserialize)]
+    #[derive(Serialize)]
+    struct Written<'a> {
+        text: &'a str,
+        #[serde(skip_serializing_if = "<[Chip]>::is_empty")]
+        chips: &'a [Chip],
+    }
+
+    #[derive(Deserialize)]
     struct Saved {
         text: String,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[serde(default)]
         chips: Vec<Chip>,
     }
 
     pub fn serialize<S: Serializer>(value: &UserText, to: S) -> Result<S::Ok, S::Error> {
-        let UserText { text, chips } = value.clone();
-        Saved { text, chips }.serialize(to)
+        let UserText { text, chips } = value;
+        Written { text, chips }.serialize(to)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<UserText, D::Error> {
@@ -1138,16 +1145,7 @@ pub struct ReplyData {
 
 impl From<&Reply> for ReplyData {
     fn from(reply: &Reply) -> ReplyData {
-        ReplyData {
-            text: reply.text.clone(),
-            thinking: reply.thinking.clone(),
-            sources: reply.sources.clone(),
-            effort: reply.effort.clone(),
-            replay: reply.replay.clone(),
-            calls: reply.calls.iter().map(CallData::from).collect(),
-            usage: reply.usage.clone(),
-            metadata: reply.metadata.clone(),
-        }
+        project_reply(reply, Audience::Store)
     }
 }
 
@@ -1282,20 +1280,22 @@ impl From<RecordData> for Record {
     fn from(data: RecordData) -> Record {
         Record {
             pos: data.pos,
-            entry: entry_from_data(&data.entry),
+            entry: entry_from_data(data.entry),
         }
     }
 }
 
 /// A record as another program sees it: the Lua shape.
 mod shown_record {
-    use super::{Record, RecordData, without_replay};
+    use super::{Audience, Record, RecordData, project};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     pub fn serialize<S: Serializer>(record: &Record, to: S) -> Result<S::Ok, S::Error> {
-        let mut record = record.clone();
-        without_replay(&mut record);
-        RecordData::from(&record).serialize(to)
+        let shown = RecordData {
+            pos: record.pos,
+            entry: project(&record.entry, Audience::Client),
+        };
+        shown.serialize(to)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Record, D::Error> {
@@ -1336,7 +1336,21 @@ impl From<PageData> for Page {
     }
 }
 
-pub fn entry_data(entry: &Entry) -> EntryData {
+/// Who a projection of an entry is for, which decides what it leaves out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Audience {
+    /// The session store: everything.
+    Store,
+    /// A model, or a plugin that writes a request: what
+    /// [`Message::for_model`] sends.
+    Model,
+    /// Another program that shows the session: no provider replay.
+    Client,
+}
+
+/// The entry as `audience` gets it. What is left out is never copied.
+fn project(entry: &Entry, audience: Audience) -> EntryData {
+    let model = audience == Audience::Model;
     match entry {
         Entry::User(text) => EntryData::User {
             text: text.text.clone(),
@@ -1351,42 +1365,80 @@ pub fn entry_data(entry: &Entry) -> EntryData {
             display: message.display.clone(),
         },
         Entry::Assistant(reply) => EntryData::Assistant {
-            reply: ReplyData::from(reply),
+            reply: project_reply(reply, audience),
         },
         Entry::Tool(outcome) => EntryData::Tool {
             outcome: OutcomeData::from(outcome),
-            children: outcome.children.clone(),
+            children: if model {
+                Vec::new()
+            } else {
+                outcome.children.clone()
+            },
         },
-        Entry::Extension(ext) => EntryData::Extension {
-            owner: ext.owner.clone(),
-            kind: ext.kind.clone(),
-            payload: ext.payload.clone(),
-        },
+        Entry::Extension(ext) => {
+            if model && let Some(run) = crate::user_shell::ShellRecord::from_entry(entry) {
+                return EntryData::User {
+                    text: run.model_text(),
+                    chips: Vec::new(),
+                    from: None,
+                    display: None,
+                };
+            }
+            EntryData::Extension {
+                owner: ext.owner.clone(),
+                kind: ext.kind.clone(),
+                payload: ext.payload.clone(),
+            }
+        }
     }
 }
 
-pub fn entry_from_data(data: &EntryData) -> Entry {
+fn project_reply(reply: &Reply, audience: Audience) -> ReplyData {
+    ReplyData {
+        text: reply.text.clone(),
+        thinking: match audience {
+            Audience::Model => String::new(),
+            Audience::Store | Audience::Client => reply.thinking.clone(),
+        },
+        sources: reply.sources.clone(),
+        effort: reply.effort.clone(),
+        replay: match audience {
+            Audience::Client => None,
+            Audience::Store | Audience::Model => reply.replay.clone(),
+        },
+        calls: reply.calls.iter().map(CallData::from).collect(),
+        usage: reply.usage.clone(),
+        metadata: reply.metadata.clone(),
+    }
+}
+
+/// The entry as it is saved, with nothing left out.
+pub fn entry_data(entry: &Entry) -> EntryData {
+    project(entry, Audience::Store)
+}
+
+pub fn entry_from_data(data: EntryData) -> Entry {
     match data {
         EntryData::User {
             text,
             chips,
             from: None,
             ..
-        } => Entry::User(UserText::new(text.clone(), chips.clone())),
+        } => Entry::User(UserText::new(text, chips)),
         EntryData::User {
             text,
             from: Some(from),
             display,
             ..
         } => Entry::Message(AgentMessage {
-            from: from.clone(),
-            text: text.clone(),
-            display: display.clone(),
+            from,
+            text,
+            display,
         }),
-        EntryData::Assistant { reply } => Entry::Assistant(reply.clone().into()),
+        EntryData::Assistant { reply } => Entry::Assistant(reply.into()),
         EntryData::Tool { outcome, children } => {
-            let mut restored: Outcome = outcome.clone().into();
-            restored.children = children.clone();
+            let mut restored: Outcome = outcome.into();
+            restored.children = children;
             Entry::Tool(restored)
         }
         EntryData::Extension {
@@ -1394,9 +1446,9 @@ pub fn entry_from_data(data: &EntryData) -> Entry {
             kind,
             payload,
         } => Entry::Extension(ExtensionEntry {
-            owner: owner.clone(),
-            kind: kind.clone(),
-            payload: payload.clone(),
+            owner,
+            kind,
+            payload,
         }),
     }
 }
@@ -1410,10 +1462,10 @@ pub enum MessageData {
 
 impl From<&Message> for MessageData {
     fn from(message: &Message) -> MessageData {
-        match message.clone().for_model() {
-            Message::Instruction(text) => MessageData::Instruction { text },
+        match message {
+            Message::Instruction(text) => MessageData::Instruction { text: text.clone() },
             Message::Conversation(entry) => MessageData::Conversation {
-                entry: entry_data(&entry),
+                entry: project(entry, Audience::Model),
             },
         }
     }
@@ -1427,7 +1479,7 @@ impl From<MessageData> for Message {
         // must never receive them.
         let message = match data {
             MessageData::Instruction { text } => Message::Instruction(text),
-            MessageData::Conversation { entry } => Message::Conversation(entry_from_data(&entry)),
+            MessageData::Conversation { entry } => Message::Conversation(entry_from_data(entry)),
         };
         message.for_model()
     }
@@ -3589,6 +3641,189 @@ mod tests {
         assert!(!wire.contains("children"), "{wire}");
     }
 
+    /// One entry of each kind, with every field a consumer might drop.
+    fn projected_entries() -> Vec<Entry> {
+        let reply = Reply {
+            text: "t".into(),
+            thinking: "hmm".into(),
+            sources: vec![Source {
+                url: "u".into(),
+                title: "s".into(),
+            }],
+            effort: None,
+            replay: Some(Box::new(ProviderReplay {
+                version: 1,
+                provider: "p".into(),
+                connection: "c".into(),
+                model: "m".into(),
+                payload: vec![serde_json::json!({"a": 1})],
+            })),
+            calls: vec![Call {
+                id: "c1".into(),
+                name: "read".into(),
+                args: "{}".into(),
+            }],
+            usage: None,
+            metadata: None,
+        };
+        let mut outcome = Outcome::new("c1", Status::Succeeded, "done");
+        outcome.children = vec![ChildCallRecord::new("c1:1", "read", "c1", Status::Failed)];
+        vec![
+            Entry::User(UserText::new(
+                "a b".into(),
+                vec![Chip {
+                    at: 0,
+                    len: 1,
+                    label: "[x]".into(),
+                }],
+            )),
+            Entry::Message(AgentMessage {
+                from: "f".into(),
+                text: "t".into(),
+                display: Some(MessageDisplay::default()),
+            }),
+            Entry::Assistant(reply),
+            Entry::Tool(outcome),
+            Entry::Extension(ExtensionEntry {
+                owner: "o".into(),
+                kind: "k".into(),
+                payload: serde_json::json!({"n": 1}),
+            }),
+            crate::user_shell::ShellRecord {
+                command: "ls".into(),
+                status: Status::Succeeded,
+                output: "x".into(),
+            }
+            .entry(),
+        ]
+    }
+
+    /// What each consumer is given: the store, the model, another program,
+    /// and an entry written by itself.
+    fn projections(entry: &Entry) -> [String; 4] {
+        let record = Record {
+            pos: 7,
+            entry: entry.clone(),
+        };
+        let write = |value: &dyn Fn() -> serde_json::Result<String>| value().unwrap();
+        [
+            write(&|| serde_json::to_string(&RecordData::from(&record))),
+            write(&|| {
+                serde_json::to_string(&MessageData::from(&Message::Conversation(entry.clone())))
+            }),
+            write(&|| {
+                serde_json::to_string(&LiveEvent::Accepted {
+                    turn: 1,
+                    record: record.clone(),
+                })
+            }),
+            write(&|| serde_json::to_string(entry)),
+        ]
+    }
+
+    /// The exact lines each consumer reads, in the order of [`projections`].
+    #[test]
+    fn each_consumer_reads_its_own_projection_of_an_entry() {
+        let expected = [
+            [
+                r#"{"pos":7,"entry":{"kind":"user","text":"a b","chips":[{"at":0,"len":1,"label":"[x]"}]}}"#,
+                r#"{"kind":"conversation","entry":{"kind":"user","text":"a b","chips":[{"at":0,"len":1,"label":"[x]"}]}}"#,
+                r#"{"type":"accepted","turn":1,"record":{"pos":7,"entry":{"kind":"user","text":"a b","chips":[{"at":0,"len":1,"label":"[x]"}]}}}"#,
+                r#"{"User":{"text":"a b","chips":[{"at":0,"len":1,"label":"[x]"}]}}"#,
+            ],
+            [
+                r#"{"pos":7,"entry":{"kind":"user","text":"t","from":"f","display":{"status":"info","tail":false}}}"#,
+                r#"{"kind":"conversation","entry":{"kind":"user","text":"t","from":"f","display":{"status":"info","tail":false}}}"#,
+                r#"{"type":"accepted","turn":1,"record":{"pos":7,"entry":{"kind":"user","text":"t","from":"f","display":{"status":"info","tail":false}}}}"#,
+                r#"{"Message":{"from":"f","text":"t","display":{"status":"info","tail":false}}}"#,
+            ],
+            [
+                r#"{"pos":7,"entry":{"kind":"assistant","reply":{"text":"t","thinking":"hmm","sources":[{"url":"u","title":"s"}],"replay":{"version":1,"provider":"p","connection":"c","model":"m","payload":[{"a":1}]},"calls":[{"id":"c1","name":"read","args":"{}"}]}}}"#,
+                r#"{"kind":"conversation","entry":{"kind":"assistant","reply":{"text":"t","sources":[{"url":"u","title":"s"}],"replay":{"version":1,"provider":"p","connection":"c","model":"m","payload":[{"a":1}]},"calls":[{"id":"c1","name":"read","args":"{}"}]}}}"#,
+                r#"{"type":"accepted","turn":1,"record":{"pos":7,"entry":{"kind":"assistant","reply":{"text":"t","thinking":"hmm","sources":[{"url":"u","title":"s"}],"calls":[{"id":"c1","name":"read","args":"{}"}]}}}}"#,
+                r#"{"Assistant":{"text":"t","thinking":"hmm","sources":[{"url":"u","title":"s"}],"replay":{"version":1,"provider":"p","connection":"c","model":"m","payload":[{"a":1}]},"calls":[{"id":"c1","name":"read","args":"{}"}]}}"#,
+            ],
+            [
+                r#"{"pos":7,"entry":{"kind":"tool","outcome":{"id":"c1","status":"succeeded","content":"done"},"children":[{"id":"c1:1","name":"read","parent":"c1","status":"failed"}]}}"#,
+                r#"{"kind":"conversation","entry":{"kind":"tool","outcome":{"id":"c1","status":"succeeded","content":"done"}}}"#,
+                r#"{"type":"accepted","turn":1,"record":{"pos":7,"entry":{"kind":"tool","outcome":{"id":"c1","status":"succeeded","content":"done"},"children":[{"id":"c1:1","name":"read","parent":"c1","status":"failed"}]}}}"#,
+                r#"{"Tool":{"id":"c1","status":"succeeded","content":"done","children":[{"id":"c1:1","name":"read","parent":"c1","status":"failed"}]}}"#,
+            ],
+            [
+                r#"{"pos":7,"entry":{"kind":"extension","owner":"o","entry_kind":"k","payload":{"n":1}}}"#,
+                r#"{"kind":"conversation","entry":{"kind":"extension","owner":"o","entry_kind":"k","payload":{"n":1}}}"#,
+                r#"{"type":"accepted","turn":1,"record":{"pos":7,"entry":{"kind":"extension","owner":"o","entry_kind":"k","payload":{"n":1}}}}"#,
+                r#"{"Extension":{"owner":"o","kind":"k","payload":{"n":1}}}"#,
+            ],
+            [
+                r#"{"pos":7,"entry":{"kind":"extension","owner":"mote.shell","entry_kind":"command","payload":{"command":"ls","status":"succeeded","output":"x"}}}"#,
+                r#"{"kind":"conversation","entry":{"kind":"user","text":"<user_shell_command>\n$ ls\nx\n</user_shell_command>"}}"#,
+                r#"{"type":"accepted","turn":1,"record":{"pos":7,"entry":{"kind":"extension","owner":"mote.shell","entry_kind":"command","payload":{"command":"ls","status":"succeeded","output":"x"}}}}"#,
+                r#"{"Extension":{"owner":"mote.shell","kind":"command","payload":{"command":"ls","status":"succeeded","output":"x"}}}"#,
+            ],
+        ];
+        let entries = projected_entries();
+        assert_eq!(entries.len(), expected.len());
+        for (entry, expected) in entries.iter().zip(expected) {
+            assert_eq!(projections(entry), expected);
+        }
+    }
+
+    /// The model projection is written apart from [`Message::for_model`], so
+    /// the two must agree. What is read back is what was saved.
+    #[test]
+    fn projections_agree_with_the_owned_conversions() {
+        // With every optional field filled, and a shell run that cannot be
+        // read, so that a rule added to one side alone is seen.
+        let mut entries = projected_entries();
+        for entry in &mut entries {
+            match entry {
+                Entry::Assistant(reply) => {
+                    reply.effort = Some(Box::default());
+                    reply.usage = Some(Usage {
+                        input_tokens: Some(1),
+                        ..Usage::default()
+                    });
+                    reply.metadata = Some(Box::new(ProviderMetadata {
+                        provider: "p".into(),
+                        model: "m".into(),
+                        connection: "c".into(),
+                        response_id: Some("r".into()),
+                    }));
+                }
+                Entry::Tool(outcome) => {
+                    outcome.images = vec![Image {
+                        sha256: "h".into(),
+                        media_type: "image/png".into(),
+                        width: 1,
+                        height: 1,
+                        bytes: 1,
+                        data: None,
+                    }];
+                }
+                _ => {}
+            }
+        }
+        entries.push(Entry::Extension(ExtensionEntry {
+            owner: "mote.shell".into(),
+            kind: "command".into(),
+            payload: serde_json::json!({"command": 1}),
+        }));
+        for entry in entries {
+            let message = Message::Conversation(entry.clone());
+            let MessageData::Conversation { entry: sent } = MessageData::from(&message) else {
+                panic!("a conversation entry stays one");
+            };
+            let Message::Conversation(owned) = message.for_model() else {
+                panic!("a conversation entry stays one");
+            };
+            assert_eq!(sent, entry_data(&owned));
+
+            let record = Record { pos: 7, entry };
+            assert_eq!(Record::from(RecordData::from(&record)), record);
+        }
+    }
+
     #[test]
     fn message_data_conversion_strips_tool_children_for_models() {
         let mut parent = Outcome::new("p1", Status::Succeeded, "done");
@@ -3623,7 +3858,7 @@ mod tests {
         }
         // History fidelity is untouched: the data conversion still
         // restores child records for records/frontends.
-        match entry_from_data(&entry_data(&Entry::Tool(parent))) {
+        match entry_from_data(entry_data(&Entry::Tool(parent))) {
             Entry::Tool(outcome) => assert_eq!(outcome.children.len(), 1),
             other => panic!("expected tool entry, got {other:?}"),
         }
@@ -3823,7 +4058,7 @@ mod user_text_tests {
         let saved = serde_json::to_value(entry_data(&entry)).unwrap();
         assert_eq!(saved["text"], "see a.png");
         let read: EntryData = serde_json::from_value(saved).unwrap();
-        assert_eq!(entry_from_data(&read), entry);
+        assert_eq!(entry_from_data(read), entry);
     }
 
     #[test]
