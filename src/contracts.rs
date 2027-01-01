@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize};
 
 use crate::effort::{EffortChoice, ResolvedEffort};
@@ -2044,30 +2045,100 @@ pub enum Phase {
     Closing,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq)]
 pub enum CallState {
     /// Reported provisionally before an accepted assistant entry (or a
     /// provisional preview) names this call.
     Provisional,
     /// Named by an accepted assistant entry; outcome not yet recorded.
     Accepted,
-    /// An outcome exists, either accepted as a tool entry or settled
+    /// The call has its outcome, either accepted as a tool entry or settled
     /// for a child call whose parent outcome is not yet recorded.
-    Settled,
+    Settled(Outcome),
 }
 
 /// One tool call in the active step, including nested calls. `parent`
 /// is the enclosing call ID for a child call, `None` for a top-level
 /// call from an accepted assistant entry.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "CallLine")]
 pub struct CallActivity {
     pub id: String,
     pub name: String,
     pub parent: Option<String>,
     pub state: CallState,
     pub preview: Option<String>,
-    pub outcome: Option<Outcome>,
+}
+
+impl CallActivity {
+    /// What the call did, once it has settled.
+    pub fn outcome(&self) -> Option<&Outcome> {
+        match &self.state {
+            CallState::Settled(outcome) => Some(outcome),
+            CallState::Provisional | CallState::Accepted => None,
+        }
+    }
+}
+
+/// A [`CallActivity`] as clients read it, with the name of its state beside
+/// the outcome.
+#[derive(Deserialize)]
+struct CallLine {
+    id: String,
+    name: String,
+    parent: Option<String>,
+    state: StateName,
+    preview: Option<String>,
+    outcome: Option<Outcome>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StateName {
+    Provisional,
+    Accepted,
+    Settled,
+}
+
+impl TryFrom<CallLine> for CallActivity {
+    type Error = &'static str;
+
+    fn try_from(line: CallLine) -> Result<CallActivity, Self::Error> {
+        let state = match (line.state, line.outcome) {
+            (StateName::Provisional, None) => CallState::Provisional,
+            (StateName::Accepted, None) => CallState::Accepted,
+            (StateName::Settled, Some(outcome)) => CallState::Settled(outcome),
+            (StateName::Settled, None) => return Err("a settled call has no outcome"),
+            (StateName::Provisional | StateName::Accepted, Some(_)) => {
+                return Err("a call that has not settled has an outcome");
+            }
+        };
+        Ok(CallActivity {
+            id: line.id,
+            name: line.name,
+            parent: line.parent,
+            state,
+            preview: line.preview,
+        })
+    }
+}
+
+impl Serialize for CallActivity {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let state = match self.state {
+            CallState::Provisional => StateName::Provisional,
+            CallState::Accepted => StateName::Accepted,
+            CallState::Settled(_) => StateName::Settled,
+        };
+        let mut line = serializer.serialize_struct("CallActivity", 6)?;
+        line.serialize_field("id", &self.id)?;
+        line.serialize_field("name", &self.name)?;
+        line.serialize_field("parent", &self.parent)?;
+        line.serialize_field("state", &state)?;
+        line.serialize_field("preview", &self.preview)?;
+        line.serialize_field("outcome", &self.outcome())?;
+        line.end()
+    }
 }
 
 /// Tool activity reported during dispatch via
@@ -3072,6 +3143,41 @@ pub struct AutocompleteRankerRef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Clients of the remote and JSON protocols read these lines.
+    #[test]
+    fn a_call_is_written_with_its_state_and_outcome_side_by_side() {
+        let call = |state| CallActivity {
+            id: "c1".into(),
+            name: "read".into(),
+            parent: None,
+            state,
+            preview: Some("a".into()),
+        };
+        let open = r#"{"id":"c1","name":"read","parent":null,"state":"provisional","preview":"a","outcome":null}"#;
+        let accepted = open.replace("provisional", "accepted");
+        let settled = r#"{"id":"c1","name":"read","parent":null,"state":"settled","preview":"a","outcome":{"id":"c1","status":"failed","content":"no"}}"#;
+        for (call, wire) in [
+            (call(CallState::Provisional), open),
+            (call(CallState::Accepted), accepted.as_str()),
+            (
+                call(CallState::Settled(Outcome::new("c1", Status::Failed, "no"))),
+                settled,
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&call).unwrap(), wire);
+            assert_eq!(serde_json::from_str::<CallActivity>(wire).unwrap(), call);
+        }
+
+        let lost = open.replace("provisional", "settled");
+        let early = settled.replace("settled", "accepted");
+        for wire in [lost, early] {
+            assert!(
+                serde_json::from_str::<CallActivity>(&wire).is_err(),
+                "{wire}"
+            );
+        }
+    }
 
     struct StaticView {
         records: Vec<Record>,

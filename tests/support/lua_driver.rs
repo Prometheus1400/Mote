@@ -871,7 +871,6 @@ impl UserData for LuaSession {
                             parent: None,
                             state: CallState::Accepted,
                             preview: None,
-                            outcome: None,
                         });
                     }
                     tracker.feed_record(&asked);

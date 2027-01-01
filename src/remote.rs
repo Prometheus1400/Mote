@@ -840,9 +840,8 @@ mod tests {
             id: "c1".into(),
             name: "shell".into(),
             parent: Some("c0".into()),
-            state: CallState::Settled,
+            state: CallState::Settled(Outcome::new("c1", Status::Failed, "no")),
             preview: Some("running".into()),
-            outcome: Some(Outcome::new("c1", Status::Failed, "no")),
         };
         let input = PendingInput {
             id: 1,

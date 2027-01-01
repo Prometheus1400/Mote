@@ -1206,7 +1206,7 @@ where
                                     snapshot
                                         .calls
                                         .iter()
-                                        .filter(|call| call.outcome.is_none())
+                                        .filter(|call| call.outcome().is_none())
                                         .cloned()
                                         .collect()
                                 } else {
@@ -2020,7 +2020,6 @@ where
                                             parent: None,
                                             state: crate::contracts::CallState::Accepted,
                                             preview: None,
-                                            outcome: None,
                                         })
                                         .collect();
                                     bridge.seed_tool_calls(&activities);
@@ -3444,7 +3443,6 @@ mod tests {
             parent: None,
             state: CallState::Provisional,
             preview: None,
-            outcome: None,
         };
         let reply = |pos: u64, text: &str, calls: Vec<Call>| LiveEvent::Accepted {
             turn: 1,
@@ -3638,7 +3636,6 @@ mod tests {
                         parent: None,
                         state: crate::contracts::CallState::Provisional,
                         preview: None,
-                        outcome: None,
                     },
                 },
                 LiveEvent::Accepted {

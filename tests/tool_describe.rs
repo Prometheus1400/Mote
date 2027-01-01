@@ -56,7 +56,6 @@ fn tracker(args: &str, result: Option<(Status, &str)>, expanded: bool) -> ToolGr
         parent: None,
         state: CallState::Accepted,
         preview: None,
-        outcome: None,
     });
     tracker.feed_record(&Record {
         pos: 1,

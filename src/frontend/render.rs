@@ -754,7 +754,7 @@ fn activity_presentation(call: &CallActivity) -> ToolPresentation {
         name: call.name.clone(),
         args,
     };
-    ToolPresentation::from_recorded(&recorded, call.outcome.as_ref())
+    ToolPresentation::from_recorded(&recorded, call.outcome())
 }
 
 /// Structured one-row call rendering in the native look. Not clipped; callers
@@ -990,9 +990,8 @@ mod tests {
             id: "c1".to_string(),
             name: "review".to_string(),
             parent: None,
-            state: crate::contracts::CallState::Settled,
+            state: crate::contracts::CallState::Settled(outcome),
             preview: None,
-            outcome: Some(outcome),
         };
         assert_eq!(render_call_styled(&call).plain_text(), " • review");
         assert_eq!(

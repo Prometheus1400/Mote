@@ -227,7 +227,6 @@ async fn collapsed_tool_rows(loaded: &Loaded, field: Field, payload: &str) -> Ve
         parent: None,
         state: CallState::Accepted,
         preview: None,
-        outcome: None,
     });
     if field == Field::ChildName {
         tracker.on_call(CallActivity {
@@ -236,7 +235,6 @@ async fn collapsed_tool_rows(loaded: &Loaded, field: Field, payload: &str) -> Ve
             parent: Some("t1".into()),
             state: CallState::Accepted,
             preview: None,
-            outcome: None,
         });
     }
     assert!(tracker.feed_record(&assistant_record(vec![call], "")));

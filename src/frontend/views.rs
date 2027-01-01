@@ -504,7 +504,7 @@ impl OpenGroup {
     }
 
     fn upsert_live(&mut self, call: CallActivity, now: Option<Instant>) {
-        if call.state == crate::contracts::CallState::Settled || call.outcome.is_some() {
+        if call.outcome().is_some() {
             self.observe_settled(&call.id, now);
         } else {
             self.observe_live_start(&call.id, now);
@@ -526,7 +526,7 @@ impl OpenGroup {
             .filter(|(id, _)| !self.outcomes.contains_key(*id))
             .map(|(id, call)| (id.clone(), call.clone()))
             .collect();
-        let open = |call: &&CallActivity| call.outcome.is_none();
+        let open = |call: &&CallActivity| call.outcome().is_none();
         let top: BTreeSet<&str> = self
             .calls
             .iter()
@@ -541,7 +541,7 @@ impl OpenGroup {
                 Some(parent) => {
                     top.contains(parent.as_str()) || accepted_calls.contains_key(parent)
                 }
-                None => call.outcome.is_none(),
+                None => call.outcome().is_none(),
             })
             .cloned()
             .collect();
@@ -580,7 +580,6 @@ impl OpenGroup {
                             parent: None,
                             state: crate::contracts::CallState::Accepted,
                             preview: None,
-                            outcome: None,
                         });
                     }
                 }
@@ -589,8 +588,7 @@ impl OpenGroup {
             Entry::Tool(outcome) => {
                 if let Some(activity) = self.calls.iter_mut().find(|call| call.id == outcome.id) {
                     self.outcomes.insert(outcome.id.clone(), outcome.clone());
-                    activity.outcome = Some(outcome.clone());
-                    activity.state = crate::contracts::CallState::Settled;
+                    activity.state = crate::contracts::CallState::Settled(outcome.clone());
                     self.observe_settled(&outcome.id, now);
                     return true;
                 }
@@ -602,9 +600,8 @@ impl OpenGroup {
                     id: call.id,
                     name: call.name,
                     parent: None,
-                    state: crate::contracts::CallState::Settled,
+                    state: crate::contracts::CallState::Settled(outcome.clone()),
                     preview: None,
-                    outcome: Some(outcome.clone()),
                 });
                 self.observe_settled(&outcome.id, now);
                 true
@@ -627,7 +624,7 @@ impl OpenGroup {
                 name: call.name.clone(),
                 args: String::new(),
             });
-        let outcome = self.outcomes.get(&call.id).or(call.outcome.as_ref());
+        let outcome = self.outcomes.get(&call.id).or(call.outcome());
         let mut presentation = ToolPresentation::from_recorded(&recorded_call, outcome);
         let mut seen: BTreeSet<String> = presentation
             .children
@@ -639,8 +636,7 @@ impl OpenGroup {
                 continue;
             }
             let state = child
-                .outcome
-                .as_ref()
+                .outcome()
                 .map(|outcome| ToolState::from_status(&outcome.status))
                 .unwrap_or(ToolState::Running);
             presentation.children.push(ToolChild {
@@ -3189,20 +3185,28 @@ mod tests {
             parent: None,
             state,
             preview: None,
-            outcome: None,
         }
     }
 
     #[test]
     fn adjacent_tools_form_one_group_closing_before_assistant_text() {
         let mut manager = ViewManager::new();
-        let mut first = call("c1", "read", CallState::Settled);
-        first.outcome = Some(Outcome::new("c1", Status::Succeeded, "contents"));
-        let mut second = call("c2", "edit", CallState::Settled);
-        second.outcome = Some(Outcome::new("c2", Status::Succeeded, "patched"));
-        let mut child = call("k1", "grep", CallState::Settled);
+        let first = call(
+            "c1",
+            "read",
+            CallState::Settled(Outcome::new("c1", Status::Succeeded, "contents")),
+        );
+        let second = call(
+            "c2",
+            "edit",
+            CallState::Settled(Outcome::new("c2", Status::Succeeded, "patched")),
+        );
+        let mut child = call(
+            "k1",
+            "grep",
+            CallState::Settled(Outcome::new("k1", Status::Succeeded, "3 hits")),
+        );
         child.parent = Some("c2".into());
-        child.outcome = Some(Outcome::new("k1", Status::Succeeded, "3 hits"));
 
         assert!(manager.on_tool_call(first).is_empty());
         assert!(manager.on_tool_call(second).is_empty());
@@ -3399,7 +3403,6 @@ mod tests {
                 parent: None,
                 state: CallState::Accepted,
                 preview: None,
-                outcome: None,
             });
         }
         assert!(tracker.feed_record(&Record {
@@ -3450,7 +3453,6 @@ mod tests {
             parent: None,
             state: CallState::Accepted,
             preview: None,
-            outcome: None,
         });
         let rows = tracker.drain_live_rows_styled(&fallback).await;
         assert_eq!(rows[0].plain_text(), " · read");
@@ -3460,8 +3462,11 @@ mod tests {
     async fn unchanged_frames_reuse_the_open_group_for_both_row_formats() {
         let loaded = load(None, vec![]).await.unwrap();
         let mut manager = ViewManager::new();
-        let mut shell = call("s", "shell", CallState::Settled);
-        shell.outcome = Some(Outcome::new("s", Status::Succeeded, "line\n".repeat(20)));
+        let shell = call(
+            "s",
+            "shell",
+            CallState::Settled(Outcome::new("s", Status::Succeeded, "line\n".repeat(20))),
+        );
         manager.on_tool_call(shell);
         let input = ViewFrameInput::new(80);
         for (expanded, expected_snapshots) in [(false, 1), (true, 2)] {
@@ -3498,7 +3503,6 @@ mod tests {
             parent: None,
             state: CallState::Accepted,
             preview: None,
-            outcome: None,
         });
         assert!(tracker.feed_record(&Record {
             pos: 1,
@@ -3549,7 +3553,6 @@ mod tests {
             parent: None,
             state: CallState::Accepted,
             preview: Some("running".into()),
-            outcome: None,
         });
         let _ = tracker.drain_live_rows_styled(&loaded).await;
         assert_eq!(snapshots(&tracker), first + 2, "call change rerenders");
@@ -3605,7 +3608,6 @@ mod tests {
             parent: None,
             state: CallState::Accepted,
             preview: None,
-            outcome: None,
         });
         assert!(tracker.feed_record(&assistant));
         assert!(tracker.feed_record(&Record {
@@ -3658,15 +3660,14 @@ mod tests {
         let clock = Arc::new(ManualClock::new());
         let mut bridge = UiBridge::new();
         bridge.set_clock(clock.clone());
-        let activity = |id: &str, name: &str, state, outcome| CallActivity {
+        let activity = |id: &str, name: &str, state| CallActivity {
             id: id.into(),
             name: name.into(),
             parent: None,
             state,
             preview: None,
-            outcome,
         };
-        let seeded = activity("seeded-1", "read", CallState::Accepted, None);
+        let seeded = activity("seeded-1", "read", CallState::Accepted);
         bridge.seed_tool_calls(std::slice::from_ref(&seeded));
         assert!(bridge.feed_tool_record(&Record {
             pos: 1,
@@ -3697,13 +3698,12 @@ mod tests {
                 metadata: None,
             }),
         }));
-        bridge.on_tool_call(activity("live-running", "shell", CallState::Accepted, None));
+        bridge.on_tool_call(activity("live-running", "shell", CallState::Accepted));
         clock.advance(Duration::from_millis(1250));
         bridge.on_tool_call(activity(
             "live-edit",
             "edit",
-            CallState::Settled,
-            Some(Outcome::new("live-edit", Status::Succeeded, "patched")),
+            CallState::Settled(Outcome::new("live-edit", Status::Succeeded, "patched")),
         ));
         assert!(bridge.feed_tool_record(&Record {
             pos: 2,

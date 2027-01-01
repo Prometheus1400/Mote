@@ -1997,8 +1997,7 @@ impl InboxState {
                 continue;
             };
             let status = activity
-                .outcome
-                .as_ref()
+                .outcome()
                 .map(|settled| settled.status.clone())
                 .unwrap_or(Status::Unresolved);
             outcome.children.push(ChildCallRecord::new(
@@ -2023,15 +2022,13 @@ impl InboxState {
                 parent: parent.clone(),
                 state: CallState::Provisional,
                 preview: Some(preview.clone()),
-                outcome: None,
             },
             CallReport::Settled { outcome, parent } => CallActivity {
                 id: outcome.id.clone(),
                 name: String::new(),
                 parent: parent.clone(),
-                state: CallState::Settled,
+                state: CallState::Settled(outcome.clone()),
                 preview: None,
-                outcome: Some(outcome.clone()),
             },
         };
         merge_call(&mut self.calls, incoming)
@@ -2384,12 +2381,9 @@ fn merge_call(calls: &mut Vec<CallActivity>, incoming: CallActivity) -> CallActi
         existing.preview = incoming.preview;
     }
     match incoming.state {
-        CallState::Settled => {
-            existing.state = CallState::Settled;
-            existing.outcome = incoming.outcome;
-        }
+        settled @ CallState::Settled(_) => existing.state = settled,
         CallState::Accepted => {
-            if existing.state != CallState::Settled {
+            if existing.outcome().is_none() {
                 existing.state = CallState::Accepted;
             }
         }
@@ -2522,7 +2516,6 @@ async fn inbox_task(
                                         parent: None,
                                         state: CallState::Accepted,
                                         preview: None,
-                                        outcome: None,
                                     },
                                 );
                             }
@@ -2543,9 +2536,8 @@ async fn inbox_task(
                                         id,
                                         name: String::new(),
                                         parent: None,
-                                        state: CallState::Settled,
+                                        state: CallState::Settled(outcome),
                                         preview: None,
-                                        outcome: Some(outcome),
                                     },
                                 );
                             }
@@ -4335,7 +4327,6 @@ pub(crate) mod tests {
                 parent: None,
                 state: CallState::Accepted,
                 preview: None,
-                outcome: None,
             }]
         );
 
@@ -4357,7 +4348,6 @@ pub(crate) mod tests {
                     parent: Some("e1".into()),
                     state: CallState::Provisional,
                     preview: Some("reading".into()),
-                    outcome: None,
                 },
             }
         );
@@ -4381,15 +4371,14 @@ pub(crate) mod tests {
                     id: "c1".into(),
                     name: "read".into(),
                     parent: Some("e1".into()),
-                    state: CallState::Settled,
-                    preview: Some("reading".into()),
-                    outcome: Some(Outcome {
+                    state: CallState::Settled(Outcome {
                         children: Vec::new(),
                         images: Vec::new(),
                         id: "c1".into(),
                         status: Status::Succeeded,
                         content: "child done".into(),
                     }),
+                    preview: Some("reading".into()),
                 },
             }
         );
@@ -4434,21 +4423,19 @@ pub(crate) mod tests {
         let snapshot = session.attach().await.unwrap().snapshot;
         assert_eq!(snapshot.calls.len(), 2);
         assert_eq!(snapshot.calls[0].id, "e1");
-        assert_eq!(snapshot.calls[0].state, CallState::Settled);
+        assert!(matches!(snapshot.calls[0].state, CallState::Settled(_)));
         assert_eq!(
             snapshot.calls[0]
-                .outcome
-                .as_ref()
+                .outcome()
                 .map(|outcome| outcome.content.as_str()),
             Some("ok")
         );
         assert_eq!(snapshot.calls[1].id, "c1");
         assert_eq!(snapshot.calls[1].parent.as_deref(), Some("e1"));
-        assert_eq!(snapshot.calls[1].state, CallState::Settled);
+        assert!(matches!(snapshot.calls[1].state, CallState::Settled(_)));
         assert_eq!(
             snapshot.calls[1]
-                .outcome
-                .as_ref()
+                .outcome()
                 .map(|outcome| outcome.content.as_str()),
             Some("child done")
         );
@@ -4522,7 +4509,6 @@ pub(crate) mod tests {
                     parent: Some("c1".into()),
                     state: CallState::Provisional,
                     preview: Some(String::new()),
-                    outcome: None,
                 },
             }
         );
@@ -4575,7 +4561,7 @@ pub(crate) mod tests {
             .find(|call| call.id == "c1:1")
             .unwrap();
         assert_eq!(child.state, CallState::Provisional);
-        assert!(child.outcome.is_none());
+        assert!(child.outcome().is_none());
 
         // Next step: calls cleared. A late report for the recorded
         // descendant still drops; then a fresh top-level call
@@ -4639,7 +4625,6 @@ pub(crate) mod tests {
                     parent: Some("c1".into()),
                     state: CallState::Provisional,
                     preview: Some(String::new()),
-                    outcome: None,
                 },
             }
         );
@@ -4742,7 +4727,6 @@ pub(crate) mod tests {
         assert_eq!(attached.snapshot.calls.len(), 1);
         assert_eq!(attached.snapshot.calls[0].id, "e1");
         assert_eq!(attached.snapshot.calls[0].state, CallState::Accepted);
-        assert_eq!(attached.snapshot.calls[0].outcome, None);
 
         // Hold the history read bounded by the snapshot. The read runs
         // off the inbox, so finishing the edit proceeds behind it.
@@ -4810,11 +4794,10 @@ pub(crate) mod tests {
         assert_eq!(live_records[0].entry, tool_outcome("e1"));
 
         let snapshot = session.attach().await.unwrap().snapshot;
-        assert_eq!(snapshot.calls[0].state, CallState::Settled);
+        assert!(matches!(snapshot.calls[0].state, CallState::Settled(_)));
         assert_eq!(
             snapshot.calls[0]
-                .outcome
-                .as_ref()
+                .outcome()
                 .map(|outcome| outcome.content.as_str()),
             Some("ok")
         );

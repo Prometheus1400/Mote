@@ -51,7 +51,6 @@ async fn draw(
             parent: None,
             state: CallState::Accepted,
             preview: None,
-            outcome: None,
         });
         made.push(Call {
             id,

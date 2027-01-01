@@ -242,10 +242,8 @@ fn settled_children(events: &[LiveEvent]) -> Vec<(String, String, String)> {
     events
         .iter()
         .filter_map(|event| match event {
-            LiveEvent::Call { call, .. }
-                if call.parent.is_some() && call.state == mote::contracts::CallState::Settled =>
-            {
-                let outcome = call.outcome.as_ref().expect("settled outcome");
+            LiveEvent::Call { call, .. } if call.parent.is_some() && call.outcome().is_some() => {
+                let outcome = call.outcome().expect("settled outcome");
                 Some((
                     call.id.clone(),
                     call.name.clone(),
@@ -439,8 +437,7 @@ end }"#,
         .iter()
         .filter_map(|event| match event {
             LiveEvent::Call { call, .. }
-                if call.id.starts_with("./watch.lua:")
-                    && call.state == mote::contracts::CallState::Settled =>
+                if call.id.starts_with("./watch.lua:") && call.outcome().is_some() =>
             {
                 Some(call.id.as_str())
             }
