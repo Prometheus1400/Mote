@@ -60,9 +60,10 @@ struct LuaReplyStream {
 
 impl LuaReplyStream {
     async fn call(&self, filter: &ReplyFilterRef, op: &str, text: &str) -> ResultOf<String> {
+        let (generation, cancel) = self.host.generation_scope();
         let request = InvokeRequest::new(
-            self.host.generation(),
-            self.host.cancel_token(),
+            generation,
+            cancel,
             filter.owner.clone(),
             filter.export.clone(),
             CallbackKind::ReplyFilter,

@@ -800,7 +800,7 @@ impl HeadlessCore {
                 let stamp = state
                     .loaded
                     .as_ref()
-                    .map(|loaded| (loaded.host.generation(), loaded.host.cancel_token()));
+                    .map(|loaded| loaded.host.generation_scope());
                 (
                     stamp,
                     state.tools.clone(),
@@ -2082,8 +2082,7 @@ impl HeadlessCore {
             let direct_model = direct_model.clone();
             let report = Arc::clone(&report);
             Box::pin(async move {
-                let generation = loaded.host.generation();
-                let cancel = loaded.host.cancel_token();
+                let (generation, cancel) = loaded.host.generation_scope();
                 let mut services =
                     HostServices::new(generation, cancel.clone(), Arc::new(CharEstimator));
                 services.history = Some(turn.view(through));
@@ -2260,8 +2259,7 @@ impl HeadlessCore {
                     return Ok(());
                 }
                 listener_loaded.events_heard().await;
-                let generation = listener_loaded.host.generation();
-                let cancel = listener_loaded.host.cancel_token();
+                let (generation, cancel) = listener_loaded.host.generation_scope();
                 let mut services =
                     HostServices::new(generation, cancel.clone(), Arc::new(CharEstimator));
                 services.history = Some(view);

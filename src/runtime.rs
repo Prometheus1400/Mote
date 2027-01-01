@@ -233,6 +233,15 @@ impl HostHandle {
         self.state.lock().unwrap().cancel.clone()
     }
 
+    /// The current generation and its token, read under one lock. Use it
+    /// when one operation needs both, so they cannot come from different
+    /// generations. The scope can still retire after it is taken: check
+    /// the generation again where the operation must not outlive it.
+    pub fn generation_scope(&self) -> (Generation, CancelToken) {
+        let guard = self.state.lock().unwrap();
+        (guard.generation, guard.cancel.clone())
+    }
+
     /// Retire the current generation: cancel its token, advance the
     /// generation, and notify the owner. Returns the new generation. The
     /// command channel is unbounded, so the cancellation notice cannot be
@@ -1014,6 +1023,33 @@ mod tests {
                 Box::pin(async move { Ok(value) })
             }
         }
+    }
+
+    #[tokio::test]
+    async fn generation_scope_captured_before_retirement_is_refused() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let host = spawn_owner(GateOwner {
+            gate_rx: None,
+            started_tx: None,
+            drop_tx: None,
+            seen: seen.clone(),
+        });
+        let (generation, cancel) = host.generation_scope();
+        assert_eq!(host.bump_generation(), generation + 1);
+        assert!(cancel.is_cancelled());
+        let (next, fresh) = host.generation_scope();
+        assert_eq!(next, generation + 1);
+        assert!(!fresh.is_cancelled());
+        let req = InvokeRequest::new(
+            generation,
+            cancel,
+            "ghost",
+            "export",
+            CallbackKind::Export,
+            vec![],
+        );
+        assert_eq!(host.invoke(req).await, Err(Fault::Cancelled));
+        assert!(seen.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

@@ -346,8 +346,7 @@ impl LuaSessionBackend {
     }
 
     fn request(&self, export: &str, kind: CallbackKind, args: Vec<JsonValue>) -> InvokeRequest {
-        let generation = self.host.generation();
-        let cancel = self.host.cancel_token();
+        let (generation, cancel) = self.host.generation_scope();
         let mut services = HostServices::new(generation, cancel.clone(), Arc::new(CharEstimator));
         services.store_io = self.store_io.clone();
         services.direct_model = self.direct_model.clone();

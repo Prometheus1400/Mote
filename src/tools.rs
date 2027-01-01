@@ -331,8 +331,7 @@ impl CheckedTools {
         selected_plugin_tools: Vec<(String, String)>,
         options: ToolOptions,
     ) -> CheckedTools {
-        let generation = host.as_ref().map(|host| host.generation());
-        let cancel = host.as_ref().map(|host| host.cancel_token());
+        let (generation, cancel) = host.as_ref().map(|host| host.generation_scope()).unzip();
         let codemode_engine = options
             .codemode_engine
             .unwrap_or_else(|| Arc::new(codemode::QuickJsEngine) as Arc<dyn CodeModeEngine>);
