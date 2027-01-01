@@ -31,38 +31,35 @@ use crate::contracts::{
     Call, CallActivity, CancelToken, Entry, Fault, InvokeOutcome, LiveEvent, Pending, QueueChange,
     Record, ResultOf, WaitKind,
 };
-use crate::extensions::host::{Loaded, UiComponent, UiSurface};
+use crate::extensions::host::Loaded;
 use crate::prompt_history::SavedPrompt;
 use crate::terminal::frontend::clock::{
     Clock, TRANSCRIPT_REFLOW_DEBOUNCE, TranscriptGeometry, TranscriptReflowState,
 };
-use crate::terminal::frontend::composer::{ComposerStyle, parse_composer_style};
 use crate::terminal::frontend::core::{
     Effect, PagePurpose, PageToken, ReplayView, TerminalCore, TranscriptBoundary, TranscriptReplay,
     is_provider_global_shortcut,
 };
 use crate::terminal::frontend::external_editor::ExternalEditor;
 use crate::terminal::frontend::input::{InputEvent, InputSource};
-use crate::terminal::frontend::picker::{
-    PickerStyle, ProviderActionReply, ProviderOverview, parse_picker_style,
-};
+use crate::terminal::frontend::picker::{ProviderActionReply, ProviderOverview};
 use crate::terminal::frontend::program_status::{ProgramStatus, StatusTracker};
 use crate::terminal::frontend::recall::Load;
-use crate::terminal::frontend::render::MessagePrefixes;
-use crate::terminal::frontend::render::markdown::{self, MarkdownStyle};
 use crate::terminal::frontend::session_port::{Attached, SessionPort};
 use crate::terminal::frontend::shown::Stage;
-use crate::terminal::frontend::spacing::{BlockKind, TranscriptStyle, parse_transcript_style};
+use crate::terminal::frontend::spacing::BlockKind;
 use crate::terminal::frontend::styled::{DefaultPalette, StyledLine};
 use crate::terminal::frontend::theme::{
     ColorCapability, ThemeSession, load_preference, save_preference,
 };
 use crate::terminal::frontend::tool_presentation::{self, ToolHistorySummaryState};
 use crate::terminal::frontend::ui::UiBridge;
-use crate::terminal::frontend::views::parse_ui_lines;
 use crate::terminal::frontend::writer::OutputSink;
 use crate::tools::mcp::hub::Overview as McpOverview;
 use crate::user_shell::ShellDone;
+
+#[path = "loop/ui_hooks.rs"]
+mod ui_hooks;
 
 pub const TICK_INTERVAL: Duration = Duration::from_millis(120);
 /// The shortest wait for a timer of a plugin, so that none can keep the loop busy.
@@ -417,201 +414,6 @@ fn resolve_theme(
         Vec::new()
     };
     (session, has_themes, diagnostics)
-}
-
-async fn invoke_ui_callback(
-    host: &Loaded,
-    surface: UiSurface,
-    component: &UiComponent,
-    args: Vec<serde_json::Value>,
-) -> Result<serde_json::Value, UiHookFailure> {
-    let owner = component.owner().map(str::to_string);
-    host.invoke_ui_component(component, args, None)
-        .await
-        .map_err(|fault| UiHookFailure {
-            owner,
-            message: format!("ui.{} callback failed: {fault:?}", surface.as_str()),
-        })
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("{message}")]
-struct UiHookFailure {
-    owner: Option<String>,
-    message: String,
-}
-
-fn invalid_ui_output(
-    surface: UiSurface,
-    owner: Option<&str>,
-    error: anyhow::Error,
-) -> UiHookFailure {
-    UiHookFailure {
-        owner: owner.map(str::to_string),
-        message: format!(
-            "ui.{} callback returned invalid data: {error:#}",
-            surface.as_str()
-        ),
-    }
-}
-
-fn apply_ui_load<T>(
-    host: &Loaded,
-    result: Result<Option<T>, UiHookFailure>,
-    fallback: T,
-    warnings: &mut Vec<String>,
-) -> T {
-    match result {
-        Ok(Some(value)) => value,
-        Ok(None) => fallback,
-        Err(failure) => {
-            host.report_diagnostic(failure.owner.as_deref(), failure.message.clone());
-            warnings.push(failure.message);
-            fallback
-        }
-    }
-}
-
-fn apply_ui_option<T>(
-    host: &Loaded,
-    result: Result<Option<T>, UiHookFailure>,
-    warnings: &mut Vec<String>,
-) -> Option<T> {
-    match result {
-        Ok(value) => value,
-        Err(failure) => {
-            host.report_diagnostic(failure.owner.as_deref(), failure.message.clone());
-            warnings.push(failure.message);
-            None
-        }
-    }
-}
-
-async fn load_ui_markdown_style(host: &Loaded) -> Result<Option<MarkdownStyle>, UiHookFailure> {
-    let surface = UiSurface::Markdown;
-    let Some(component) = host.ui_component(surface) else {
-        return Ok(None);
-    };
-    let owner = component.owner().map(str::to_string);
-    let value = invoke_ui_callback(
-        host,
-        surface,
-        &component,
-        vec![serde_json::json!({ "surface": surface.as_str() })],
-    )
-    .await?;
-    markdown::parse_style_choices(&value)
-        .map(Some)
-        .map_err(|error| invalid_ui_output(surface, owner.as_deref(), error))
-}
-
-async fn load_ui_transcript_style(host: &Loaded) -> Result<Option<TranscriptStyle>, UiHookFailure> {
-    let surface = UiSurface::Transcript;
-    let Some(component) = host.ui_component(surface) else {
-        return Ok(None);
-    };
-    let owner = component.owner().map(str::to_string);
-    let value = invoke_ui_callback(
-        host,
-        surface,
-        &component,
-        vec![serde_json::json!({ "surface": surface.as_str() })],
-    )
-    .await?;
-    parse_transcript_style(&value)
-        .map(Some)
-        .map_err(|error| invalid_ui_output(surface, owner.as_deref(), error))
-}
-
-async fn load_ui_message_prefixes(host: &Loaded) -> Result<Option<MessagePrefixes>, UiHookFailure> {
-    let surface = UiSurface::Messages;
-    let Some(component) = host.ui_component(surface) else {
-        return Ok(None);
-    };
-    let owner = component.owner().map(str::to_string);
-    let mut prefix = Vec::new();
-    for role in ["user", "assistant", "message"] {
-        let value = invoke_ui_callback(
-            host,
-            surface,
-            &component,
-            vec![serde_json::json!({ "role": role })],
-        )
-        .await?;
-        let lines = parse_ui_lines(&value)
-            .map_err(|error| invalid_ui_output(surface, owner.as_deref(), error))?;
-        prefix.push(lines);
-    }
-    // A look may not know this role, and an unmarked message would pass for
-    // an answer.
-    let message = prefix
-        .pop()
-        .filter(|lines| !lines.is_empty())
-        .unwrap_or_else(super::render::agent_message_prefix);
-    let assistant = prefix.pop().unwrap_or_default();
-    let user = prefix.pop().unwrap_or_default();
-    Ok(Some(MessagePrefixes {
-        user,
-        assistant,
-        message,
-    }))
-}
-
-async fn load_ui_thinking_prefix(host: &Loaded) -> Result<Option<Vec<StyledLine>>, UiHookFailure> {
-    let surface = UiSurface::Messages;
-    let Some(component) = host.ui_component(surface) else {
-        return Ok(None);
-    };
-    let owner = component.owner().map(str::to_string);
-    let value = invoke_ui_callback(
-        host,
-        surface,
-        &component,
-        vec![serde_json::json!({ "role": "thinking" })],
-    )
-    .await?;
-    if value.is_null() {
-        return Ok(None);
-    }
-    let lines = parse_ui_lines(&value)
-        .map_err(|error| invalid_ui_output(surface, owner.as_deref(), error))?;
-    Ok((!lines.is_empty()).then_some(lines))
-}
-
-async fn load_ui_composer_style(host: &Loaded) -> Result<Option<ComposerStyle>, UiHookFailure> {
-    let surface = UiSurface::Composer;
-    let Some(component) = host.ui_component(surface) else {
-        return Ok(None);
-    };
-    let owner = component.owner().map(str::to_string);
-    let value = invoke_ui_callback(
-        host,
-        surface,
-        &component,
-        vec![serde_json::json!({ "surface": surface.as_str() })],
-    )
-    .await?;
-    parse_composer_style(&value)
-        .map(Some)
-        .map_err(|error| invalid_ui_output(surface, owner.as_deref(), error))
-}
-
-async fn load_ui_picker_style(host: &Loaded) -> Result<Option<PickerStyle>, UiHookFailure> {
-    let surface = UiSurface::Picker;
-    let Some(component) = host.ui_component(surface) else {
-        return Ok(None);
-    };
-    let owner = component.owner().map(str::to_string);
-    let value = invoke_ui_callback(
-        host,
-        surface,
-        &component,
-        vec![serde_json::json!({ "surface": surface.as_str() })],
-    )
-    .await?;
-    parse_picker_style(&value)
-        .map(Some)
-        .map_err(|error| invalid_ui_output(surface, owner.as_deref(), error))
 }
 
 fn apply_theme_palette(sink: &mut impl OutputSink, theme: &ThemeSession, has_themes: bool) {
@@ -1020,60 +822,15 @@ where
         let current_ui_key = current_host.as_ref().map(|loaded| loaded.ui_revision());
         if !ui_hooks_loaded || ui_hooks_key != current_ui_key {
             thinking_prefix_loaded = false;
-            let (style, prefixes, composer_style, picker_style, transcript_style, warnings) =
-                if let Some(loaded) = current_host.as_deref() {
-                    let mut warnings = Vec::new();
-                    let transcript_style = apply_ui_load(
-                        loaded,
-                        load_ui_transcript_style(loaded).await,
-                        TranscriptStyle::default(),
-                        &mut warnings,
-                    );
-                    let style = apply_ui_load(
-                        loaded,
-                        load_ui_markdown_style(loaded).await,
-                        MarkdownStyle::default(),
-                        &mut warnings,
-                    );
-                    let prefixes = apply_ui_load(
-                        loaded,
-                        load_ui_message_prefixes(loaded).await,
-                        MessagePrefixes::default(),
-                        &mut warnings,
-                    );
-                    let composer_style = apply_ui_option(
-                        loaded,
-                        load_ui_composer_style(loaded).await,
-                        &mut warnings,
-                    );
-                    let picker_style =
-                        apply_ui_option(loaded, load_ui_picker_style(loaded).await, &mut warnings);
-                    (
-                        style,
-                        prefixes,
-                        composer_style,
-                        picker_style,
-                        transcript_style,
-                        warnings,
-                    )
-                } else {
-                    (
-                        MarkdownStyle::default(),
-                        MessagePrefixes::default(),
-                        None,
-                        None,
-                        TranscriptStyle::default(),
-                        Vec::new(),
-                    )
-                };
+            let styles = ui_hooks::load(current_host.as_deref()).await;
             ui_hooks_loaded = true;
             ui_hooks_key = current_ui_key;
-            let style_changed = core.set_markdown_style(style);
-            let prefix_changed = core.set_message_prefixes(prefixes);
-            let composer_changed = core.set_composer_style(composer_style);
-            let picker_changed = core.set_picker_style(picker_style);
-            let transcript_changed = core.set_transcript_style(transcript_style);
-            history_summary.set_gap(transcript_style.gap);
+            let style_changed = core.set_markdown_style(styles.markdown);
+            let prefix_changed = core.set_message_prefixes(styles.messages);
+            let composer_changed = core.set_composer_style(styles.composer);
+            let picker_changed = core.set_picker_style(styles.picker);
+            let transcript_changed = core.set_transcript_style(styles.transcript);
+            history_summary.set_gap(styles.transcript.gap);
             if style_changed
                 || prefix_changed
                 || composer_changed
@@ -1082,24 +839,16 @@ where
             {
                 pending_effects.push(core.render_live());
             }
-            if !warnings.is_empty() {
-                pending_effects.extend(
-                    core.notify_text(NoticeLevel::Warning, format!("ui: {}", warnings.join("; "))),
-                );
+            if !styles.warnings.is_empty() {
+                pending_effects.extend(core.notify_text(
+                    NoticeLevel::Warning,
+                    format!("ui: {}", styles.warnings.join("; ")),
+                ));
             }
         }
         if core.thinking_visible() && !thinking_prefix_loaded {
             thinking_prefix_loaded = true;
-            let mut warnings = Vec::new();
-            let prefix = match current_host.as_deref() {
-                Some(loaded) => apply_ui_load(
-                    loaded,
-                    load_ui_thinking_prefix(loaded).await,
-                    super::render::thinking_prefix(),
-                    &mut warnings,
-                ),
-                None => super::render::thinking_prefix(),
-            };
+            let (prefix, warnings) = ui_hooks::thinking_prefix(current_host.as_deref()).await;
             core.set_thinking_prefix(prefix);
             if !warnings.is_empty() {
                 pending_effects.extend(
