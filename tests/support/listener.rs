@@ -5,6 +5,10 @@ use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
+use std::time::Duration;
+
+/// How long the accept loop rests when no connection is waiting.
+const IDLE: Duration = Duration::from_millis(2);
 
 /// Whether the listener is being dropped. A handler that waits for its client
 /// checks it, so that the wait ends with the listener.
@@ -36,6 +40,10 @@ impl Listener {
     pub fn start(handler: impl Fn(&mut TcpStream, &Stop) + Send + Sync + 'static) -> Listener {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let addr = listener.local_addr().unwrap();
+        // Polled, so that ending the loop needs nothing from the network. A
+        // connection made only to wake it can fail, as when ports run out, and
+        // the drop would then wait forever.
+        listener.set_nonblocking(true).expect("poll the listener");
         let stop = Stop(Arc::new(AtomicBool::new(false)));
         let accept = {
             let (handler, stop) = (Arc::new(handler), stop.clone());
@@ -56,9 +64,6 @@ impl Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         self.stop.0.store(true, Ordering::SeqCst);
-        // The accept loop is blocked until a connection comes. This one ends it,
-        // and the loop checks `stop` before it serves anything.
-        let _ = TcpStream::connect(self.addr);
         let Some(accept) = self.accept.take() else {
             return;
         };
@@ -79,11 +84,15 @@ fn accept(
     stop: &Stop,
 ) -> Vec<Connection> {
     let mut connections = Vec::new();
-    for accepted in listener.incoming() {
-        if stop.stopping() {
-            break;
+    while !stop.stopping() {
+        let Ok((stream, _)) = listener.accept() else {
+            std::thread::sleep(IDLE);
+            continue;
+        };
+        // Some systems pass the listener's mode on to what it accepts.
+        if stream.set_nonblocking(false).is_err() {
+            continue;
         }
-        let Ok(stream) = accepted else { continue };
         let Ok(socket) = stream.try_clone() else {
             continue;
         };
