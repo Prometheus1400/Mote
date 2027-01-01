@@ -210,6 +210,25 @@ pub enum GoProtocol {
     Messages,
 }
 
+impl GoProtocol {
+    /// Every protocol Mote speaks, in the order used when a model does not
+    /// name a usable recommendation.
+    const ORDERED: [GoProtocol; 3] = [
+        GoProtocol::ChatCompletions,
+        GoProtocol::Responses,
+        GoProtocol::Messages,
+    ];
+
+    /// The key of this protocol in a discovery item's `api` object.
+    fn discovery_key(self) -> &'static str {
+        match self {
+            GoProtocol::ChatCompletions => "chat-completions",
+            GoProtocol::Responses => "responses",
+            GoProtocol::Messages => "messages",
+        }
+    }
+}
+
 /// Effort behavior of one Go model on its native protocol.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoEffortSpec {
@@ -267,13 +286,19 @@ impl GoModelSpec {
             return None;
         }
         let apis = item.get("api")?.as_object()?;
-        let supported = ["chat-completions", "responses", "messages"];
-        let recommended = item.get("recommended_api").and_then(Value::as_str);
-        let key = match recommended {
-            Some(rec) if supported.contains(&rec) && apis.contains_key(rec) => rec,
-            _ => supported.iter().copied().find(|p| apis.contains_key(*p))?,
-        };
-        if key == "chat-completions"
+        let offered = |protocol: &GoProtocol| apis.contains_key(protocol.discovery_key());
+        let recommended = item
+            .get("recommended_api")
+            .and_then(Value::as_str)
+            .and_then(|rec| {
+                GoProtocol::ORDERED
+                    .into_iter()
+                    .find(|p| p.discovery_key() == rec)
+            })
+            .filter(offered);
+        let protocol = recommended.or_else(|| GoProtocol::ORDERED.into_iter().find(offered))?;
+        let key = protocol.discovery_key();
+        if protocol == GoProtocol::ChatCompletions
             && apis
                 .get(key)?
                 .get("compatibility")
@@ -285,11 +310,6 @@ impl GoModelSpec {
         }
         let base_url = apis.get(key)?.get("base_url")?.as_str()?;
         validate_go_base_url(base_url).ok()?;
-        let protocol = match key {
-            "chat-completions" => GoProtocol::ChatCompletions,
-            "responses" => GoProtocol::Responses,
-            _ => GoProtocol::Messages,
-        };
         let base_url = base_url.trim_end_matches('/').to_string();
 
         let limit = item.get("limit").and_then(Value::as_object);
@@ -983,6 +1003,101 @@ mod tests {
         model["id"] = json!("bad model");
         assert!(GoModelSpec::from_discovery(&model).is_none());
         assert!(parse_models_text(b"not json").is_err());
+    }
+
+    #[test]
+    fn discovery_picks_protocol_by_recommendation_then_fallback_order() {
+        let all = ["chat-completions", "responses", "messages"];
+        let item = |recommended: Option<&str>, apis: &[&str], reasoning_field: Option<&str>| {
+            let mut item = json!({"id": "model", "type": "chat", "api": {}});
+            if let Some(rec) = recommended {
+                item["recommended_api"] = json!(rec);
+            }
+            for api in apis {
+                let mut entry = json!({"base_url": OPENAI_GO_BASE_URL});
+                if let Some(field) = reasoning_field {
+                    entry["compatibility"] = json!({"reasoning_field": field});
+                }
+                item["api"][*api] = entry;
+            }
+            item
+        };
+        let cases: &[(Option<&str>, &[&str], Option<&str>, Option<GoProtocol>)] = &[
+            (Some("responses"), &all, None, Some(GoProtocol::Responses)),
+            (Some("messages"), &all, None, Some(GoProtocol::Messages)),
+            (
+                Some("chat-completions"),
+                &all,
+                None,
+                Some(GoProtocol::ChatCompletions),
+            ),
+            // A recommendation the item does not offer falls back in order.
+            (
+                Some("messages"),
+                &["chat-completions", "responses"],
+                None,
+                Some(GoProtocol::ChatCompletions),
+            ),
+            (
+                Some("responses"),
+                &["messages"],
+                None,
+                Some(GoProtocol::Messages),
+            ),
+            // Unknown or missing recommendations fall back in order.
+            (
+                Some("legacy"),
+                &["responses", "messages"],
+                None,
+                Some(GoProtocol::Responses),
+            ),
+            (
+                None,
+                &["messages", "responses"],
+                None,
+                Some(GoProtocol::Responses),
+            ),
+            (None, &["messages"], None, Some(GoProtocol::Messages)),
+            // Nothing supported gives no model.
+            (None, &["legacy"], None, None),
+            (Some("legacy"), &["legacy"], None, None),
+            // Reasoning fields are checked only for a selected Chat Completions protocol.
+            (
+                Some("chat-completions"),
+                &["chat-completions"],
+                Some("reasoning"),
+                Some(GoProtocol::ChatCompletions),
+            ),
+            (
+                Some("chat-completions"),
+                &["chat-completions"],
+                Some("reasoning_content"),
+                Some(GoProtocol::ChatCompletions),
+            ),
+            (
+                Some("chat-completions"),
+                &["chat-completions"],
+                Some("mystery"),
+                None,
+            ),
+            (
+                Some("responses"),
+                &["chat-completions", "responses"],
+                Some("mystery"),
+                Some(GoProtocol::Responses),
+            ),
+            (
+                Some("messages"),
+                &["messages"],
+                Some("mystery"),
+                Some(GoProtocol::Messages),
+            ),
+        ];
+        for (recommended, apis, reasoning_field, expected) in cases {
+            let item = item(*recommended, apis, *reasoning_field);
+            let selected = GoModelSpec::from_discovery(&item).map(|spec| spec.protocol);
+            assert_eq!(selected, *expected, "{item}");
+        }
     }
 
     #[test]
