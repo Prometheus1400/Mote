@@ -475,7 +475,9 @@ mod tests {
             .collect()
     }
 
-    #[tokio::test]
+    /// Time is paused, so each sleep here returns once delivery has nothing
+    /// left to do and is parked, which is when it waits for retirement.
+    #[tokio::test(start_paused = true)]
     async fn many_deliveries_wait_for_retirement_once() {
         let output = Arc::new(Mutex::new(Output::default()));
         let arrived = Arc::new(Notify::new());
@@ -500,6 +502,7 @@ mod tests {
             output.lock().unwrap().line(Stream::Stdout, "a");
             arrived.notify_one();
             assert_eq!(hears.recv().await, Some(true));
+            tokio::time::sleep(GATHER * 10).await;
         }
         retired.cancel();
         tokio::time::timeout(Duration::from_secs(10), delivery)
