@@ -55,7 +55,6 @@
 
 use anyhow::Context as _;
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -73,6 +72,10 @@ use crate::contracts::{
 };
 use crate::tools::discovery;
 use crate::tools::head_tail::HeadTailBuffer;
+
+mod bindings;
+
+type Resolvers<'js> = Arc<Mutex<HashMap<u64, (Function<'js>, Function<'js>)>>>;
 
 pub const CODEMODE_TOOL_NAME: &str = "codemode";
 
@@ -424,86 +427,6 @@ async fn drain(mut set: JoinSet<()>, stop: &CancelToken) {
     }
 }
 
-/// Admission state behind one `tools.<name>` binding. Holds no
-/// JS context: `admit` receives the `Ctx` as an injected callback
-/// parameter, so retaining the JS function cannot retain the
-/// context (or, through it, the runtime).
-struct ToolBinding<'js> {
-    resolvers: Arc<Mutex<HashMap<u64, (Function<'js>, Function<'js>)>>>,
-    next_seq: Arc<AtomicU64>,
-    closed: Arc<AtomicBool>,
-    joinset: Arc<Mutex<JoinSet<()>>>,
-    completion_tx: tokio::sync::mpsc::UnboundedSender<Completion>,
-    tools: Arc<dyn Tools>,
-    inside: ToolContext,
-    admission_token: CancelToken,
-    stop_token: CancelToken,
-    name: String,
-}
-
-impl<'js> ToolBinding<'js> {
-    fn admit(
-        &self,
-        ctx: Ctx<'js>,
-        args: Opt<JsValue<'js>>,
-    ) -> Result<Promise<'js>, rquickjs::Error> {
-        let (promise, resolve, reject) = Promise::new(&ctx)?;
-        let seq = self.next_seq.fetch_add(1, Ordering::SeqCst);
-        let refusal = if self.closed.load(Ordering::SeqCst) {
-            Some("code mode child admission is closed")
-        } else if self.admission_token.is_cancelled() || self.stop_token.is_cancelled() {
-            Some("code mode cancelled")
-        } else if tokio::runtime::Handle::try_current().is_err() {
-            Some("code mode requires a tokio runtime")
-        } else {
-            None
-        };
-        if let Some(reason) = refusal {
-            let _ = reject.call::<_, ()>((reason.to_string(),));
-            return Ok(promise);
-        }
-        // Native JSON serialization: cyclic or otherwise
-        // unserializable arguments are rejected here, before
-        // admission, rather than expanded or silently nulled.
-        let args_string = match &args.0 {
-            Some(value) => match stringify_value(&ctx, value) {
-                Ok(text) => text,
-                Err(reason) => {
-                    let _ = reject.call::<_, ()>((format!("{reason:#}"),));
-                    return Ok(promise);
-                }
-            },
-            None => "null".to_string(),
-        };
-        self.resolvers
-            .lock()
-            .unwrap()
-            .insert(seq, (resolve, reject));
-        // Admission is the spawn: the child work starts now, at
-        // JS call time (its id is minted inside `invoke_child`,
-        // on the spawned task), whether or not the returned
-        // promise is ever awaited. The task's only way back is
-        // its `Reply`, so it holds no JS values and no resolver
-        // handles — no reference cycles through the JS heap.
-        let inside = self.inside.clone();
-        let name = self.name.clone();
-        let reply = Reply {
-            seq,
-            data: None,
-            completion_tx: self.completion_tx.clone(),
-        };
-        let tools = Arc::clone(&self.tools);
-        self.joinset.lock().unwrap().spawn(
-            async move {
-                let outcome = tools.invoke_child(inside, name, args_string).await;
-                reply.send(&outcome);
-            }
-            .in_current_span(),
-        );
-        Ok(promise)
-    }
-}
-
 /// Everything below runs on the dedicated blocking thread, driven
 /// by that thread's private runtime. Returns the script outcome
 /// plus collected `output(...)` lines as plain owned data.
@@ -561,79 +484,24 @@ async fn run_on_blocking_thread(
     let scripted = context
         .async_with(async move |ctx| {
             #[expect(clippy::arc_with_non_send_sync, reason = "the script engine keeps these on one thread at a time, under its runtime lock")]
-            let resolvers: Arc<Mutex<HashMap<u64, (Function<'_>, Function<'_>)>>> =
-                Arc::new(Mutex::new(HashMap::new()));
+            let resolvers: Resolvers<'_> = Arc::new(Mutex::new(HashMap::new()));
             let next_seq = Arc::new(AtomicU64::new(1));
 
-            // `tools` object: one admitting function per listed name.
-            let tools_obj = match Object::new(ctx.clone()) {
-                Ok(obj) => obj,
-                Err(err) => {
-                    return ScriptOutcome::Failed(format!("tools object unavailable: {err}"));
-                }
+            let setup = bindings::Setup {
+                catalog,
+                resolvers: &resolvers,
+                next_seq: &next_seq,
+                closed: &closed_root,
+                joinset: &joinset_root,
+                completion_tx: &completion_tx,
+                tools: &tools,
+                inside: &inside,
+                admission_token: &cancel_token,
+                stop_token: &stop_token_root,
+                outputs: &outputs_root,
             };
-            let catalog = Rc::new(catalog);
-            for def in &catalog.tools {
-                let name = def.name.clone();
-                let binding_name = name.clone();
-                // The context arrives as an injected callback
-                // parameter per call (see `ToolBinding::admit`) —
-                // never captured — so a tool function retained by
-                // script (e.g. `globalThis.saved = tools.read`)
-                // holds no Ctx clone that could keep the runtime
-                // alive past teardown.
-                let binding = ToolBinding {
-                    resolvers: Arc::clone(&resolvers),
-                    next_seq: Arc::clone(&next_seq),
-                    closed: Arc::clone(&closed_root),
-                    joinset: Arc::clone(&joinset_root),
-                    completion_tx: completion_tx.clone(),
-                    tools: Arc::clone(&tools),
-                    inside: inside.clone(),
-                    admission_token: cancel_token.clone(),
-                    stop_token: stop_token_root.clone(),
-                    name,
-                };
-                let make_tool = move |ctx, args| binding.admit(ctx, args);
-                if let Err(err) =
-                    tools_obj.set(binding_name.as_str(), Function::new(ctx.clone(), make_tool))
-                {
-                    return ScriptOutcome::Failed(format!("tools binding unavailable: {err}"));
-                }
-            }
-
-            let globals = ctx.globals();
-            if let Err(err) = globals.set("tools", tools_obj) {
-                return ScriptOutcome::Failed(format!("tools global unavailable: {err}"));
-            }
-            let described = Rc::clone(&catalog);
-            let describe = move |ctx, name| describe_call(&described, ctx, name);
-            if let Err(err) = Function::new(ctx.clone(), describe)
-                .and_then(|describe| globals.set("describe", describe))
-            {
-                return ScriptOutcome::Failed(format!("describe global unavailable: {err}"));
-            }
-            let searched = Rc::clone(&catalog);
-            let search = move |ctx, query, options| search_call(&searched, ctx, query, options);
-            if let Err(err) = Function::new(ctx.clone(), search)
-                .and_then(|search| globals.set("search", search))
-            {
-                return ScriptOutcome::Failed(format!("search global unavailable: {err}"));
-            }
-            let outputs_call = Arc::clone(&outputs_root);
-            let record_output = move |ctx, args| {
-                record_output_value(Arc::clone(&outputs_call), ctx, args)
-            };
-            if let Err(err) = globals.set(
-                "output",
-                match Function::new(ctx.clone(), record_output) {
-                    Ok(func) => func,
-                    Err(err) => {
-                        return ScriptOutcome::Failed(format!("output helper unavailable: {err}"));
-                    }
-                },
-            ) {
-                return ScriptOutcome::Failed(format!("output global unavailable: {err}"));
+            if let Err(error) = setup.install(ctx.clone()) {
+                return ScriptOutcome::Failed(format!("{error:#}"));
             }
 
             let wrapped = format!("(async () => {{\n{code}\n}})()");
@@ -744,12 +612,10 @@ async fn run_on_blocking_thread(
     // The script has settled and runs no more jobs, so nothing writes here again.
     let outputs = std::mem::take(&mut *outputs.lock().unwrap());
 
-    // Teardown: drop the globals holding the tool/output closures
-    // (which capture Ctx clones) and sweep unreachable cycles
-    // (pending child promises and their reactions) before the
-    // context and runtime are freed — otherwise the closures'
-    // captured contexts keep the runtime's GC list non-empty at
-    // free time.
+    // Teardown: drop globals holding the tool/output closures and
+    // clear resolver handles before sweeping unreachable cycles
+    // (pending child promises and their reactions), then free the
+    // context and runtime.
     context
         .with(|ctx| {
             let globals = ctx.globals();
