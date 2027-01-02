@@ -2338,6 +2338,43 @@ mod tests {
     }
 
     #[test]
+    fn images_that_want_one_number_are_both_sent_and_both_again_after_a_rebuild() {
+        if !color::runs_with_color(
+            module_path!(),
+            "images_that_want_one_number_are_both_sent_and_both_again_after_a_rebuild",
+        ) {
+            return;
+        }
+        let mut digest = [0x5a; 32];
+        let first = graphics::placed_with_digest(digest, b"first picture");
+        digest[31] = 0;
+        let second = graphics::placed_with_digest(digest, b"second picture");
+        assert_ne!(first.token(), second.token());
+        let rows = [&first, &second].map(|placed| {
+            StyledLine::new(vec![styled::Span::new(
+                placed.row(0),
+                styled::Token::new(placed.token()),
+            )])
+        });
+
+        let (backend, written) = tracked_backend();
+        let mut sink = RatatuiSink::with_backend(backend, 2, &[], false).unwrap();
+        // How often each picture was sent, by its bytes as the terminal gets them.
+        let sent = || {
+            let bytes = written_bytes(&written);
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            ["Zmlyc3QgcGljdHVyZQ==", "c2Vjb25kIHBpY3R1cmU="]
+                .map(|picture| text.matches(picture).count())
+        };
+        sink.commit_styled(&rows).unwrap();
+        sink.commit_styled(&rows).unwrap();
+        assert_eq!(sent(), [1, 1]);
+
+        sink.replace_styled(&rows).unwrap();
+        assert_eq!(sent(), [2, 2]);
+    }
+
+    #[test]
     fn sink_starts_and_resizes_without_any_cursor_query() {
         // Regression: RatatuiSink::new propagated the inline
         // viewport's ESC[6n timeout (two seconds, then fatal) for

@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
+use anyhow::Context as _;
 use base64::Engine as _;
 use image::ImageFormat;
 use image::imageops::FilterType;
@@ -32,6 +33,8 @@ const DIACRITICS: [char; 30] = [
 pub const MAX_ROWS: u16 = DIACRITICS.len() as u16;
 /// The token of a span of placeholders is this and the image's number.
 const TOKEN_PREFIX: &str = "image:";
+/// The largest number of an image: the 24 bits of the colour that names it.
+const LAST_ID: u32 = 0x00ff_ffff;
 /// Largest file read for showing.
 const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
 
@@ -134,8 +137,44 @@ type Key = (PathBuf, u64, Option<SystemTime>, u16, u16, u16, u16);
 #[derive(Default)]
 struct Images {
     placed: HashMap<Key, Placed>,
-    /// The bytes that give the terminal each image, by its number.
-    transfers: HashMap<u32, Arc<[u8]>>,
+    /// What each number stands for. A number never moves to another picture
+    /// while the process runs, because rows that show it may be anywhere in
+    /// scrollback.
+    transfers: HashMap<u32, Transfer>,
+}
+
+struct Transfer {
+    /// The SHA-256 of the picture and its size, which tells apart two
+    /// pictures that would take the same number.
+    digest: [u8; 32],
+    /// The bytes that give the terminal the picture.
+    command: Arc<[u8]>,
+}
+
+impl Images {
+    /// The number of the picture with this digest, whose `command` is kept
+    /// the first time. It starts from the content, so that another run in the
+    /// same terminal gives old scrollback no other picture. A number that
+    /// another picture holds is passed over for the next free one.
+    fn number(
+        &mut self,
+        digest: [u8; 32],
+        command: impl FnOnce(u32) -> Vec<u8>,
+    ) -> anyhow::Result<u32> {
+        let preferred = u32::from_be_bytes([0, digest[0], digest[1], digest[2]]).max(1);
+        let id = std::iter::successors(Some(preferred), |id| Some(id % LAST_ID + 1))
+            .take(LAST_ID as usize)
+            .find(|id| {
+                let held = self.transfers.get(id);
+                held.is_none_or(|held| held.digest == digest)
+            })
+            .context("no image number is free")?;
+        self.transfers.entry(id).or_insert_with(|| Transfer {
+            digest,
+            command: command(id).into(),
+        });
+        Ok(id)
+    }
 }
 
 fn images() -> std::sync::MutexGuard<'static, Images> {
@@ -146,7 +185,23 @@ fn images() -> std::sync::MutexGuard<'static, Images> {
 
 /// What to write so that the terminal can draw the placeholders of `id`.
 pub fn transfer(id: u32) -> Option<Arc<[u8]>> {
-    images().transfers.get(&id).cloned()
+    images()
+        .transfers
+        .get(&id)
+        .map(|held| Arc::clone(&held.command))
+}
+
+/// A placed picture with a chosen digest, so that a test can make two of them
+/// want the same number. `png` stands for the picture.
+#[cfg(test)]
+pub(crate) fn placed_with_digest(digest: [u8; 32], png: &[u8]) -> Placed {
+    let (columns, rows) = (1, 1);
+    let id = images().number(digest, |id| command(id, columns, rows, png));
+    Placed {
+        id: id.expect("a number is free"),
+        columns,
+        rows,
+    }
 }
 
 /// Cells for an image of `width` by `height` pixels, within `columns` and
@@ -226,15 +281,11 @@ pub fn place(path: &Path, cell: Cell, columns: u16, rows: u16) -> anyhow::Result
     hash.update(&png);
     hash.update(columns.to_be_bytes());
     hash.update(rows.to_be_bytes());
-    let digest = hash.finalize();
-    // The number comes from the content, so that another run in the same
-    // terminal gives old scrollback no other picture.
-    let id = u32::from_be_bytes([0, digest[0], digest[1], digest[2]]).max(1);
-    let placed = Placed { id, columns, rows };
     let mut images = images();
-    images
-        .transfers
-        .insert(id, command(id, columns, rows, &png).into());
+    let id = images.number(hash.finalize().into(), |id| {
+        command(id, columns, rows, &png)
+    })?;
+    let placed = Placed { id, columns, rows };
     images.placed.insert(key, placed.clone());
     Ok(placed)
 }
@@ -268,6 +319,32 @@ mod tests {
         assert_eq!(fit(1600, 800, cell, 60, 30), (60, 15));
         assert_eq!(fit(800, 1600, cell, 60, 10), (10, 10));
         assert_eq!(fit(1, 1, cell, 60, 12), (1, 1));
+    }
+
+    #[test]
+    fn pictures_that_would_share_a_number_each_keep_their_own() {
+        // Pictures whose digests start alike, which would all take `first`.
+        let digest = |first: u8, last: u8| {
+            let mut digest = [first; 32];
+            digest[31] = last;
+            digest
+        };
+        let mut images = Images::default();
+        let mut number = |first, last| {
+            let id = images.number(digest(first, last), |_| vec![first, last]);
+            let id = id.unwrap();
+            (id, images.transfers[&id].command.to_vec())
+        };
+        // The highest number is followed by the lowest.
+        assert_eq!(number(0xff, 1), (LAST_ID, vec![0xff, 1]));
+        assert_eq!(number(0xff, 2), (1, vec![0xff, 2]));
+        // 0 is no number, and the 1 it would become is taken by now.
+        assert_eq!(number(0, 3), (2, vec![0, 3]));
+        // A picture seen again keeps its number and its transfer.
+        assert_eq!(number(0xff, 1), (LAST_ID, vec![0xff, 1]));
+        assert_eq!(number(0xff, 2), (1, vec![0xff, 2]));
+        assert_eq!(number(0, 3), (2, vec![0, 3]));
+        assert_eq!(images.transfers.len(), 3);
     }
 
     #[test]
