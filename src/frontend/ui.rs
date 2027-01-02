@@ -560,12 +560,7 @@ pub fn render_status_frame(
     if left.is_empty() && right.is_empty() {
         return Vec::new();
     }
-    let spans_width = |spans: &[Span]| -> usize {
-        spans
-            .iter()
-            .map(|span| super::styled::display_width(&span.text))
-            .sum()
-    };
+    let spans_width = super::styled::spans_width;
     // Column 0 stays empty; content starts at column 1.
     let inner = width.saturating_sub(1).max(1);
     let left_width = spans_width(&left);
@@ -606,33 +601,7 @@ pub fn render_status_frame(
 }
 
 fn clip_footer_line(line: StyledLine, width: usize) -> StyledLine {
-    let mut used = 0usize;
-    let mut spans = Vec::new();
-    'outer: for span in line.spans {
-        let mut text = String::new();
-        for ch in span.text.chars() {
-            use unicode_width::UnicodeWidthChar as _;
-            let w = if ch.is_control() {
-                1
-            } else {
-                ch.width().unwrap_or(0)
-            };
-            if w > 0 && used + w > width {
-                if !text.is_empty() {
-                    spans.push(Span {
-                        text,
-                        ..span.clone()
-                    });
-                }
-                break 'outer;
-            }
-            used += w;
-            text.push(ch);
-        }
-        if !text.is_empty() {
-            spans.push(Span { text, ..span });
-        }
-    }
+    let spans = super::styled::truncate_spans(&line.spans, width, false);
     StyledLine { spans, ..line }
 }
 
@@ -2368,6 +2337,48 @@ mod tests {
         assert_eq!(phase_label(Phase::Cancelling, false), "cancelling");
         assert_eq!(phase_label(Phase::Running, false), "running");
         assert_eq!(phase_label(Phase::Closing, false), "closing");
+    }
+
+    #[test]
+    fn footer_clipping_keeps_joined_emoji_whole_and_sanitizes_controls() {
+        use super::super::styled::{Alignment, StyledLine, Token};
+        use super::{Span, clip_footer_line};
+
+        let line = StyledLine::new(vec![
+            Span::new("👩‍", Token::new("text.primary")),
+            Span::new("💻x\u{1b}[31m", Token::new("accent")),
+        ])
+        .with_alignment(Alignment::Right);
+        let clipped = clip_footer_line(line, 2);
+        assert_eq!(clipped.plain_text(), "👩‍💻");
+        assert_eq!(clipped.alignment, Alignment::Right);
+
+        let clipped = clip_footer_line(StyledLine::new(vec![Span::plain("a\u{1b}[31mb")]), 2);
+        assert_eq!(clipped.plain_text(), "ab");
+        assert_eq!(super::super::styled::spans_width(&clipped.spans), 2);
+    }
+
+    #[test]
+    fn footer_clipping_at_zero_and_one_width_keeps_right_status_bounded() {
+        use super::{
+            StatusDisplay, StatusField, StatusItem, StatusPresentation, render_status_frame,
+        };
+
+        let presentation = StatusPresentation {
+            left: vec![StatusItem::new(StatusField::Cwd)],
+            right: vec![StatusItem::new(StatusField::Model)],
+            ..StatusPresentation::default()
+        };
+        let display = StatusDisplay {
+            cwd: Some("👩‍💻working-directory".to_string()),
+            model: Some("right-status".to_string()),
+            ..StatusDisplay::default()
+        };
+        for (width, expected) in [(0, " "), (1, " "), (4, " rig")] {
+            let rows = render_status_frame(&presentation, &display, width);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].plain_text(), expected);
+        }
     }
 
     #[test]

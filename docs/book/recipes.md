@@ -12,6 +12,9 @@ return {
 }
 ```
 
+On a narrow terminal, the footer clips text without splitting joined emoji or
+other graphemes.
+
 ## Vim keys in the composer
 
 ```lua
