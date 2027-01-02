@@ -440,7 +440,8 @@ impl Server {
                 snapshot,
                 mut source,
             } = self.port.attach().await?;
-            if snapshot.turn.is_none() && snapshot.pending_input.iter().all(|input| input.held) {
+            if snapshot.turn.is_none() && snapshot.pending_input.iter().all(|input| input.is_held())
+            {
                 return Ok(());
             }
             loop {
@@ -845,10 +846,9 @@ mod tests {
         };
         let input = PendingInput {
             id: 1,
-            kind: PendingKind::FollowUp,
+            kind: PendingKind::FollowUp { held: true },
             text: "later".into(),
             chips: Vec::new(),
-            held: true,
         };
         let undelivered = Some(Undelivered::new(vec!["steer".into()]));
         let faults = [

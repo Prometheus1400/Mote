@@ -20,7 +20,7 @@ use super::{Action, Line, Ready};
 use crate::commands::CommandDefinition;
 use crate::contracts::{
     CancelToken, ControlReply, Entry, Fault, LiveEvent, MAX_PAGE_ENTRIES, Page, PageData, Pending,
-    PendingInput, PendingKind, Pos, QueueChange, RecordData, ResultOf, Snapshot, TurnId,
+    PendingInput, Pos, QueueChange, RecordData, ResultOf, Snapshot, TurnId,
 };
 use crate::contracts::{InvokeOutcome, SessionId, UserText};
 use crate::extensions::process::{self, Exit, Hears, Process, Spec};
@@ -135,7 +135,7 @@ impl State {
     /// Whether another turn follows by itself.
     fn queued(&self) -> bool {
         let mut waiting = self.queue.iter();
-        waiting.any(|input| input.kind == PendingKind::FollowUp && !input.held)
+        waiting.any(|input| input.starts_a_turn())
     }
 
     fn attached(&mut self, snapshot: &Snapshot) {

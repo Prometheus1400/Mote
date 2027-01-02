@@ -3285,7 +3285,6 @@ mod tests {
                 kind: crate::contracts::PendingKind::Steering,
                 text: "steer now".to_string(),
                 chips: Vec::new(),
-                held: false,
             }]
         );
         let held_history = session

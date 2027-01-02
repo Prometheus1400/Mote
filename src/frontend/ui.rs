@@ -83,7 +83,7 @@ fn queue_data(pending: &[PendingInput]) -> Vec<JsonValue> {
     for item in pending {
         let mut row = match item.kind {
             PendingKind::Steering => json!({"kind": "steering"}),
-            PendingKind::FollowUp => {
+            PendingKind::FollowUp { .. } => {
                 number += 1;
                 json!({"kind": "follow_up", "number": number})
             }
@@ -91,7 +91,7 @@ fn queue_data(pending: &[PendingInput]) -> Vec<JsonValue> {
         row["id"] = json!(item.id);
         row["text"] = json!(item.text);
         row["shown"] = json!(item.shown());
-        row["held"] = json!(item.held);
+        row["held"] = json!(item.is_held());
         rows.push(row);
     }
     rows

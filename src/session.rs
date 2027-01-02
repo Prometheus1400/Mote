@@ -1490,14 +1490,12 @@ impl InboxState {
                 kind: PendingKind::Steering,
                 text: queued.text.text.clone(),
                 chips: queued.text.chips.clone(),
-                held: false,
             })
             .chain(self.follow_ups.iter().map(|queued| PendingInput {
                 id: queued.id,
-                kind: PendingKind::FollowUp,
+                kind: PendingKind::FollowUp { held },
                 text: queued.text.text.clone(),
                 chips: queued.text.chips.clone(),
-                held,
             }))
             .collect()
     }
@@ -3175,17 +3173,15 @@ pub(crate) mod tests {
             kind: PendingKind::Steering,
             text: text.to_string(),
             chips: Vec::new(),
-            held: false,
         }
     }
 
     fn follow_up(text: &str, held: bool) -> PendingInput {
         PendingInput {
             id: 1,
-            kind: PendingKind::FollowUp,
+            kind: PendingKind::FollowUp { held },
             text: text.to_string(),
             chips: Vec::new(),
-            held,
         }
     }
 
@@ -6266,10 +6262,10 @@ pub(crate) mod tests {
 
     /// What waits: steering as `+text`, held follow-ups as `(text)`.
     fn waiting(session: &Session) -> Vec<String> {
-        let shown = |item: PendingInput| match (item.kind, item.held) {
-            (PendingKind::Steering, _) => format!("+{}", item.text),
-            (PendingKind::FollowUp, true) => format!("({})", item.text),
-            (PendingKind::FollowUp, false) => item.text,
+        let shown = |item: PendingInput| match item.kind {
+            PendingKind::Steering => format!("+{}", item.text),
+            PendingKind::FollowUp { held: true } => format!("({})", item.text),
+            PendingKind::FollowUp { held: false } => item.text,
         };
         session.queue().into_iter().map(shown).collect()
     }

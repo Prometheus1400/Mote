@@ -3542,10 +3542,9 @@ mod tests {
         let mut initial = FakeState::default();
         initial.pending_input = vec![crate::contracts::PendingInput {
             id: 1,
-            kind: crate::contracts::PendingKind::FollowUp,
+            kind: crate::contracts::PendingKind::FollowUp { held: false },
             text: "queued one".to_string(),
             chips: Vec::new(),
-            held: false,
         }];
         initial.host = Some(load_activity_views().await);
         let state = Arc::new(StdMutex::new(initial));

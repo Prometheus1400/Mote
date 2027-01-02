@@ -2159,26 +2159,26 @@ pub enum CallReport {
 
 /// Where a queued message waits. Steering is delivered at the active
 /// turn's next step boundary; a follow-up waits for a later turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PendingKind {
     Steering,
-    FollowUp,
+    /// `held` is true for a follow-up paused by an interrupted or failed turn.
+    FollowUp {
+        held: bool,
+    },
 }
 
 /// One queued message as the frontend shows it. Follow-ups are numbered
 /// from 1 in queue order (`/remove-followup N`); steering is not numbered.
-/// `held` is true for follow-ups paused by an interrupted or failed turn.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "PendingLine")]
 pub struct PendingInput {
     /// Names this message until it is sent or taken back. Never used again
     /// in the same session run.
     pub id: QueueId,
     pub kind: PendingKind,
     pub text: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chips: Vec<Chip>,
-    pub held: bool,
 }
 
 impl PendingInput {
@@ -2186,6 +2186,72 @@ impl PendingInput {
     pub fn shown(&self) -> String {
         let pieces = pieces(&self.text, &self.chips);
         pieces.iter().map(|(piece, _)| *piece).collect()
+    }
+
+    /// True for a follow-up that an interrupted or failed turn paused.
+    pub fn is_held(&self) -> bool {
+        matches!(self.kind, PendingKind::FollowUp { held: true })
+    }
+
+    /// True for a follow-up that waits to start a turn of its own.
+    pub fn starts_a_turn(&self) -> bool {
+        matches!(self.kind, PendingKind::FollowUp { held: false })
+    }
+}
+
+/// A [`PendingInput`] as clients read it: the kind is a name and `held` is
+/// a separate flag. Only the combinations [`PendingKind`] can hold are read.
+#[derive(Deserialize)]
+struct PendingLine {
+    id: QueueId,
+    kind: KindName,
+    text: String,
+    #[serde(default)]
+    chips: Vec<Chip>,
+    held: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum KindName {
+    Steering,
+    FollowUp,
+}
+
+impl TryFrom<PendingLine> for PendingInput {
+    type Error = &'static str;
+
+    fn try_from(line: PendingLine) -> Result<PendingInput, Self::Error> {
+        let kind = match (line.kind, line.held) {
+            (KindName::Steering, false) => PendingKind::Steering,
+            (KindName::Steering, true) => return Err("steering is never held"),
+            (KindName::FollowUp, held) => PendingKind::FollowUp { held },
+        };
+        Ok(PendingInput {
+            id: line.id,
+            kind,
+            text: line.text,
+            chips: line.chips,
+        })
+    }
+}
+
+impl Serialize for PendingInput {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (kind, held) = match self.kind {
+            PendingKind::Steering => (KindName::Steering, false),
+            PendingKind::FollowUp { held } => (KindName::FollowUp, held),
+        };
+        let fields = 4 + usize::from(!self.chips.is_empty());
+        let mut line = serializer.serialize_struct("PendingInput", fields)?;
+        line.serialize_field("id", &self.id)?;
+        line.serialize_field("kind", &kind)?;
+        line.serialize_field("text", &self.text)?;
+        if !self.chips.is_empty() {
+            line.serialize_field("chips", &self.chips)?;
+        }
+        line.serialize_field("held", &held)?;
+        line.end()
     }
 }
 
@@ -3176,6 +3242,63 @@ mod tests {
                 serde_json::from_str::<CallActivity>(&wire).is_err(),
                 "{wire}"
             );
+        }
+    }
+
+    /// Clients of the remote and JSON protocols read these lines.
+    #[test]
+    fn a_queued_message_is_written_with_its_kind_and_held_flag() {
+        let steering = PendingInput {
+            id: 1,
+            kind: PendingKind::Steering,
+            text: "a".into(),
+            chips: vec![],
+        };
+        let held = PendingInput {
+            id: 2,
+            kind: PendingKind::FollowUp { held: true },
+            text: "b".into(),
+            chips: vec![],
+        };
+        let unheld = PendingInput {
+            id: 3,
+            kind: PendingKind::FollowUp { held: false },
+            text: "c".into(),
+            chips: vec![Chip {
+                at: 0,
+                len: 1,
+                label: "[Image #1]".into(),
+            }],
+        };
+        let steering_wire = r#"{"id":1,"kind":"steering","text":"a","held":false}"#;
+        let held_wire = r#"{"id":2,"kind":"follow_up","text":"b","held":true}"#;
+        let unheld_wire = r#"{"id":3,"kind":"follow_up","text":"c","chips":[{"at":0,"len":1,"label":"[Image #1]"}],"held":false}"#;
+        for (input, wire) in [
+            (steering, steering_wire),
+            (held, held_wire),
+            (unheld, unheld_wire),
+        ] {
+            assert_eq!(serde_json::to_string(&input).unwrap(), wire);
+            assert_eq!(serde_json::from_str::<PendingInput>(wire).unwrap(), input);
+        }
+        let held_steering = steering_wire.replace("false", "true");
+        assert!(serde_json::from_str::<PendingInput>(&held_steering).is_err());
+    }
+
+    #[test]
+    fn only_a_follow_up_is_held_or_starts_a_turn() {
+        for (kind, held, starts) in [
+            (PendingKind::Steering, false, false),
+            (PendingKind::FollowUp { held: true }, true, false),
+            (PendingKind::FollowUp { held: false }, false, true),
+        ] {
+            let input = PendingInput {
+                id: 1,
+                kind,
+                text: "a".into(),
+                chips: vec![],
+            };
+            assert_eq!((input.is_held(), input.starts_a_turn()), (held, starts));
         }
     }
 

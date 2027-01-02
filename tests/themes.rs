@@ -1451,10 +1451,9 @@ fn picker_filters_selects_and_terminal_core_preserves_draft_and_active_turn() {
         confirmed_through: 0,
         pending_input: vec![mote::contracts::PendingInput {
             id: 1,
-            kind: mote::contracts::PendingKind::FollowUp,
+            kind: mote::contracts::PendingKind::FollowUp { held: false },
             text: "queued".to_string(),
             chips: Vec::new(),
-            held: false,
         }],
         partial_reply: "partial".to_string(),
         partial_thinking: String::new(),
