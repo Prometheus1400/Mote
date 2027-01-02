@@ -44,6 +44,7 @@ use crate::extensions::resolve_role;
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest};
 use crate::terminal::frontend::composer::normalize_key;
 use crate::terminal::frontend::input::{EXTERNAL_EDITOR_KEY, NEWLINE_KEY};
+use crate::tools::mcp::hub::Action;
 
 /// Parse an effort choice as written on the command line or in `/effort`:
 /// `default` (provider default) or one of the level names. Trimmed and
@@ -503,20 +504,11 @@ pub fn builtin_definitions() -> Vec<CommandDefinition> {
     definitions.push(plugins);
     let mut mcp = builtin(
         COMMAND_MCP,
-        "MCP servers: /mcp [approve|enable|disable|reconnect|login|logout NAME]",
+        &format!("MCP servers: {}", Action::synopsis()),
         CommandTarget::Session,
         0,
     );
-    mcp.completions = [
-        "approve",
-        "enable",
-        "disable",
-        "reconnect",
-        "login",
-        "logout",
-    ]
-    .map(str::to_string)
-    .to_vec();
+    mcp.completions = Action::ALL.map(|action| action.verb().to_string()).to_vec();
     definitions.push(mcp);
     definitions.sort_by(|a, b| a.name.cmp(&b.name));
     definitions
@@ -1525,6 +1517,31 @@ mod tests {
             .iter()
             .map(|def| def.name.as_str())
             .collect()
+    }
+
+    #[test]
+    fn mcp_builtin_has_its_description_and_completions() {
+        let definitions = builtin_definitions();
+        let mcp = definitions
+            .iter()
+            .find(|definition| definition.name == COMMAND_MCP)
+            .expect("mcp defined");
+        assert_eq!(
+            mcp.description,
+            "MCP servers: /mcp [approve|enable|disable|reconnect|login|logout NAME]"
+        );
+        assert_eq!(mcp.target, CommandTarget::Session);
+        assert_eq!(
+            mcp.completions,
+            [
+                "approve",
+                "enable",
+                "disable",
+                "reconnect",
+                "login",
+                "logout"
+            ]
+        );
     }
 
     #[test]

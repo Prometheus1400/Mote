@@ -531,18 +531,13 @@ impl McpHub {
                 Ok(done(report(&inner)))
             }
             [action, name] => {
-                let action = match action.as_str() {
-                    "approve" => Action::Approve,
-                    "enable" => Action::Enable,
-                    "disable" => Action::Disable,
-                    "reconnect" => Action::Reconnect,
-                    "login" => Action::Login,
-                    "logout" => Action::Logout,
-                    other => anyhow::bail!("unknown action {other:?}; {USAGE}"),
+                let Some(action) = Action::ALL.into_iter().find(|known| known.verb() == action)
+                else {
+                    anyhow::bail!("unknown action {action:?}; usage: {}", Action::synopsis());
                 };
                 self.run_action(action, name, None).await
             }
-            _ => anyhow::bail!(USAGE),
+            _ => anyhow::bail!("usage: {}", Action::synopsis()),
         }
     }
 
@@ -726,8 +721,6 @@ impl McpHub {
     }
 }
 
-const USAGE: &str = "usage: /mcp [approve|enable|disable|reconnect|login|logout NAME]";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Approve,
@@ -736,6 +729,36 @@ pub enum Action {
     Reconnect,
     Login,
     Logout,
+}
+
+impl Action {
+    /// Every action, in the order `/mcp` lists them.
+    pub const ALL: [Action; 6] = [
+        Action::Approve,
+        Action::Enable,
+        Action::Disable,
+        Action::Reconnect,
+        Action::Login,
+        Action::Logout,
+    ];
+
+    /// The word that names the action in `/mcp`.
+    pub fn verb(self) -> &'static str {
+        match self {
+            Action::Approve => "approve",
+            Action::Enable => "enable",
+            Action::Disable => "disable",
+            Action::Reconnect => "reconnect",
+            Action::Login => "login",
+            Action::Logout => "logout",
+        }
+    }
+
+    /// The form of `/mcp` that takes a server name, for help and errors.
+    pub fn synopsis() -> String {
+        let verbs: Vec<&str> = Action::ALL.iter().map(|action| action.verb()).collect();
+        format!("/mcp [{} NAME]", verbs.join("|"))
+    }
 }
 
 /// Why a sign-in could not start, in one short line: a server may answer with
@@ -1058,6 +1081,51 @@ mod tests {
         assert_eq!(connected(&hub), ["slow"]);
         let after = hub.overview_after(&before).await;
         assert_eq!(states(&after), [State::Disabled, State::Connected]);
+    }
+
+    #[tokio::test]
+    async fn every_action_verb_is_parsed() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Arc::new(McpHub::new(files(dir.path()), Vec::new(), BOUND));
+        synced(&hub, dir.path(), false).await;
+        for verb in [
+            "approve",
+            "enable",
+            "disable",
+            "reconnect",
+            "login",
+            "logout",
+        ] {
+            let arguments = [verb.to_string(), "missing".to_string()];
+            let error = hub.command(&arguments).await.err().unwrap();
+            assert_eq!(
+                error.to_string(),
+                "no mcp server is named \"missing\"",
+                "{verb}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_action_and_extra_arguments_show_the_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Arc::new(McpHub::new(files(dir.path()), Vec::new(), BOUND));
+        let unknown = ["x".to_string(), "docs".to_string()];
+        let error = hub.command(&unknown).await.err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            "unknown action \"x\"; usage: /mcp [approve|enable|disable|reconnect|login|logout NAME]"
+        );
+        let extra = [
+            "approve".to_string(),
+            "docs".to_string(),
+            "more".to_string(),
+        ];
+        let error = hub.command(&extra).await.err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            "usage: /mcp [approve|enable|disable|reconnect|login|logout NAME]"
+        );
     }
 
     #[tokio::test]
