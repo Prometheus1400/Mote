@@ -6,7 +6,7 @@ use super::super::render::wrap_line_capped;
 use super::super::styled::wrap_styled_line_capped;
 use super::{
     NODE_FIELDS, PointerTarget, StyledLine, ViewKey, finish_styled_line, known_fields, list_field,
-    object_str, parse_styled_line_spans, styled_label,
+    object_str, parse_styled_line_spans, styled_label, validate_styled_line_spans,
 };
 
 #[derive(Default)]
@@ -150,9 +150,9 @@ fn walk(
             let kind = object_str(object, "type").unwrap_or_default();
             let start = out.rows.len();
 
-            if let Some(spans) = parse_styled_line_spans(object)? {
+            if let Some(spans) = list_field(object, "spans")? {
                 if row_capacity(max_height, out) > 0 {
-                    let styled = finish_styled_line(object, spans);
+                    let styled = finish_styled_line(object, parse_styled_line_spans(spans)?);
                     let label = styled.plain_text();
                     emit_line(&label, Some(styled), width, max_height, capture_label, out);
                     if let Some(id) = own_id
@@ -167,6 +167,8 @@ fn walk(
                             parent_id: parent_id.map(str::to_string),
                         });
                     }
+                } else {
+                    validate_styled_line_spans(spans)?;
                 }
                 return Ok(());
             }
