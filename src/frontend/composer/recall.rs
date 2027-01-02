@@ -2,7 +2,7 @@
 //! aside and comes back unchanged, undo history included. Editing a recalled
 //! prompt ends the walk and leaves one undo step back to the draft.
 
-use super::{Composer, ComposerLayout, Snapshot};
+use super::{Composer, ComposerLayout, LayoutPurpose, Snapshot};
 use crate::prompt_history::SavedPrompt;
 use crate::terminal::frontend::recall::{Load, Prompts};
 
@@ -82,8 +82,14 @@ impl Composer {
             0 => usize::MAX / 4,
             width => width,
         };
-        let layout = ComposerLayout::new(&self.draft, width, 0, self.elements.labels(&self.draft));
-        self.cursor = layout.cursor_in_row(&self.draft, 0, usize::MAX);
+        let layout = ComposerLayout::new(
+            &self.draft,
+            width,
+            0,
+            self.elements.labels(&self.draft),
+            LayoutPurpose::Recall,
+        );
+        self.cursor = layout.cursor_in_row(0, usize::MAX);
     }
 
     /// Show the next newer prompt, and after the newest the draft the walk
