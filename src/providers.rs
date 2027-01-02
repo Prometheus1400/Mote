@@ -522,21 +522,36 @@ pub enum SessionUpdate {
     Stopped(ModelError),
 }
 
+impl From<Result<Reply, ModelError>> for SessionUpdate {
+    fn from(end: Result<Reply, ModelError>) -> SessionUpdate {
+        match end {
+            Ok(reply) => SessionUpdate::Completed(reply),
+            Err(error) => SessionUpdate::Stopped(error),
+        }
+    }
+}
+
+/// The provider closed the stream before completing the reply: transient, so
+/// retryable against the same address.
+pub(crate) fn early_eof() -> ModelError {
+    ModelError::with_code(
+        Stop::Transient,
+        "early_eof",
+        "provider stream ended before a complete response",
+    )
+}
+
 /// Incremental decoder for one attempt. Bytes arrive in arbitrary chunk
 /// splits; the session buffers partial frames itself and emits
 /// [`Preview`]s as text/tool fragments become whole.
 pub trait DecodeSession: Send {
     fn push(&mut self, chunk: &[u8], emit: &dyn Fn(Preview)) -> SessionUpdate;
 
-    /// The transport ended. `Pending` here means the provider closed
-    /// the stream mid-frame: the default maps that to a transient
-    /// `early_eof` failure (retryable against the same address).
-    fn finish(&mut self) -> SessionUpdate {
-        SessionUpdate::Stopped(ModelError::with_code(
-            Stop::Transient,
-            "early_eof",
-            "provider stream ended before a complete response",
-        ))
+    /// The transport ended: flush what is buffered and decide how the
+    /// attempt went. By default nothing more can complete it, so it is a
+    /// transient `early_eof` failure.
+    fn finish(&mut self) -> Result<Reply, ModelError> {
+        Err(early_eof())
     }
 
     /// A non-2xx HTTP response: map status + bounded body to a typed
@@ -938,7 +953,7 @@ impl ProviderClient {
             return Err(stamp(error, resolved));
         }
 
-        loop {
+        let end = loop {
             tokio::select! {
                 biased;
                 _ = &mut cancelled => {
@@ -949,59 +964,27 @@ impl ProviderClient {
                 chunk = response.body.next() => match chunk {
                     Some(Ok(bytes)) => match session.push(&bytes, &*emit) {
                         SessionUpdate::Pending => {}
-                        SessionUpdate::Completed(mut reply) => {
-                            if reply.metadata.is_none() {
-                                reply.metadata = Some(Box::new(ProviderMetadata {
-                                    provider: resolved.provider.clone(),
-                                    model: resolved.model_id.clone(),
-                                    connection: resolved.connection_id.clone(),
-                                    response_id: None,
-                                }));
-                            }
-                            if reply.effort.is_none() && req.effort != Default::default() {
-                                reply.effort = Some(Box::new(req.effort.clone()));
-                            }
-                            return Ok(reply);
-                        }
-                        SessionUpdate::Stopped(error) => {
-                            return Err(stamp(error, resolved));
-                        }
+                        SessionUpdate::Completed(reply) => break Ok(reply),
+                        SessionUpdate::Stopped(error) => break Err(error),
                     },
-                    Some(Err(error)) => {
-                        return Err(stamp(error.into_model_error(), resolved));
-                    }
-                    None => match session.finish() {
-                        SessionUpdate::Completed(mut reply) => {
-                            if reply.metadata.is_none() {
-                                reply.metadata = Some(Box::new(ProviderMetadata {
-                                    provider: resolved.provider.clone(),
-                                    model: resolved.model_id.clone(),
-                                    connection: resolved.connection_id.clone(),
-                                    response_id: None,
-                                }));
-                            }
-                            if reply.effort.is_none() && req.effort != Default::default() {
-                                reply.effort = Some(Box::new(req.effort.clone()));
-                            }
-                            return Ok(reply);
-                        }
-                        SessionUpdate::Stopped(error) => {
-                            return Err(stamp(error, resolved));
-                        }
-                        SessionUpdate::Pending => {
-                            return Err(stamp(
-                                ModelError::with_code(
-                                    Stop::Transient,
-                                    "early_eof",
-                                    "provider stream ended before a complete response",
-                                ),
-                                resolved,
-                            ));
-                        }
-                    },
+                    Some(Err(error)) => break Err(error.into_model_error()),
+                    None => break session.finish(),
                 },
             }
+        };
+        let mut reply = end.map_err(|error| stamp(error, resolved))?;
+        if reply.metadata.is_none() {
+            reply.metadata = Some(Box::new(ProviderMetadata {
+                provider: resolved.provider.clone(),
+                model: resolved.model_id.clone(),
+                connection: resolved.connection_id.clone(),
+                response_id: None,
+            }));
         }
+        if reply.effort.is_none() && req.effort != Default::default() {
+            reply.effort = Some(Box::new(req.effort.clone()));
+        }
+        Ok(reply)
     }
 }
 
@@ -1280,6 +1263,59 @@ mod tests {
         // The step address was bound once, by connection.
         assert_eq!(catalog.alias_resolves(), 0);
         assert_eq!(catalog.address_lookups(), 1);
+        transport.check().expect("fixture satisfied");
+    }
+
+    /// A compatible chat server that closes after its finish reason,
+    /// without `[DONE]`.
+    struct ChatAtEofDecoder;
+
+    impl ProviderDecoder for ChatAtEofDecoder {
+        fn encode(
+            &self,
+            resolved: &ResolvedModel,
+            req: &Request,
+        ) -> Result<EncodedRequest, ModelError> {
+            FakeDecoder.encode(resolved, req)
+        }
+
+        fn session(&self, resolved: &ResolvedModel) -> Box<dyn DecodeSession> {
+            Box::new(chat_completions::ChatSession::new(
+                resolved,
+                chat_completions::Dialect::Compatible,
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reply_completed_by_the_end_of_the_stream_is_stamped_like_any_other() {
+        let transport = Arc::new(FixtureTransport::new());
+        transport.expect(ExpectedRequest::chunks(
+            "conn-1",
+            "/v1/responses",
+            b"fake-request",
+            200,
+            &[b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n"],
+        ));
+        let catalog = Arc::new(StaticCatalog::new(vec![resolved()]));
+        let client = ProviderClient::new(
+            catalog,
+            Arc::new(key_credentials()),
+            transport.clone(),
+            Arc::new(ChatAtEofDecoder),
+        );
+        let mut request = step_request();
+        request.effort.requested =
+            crate::effort::EffortChoice::Level(crate::effort::EffortLevel::High);
+        let expected = request.effort.clone();
+        let (_, emit) = collect();
+        let reply = client
+            .attempt(Arc::new(request), CancelToken::new(), emit)
+            .await
+            .expect("the finish reason completes it");
+        assert_eq!(reply.text, "hi");
+        assert_eq!(reply.effort.as_deref(), Some(&expected));
+        assert!(reply.metadata.is_some());
         transport.check().expect("fixture satisfied");
     }
 
