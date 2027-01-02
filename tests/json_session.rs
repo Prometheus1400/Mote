@@ -113,6 +113,15 @@ struct Driven {
 
 impl Driven {
     async fn open(answers: Vec<Answer>, prompt: Option<&str>) -> Driven {
+        Driven::start(answers, prompt, Some("s1")).await
+    }
+
+    /// A run on a port with no session open refuses to attach.
+    async fn without_a_session() -> Driven {
+        Driven::start(Vec::new(), None, None).await
+    }
+
+    async fn start(answers: Vec<Answer>, prompt: Option<&str>, session: Option<&str>) -> Driven {
         let root = tempfile::tempdir().unwrap();
         let path = |name: &str| -> PathBuf { root.path().join(name) };
         for dir in ["work", "store", "home"] {
@@ -136,7 +145,9 @@ impl Driven {
             model_alias: None,
             observe: Arc::new(|_, _| {}),
         }));
-        headless.create("s1").await.unwrap();
+        if let Some(session) = session {
+            headless.create(session).await.unwrap();
+        }
         let (requests, received) = mpsc::channel(16);
         let (written, lines) = mpsc::unbounded_channel();
         let (stop, stopped) = oneshot::channel::<()>();
@@ -159,7 +170,7 @@ impl Driven {
             run,
         };
         let ready = driven.line().await;
-        assert_eq!(ready["ready"]["session"], "s1");
+        assert_eq!(ready["ready"]["session"].as_str(), session);
         assert!(ready["ready"]["directory"].is_string());
         driven
     }
@@ -169,6 +180,14 @@ impl Driven {
             .await
             .expect("a line in time")
             .expect("the run still writes")
+    }
+
+    /// The writer thread drops the output when it ends, which ends the lines.
+    async fn writer_ended(&mut self) {
+        let line = tokio::time::timeout(Duration::from_secs(10), self.lines.recv())
+            .await
+            .expect("the writer thread ends");
+        assert_eq!(line, None);
     }
 
     async fn send(&self, request: Value) {
@@ -560,6 +579,56 @@ fn a_terminated_program_saves_and_reports_the_interrupted_turn() {
     );
     let store = program.root.path().join("store");
     assert!(std::fs::read_dir(store).unwrap().next().is_some());
+}
+
+#[tokio::test]
+async fn a_dropped_run_ends_its_writer() {
+    let mut driven = Driven::open(Vec::new(), None).await;
+    driven.run.abort();
+    driven.writer_ended().await;
+    driven.headless.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stop_that_cannot_attach_still_ends_the_writer() {
+    let mut driven = Driven::without_a_session().await;
+    driven.stop.take().unwrap().send(()).unwrap();
+    driven.writer_ended().await;
+    let ended = (&mut driven.run).await.unwrap();
+    assert!(
+        matches!(ended, Err(ref fault) if *fault != Fault::Cancelled),
+        "{ended:?}"
+    );
+    driven.headless.shutdown().await;
+}
+
+/// Output nobody reads: a write returns only once the test lets go.
+struct Stuck(std::sync::mpsc::Receiver<()>);
+
+impl Write for Stuck {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let _ = self.0.recv();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_stopped_run_does_not_wait_for_output_nobody_reads() {
+    let driven = Driven::open(Vec::new(), None).await;
+    let port = Arc::clone(&driven.headless) as Arc<dyn SessionPort>;
+    let (_requests, received) = mpsc::channel(1);
+    let (release, stuck) = std::sync::mpsc::channel();
+    let run = serve(port, Work::Requests(received), Stuck(stuck), async {});
+    let ended = tokio::time::timeout(Duration::from_secs(10), run)
+        .await
+        .expect("the run stops");
+    assert_eq!(ended, Err(Fault::Cancelled));
+    drop(release);
+    driven.headless.shutdown().await;
 }
 
 /// The program that started it crashed: nothing reads, nothing asks.
