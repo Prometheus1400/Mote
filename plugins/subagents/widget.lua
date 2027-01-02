@@ -1,7 +1,7 @@
 -- The running agents above the composer, one row each:
 --
 --   Agents
---   │ ⠋ reviewer · gpt-6-luna/high · Check the session diff · 41k · 1m 12s · read src/store.rs
+--   │ ⠋ reviewer · gpt-6-luna/high · Check the session diff · 41k · 1m 12s · read src/store/mod.rs
 --   ╰ +2 more
 
 local restyle = require("bundled.look")

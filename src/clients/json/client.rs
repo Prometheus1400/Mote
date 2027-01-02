@@ -1,5 +1,5 @@
 //! A session that runs in another Mote process: the other end of
-//! [`super::serve`]. It starts the program, follows what the session does and
+//! [`super::server::serve`]. It starts the program, follows what the session does and
 //! matches answers to requests. Plugins use it as `mote.session`.
 //!
 //! The process belongs to whoever started it, like any other plugin process

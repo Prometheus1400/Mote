@@ -13,7 +13,7 @@
 ---@field seconds integer how long it has run, or ran
 ---@field calls integer tool calls so far
 ---@field tokens? integer the size of its context at its newest reply
----@field activity? string what it did last, such as `read src/store.rs`; only while it runs
+---@field activity? string what it did last, such as `read src/store/mod.rs`; only while it runs
 ---@field answer? string
 ---@field error? string why it failed
 ---@field session? string id of its session in `store`

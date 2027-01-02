@@ -12,7 +12,7 @@ Agents that run are listed above the composer, with their model and effort, the 
 
 ```text
 Agents
-│ ⠹ reviewer · gpt-6-luna/high · Check the session diff · 41k · 1m 12s · read src/store.rs
+│ ⠹ reviewer · gpt-6-luna/high · Check the session diff · 41k · 1m 12s · read src/store/mod.rs
 ╰ ⠹ gpt-6-luna/low · Find every caller of send · 12k · 48s · $ rg "send\("
 ```
 

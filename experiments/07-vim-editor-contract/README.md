@@ -6,9 +6,11 @@ Three throwaway integration tests drive a small Lua editor through `Composer::ro
 
 ## Run
 
-From the repository root:
+Run the probes at the revision that recorded them, `12547bd`. The contract probe uses the editor's drawn cursor glyph from that revision.
 
 ```sh
+git worktree add --detach .worktrees/vim-editor-probes 12547bd
+cd .worktrees/vim-editor-probes
 for probe in contract undo timer; do
   printf '#[path = "../../experiments/07-vim-editor-contract/%s.rs"]\nmod vim_%s;\n' $probe $probe >> tests/suites/bench.rs
 done
@@ -37,6 +39,8 @@ The timer case drives `take_after_requests` and `run_after` itself. It does not 
 ## Typing latency
 
 **Run · 2026-12-26.** [Decision 0093](../../docs/decisions/0093-editor-contract.md) sends an editor the whole draft on every key. `latency.rs` times `route_key` with the finished plugin: 21 keys per case after one frame at 80 columns, with the cursor mid-draft.
+
+In the same historical checkout:
 
 ```sh
 printf '#[path = "../../experiments/07-vim-editor-contract/latency.rs"]\nmod vim_latency;\n' >> tests/suites/bench.rs

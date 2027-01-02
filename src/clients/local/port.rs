@@ -25,8 +25,8 @@ use crate::user_shell::{ShellCommand, ShellDone, ShellOutputSink};
 /// on acceptance and driven by a spawned driver (see
 /// `drive_loop`); `steer`/`followup`/`interrupt` are the session's
 /// own inbox controls, so unmatched controls error and the
-/// terminal keeps the draft. `Arc<LocalClient>` is supplied
-/// to `terminal::run_terminal`/`run_real`.
+/// terminal keeps the draft. The TUI drives this port through
+/// [`crate::clients::tui::run_real`].
 impl SessionPort for LocalClient {
     fn attach(&self) -> Pending<'_, ResultOf<Attached>> {
         let core = Arc::clone(&self.core);
