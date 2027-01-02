@@ -663,11 +663,14 @@ async fn telling_waits<T>(
         return call.await;
     };
     let mut call = std::pin::pin!(call);
+    // Off once the host retires, which is the last change its waits have.
+    let mut watching = true;
     loop {
         tokio::select! {
             biased;
             reply = &mut call => return reply,
-            () = host.wait_changed() => {
+            changed = host.wait_changed(), if watching => {
+                watching = changed;
                 let status = match wait_on_screen(Some(&host), shown) {
                     // A secret prompt of Mote's comes first.
                     Some(kind) if rest != ProgramStatus::Blocked(WaitKind::Auth) => {
@@ -2421,6 +2424,7 @@ mod tests {
     };
     use crate::terminal::frontend::clock::ManualClock;
     use crate::terminal::frontend::input::{QueueInput, SharedQueueInput};
+    use crate::terminal::frontend::program_status::StatusReport;
     use crate::terminal::frontend::session_port::{Attached, LiveSource, SessionPort};
     use crate::terminal::frontend::styled::Caret;
     use crate::terminal::frontend::writer::{CaptureSink, TypedTraceEntry, WriteKind};
@@ -3097,6 +3101,52 @@ mod tests {
         assert!(futures_util::poll!(&mut changed).is_pending());
         let told = super::wait_on_screen(Some(&host), false);
         assert_eq!(told, Some(crate::contracts::WaitKind::Question));
+    }
+
+    /// A reload while the loop is in a plugin's call ends the wait it shows,
+    /// though that plugin never closes it.
+    #[tokio::test]
+    async fn a_retired_wait_is_told_as_over() {
+        let host = load_host(&[(
+            "user",
+            r#"return { setup = function()
+                local held
+                mote.extensions.export("hold", function()
+                    held = mote.ui.blocked("question")
+                end)
+            end }"#,
+        )])
+        .await;
+        let (generation, cancel) = host.host.generation_scope();
+        let request = crate::runtime::InvokeRequest::new(
+            generation,
+            cancel,
+            "user",
+            "hold",
+            crate::runtime::CallbackKind::Export,
+            Vec::new(),
+        );
+        host.host.invoke(request).await.unwrap();
+
+        let mut sink = CaptureSink::new(Arc::new(ManualClock::new()));
+        let told = sink.status_handle();
+        let mut telling = std::pin::pin!(super::telling_waits(
+            std::future::pending::<()>(),
+            Some(Arc::clone(&host)),
+            ProgramStatus::Working,
+            false,
+            &mut sink,
+        ));
+        let blocked = StatusReport::State(ProgramStatus::Blocked(WaitKind::Question));
+        assert!(futures_util::poll!(&mut telling).is_pending());
+        assert_eq!(*told.lock().unwrap(), std::slice::from_ref(&blocked));
+
+        host.host.bump_generation();
+        assert!(futures_util::poll!(&mut telling).is_pending());
+        assert_eq!(
+            *told.lock().unwrap(),
+            [blocked, StatusReport::State(ProgramStatus::Working)]
+        );
     }
 
     async fn load_host(plugins: &[(&str, &str)]) -> Arc<crate::extensions::host::Loaded> {

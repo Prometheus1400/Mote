@@ -77,21 +77,29 @@ impl Loaded {
         state.seen
     }
 
-    /// Return when [`Loaded::take_wait`] would give something else than it
-    /// gave. A retired generation has no further changes.
-    pub(crate) async fn wait_changed(&self) {
-        let generation = self.host.generation();
+    /// Return `true` when [`Loaded::take_wait`] would give something else
+    /// than it gave, and `false` when the generation retires first. Its waits
+    /// have ended with it, so there is nothing more to wait for.
+    pub(crate) async fn wait_changed(&self) -> bool {
+        let (generation, retired) = self.host.generation_scope();
+        let mut retirement = std::pin::pin!(retired.cancelled());
         loop {
             // Listen before looking, so a change in between is heard.
             let mut changed = std::pin::pin!(self.shared.waits.changed.notified());
             changed.as_mut().enable();
+            if self.host.generation() != generation {
+                return false;
+            }
             {
                 let state = self.shared.waits.state.lock().unwrap();
-                if self.host.generation() == generation && state.newest(generation) != state.seen {
-                    return;
+                if state.newest(generation) != state.seen {
+                    return true;
                 }
             }
-            changed.await;
+            tokio::select! {
+                () = &mut retirement => return false,
+                () = changed => {}
+            }
         }
     }
 }

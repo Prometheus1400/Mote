@@ -11191,6 +11191,23 @@ mote.extensions.export("probe", {
     }
 
     #[tokio::test]
+    async fn retirement_ends_the_wait_for_a_change() {
+        let loaded = load(None, bundled(&[("user", WAITS)])).await.unwrap();
+        let mut changed = Box::pin(loaded.wait_changed());
+        assert!(futures_util::poll!(&mut changed).is_pending());
+        loaded.host.bump_generation();
+        assert!(!soon(changed).await, "woken by the retirement alone");
+
+        // A change heard before the retirement was looked at is not news.
+        let mut changed = Box::pin(loaded.wait_changed());
+        assert!(futures_util::poll!(&mut changed).is_pending());
+        let args = vec![json!("a"), json!("question")];
+        waits_call(&loaded, "open", args).await.unwrap();
+        loaded.host.bump_generation();
+        assert!(!soon(changed).await);
+    }
+
+    #[tokio::test]
     async fn a_retired_generation_has_no_waits() {
         let loaded = load(None, bundled(&[("user", WAITS)])).await.unwrap();
         let mut waiting = Box::pin(waits_call(&loaded, "wait", vec![json!("permission")]));
