@@ -889,16 +889,20 @@ async fn changed_saved_theme_replays_once_while_preview_and_cancel_do_not() {
     sender.push(InputEvent::Enter);
     sender.close();
 
-    let result = within(run_terminal_with_theme(
-        Arc::new(port),
-        input,
-        sink,
-        clock,
-        config(60, 12),
-        Some(settings.clone()),
-        ColorCapability::TrueColor,
-    ))
-    .await;
+    let result = tokio::time::timeout(
+        DEADLOCK,
+        run_terminal_with_theme(
+            Arc::new(port),
+            input,
+            sink,
+            clock,
+            config(60, 12),
+            Some(settings.clone()),
+            ColorCapability::TrueColor,
+        ),
+    )
+    .await
+    .expect("reflow test deadlock guard expired");
     assert!(result.is_ok(), "theme loop result: {result:?}");
 
     let entries = trace(&trace_handle);

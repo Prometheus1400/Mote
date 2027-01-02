@@ -4335,13 +4335,13 @@ pub async fn load_with_settings(
 
 /// The plugin repositories `init` names, and what is wrong with its entries.
 /// Runs `init.lua` but sets up no plugin.
-pub async fn plugin_repos(
+pub fn plugin_repos(
     init: &Path,
-    bundled: Vec<(String, String)>,
+    bundled: &[(String, String)],
     plugin_paths: PluginPaths,
 ) -> ResultOf<(Vec<Repo>, Vec<Diagnostic>)> {
-    let vm = LoadVm::new(&bundled, None, Some(plugin_paths))?;
-    vm.resolve_specs(Some(init), &bundled, &HomeSource::Environment);
+    let vm = LoadVm::new(bundled, None, Some(plugin_paths))?;
+    vm.resolve_specs(Some(init), bundled, &HomeSource::Environment);
     let repos = vm.shared.repos.lock().unwrap().clone();
     let diagnostics = vm.shared.diagnostics.lock().unwrap().clone();
     Ok((repos, diagnostics))

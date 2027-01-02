@@ -152,7 +152,7 @@ pub(super) fn encode_body(
 
     let mut tools = encode_tools(&req.tools)?;
     let reasoning_effort = reasoning_effort_value(&req.effort.native)?;
-    let (instructions, mut input) = encode_input(&req.input, resolved, &model)?;
+    let (instructions, mut input) = encode_input(&req.input, resolved, &model);
 
     let mut body = serde_json::Map::new();
     body.insert("model".to_string(), Value::String(model.clone()));
@@ -327,7 +327,7 @@ fn encode_input(
     input: &[Message],
     resolved: &ResolvedModel,
     model: &str,
-) -> Result<(Option<String>, Vec<Value>), ModelError> {
+) -> (Option<String>, Vec<Value>) {
     let mut instructions: Vec<&str> = Vec::new();
     let mut items: Vec<Value> = Vec::new();
     for message in input {
@@ -393,7 +393,7 @@ fn encode_input(
     } else {
         Some(instructions.join("\n\n"))
     };
-    Ok((instructions, items))
+    (instructions, items)
 }
 
 // ---------------------------------------------------------------------------
@@ -838,8 +838,8 @@ impl OpenAiSession {
         }
 
         match kind {
-            "response.completed" => self.on_completed(value),
-            "response.incomplete" => self.on_incomplete(value),
+            "response.completed" => Some(self.on_completed(value)),
+            "response.incomplete" => Some(self.on_incomplete(value)),
             "response.failed" => {
                 let code = value
                     .get("response")
@@ -1129,7 +1129,7 @@ impl OpenAiSession {
         }
     }
 
-    fn on_incomplete(&mut self, value: &Value) -> Option<Result<Reply, ModelError>> {
+    fn on_incomplete(&mut self, value: &Value) -> Result<Reply, ModelError> {
         let reason = value
             .get("response")
             .and_then(|response| response.get("incomplete_details"))
@@ -1155,19 +1155,19 @@ impl OpenAiSession {
                 "response ended incomplete",
             ),
         };
-        Some(self.stop(error))
+        self.stop(error)
     }
 
-    fn on_completed(&mut self, value: &Value) -> Option<Result<Reply, ModelError>> {
+    fn on_completed(&mut self, value: &Value) -> Result<Reply, ModelError> {
         let response = value.get("response");
         let status = response
             .and_then(|response| response.get("status"))
             .and_then(Value::as_str);
         if status != Some("completed") {
-            return Some(self.stop(malformed(
+            return self.stop(malformed(
                 "malformed_completion",
                 "completion event did not report a completed status",
-            )));
+            ));
         }
         // A completed envelope carrying a non-null error is not a
         // completion, whatever its output array contains.
@@ -1176,10 +1176,10 @@ impl OpenAiSession {
             .filter(|error| !error.is_null())
             .or_else(|| value.get("error").filter(|error| !error.is_null()));
         if envelope_error.is_some() {
-            return Some(self.stop(malformed(
+            return self.stop(malformed(
                 "malformed_completion",
                 "completed response carries an error",
-            )));
+            ));
         }
         let response_id = response
             .and_then(|response| response.get("id"))
@@ -1198,16 +1198,16 @@ impl OpenAiSession {
         // array; streamed text/fragments are never promoted into a
         // reply on their own, and arguments are never synthesized.
         let Some(output) = response.and_then(|response| response.get("output")) else {
-            return Some(self.stop(malformed(
+            return self.stop(malformed(
                 "malformed_completion",
                 "completed response carries no output array",
-            )));
+            ));
         };
         let Some(items) = output.as_array() else {
-            return Some(self.stop(malformed(
+            return self.stop(malformed(
                 "malformed_completion",
                 "completion output is not an array",
-            )));
+            ));
         };
         // After a server tool such as web search, the completed response
         // carries an empty output array and the items arrived only through
@@ -1231,10 +1231,10 @@ impl OpenAiSession {
         let mut seen_visible_output = false;
         for (index, item) in items.iter().enumerate() {
             if !item.is_object() {
-                return Some(self.stop(malformed(
+                return self.stop(malformed(
                     "malformed_completion",
                     "completed output item is not an object",
-                )));
+                ));
             }
             match item.get("type").and_then(Value::as_str) {
                 Some("reasoning") => {
@@ -1255,38 +1255,38 @@ impl OpenAiSession {
                     if let Some(status) = item.get("status")
                         && status.as_str() != Some("completed")
                     {
-                        return Some(self.stop(malformed(
+                        return self.stop(malformed(
                             "malformed_completion",
                             "completed response carries a message item that is not completed",
-                        )));
+                        ));
                     }
                     let Some(content) = item.get("content") else {
-                        return Some(self.stop(malformed(
+                        return self.stop(malformed(
                             "malformed_completion",
                             "completed message carries no content",
-                        )));
+                        ));
                     };
                     let Some(parts) = content.as_array() else {
-                        return Some(self.stop(malformed(
+                        return self.stop(malformed(
                             "malformed_completion",
                             "completed message content is not an array",
-                        )));
+                        ));
                     };
                     for part in parts {
                         if !part.is_object() {
-                            return Some(self.stop(malformed(
+                            return self.stop(malformed(
                                 "malformed_completion",
                                 "completed message part is not an object",
-                            )));
+                            ));
                         }
                         match part.get("type").and_then(Value::as_str) {
                             Some("output_text") => {
                                 let Some(part_text) = part.get("text").and_then(Value::as_str)
                                 else {
-                                    return Some(self.stop(malformed(
+                                    return self.stop(malformed(
                                         "malformed_completion",
                                         "completed text part carries no text",
-                                    )));
+                                    ));
                                 };
                                 text.push_str(part_text);
                                 let cited = part.get("annotations").and_then(Value::as_array);
@@ -1299,22 +1299,22 @@ impl OpenAiSession {
                                 }
                             }
                             Some("refusal") => {
-                                return Some(self.stop(malformed(
+                                return self.stop(malformed(
                                     "content_refusal",
                                     "provider refused part of the response",
-                                )));
+                                ));
                             }
                             Some(_) => {
-                                return Some(self.stop(malformed(
+                                return self.stop(malformed(
                                     "malformed_completion",
                                     "completed message carries an unknown content part",
-                                )));
+                                ));
                             }
                             None => {
-                                return Some(self.stop(malformed(
+                                return self.stop(malformed(
                                     "malformed_completion",
                                     "completed message part carries no type",
-                                )));
+                                ));
                             }
                         }
                     }
@@ -1324,40 +1324,40 @@ impl OpenAiSession {
                     if let Some(status) = item.get("status")
                         && status.as_str() != Some("completed")
                     {
-                        return Some(self.stop(malformed(
+                        return self.stop(malformed(
                             "incomplete_call_item",
                             "completed response carries a call item that is not completed",
-                        )));
+                        ));
                     }
                     let Some(args) = item
                         .get("arguments")
                         .and_then(Value::as_str)
                         .filter(|args| !args.is_empty())
                     else {
-                        return Some(self.stop(malformed(
+                        return self.stop(malformed(
                             "malformed_call_arguments",
                             "completed call arguments are missing, empty, or not a string",
-                        )));
+                        ));
                     };
                     let Some(call_id) = item
                         .get("call_id")
                         .and_then(Value::as_str)
                         .filter(|id| !id.is_empty())
                     else {
-                        return Some(self.stop(malformed(
+                        return self.stop(malformed(
                             "malformed_completion",
                             "completed call is missing its call id",
-                        )));
+                        ));
                     };
                     let Some(name) = item
                         .get("name")
                         .and_then(Value::as_str)
                         .filter(|name| !name.is_empty())
                     else {
-                        return Some(self.stop(malformed(
+                        return self.stop(malformed(
                             "malformed_completion",
                             "completed call is missing its name",
-                        )));
+                        ));
                     };
                     final_calls.push(FinalCall {
                         call: Call {
@@ -1375,17 +1375,17 @@ impl OpenAiSession {
                 // Reasoning items are handled above as continuation
                 // material; other typed items carry no reply.
                 Some(other) if other.contains("tool") || other.contains("function") => {
-                    return Some(self.stop(malformed(
+                    return self.stop(malformed(
                         "malformed_completion",
                         "completed response carries an unsupported tool item",
-                    )));
+                    ));
                 }
                 Some(_) => {}
                 None => {
-                    return Some(self.stop(malformed(
+                    return self.stop(malformed(
                         "malformed_completion",
                         "completed output item carries no type",
-                    )));
+                    ));
                 }
             }
         }
@@ -1394,16 +1394,16 @@ impl OpenAiSession {
         // text, call names, arguments, and — wherever both sides
         // carry them — item ids and output positions.
         if !self.text.is_empty() && self.text != text {
-            return Some(self.stop(malformed(
+            return self.stop(malformed(
                 "inconsistent_text",
                 "completed text differs from streamed text",
-            )));
+            ));
         }
         if let Err(error) = check_fragments(&self.fragments, &final_calls) {
-            return Some(self.stop(error));
+            return self.stop(error);
         }
         if let Err(error) = check_calls(&final_calls) {
-            return Some(self.stop(error));
+            return self.stop(error);
         }
         let calls: Vec<Call> = final_calls
             .into_iter()
@@ -1439,7 +1439,7 @@ impl OpenAiSession {
             payload: reasoning,
         });
 
-        Some(self.complete(Reply {
+        self.complete(Reply {
             thinking: join_summaries(&self.summaries),
             sources,
             text,
@@ -1453,7 +1453,7 @@ impl OpenAiSession {
                 connection: self.resolved.connection_id.clone(),
                 response_id,
             })),
-        }))
+        })
     }
 }
 

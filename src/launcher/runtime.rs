@@ -1057,7 +1057,7 @@ impl Runtime {
         }
     }
 
-    async fn prepare_key_route(
+    fn prepare_key_route(
         &self,
         key: &ModelKey,
         snapshot: u64,
@@ -1756,13 +1756,11 @@ impl ProviderActions for Runtime {
                 if key.connection == CHATGPT_CONNECTION_ID {
                     self.prepare_chatgpt_route(&key, snapshot).await
                 } else {
-                    self.prepare_key_route(&key, snapshot)
-                        .await
-                        .map_err(|error| {
-                            RuntimeState::model_fault(
-                                self.state.apply_recovery_hint(&key.connection, error),
-                            )
-                        })
+                    self.prepare_key_route(&key, snapshot).map_err(|error| {
+                        RuntimeState::model_fault(
+                            self.state.apply_recovery_hint(&key.connection, error),
+                        )
+                    })
                 }
             }
             .instrument(span)

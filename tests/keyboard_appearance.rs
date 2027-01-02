@@ -88,7 +88,7 @@ async fn fixture_host() -> Arc<host::Loaded> {
     .into()
 }
 
-async fn fixture_registry(loaded: &host::Loaded) -> CommandRegistry {
+fn fixture_registry(loaded: &host::Loaded) -> CommandRegistry {
     CommandRegistry::new(
         BuiltinHandlers::default(),
         loaded.command_registrations(),
@@ -99,7 +99,7 @@ async fn fixture_registry(loaded: &host::Loaded) -> CommandRegistry {
 #[tokio::test]
 async fn help_is_generated_from_registered_commands_actions_and_focus() {
     let loaded = fixture_host().await;
-    let registry = fixture_registry(&loaded).await;
+    let registry = fixture_registry(&loaded);
     let actions = loaded.action_registrations();
 
     let composer = registry.help_report(&actions, HelpFocus::composer());
@@ -189,7 +189,7 @@ async fn help_is_generated_from_registered_commands_actions_and_focus() {
 #[tokio::test]
 async fn help_is_order_independent_for_definitions_and_actions() {
     let loaded = fixture_host().await;
-    let registry = fixture_registry(&loaded).await;
+    let registry = fixture_registry(&loaded);
     let actions = loaded.action_registrations();
     let defs = registry.definitions().to_vec();
 
@@ -207,7 +207,7 @@ async fn help_is_order_independent_for_definitions_and_actions() {
 #[tokio::test]
 async fn help_builtin_uses_registry_dispatch_without_duplicate_execution() {
     let loaded = fixture_host().await;
-    let registry = fixture_registry(&loaded).await;
+    let registry = fixture_registry(&loaded);
     let definition = registry.definition("/help").expect("help is registered");
     assert_eq!(definition.name, "help");
     assert_eq!(definition.target, CommandTarget::Frontend);

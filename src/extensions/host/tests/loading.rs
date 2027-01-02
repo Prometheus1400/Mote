@@ -281,7 +281,7 @@ async fn a_missing_git_plugin_never_blocks_loading() {
         .unwrap();
     assert!(messages(&loaded).contains("github.com/owner/repo is not installed"));
     assert!(messages(&loaded).contains("use only one of branch, tag and commit"));
-    let (repos, _) = plugin_repos(&init, Vec::new(), paths).await.unwrap();
+    let (repos, _) = plugin_repos(&init, &[], paths).unwrap();
     assert_eq!(repos.len(), 1);
     assert_eq!(repos[0].name, "github.com/owner/repo");
 }

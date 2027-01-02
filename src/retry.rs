@@ -226,8 +226,8 @@ mod tests {
         }
     }
 
-    fn secs(n: u64) -> Option<Duration> {
-        Some(Duration::from_secs(n))
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
     }
 
     #[test]
@@ -237,7 +237,16 @@ mod tests {
         let waits: Vec<_> = (1..=5)
             .map(|failed| policy.delay(failed, 0, &transient, 0.5))
             .collect();
-        assert_eq!(waits, [secs(1), secs(2), secs(4), secs(8), None]);
+        assert_eq!(
+            waits,
+            [
+                Some(secs(1)),
+                Some(secs(2)),
+                Some(secs(4)),
+                Some(secs(8)),
+                None
+            ]
+        );
         assert_eq!(
             policy.delay(1, 0, &transient, 0.0),
             Some(Duration::from_millis(900))
@@ -253,10 +262,10 @@ mod tests {
         let policy = RetryPolicy::DEFAULT;
         let wait =
             |failed, asked| policy.delay(failed, 0, &error(Stop::Transient, Some(asked)), 0.5);
-        assert_eq!(wait(1, 7), secs(7));
-        assert_eq!(wait(4, 2), secs(8));
-        assert_eq!(wait(1, 0), secs(1));
-        assert_eq!(wait(1, 60), secs(60));
+        assert_eq!(wait(1, 7), Some(secs(7)));
+        assert_eq!(wait(4, 2), Some(secs(8)));
+        assert_eq!(wait(1, 0), Some(secs(1)));
+        assert_eq!(wait(1, 60), Some(secs(60)));
         assert_eq!(wait(1, 61), None);
     }
 
@@ -300,10 +309,10 @@ mod tests {
         // 1994-11-06 08:49:07 UTC, thirty seconds before the date below.
         let now = UNIX_EPOCH + Duration::from_secs(784_111_747);
         let after = |value| server_delay(None, Some(value), now);
-        assert_eq!(after("7"), secs(7));
+        assert_eq!(after("7"), Some(secs(7)));
         assert_eq!(after(" 2.5 "), Some(Duration::from_millis(2500)));
-        assert_eq!(after("Sun, 06 Nov 1994 08:49:37 GMT"), secs(30));
-        assert_eq!(after("Sun, 06 Nov 1994 08:00:00 GMT"), secs(0));
+        assert_eq!(after("Sun, 06 Nov 1994 08:49:37 GMT"), Some(secs(30)));
+        assert_eq!(after("Sun, 06 Nov 1994 08:00:00 GMT"), Some(secs(0)));
         for bad in [
             "",
             "soon",
@@ -322,7 +331,7 @@ mod tests {
             server_delay(Some("1500"), Some("2"), now),
             Some(Duration::from_millis(1500))
         );
-        assert_eq!(server_delay(Some("x"), Some("2"), now), secs(2));
+        assert_eq!(server_delay(Some("x"), Some("2"), now), Some(secs(2)));
         assert_eq!(server_delay(None, None, now), None);
     }
 

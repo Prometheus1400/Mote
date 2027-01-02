@@ -779,8 +779,7 @@ pub async fn command(args: &[String], init: &Path, paths: PluginPaths) -> anyhow
     // `clean` would then delete every checkout.
     std::fs::read_to_string(init).with_context(|| format!("cannot read {}", init.display()))?;
     let bundled = crate::extensions::assets::BundledSources::default_mode().specs();
-    let (repos, problems) = crate::extensions::host::plugin_repos(init, bundled, paths.clone())
-        .await
+    let (repos, problems) = crate::extensions::host::plugin_repos(init, &bundled, paths.clone())
         .map_err(|fault| {
             anyhow::anyhow!("cannot read plugins from {}: {fault:?}", init.display())
         })?;

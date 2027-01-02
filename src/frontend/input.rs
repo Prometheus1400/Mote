@@ -389,8 +389,8 @@ mod tests {
         translate(Event::Key(KeyEvent::new(code, modifiers)))
     }
 
-    fn rich(name: &str) -> Option<InputEvent> {
-        Some(InputEvent::Key(KeyStroke::new(name)))
+    fn rich(name: &str) -> InputEvent {
+        InputEvent::Key(KeyStroke::new(name))
     }
 
     #[test]
@@ -442,25 +442,31 @@ mod tests {
     fn rich_modified_keys_carry_modifiers() {
         assert_eq!(
             key(KeyCode::Char('f'), KeyModifiers::CONTROL),
-            rich("ctrl+f")
+            Some(rich("ctrl+f"))
         );
-        assert_eq!(key(KeyCode::Char('x'), KeyModifiers::ALT), rich("alt+x"));
+        assert_eq!(
+            key(KeyCode::Char('x'), KeyModifiers::ALT),
+            Some(rich("alt+x"))
+        );
         assert_eq!(
             key(KeyCode::BackTab, KeyModifiers::SHIFT),
-            rich("shift+tab")
+            Some(rich("shift+tab"))
         );
         assert_eq!(
             key(KeyCode::Enter, KeyModifiers::CONTROL),
-            rich("ctrl+enter")
+            Some(rich("ctrl+enter"))
         );
-        assert_eq!(key(KeyCode::F(5), KeyModifiers::NONE), rich("f5"));
-        assert_eq!(key(KeyCode::Left, KeyModifiers::CONTROL), rich("ctrl+left"));
+        assert_eq!(key(KeyCode::F(5), KeyModifiers::NONE), Some(rich("f5")));
+        assert_eq!(
+            key(KeyCode::Left, KeyModifiers::CONTROL),
+            Some(rich("ctrl+left"))
+        );
         assert_eq!(
             key(
                 KeyCode::Char('G'),
                 KeyModifiers::CONTROL | KeyModifiers::SHIFT
             ),
-            rich("ctrl+shift+g")
+            Some(rich("ctrl+shift+g"))
         );
     }
 
@@ -479,32 +485,38 @@ mod tests {
         assert_eq!(key(KeyCode::Esc, shift), Some(InputEvent::Escape));
         assert_eq!(key(KeyCode::Char(' '), shift), Some(InputEvent::Char(' ')));
         // Newly distinguishable Enter chords.
-        assert_eq!(key(KeyCode::Enter, shift), rich("shift+enter"));
+        assert_eq!(key(KeyCode::Enter, shift), Some(rich("shift+enter")));
         assert_eq!(
             key(KeyCode::Enter, alt | shift),
             Some(InputEvent::FollowUpSubmit)
         );
         // Shifted characters arrive with or without the SHIFT bit.
-        assert_eq!(key(KeyCode::Char('?'), alt), rich("alt+?"));
-        assert_eq!(key(KeyCode::Char('X'), alt), rich("alt+shift+x"));
-        assert_eq!(key(KeyCode::Char('X'), alt | shift), rich("alt+shift+x"));
-        assert_eq!(key(KeyCode::Char('C'), ctrl), rich("ctrl+shift+c"));
+        assert_eq!(key(KeyCode::Char('?'), alt), Some(rich("alt+?")));
+        assert_eq!(key(KeyCode::Char('X'), alt), Some(rich("alt+shift+x")));
+        assert_eq!(
+            key(KeyCode::Char('X'), alt | shift),
+            Some(rich("alt+shift+x"))
+        );
+        assert_eq!(key(KeyCode::Char('C'), ctrl), Some(rich("ctrl+shift+c")));
         assert_eq!(key(KeyCode::Char('É'), shift), Some(InputEvent::Char('É')));
         // Punctuation chords survive normalization.
-        assert_eq!(key(KeyCode::Char('-'), ctrl), rich("ctrl+-"));
-        assert_eq!(key(KeyCode::Char('+'), ctrl), rich("ctrl++"));
-        assert_eq!(key(KeyCode::Char('-'), alt), rich("alt+-"));
-        assert_eq!(key(KeyCode::Char('_'), alt), rich("alt+_"));
-        assert_eq!(key(KeyCode::Char('_'), alt | shift), rich("alt+shift+_"));
-        assert_eq!(key(KeyCode::Char(' '), ctrl), rich("ctrl+space"));
+        assert_eq!(key(KeyCode::Char('-'), ctrl), Some(rich("ctrl+-")));
+        assert_eq!(key(KeyCode::Char('+'), ctrl), Some(rich("ctrl++")));
+        assert_eq!(key(KeyCode::Char('-'), alt), Some(rich("alt+-")));
+        assert_eq!(key(KeyCode::Char('_'), alt), Some(rich("alt+_")));
+        assert_eq!(
+            key(KeyCode::Char('_'), alt | shift),
+            Some(rich("alt+shift+_"))
+        );
+        assert_eq!(key(KeyCode::Char(' '), ctrl), Some(rich("ctrl+space")));
     }
 
     #[test]
     fn super_chords_are_never_typed_as_text() {
         for modifier in [KeyModifiers::SUPER, KeyModifiers::HYPER] {
-            assert_eq!(key(KeyCode::Char('c'), modifier), rich("meta+c"));
-            assert_eq!(key(KeyCode::Enter, modifier), rich("meta+enter"));
-            assert_eq!(key(KeyCode::Left, modifier), rich("meta+left"));
+            assert_eq!(key(KeyCode::Char('c'), modifier), Some(rich("meta+c")));
+            assert_eq!(key(KeyCode::Enter, modifier), Some(rich("meta+enter")));
+            assert_eq!(key(KeyCode::Left, modifier), Some(rich("meta+left")));
         }
     }
 
@@ -517,8 +529,8 @@ mod tests {
                 kind,
             )))
         };
-        assert_eq!(event(KeyEventKind::Press), rich("ctrl+w"));
-        assert_eq!(event(KeyEventKind::Repeat), rich("ctrl+w"));
+        assert_eq!(event(KeyEventKind::Press), Some(rich("ctrl+w")));
+        assert_eq!(event(KeyEventKind::Repeat), Some(rich("ctrl+w")));
         assert_eq!(event(KeyEventKind::Release), None);
     }
 

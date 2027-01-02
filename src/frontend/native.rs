@@ -1189,8 +1189,8 @@ mod matrix_tests {
         ToolPresentation::from_recorded(&call, outcome)
     }
 
-    fn done(id: &str, status: Status, content: &str) -> Option<Outcome> {
-        Some(Outcome::new(id, status, content))
+    fn done(id: &str, status: Status, content: &str) -> Outcome {
+        Outcome::new(id, status, content)
     }
 
     /// About 100 KB of shell output in 2,000 numbered lines.
@@ -1200,13 +1200,13 @@ mod matrix_tests {
             .collect()
     }
 
-    fn nested_outcome() -> Option<Outcome> {
+    fn nested_outcome() -> Outcome {
         let mut outcome = Outcome::new("n1", Status::Succeeded, "fanned out");
         outcome.children = vec![
             ChildCallRecord::new("k1", "grep", "n1", Status::Succeeded),
             ChildCallRecord::new("k2", "shell", "n1", Status::Failed),
         ];
-        Some(outcome)
+        outcome
     }
 
     /// One case per kind named in the specification, with the glyph its
@@ -1220,7 +1220,7 @@ mod matrix_tests {
                     "c1",
                     "read",
                     r#"{"path":"src/client.rs","offset":1,"limit":80}"#,
-                    done("c1", Status::Succeeded, "a\nb").as_ref(),
+                    Some(&done("c1", Status::Succeeded, "a\nb")),
                 )],
             ),
             (
@@ -1230,12 +1230,11 @@ mod matrix_tests {
                     "c2",
                     "shell",
                     r#"{"command":"cargo test retry"}"#,
-                    done(
+                    Some(&done(
                         "c2",
                         Status::Succeeded,
                         "a\nb\nc\nd\ne\nf\ng\nexit status: 0",
-                    )
-                    .as_ref(),
+                    )),
                 )],
             ),
             (
@@ -1245,7 +1244,11 @@ mod matrix_tests {
                     "c3",
                     "shell",
                     r#"{"command":"deploy env=staging"}"#,
-                    done("c3", Status::Failed, "connection refused\nexit status: 7").as_ref(),
+                    Some(&done(
+                        "c3",
+                        Status::Failed,
+                        "connection refused\nexit status: 7",
+                    )),
                 )],
             ),
             (
@@ -1255,7 +1258,7 @@ mod matrix_tests {
                     "c4",
                     "edit",
                     r#"{"path":"src/client.rs","old":"    Duration::from_secs(1)","new":"    Duration::from_secs(1 << n.min(5))"}"#,
-                    done("c4", Status::Succeeded, "ok").as_ref(),
+                    Some(&done("c4", Status::Succeeded, "ok")),
                 )],
             ),
             (
@@ -1265,7 +1268,7 @@ mod matrix_tests {
                     "c5",
                     "write",
                     r#"{"path":"notes.md","content":"alpha\nbeta"}"#,
-                    done("c5", Status::Succeeded, "wrote 10 bytes").as_ref(),
+                    Some(&done("c5", Status::Succeeded, "wrote 10 bytes")),
                 )],
             ),
             (
@@ -1275,7 +1278,7 @@ mod matrix_tests {
                     "c6",
                     "deploy_plan",
                     r#"{"query":"retry","path":"src","nested":{"deep":[1,2,{"x":"y z"}]}}"#,
-                    done("c6", Status::Succeeded, "planned\nsteps").as_ref(),
+                    Some(&done("c6", Status::Succeeded, "planned\nsteps")),
                 )],
             ),
             (
@@ -1285,12 +1288,11 @@ mod matrix_tests {
                     "c7",
                     "docs__search",
                     r#"{"q":"backoff"}"#,
-                    done(
+                    Some(&done(
                         "c7",
                         Status::Succeeded,
                         "hit one\nhit two\nhit three\nhit four\nhit five",
-                    )
-                    .as_ref(),
+                    )),
                 )],
             ),
             (
@@ -1305,7 +1307,7 @@ mod matrix_tests {
                     "c9",
                     "read",
                     r#"{"path":"b.txt"}"#,
-                    done("c9", Status::Cancelled, "skipped").as_ref(),
+                    Some(&done("c9", Status::Cancelled, "skipped")),
                 )],
             ),
             (
@@ -1315,13 +1317,13 @@ mod matrix_tests {
                     "c10",
                     "write",
                     r#"{"path":"a.txt","content":"x"}"#,
-                    done("c10", Status::Rejected, "not allowed").as_ref(),
+                    Some(&done("c10", Status::Rejected, "not allowed")),
                 )],
             ),
             (
                 "nested children",
                 "•",
-                vec![tool("n1", "fanout", "{}", nested_outcome().as_ref())],
+                vec![tool("n1", "fanout", "{}", Some(&nested_outcome()))],
             ),
             (
                 "100 KB output",
@@ -1330,7 +1332,7 @@ mod matrix_tests {
                     "c11",
                     "shell",
                     r#"{"command":"seq 2000"}"#,
-                    done("c11", Status::Succeeded, &long_output()).as_ref(),
+                    Some(&done("c11", Status::Succeeded, &long_output())),
                 )],
             ),
             (
@@ -1340,12 +1342,11 @@ mod matrix_tests {
                     "c12",
                     "shell",
                     r#"{"command":"ls --color"}"#,
-                    done(
+                    Some(&done(
                         "c12",
                         Status::Succeeded,
                         "\u{1b}[31mred\u{1b}[0m file\n\u{1b}]0;title\u{7}\u{1b}[2Kdone\tline",
-                    )
-                    .as_ref(),
+                    )),
                 )],
             ),
         ]
@@ -1458,7 +1459,7 @@ mod matrix_tests {
             "t1",
             "ticket",
             r#"{"title":"the queue drops a message","body":"one\ntwo"}"#,
-            done("t1", Status::Succeeded, "filed").as_ref(),
+            Some(&done("t1", Status::Succeeded, "filed")),
         );
         let collapsed = render_tool_group(std::slice::from_ref(&call), &HashMap::new(), 40, false);
         assert_eq!(
@@ -1485,7 +1486,7 @@ mod matrix_tests {
             "r9",
             "read",
             r#"{"path":"src/a.rs"}"#,
-            done("r9", Status::Succeeded, "alpha\nbeta").as_ref(),
+            Some(&done("r9", Status::Succeeded, "alpha\nbeta")),
         );
         let collapsed = render_tool_group(std::slice::from_ref(&read), &HashMap::new(), 80, false);
         assert_eq!(
@@ -1532,19 +1533,19 @@ mod matrix_tests {
             "r1",
             "read",
             r#"{"path":"src/client.rs","offset":1,"limit":80}"#,
-            done("r1", Status::Succeeded, "one\ntwo").as_ref(),
+            Some(&done("r1", Status::Succeeded, "one\ntwo")),
         );
         let search = tool(
             "s1",
             "search",
             r#"{"query":"retry","path":"src"}"#,
-            done("s1", Status::Succeeded, "3 hits").as_ref(),
+            Some(&done("s1", Status::Succeeded, "3 hits")),
         );
         let edit = tool(
             "e1",
             "edit",
             r#"{"path":"src/client.rs","old":"    Duration::from_secs(1)","new":"    Duration::from_secs(1 << n.min(5))"}"#,
-            done("e1", Status::Succeeded, "ok").as_ref(),
+            Some(&done("e1", Status::Succeeded, "ok")),
         );
         let mut shell_output = String::new();
         for index in 1..=12 {
@@ -1557,13 +1558,17 @@ mod matrix_tests {
             "h1",
             "shell",
             r#"{"command":"cargo test retry"}"#,
-            done("h1", Status::Succeeded, &shell_output).as_ref(),
+            Some(&done("h1", Status::Succeeded, &shell_output)),
         );
         let deploy = tool(
             "d1",
             "shell",
             r#"{"command":"deploy env=staging"}"#,
-            done("d1", Status::Failed, "connection refused\nexit status: 1").as_ref(),
+            Some(&done(
+                "d1",
+                Status::Failed,
+                "connection refused\nexit status: 1",
+            )),
         );
         let elapsed: HashMap<String, u64> = [("h1".to_string(), 2_400), ("d1".to_string(), 1_100)]
             .into_iter()

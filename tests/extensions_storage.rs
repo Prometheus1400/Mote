@@ -1725,13 +1725,15 @@ const NOTE_PLUGIN: &str = r#"return { setup = function()
     end)
 end }"#;
 
+type LoopTrace = Arc<Mutex<Vec<mote::terminal::TraceEntry>>>;
+
 /// Start the terminal loop on `headless` with an injected clock. Returns the
 /// trace, the input and the task. Stop it with [`stop_loop`].
-async fn start_loop(
+fn start_loop(
     headless: &Arc<PersistentHeadless>,
     clock: Arc<mote::terminal::ManualClock>,
 ) -> (
-    Arc<Mutex<Vec<mote::terminal::TraceEntry>>>,
+    LoopTrace,
     mote::terminal::SharedQueueInput,
     tokio::task::JoinHandle<mote::contracts::ResultOf<()>>,
 ) {
@@ -1779,7 +1781,7 @@ async fn post_from_host(
 
 /// Wait until the live frame or the transcript satisfies `check`.
 async fn wait_trace(
-    trace: &Arc<Mutex<Vec<mote::terminal::TraceEntry>>>,
+    trace: &LoopTrace,
     what: &str,
     check: impl Fn(&[mote::terminal::TraceEntry]) -> bool,
 ) {
@@ -1802,7 +1804,7 @@ async fn wait_trace(
 
 /// Stop a loop started by [`start_loop`] and return its committed rows.
 async fn stop_loop(
-    trace: &Arc<Mutex<Vec<mote::terminal::TraceEntry>>>,
+    trace: &LoopTrace,
     input: &mote::terminal::SharedQueueInput,
     handle: tokio::task::JoinHandle<mote::contracts::ResultOf<()>>,
 ) -> Vec<String> {
@@ -2113,7 +2115,7 @@ async fn a_notice_posted_during_a_turn_is_saved() {
         );
         within(first.create("s1")).await.unwrap();
         let clock = Arc::new(ManualClock::new());
-        let (trace, input, handle) = start_loop(&first, Arc::clone(&clock)).await;
+        let (trace, input, handle) = start_loop(&first, Arc::clone(&clock));
         wait_trace(&trace, "the composer", |trace| !trace.is_empty()).await;
         let running = tokio::spawn({
             let first = Arc::clone(&first);
@@ -2240,7 +2242,7 @@ async fn a_footer_notifier_shows_for_a_few_seconds_and_not_on_replay() {
     turn_ok(&headless, "hello").await;
 
     let clock = Arc::new(ManualClock::new());
-    let (trace, input, handle) = start_loop(&headless, clock.clone()).await;
+    let (trace, input, handle) = start_loop(&headless, clock.clone());
     wait_trace(&trace, "the history is drawn", |entries| {
         entries
             .iter()
@@ -2331,7 +2333,7 @@ async fn a_footer_notifier_shows_for_a_few_seconds_and_not_on_replay() {
 
     let (resumed, _r) = fx.headless(model.clone(), Some(init), big_limits(), events_log());
     within(resumed.resume("s1")).await.unwrap();
-    let (trace, input, handle) = start_loop(&resumed, Arc::new(ManualClock::new())).await;
+    let (trace, input, handle) = start_loop(&resumed, Arc::new(ManualClock::new()));
     wait_trace(&trace, "the history is replayed", |entries| {
         entries
             .iter()
@@ -2371,7 +2373,7 @@ end }"#,
     let (headless, _r) = fx.headless(no_model.clone(), Some(init), big_limits(), events_log());
     within(headless.create("s1")).await.unwrap();
     let (trace, input, handle) =
-        start_loop(&headless, Arc::new(mote::terminal::ManualClock::new())).await;
+        start_loop(&headless, Arc::new(mote::terminal::ManualClock::new()));
     wait_trace(&trace, "the composer is drawn", |entries| {
         !live_text(entries).is_empty()
     })
@@ -2435,7 +2437,7 @@ async fn committed_for_actions(
     let (headless, _r) = fx.headless(model.clone(), Some(init), big_limits(), events_log());
     within(headless.create("s1")).await.unwrap();
     let clock = Arc::new(mote::terminal::ManualClock::new());
-    let (trace, input, handle) = start_loop(&headless, clock).await;
+    let (trace, input, handle) = start_loop(&headless, clock);
     for action in actions.iter().chain(std::iter::once(&"finish")) {
         post_from_host(&headless, &input, action).await;
     }
@@ -2582,8 +2584,7 @@ end }}"#
         events_log(),
     );
     within(first.create("s1")).await.unwrap();
-    let (trace, input, handle) =
-        start_loop(&first, Arc::new(mote::terminal::ManualClock::new())).await;
+    let (trace, input, handle) = start_loop(&first, Arc::new(mote::terminal::ManualClock::new()));
     for owner in 0..64 {
         post_from_host(&first, &input, &format!("note{owner:02}")).await;
     }
@@ -2632,7 +2633,7 @@ end }"#,
     let (headless, _r) = fx.headless(no_model.clone(), Some(init), big_limits(), events_log());
     within(headless.create("s1")).await.unwrap();
     let (trace, input, handle) =
-        start_loop(&headless, Arc::new(mote::terminal::ManualClock::new())).await;
+        start_loop(&headless, Arc::new(mote::terminal::ManualClock::new()));
     for _ in 0..3 {
         post_from_host(&headless, &input, "poke").await;
     }
@@ -2842,7 +2843,7 @@ end }"#,
     let (headless, _r) = fx.headless(no_model.clone(), Some(init), big_limits(), events_log());
     within(headless.create("s1")).await.unwrap();
     let clock = Arc::new(ManualClock::new());
-    let (trace, input, handle) = start_loop(&headless, clock.clone()).await;
+    let (trace, input, handle) = start_loop(&headless, clock.clone());
 
     let committed = |needle: &'static str| {
         move |entries: &[mote::terminal::TraceEntry]| {
