@@ -306,6 +306,10 @@ fn assert_private_fixture_root(settings_root: &Path, cache: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "PTY-only: launch via experiments/03-inline-terminal-rendering/provider_probe.py"]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the PTY probe keeps fixture readiness, stalled discovery, runtime shutdown and zero provider requests tied to the same launch"
+)]
 async fn provider_startup_probe() {
     let root =
         PathBuf::from(env::var_os(PROBE_ROOT_ENV).expect("probe fixture missing MOTE_PROBE_ROOT"));

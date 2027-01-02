@@ -630,6 +630,10 @@ async fn finish_editor(editor_job: &mut Option<EditorJob>, sink: &mut impl Outpu
     clippy::too_many_arguments,
     reason = "input, sink, clock and editor are independent test seams alongside loop and theme settings"
 )]
+#[expect(
+    clippy::too_many_lines,
+    reason = "effect dispatch, biased selection and replay adoption share the order that lets EOF drain pending work and editor cleanup restore the terminal"
+)]
 pub async fn run_terminal_with_editor<P, I, S>(
     port: Arc<P>,
     mut input: I,

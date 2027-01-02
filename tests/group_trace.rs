@@ -203,6 +203,10 @@ fn call(id: &str, name: &str, args: &serde_json::Value) -> Call {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the same held group is observed before resize, after resize and after release to check live-to-committed order and exactly-once output"
+)]
 async fn adjacent_calls_render_as_one_group_live_then_committed() {
     let fx = Fixture::new();
     let gate = Gate::new();

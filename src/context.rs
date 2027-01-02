@@ -759,6 +759,65 @@ mod tests {
         record_error: Arc<AtomicBool>,
     }
 
+    fn install_scripted_model(
+        lua: &mlua::Lua,
+        mote: &mlua::Table,
+        scripted_summaries: Vec<&str>,
+    ) -> Arc<Mutex<Vec<JsonValue>>> {
+        let model_calls = Arc::new(Mutex::new(Vec::new()));
+        let replies: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(
+            scripted_summaries.into_iter().map(str::to_string).collect(),
+        ));
+        let calls = Arc::clone(&model_calls);
+        let model = lua.create_table().unwrap();
+        model
+            .set(
+                "request",
+                lua.create_function(move |lua, req: mlua::Value| {
+                    let value: JsonValue = lua.from_value(req)?;
+                    calls.lock().unwrap().push(value);
+                    let text = replies.lock().unwrap().pop_front().ok_or_else(|| {
+                        mlua::Error::RuntimeError("unexpected model request".to_string())
+                    })?;
+                    lua.to_value(&json!({ "text": text, "calls": [] }))
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        mote.set("model", model).unwrap();
+        model_calls
+    }
+
+    fn install_json_stub(lua: &mlua::Lua, mote: &mlua::Table) {
+        let array_fn = lua
+            .create_function(move |lua, (): ()| lua.create_table())
+            .unwrap();
+        let json_table = lua.create_table().unwrap();
+        json_table.set("array", array_fn).unwrap();
+        json_table
+            .set(
+                "encode",
+                lua.create_function(move |lua, value: mlua::Value| {
+                    let json: JsonValue = lua.from_value(value)?;
+                    Ok(serde_json::to_string(&json).unwrap())
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        json_table
+            .set(
+                "decode",
+                lua.create_function(move |lua, text: String| {
+                    let json: JsonValue = serde_json::from_str(&text)
+                        .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
+                    lua.to_value(&json)
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        mote.set("json", json_table).unwrap();
+    }
+
     fn harness(records: Vec<Record>, scripted_summaries: Vec<&str>) -> Harness {
         let home = tempfile::tempdir().unwrap();
         let lua = mlua::Lua::new();
@@ -884,57 +943,8 @@ mod tests {
             .unwrap();
         mote.set("tokens", tokens).unwrap();
 
-        let model_calls = Arc::new(Mutex::new(Vec::new()));
-        {
-            let replies: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(
-                scripted_summaries.into_iter().map(str::to_string).collect(),
-            ));
-            let calls = Arc::clone(&model_calls);
-            let model = lua.create_table().unwrap();
-            model
-                .set(
-                    "request",
-                    lua.create_function(move |lua, req: mlua::Value| {
-                        let value: JsonValue = lua.from_value(req)?;
-                        calls.lock().unwrap().push(value);
-                        let text = replies.lock().unwrap().pop_front().ok_or_else(|| {
-                            mlua::Error::RuntimeError("unexpected model request".to_string())
-                        })?;
-                        lua.to_value(&json!({ "text": text, "calls": [] }))
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
-            mote.set("model", model).unwrap();
-        }
-
-        let array_fn = lua
-            .create_function(move |lua, (): ()| lua.create_table())
-            .unwrap();
-        let json_table = lua.create_table().unwrap();
-        json_table.set("array", array_fn).unwrap();
-        json_table
-            .set(
-                "encode",
-                lua.create_function(move |lua, value: mlua::Value| {
-                    let json: JsonValue = lua.from_value(value)?;
-                    Ok(serde_json::to_string(&json).unwrap())
-                })
-                .unwrap(),
-            )
-            .unwrap();
-        json_table
-            .set(
-                "decode",
-                lua.create_function(move |lua, text: String| {
-                    let json: JsonValue = serde_json::from_str(&text)
-                        .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
-                    lua.to_value(&json)
-                })
-                .unwrap(),
-            )
-            .unwrap();
-        mote.set("json", json_table).unwrap();
+        let model_calls = install_scripted_model(&lua, &mote, scripted_summaries);
+        install_json_stub(&lua, &mote);
 
         crate::extensions::host::domain(&lua, &mote, "context")
             .unwrap()

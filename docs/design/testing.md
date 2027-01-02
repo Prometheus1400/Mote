@@ -157,6 +157,8 @@ MOTE_TEST_STORE=jsonl cargo test --locked --test plugins
 
 Return the value directly when a helper cannot fail or return nothing. Before removing `async` from a function that never awaits, check whether callers rely on the work starting only when polled. [`clippy.toml`](../../clippy.toml) sets a 32 KiB threshold for awaited futures. When one exceeds it, measure both the awaited future and its enclosing future before choosing a fix. Prefer keeping less state across the await to boxing it or spawning a task; preserve what happens when the future is dropped.
 
+Clippy flags functions over 180 lines. Extract a helper when it has a job of its own. Keep ordered loops and tests together when splitting them would hide the sequence they enforce; explain the exception on the function.
+
 A [hook](../../.githooks/pre-commit) refuses a commit with files that are not formatted. Turn it on once per clone with `git config core.hooksPath .githooks`. It needs [StyLua](https://github.com/JohnnyMorganz/StyLua) for the Lua files.
 
 ## Benchmarks

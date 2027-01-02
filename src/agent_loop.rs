@@ -488,6 +488,10 @@ fn fault_outcome(fault: &Fault, cancel: &CancelToken) -> &'static str {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one step keeps the effort snapshot, retries, accepted-reply dispatch and completion check in order, with their cancellation and trace outcomes beside each boundary"
+)]
 async fn run_inner(
     turn: &Arc<dyn ActiveTurn>,
     mut through: Pos,

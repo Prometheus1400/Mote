@@ -89,6 +89,7 @@ needless_pass_by_value = "warn"
 unnecessary_wraps = "warn"
 unused_async = "warn"
 large_futures = "warn"
+too_many_lines = "warn"
 
 [[test]]
 name = "agent"

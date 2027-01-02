@@ -901,6 +901,10 @@ async fn the_default_markdown_style_resolves_distinct_inline_and_fenced_markdown
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "pinned palette data stays beside the shared check of exact upstream stops and each variant's diff foregrounds, blends and contrast"
+)]
 async fn bundled_theme_families_preserve_exact_upstream_stops_and_diff_backgrounds() {
     let loaded = load_themes(None).await;
     let definitions = loaded.theme_definitions();

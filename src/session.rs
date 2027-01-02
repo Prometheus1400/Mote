@@ -2134,6 +2134,10 @@ fn merge_call(calls: &mut Vec<CallActivity>, incoming: CallActivity) -> CallActi
     existing.clone()
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one inbox orders commands against writer reports and keeps save-fault checks, held replies and the final report drain visible together"
+)]
 async fn inbox_task(
     mut state: InboxState,
     mut cmd_rx: mpsc::UnboundedReceiver<Command>,
@@ -3917,6 +3921,10 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the same live receiver and turn are compared with fresh snapshots before and after retry, child settlement and the save boundary"
+    )]
     async fn attach_snapshot_tracks_previews_retry_and_child_calls() {
         let (store, mut store_rx) = controlled_store();
         let (session, mut event_rx) = test_session(store);
@@ -4215,6 +4223,10 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one turn must show both that a saved descendant stays fenced across a step and that reusing the top-level call id admits a fresh child"
+    )]
     async fn late_child_reports_after_parent_save_are_dropped() {
         let (store, mut store_rx) = controlled_store();
         let (session, mut event_rx) = test_session(store);

@@ -339,6 +339,10 @@ fn clean_cut_keys(
     cuts
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one newest-first scan keeps clean cuts, raw-record release, budget checks and cooperative yields in their required order"
+)]
 async fn replay_inner<P: SessionPort + 'static>(
     port: Arc<P>,
     host: Option<Arc<Loaded>>,
@@ -1068,53 +1072,19 @@ async fn assemble_replay(
     stats.retained_records = retained_records;
     stats.retained_source_bytes = retained_source_bytes;
 
-    // Saved notices come from the session's own records, so a resumed or
-    // forked session shows them where they were posted. A group of calls
-    // stops at anything printed between them, except a notice above a group.
-    let mut notices: Vec<(&ReplayNotice, Vec<StyledLine>)> = Vec::new();
-    for notice in &snapshot.notices {
-        if notice.session != snapshot.boundary.session {
-            continue;
-        }
-        if notice.after > 0 {
-            match first_pos {
-                Some(first) if notice.after >= first => {}
-                _ => continue,
-            }
-        }
-        // A notifier's rows replace the native ones. Without a notifier, or
-        // when it answers nil, the native look draws; no rows hides it.
-        let rows = match notice_rows.get(&notice.order) {
-            Some(Some(rows)) => rows.clone(),
-            _ => replay_notice_rows(notice, width, snapshot.transcript.gutter),
-        };
-        notices.push((notice, rows));
-    }
-    for notice in &saved_notices {
-        let render = match host {
-            Some(loaded) => {
-                crate::terminal::frontend::ui::render_notice(
-                    loaded,
-                    &snapshot.theme,
-                    notice,
-                    width,
-                    true,
-                    snapshot.now_ms,
-                )
-                .await
-                .rows
-            }
-            None => None,
-        };
-        let rows =
-            render.unwrap_or_else(|| replay_notice_rows(notice, width, snapshot.transcript.gutter));
-        notices.push((notice, rows));
-    }
-    notices.retain(|(_, rows)| !rows.is_empty());
-    notices.sort_by_key(|(notice, _)| (notice.after, notice.order));
+    let notices = collect_notice_rows(
+        snapshot,
+        &saved_notices,
+        host,
+        notice_rows,
+        first_pos,
+        width,
+    )
+    .await;
 
     let mut events: Vec<KeyedRows> = Vec::new();
-    // Notices that go above a group, by the record that draws it.
+    // A group stops at anything printed between its calls, except notices
+    // that go above the group. Key those by the record that draws it.
     let mut above: BTreeMap<Pos, Vec<KeyedRows>> = BTreeMap::new();
     for (notice, rows) in notices {
         let group = notice
@@ -1234,6 +1204,60 @@ async fn assemble_replay(
     stats.rendered_rows = rebuilt.len();
     stats.truncated = history_truncated;
     (rebuilt, last_block)
+}
+
+async fn collect_notice_rows<'a>(
+    snapshot: &'a ReplaySnapshot,
+    saved_notices: &'a [ReplayNotice],
+    host: Option<&Loaded>,
+    notice_rows: &HashMap<u64, Option<Vec<StyledLine>>>,
+    first_pos: Option<Pos>,
+    width: usize,
+) -> Vec<(&'a ReplayNotice, Vec<StyledLine>)> {
+    let mut notices = Vec::new();
+    for notice in &snapshot.notices {
+        if notice.session != snapshot.boundary.session {
+            continue;
+        }
+        if notice.after > 0 {
+            match first_pos {
+                Some(first) if notice.after >= first => {}
+                _ => continue,
+            }
+        }
+        // A notifier's rows replace the native ones. Without a notifier, or
+        // when it answers nil, the native look draws; no rows hides it.
+        let rows = match notice_rows.get(&notice.order) {
+            Some(Some(rows)) => rows.clone(),
+            _ => replay_notice_rows(notice, width, snapshot.transcript.gutter),
+        };
+        notices.push((notice, rows));
+    }
+    // Saved notices come from the session's own records, so a resumed or
+    // forked session shows them where they were posted.
+    for notice in saved_notices {
+        let render = match host {
+            Some(loaded) => {
+                crate::terminal::frontend::ui::render_notice(
+                    loaded,
+                    &snapshot.theme,
+                    notice,
+                    width,
+                    true,
+                    snapshot.now_ms,
+                )
+                .await
+                .rows
+            }
+            None => None,
+        };
+        let rows =
+            render.unwrap_or_else(|| replay_notice_rows(notice, width, snapshot.transcript.gutter));
+        notices.push((notice, rows));
+    }
+    notices.retain(|(_, rows)| !rows.is_empty());
+    notices.sort_by_key(|(notice, _)| (notice.after, notice.order));
+    notices
 }
 
 /// Rows of every session notice as its notifier draws them on replay.

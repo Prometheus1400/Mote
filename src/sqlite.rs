@@ -163,7 +163,33 @@ fn db_table(lua: &Lua, database: Arc<Database>) -> mlua::Result<Table> {
             )?,
         )?;
     }
-    let state = database.clone();
+    install_transaction(lua, &db, database.clone())?;
+    let state = database;
+    db.set(
+        "close",
+        lua.create_async_function(move |_lua, (_self,): (Table,)| {
+            let state = state.clone();
+            async move {
+                let mut cancellation = acquire(&state).await;
+                let permit = cancellation.permit.clone();
+                let worker = state.clone();
+                let task = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    if let Ok(mut lock) = worker.connection.lock() {
+                        *lock = None;
+                    }
+                })
+                .await;
+                cancellation.armed = false;
+                task.map_err(mlua::Error::external)?;
+                Ok(())
+            }
+        })?,
+    )?;
+    Ok(db)
+}
+
+fn install_transaction(lua: &Lua, db: &Table, state: Arc<Database>) -> mlua::Result<()> {
     db.set(
         "transaction",
         lua.create_async_function(move |lua, (_self, steps): (Table, Table)| {
@@ -239,30 +265,7 @@ fn db_table(lua: &Lua, database: Arc<Database>) -> mlua::Result<Table> {
                 lua.to_value(&counts)
             }
         })?,
-    )?;
-    let state = database;
-    db.set(
-        "close",
-        lua.create_async_function(move |_lua, (_self,): (Table,)| {
-            let state = state.clone();
-            async move {
-                let mut cancellation = acquire(&state).await;
-                let permit = cancellation.permit.clone();
-                let worker = state.clone();
-                let task = tokio::task::spawn_blocking(move || {
-                    let _permit = permit;
-                    if let Ok(mut lock) = worker.connection.lock() {
-                        *lock = None;
-                    }
-                })
-                .await;
-                cancellation.armed = false;
-                task.map_err(mlua::Error::external)?;
-                Ok(())
-            }
-        })?,
-    )?;
-    Ok(db)
+    )
 }
 
 pub fn install(

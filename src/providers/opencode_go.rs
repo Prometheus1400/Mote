@@ -1702,6 +1702,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "explicit wire fixtures put each missing or contradictory field beside its expected terminal failure without a builder hiding the malformed input"
+    )]
     fn malformed_or_incomplete_tool_streams_release_no_calls() {
         let decoder = deepseek_decoder("ses_bad_call");
         let cases: Vec<(&str, Vec<Value>, Stop, &str)> = vec![

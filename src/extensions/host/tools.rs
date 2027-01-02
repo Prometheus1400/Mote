@@ -75,6 +75,10 @@ fn tool_from_table(table: &Table) -> mlua::Result<(Definition, Function)> {
     Ok((tool, func))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the Lua tool bindings keep registration, availability and invocation together so their tool scope and inherited call context can be reviewed in one place"
+)]
 pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Result<()> {
     let table = domain(lua, mote, "tools")?;
     {
