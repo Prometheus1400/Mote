@@ -368,6 +368,14 @@ pub enum ToolScope {
 }
 
 impl ToolScope {
+    /// Stable public spelling used by tool reporting boundaries.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ToolScope::OutsideCodeMode => "outside_code_mode",
+            ToolScope::InsideCodeMode => "inside_code_mode",
+        }
+    }
+
     pub fn inside_code_mode(&self) -> bool {
         matches!(self, ToolScope::InsideCodeMode)
     }
@@ -573,6 +581,19 @@ pub enum Status {
     Unresolved,
 }
 
+impl Status {
+    /// Stable public spelling used by tool reporting boundaries.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Status::Succeeded => "succeeded",
+            Status::Rejected => "rejected",
+            Status::Failed => "failed",
+            Status::Cancelled => "cancelled",
+            Status::Unresolved => "unresolved",
+        }
+    }
+}
+
 /// Compact record of one nested (child) call, attached to its
 /// persisted parent outcome. Carries ids, tool name and status only
 /// — never the child's args or output — so persisted history stays
@@ -649,8 +670,9 @@ impl Outcome {
         let mut ran: Vec<(&str, &Status, usize)> = Vec::new();
         for child in &self.children {
             // These never took effect.
-            if matches!(child.status, Status::Rejected | Status::Cancelled) {
-                continue;
+            match child.status {
+                Status::Rejected | Status::Cancelled => continue,
+                Status::Succeeded | Status::Failed | Status::Unresolved => {}
             }
             let same = ran
                 .iter_mut()
@@ -670,11 +692,7 @@ impl Outcome {
             .iter()
             .take(CHILD_LIST_LIMIT)
             .map(|&(name, status, count)| {
-                let status = match status {
-                    Status::Succeeded => "succeeded",
-                    Status::Failed => "failed",
-                    _ => "unresolved",
-                };
+                let status = status.as_str();
                 match count {
                     1 => format!("{name} {status}"),
                     _ => format!("{name} x{count} {status}"),
@@ -2736,13 +2754,7 @@ impl TokenEstimator for CharEstimator {
             Entry::Tool(outcome) => {
                 self.text(&outcome.id)
                     + self.text(&outcome.content)
-                    + self.text(match outcome.status {
-                        Status::Succeeded => "succeeded",
-                        Status::Rejected => "rejected",
-                        Status::Failed => "failed",
-                        Status::Cancelled => "cancelled",
-                        Status::Unresolved => "unresolved",
-                    })
+                    + self.text(outcome.status.as_str())
                     + outcome
                         .images
                         .iter()
@@ -3331,6 +3343,23 @@ pub struct AutocompleteRankerRef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_status_and_scope_labels_match_serde() {
+        for status in [
+            Status::Succeeded,
+            Status::Rejected,
+            Status::Failed,
+            Status::Cancelled,
+            Status::Unresolved,
+        ] {
+            assert_eq!(serde_json::to_value(&status).unwrap(), status.as_str());
+        }
+
+        for scope in [ToolScope::OutsideCodeMode, ToolScope::InsideCodeMode] {
+            assert_eq!(serde_json::to_value(scope).unwrap(), scope.as_str());
+        }
+    }
 
     /// Clients of the remote and JSON protocols read these lines.
     #[test]

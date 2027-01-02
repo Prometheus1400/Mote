@@ -768,20 +768,9 @@ async fn run_on_blocking_thread(
 fn outcome_object<'js>(ctx: &Ctx<'js>, data: &OutcomeData) -> Result<Object<'js>, rquickjs::Error> {
     let object = Object::new(ctx.clone())?;
     object.set("id", data.id.clone())?;
-    object.set("status", status_str(&data.status))?;
+    object.set("status", data.status.as_str())?;
     object.set("content", data.content.clone())?;
     Ok(object)
-}
-
-fn status_str(status: &Status) -> String {
-    match status {
-        Status::Succeeded => "succeeded",
-        Status::Rejected => "rejected",
-        Status::Failed => "failed",
-        Status::Cancelled => "cancelled",
-        Status::Unresolved => "unresolved",
-    }
-    .to_string()
 }
 
 /// Serialize a JS value with the runtime's native

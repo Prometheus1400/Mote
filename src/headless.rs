@@ -48,7 +48,7 @@ use crate::contracts::{
     ControlReply, DirectModel, DirectRequest, Entry, ExtensionEntry, Fault, ForkRequest,
     InvokeOutcome, Limits, Model, ModelAddress, ModelResolver, NoticeLevel, Observe, OutcomeData,
     Pending, PendingInput, PendingTurn, Pos, Preview, QueueChange, Record, Request, ResultOf,
-    Services, SessionBackend, SessionDescriptor, Status, StepEnd, Tools, UserText, turn_reporter,
+    Services, SessionBackend, SessionDescriptor, StepEnd, Tools, UserText, turn_reporter,
 };
 use crate::effort::{EffortChoice, EffortLevel};
 use crate::extensions::host::{
@@ -2265,13 +2265,7 @@ impl HeadlessCore {
                 services.appender = Some(turn_appender(listener_turn));
                 services.tools = Some(Arc::new(listener_tools) as Arc<dyn Tools>);
                 services.direct_model = listener_direct;
-                let status = match outcome.status {
-                    Status::Succeeded => "succeeded",
-                    Status::Rejected => "rejected",
-                    Status::Failed => "failed",
-                    Status::Cancelled => "cancelled",
-                    Status::Unresolved => "unresolved",
-                };
+                let status = outcome.status.as_str();
                 let payload = json!({
                     "outcome": serde_json::to_value(OutcomeData::from(&outcome))
                         .unwrap_or(serde_json::Value::Null),
