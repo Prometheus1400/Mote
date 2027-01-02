@@ -1,5 +1,7 @@
 //! `mote.ui.pick`: a list a plugin opens, in the terminal of a real session.
 
+use std::time::Duration;
+
 use mote::terminal::InputEvent;
 use mote::terminal::frontend::composer::KeyStroke;
 
@@ -180,6 +182,71 @@ async fn a_choice_with_a_mistake_leaves_the_draft_unsent() {
     let (transcript, live) = terminal.screen();
     assert!(live.contains("/help‸"), "{live}");
     assert!(!transcript.contains("Commands"), "{transcript}");
+}
+
+/// A rows function that never returns. It leaves a file once it runs, and
+/// another when it is stopped.
+const ENDLESS: &str = r#"
+    local function endless(name, first)
+        return function()
+            local _ <close> = setmetatable({}, { __close = function()
+                mote.process.spawn({ command = "touch " .. name .. ".stopped" })
+            end })
+            mote.process.spawn({ command = "touch " .. name .. ".started" })
+            if first then first() end
+            mote.promise():wait()
+        end
+    end
+"#;
+
+/// Wait for a file that a rows function of `ENDLESS` leaves.
+async fn left(session: &Session, file: &str) {
+    let marker = session.work().join(file);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !marker.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no rows function left {file}"));
+}
+
+#[tokio::test]
+async fn closing_a_list_stops_the_rows_it_still_waits_for() {
+    let body = format!(
+        r#"{ENDLESS}
+        mote.ui.pick({{
+            title = "Things",
+            tabs = {{ {{ title = "slow", rows = endless("slow") }} }},
+            on_choose = function() end,
+        }})"#
+    );
+    let (session, terminal) = open(&body, "").await;
+    press(&terminal, "ctrl+x");
+    shows(&terminal, &["Things · slow", "loading…"], &[]).await;
+    left(&session, "slow.started").await;
+    assert!(!session.work().join("slow.stopped").exists());
+    press(&terminal, "escape");
+    left(&session, "slow.stopped").await;
+}
+
+#[tokio::test]
+async fn a_new_list_stops_the_rows_of_the_one_it_replaces() {
+    let body = format!(
+        r#"{ENDLESS}
+        local function second()
+            mote.ui.pick({{ title = "Second", rows = {{ {{ title = "kept" }} }}, on_choose = function() end }})
+        end
+        mote.ui.pick({{
+            title = "First",
+            tabs = {{ {{ title = "slow", rows = endless("first", second) }} }},
+            on_choose = function() end,
+        }})"#
+    );
+    let (session, terminal) = open(&body, "").await;
+    press(&terminal, "ctrl+x");
+    shows(&terminal, &["Second", "kept"], &["First · slow"]).await;
+    left(&session, "first.stopped").await;
 }
 
 #[tokio::test]

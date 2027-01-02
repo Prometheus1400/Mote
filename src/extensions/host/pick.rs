@@ -107,6 +107,16 @@ fn parse_rows(value: JsonValue) -> anyhow::Result<Vec<PickRow>> {
         .collect()
 }
 
+/// The load of one tab's rows. Dropping it stops a function that still runs.
+#[derive(Debug)]
+pub struct PickLoad(tokio::task::AbortHandle);
+
+impl Drop for PickLoad {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 fn rows_name(tab: usize) -> String {
     format!("rows:{tab}")
 }
@@ -123,10 +133,12 @@ impl Loaded {
         std::mem::take(&mut self.shared.picks.lock().unwrap().loaded)
     }
 
-    /// Ask for the rows of a tab. They arrive in [`Self::take_pick_rows`].
-    pub fn load_pick_rows(self: &Arc<Self>, owner: String, id: u64, tab: usize) {
+    /// Ask for the rows of a tab. They arrive in [`Self::take_pick_rows`],
+    /// for as long as the caller keeps the load.
+    #[must_use]
+    pub fn load_pick_rows(self: &Arc<Self>, owner: String, id: u64, tab: usize) -> PickLoad {
         let loaded = Arc::clone(self);
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let given = loaded
                 .call_pick(&owner, id, rows_name(tab), Vec::new())
                 .await;
@@ -143,6 +155,7 @@ impl Loaded {
             drop(picks);
             loaded.shared.refresh_notify.notify_waiters();
         });
+        PickLoad(task.abort_handle())
     }
 
     /// Tell the plugin what was chosen. Its answer is that of an action.

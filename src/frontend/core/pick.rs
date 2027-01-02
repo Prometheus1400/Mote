@@ -1,20 +1,23 @@
 //! The list a plugin opened with `mote.ui.pick`.
 
 use super::{Effect, NoticeLevel, TerminalCore};
-use crate::extensions::host::{PickRequest, PickRow, PickRows};
+use crate::extensions::host::{PickLoad, PickRequest, PickRow, PickRows};
 use crate::terminal::frontend::input::InputEvent;
 use crate::terminal::frontend::list_picker::{ListPicker, ListRow};
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 enum TabRows {
     /// A function gives them when the tab is first looked at.
     Unasked,
-    Asked,
+    /// The function runs. It is stopped with the list.
+    Asked {
+        _load: PickLoad,
+    },
     Ready(Vec<PickRow>),
     Failed,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(super) struct PluginPicker {
     request: PickRequest,
     rows: Vec<TabRows>,
@@ -113,16 +116,19 @@ impl TerminalCore {
         self.pick_choice = None;
     }
 
-    /// The tab on screen whose rows are still to be asked for: owner, list
-    /// and tab. The caller asks.
-    pub fn take_pick_load(&mut self) -> Option<(String, u64, usize)> {
-        let picker = self.plugin_picker.as_mut()?;
+    /// Ask `load` for the rows of the tab on screen, unless it has them or has
+    /// asked. It is given the owner, the list and the tab.
+    pub fn load_pick_tab(&mut self, load: impl FnOnce(String, u64, usize) -> PickLoad) {
+        let Some(picker) = self.plugin_picker.as_mut() else {
+            return;
+        };
         let rows = &mut picker.rows[picker.tab];
-        if !matches!(rows, TabRows::Unasked) {
-            return None;
+        if matches!(rows, TabRows::Unasked) {
+            let owner = picker.request.owner.clone();
+            *rows = TabRows::Asked {
+                _load: load(owner, picker.request.id, picker.tab),
+            };
         }
-        *rows = TabRows::Asked;
-        Some((picker.request.owner.clone(), picker.request.id, picker.tab))
     }
 
     /// Rows a function gave. Those of a list that has closed are dropped.

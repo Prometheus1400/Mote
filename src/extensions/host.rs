@@ -117,7 +117,7 @@ pub const ROLE_AUTOCOMPLETE_RANKER: &str = "autocomplete.ranker";
 mod models;
 mod pick;
 pub use models::{ListModels, UsableModel};
-pub use pick::{PickRequest, PickRow, PickRows, PickTab};
+pub use pick::{PickLoad, PickRequest, PickRow, PickRows, PickTab};
 mod promise;
 mod prompts;
 mod queue;

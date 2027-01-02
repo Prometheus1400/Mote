@@ -139,7 +139,7 @@ mote.ui.register_action("open", function() return { focus = "jobs" } end,
 
 An action that returns `focus` hands the keys to one of its own focusable views, or back to `"composer"`. A view that draws no rows gives them back. An action reads the composer's text as `ctx.draft`, and one that returns `draft` replaces it in one step that can be undone. With `submit = "send"` or `"follow_up"`, it then sends the composer's text as Enter or Alt+Enter would. The whole answer is checked first: with another field, a wrong value or a view that cannot have the keys, Mote shows a warning and changes and sends nothing.
 
-A plugin asks the user to choose with `mote.ui.pick`, which opens the list that `/resume` uses, with an optional preview and tabs. It has the keys until it closes. `on_choose` returns what an action returns.
+A plugin asks the user to choose with `mote.ui.pick`, which opens the list that `/resume` uses, with an optional preview and tabs. It has the keys until it closes. `on_choose` returns what an action returns. A `rows` function that still waits is stopped when its list closes or another replaces it: nothing would show its rows. Anything it must finish therefore belongs in `on_choose` or an action.
 
 ```lua
 mote.ui.pick({

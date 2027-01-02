@@ -1207,9 +1207,7 @@ impl UiBridge {
         for rows in loaded.take_pick_rows() {
             core.on_pick_rows(rows);
         }
-        if let Some((owner, id, tab)) = core.take_pick_load() {
-            loaded.load_pick_rows(owner, id, tab);
-        }
+        core.load_pick_tab(|owner, id, tab| loaded.load_pick_rows(owner, id, tab));
         for notice in loaded.take_notices() {
             core.queue_notice(Notice {
                 text: notice.text,

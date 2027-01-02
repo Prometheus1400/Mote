@@ -2754,7 +2754,7 @@ function mote.promise() end
 ---@field disabled? string  why it cannot be chosen
 ---@field value? MoteJsonValue
 
----@alias MotePickRows MotePickRow[]|fun(): MotePickRow[]  a function is called when its tab is first shown. It may wait; the list says so and stays usable
+---@alias MotePickRows MotePickRow[]|fun(): MotePickRow[]  a function is called when its tab is first shown. It may wait; the list says so and stays usable. Closing or replacing the list stops one that still waits
 
 ---@class MotePickTab
 ---@field title string
