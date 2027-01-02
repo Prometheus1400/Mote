@@ -200,7 +200,7 @@ Keeping it at the top of the transcript is what other terminal agents do. Removi
 
 ## Replacing one part of the UI
 
-Each `mote.ui.register_*` hook accepts a table or a callback that returns one. The looks register `composer`, `messages` and `picker`, `mote.dashboard` registers `startup`, and `mote.tools` registers `tools`, `tool_group`, `agent_message` and `notice`. When one of those four returns `nil`, the native look draws it. The footer is the `status` hook. To show just the model there, set it in `init.lua`:
+Each `mote.ui.register_*` hook accepts a table or a callback that returns one. The looks register `composer`, `messages` and `picker`, `mote.dashboard` registers `startup`, and `mote.tools` registers `tools`, `tool_group`, `agent_message` and `notice`. When one of those four returns `nil`, the native look draws it. The footer is the `status` hook. The UI bridge runs the callback and handles failures; a private status module parses its result, formats fields and clips footer rows. To show just the model there, set it in `init.lua`:
 
 ```lua
 mote.ui.register_status(function(ctx)
