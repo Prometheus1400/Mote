@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 use anyhow::Context as _;
+use futures_util::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -560,6 +561,41 @@ impl GoModelDiscovery for NoopGoDiscovery {
     }
 }
 
+/// Largest model list accepted, in bytes. A longer body is refused, not cut.
+const MODEL_LIST_LIMIT: usize = 16 * 1024 * 1024;
+
+/// Collects a model list body, refusing it once it is known to be over
+/// `limit`: from the declared length before any chunk is read, or as soon
+/// as a chunk would take the collected bytes past it. A refused body is
+/// never parsed, so a truncated list cannot replace the bundled one.
+async fn read_model_list<B, E, S>(
+    declared: Option<u64>,
+    chunks: S,
+    limit: usize,
+) -> anyhow::Result<Vec<u8>>
+where
+    B: AsRef<[u8]>,
+    E: std::error::Error + Send + Sync + 'static,
+    S: Stream<Item = Result<B, E>>,
+{
+    anyhow::ensure!(
+        !declared.is_some_and(|len| len > limit as u64),
+        "OpenCode Go model list too large"
+    );
+    let mut chunks = std::pin::pin!(chunks);
+    let mut collected = Vec::new();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.context("reading OpenCode Go model list")?;
+        let chunk = chunk.as_ref();
+        anyhow::ensure!(
+            collected.len() + chunk.len() <= limit,
+            "OpenCode Go model list too large"
+        );
+        collected.extend_from_slice(chunk);
+    }
+    Ok(collected)
+}
+
 /// Production discovery against `https://opencode.ai/inference/go/v1/models`.
 pub struct HttpGoDiscovery;
 
@@ -588,14 +624,9 @@ impl GoModelDiscovery for HttpGoDiscovery {
                     .context("requesting OpenCode Go models")?
                     .error_for_status()
                     .context("OpenCode Go model list returned an error status")?;
-                let bytes = response
-                    .bytes()
-                    .await
-                    .context("reading OpenCode Go model list")?;
-                anyhow::ensure!(
-                    bytes.len() <= 16 * 1024 * 1024,
-                    "OpenCode Go model list too large"
-                );
+                let declared = response.content_length();
+                let bytes =
+                    read_model_list(declared, response.bytes_stream(), MODEL_LIST_LIMIT).await?;
                 parse_models_text(&bytes)
             };
             tokio::select! {
@@ -807,6 +838,86 @@ mod tests {
     };
 
     const MODEL_ID: &str = DEEPSEEK_V4_1_FLASH_MODEL_ID;
+
+    mod model_list {
+        use super::*;
+        use std::cell::Cell;
+        use std::io;
+        use std::task::Poll;
+
+        use futures_util::stream;
+
+        type Chunk = Result<Vec<u8>, io::Error>;
+
+        #[tokio::test]
+        async fn declared_length_over_the_limit_is_refused_without_polling() {
+            let polls = Cell::new(0);
+            let chunks = stream::poll_fn(|_| {
+                polls.set(polls.get() + 1);
+                Poll::Ready(Some(Ok::<_, io::Error>(b"[]".to_vec())))
+            });
+            let error = read_model_list(Some(9), chunks, 8)
+                .await
+                .expect_err("declared length over the limit");
+            assert_eq!(format!("{error:#}"), "OpenCode Go model list too large");
+            assert_eq!(polls.get(), 0, "no chunk is read");
+        }
+
+        #[tokio::test]
+        async fn body_of_exactly_the_limit_is_accepted() {
+            let chunks = stream::iter(vec![
+                Ok::<_, io::Error>(b"abcd".to_vec()),
+                Ok(b"efgh".to_vec()),
+            ]);
+            let bytes = read_model_list(Some(8), chunks, 8)
+                .await
+                .expect("a body at the limit is read");
+            assert_eq!(bytes, b"abcdefgh");
+
+            let chunks = stream::iter(vec![
+                Ok::<_, io::Error>(b"abcd".to_vec()),
+                Ok(b"efgh".to_vec()),
+            ]);
+            let bytes = read_model_list(None, chunks, 8)
+                .await
+                .expect("an undeclared body at the limit is read");
+            assert_eq!(bytes, b"abcdefgh");
+        }
+
+        #[tokio::test]
+        async fn one_byte_over_is_refused_even_when_the_stream_then_stays_pending() {
+            let chunks = stream::iter(vec![
+                Ok::<_, io::Error>(b"abcd".to_vec()),
+                Ok(b"efghi".to_vec()),
+            ])
+            .chain(stream::pending::<Chunk>());
+            let error = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                read_model_list(None, chunks, 8),
+            )
+            .await
+            .expect("an over-limit chunk ends the read")
+            .expect_err("one byte over the limit");
+            assert_eq!(format!("{error:#}"), "OpenCode Go model list too large");
+        }
+
+        #[tokio::test]
+        async fn read_error_keeps_its_context() {
+            let chunks = stream::iter(vec![
+                Ok::<_, io::Error>(b"[]".to_vec()),
+                Err(io::Error::other("connection reset")),
+            ]);
+            let error = read_model_list(None, chunks, 8)
+                .await
+                .expect_err("a read error fails the read");
+            let text = format!("{error:#}");
+            assert!(
+                text.starts_with("reading OpenCode Go model list: "),
+                "{text}"
+            );
+            assert!(text.contains("connection reset"), "{text}");
+        }
+    }
 
     #[test]
     fn discovery_filters_protocols_and_preserves_model_metadata() {

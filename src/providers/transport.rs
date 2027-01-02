@@ -58,8 +58,9 @@ impl std::fmt::Debug for TransportRequest {
 pub struct TransportResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
-    /// Streamed body. On a non-2xx status the client drains a bounded
-    /// prefix and hands it to the decoder's HTTP-error mapping.
+    /// Streamed body. On a non-2xx status the client reads a bounded
+    /// prefix, stops reading once it is full (or at end of stream), and
+    /// hands the prefix to the decoder's HTTP-error mapping.
     pub body: ByteStream,
 }
 
@@ -144,6 +145,14 @@ pub enum FixtureResponse {
     /// Never produce a chunk: the stream stays pending until the caller
     /// cancels (dropping it) — used to prove cancellation propagation.
     Held,
+    /// Respond with `status` and `headers`, stream `chunks`, then stay
+    /// pending until the caller drops the body. Proves that a reader
+    /// stops on its own before the stream ends.
+    HeldAfter {
+        status: u16,
+        headers: Vec<(String, String)>,
+        chunks: Vec<Vec<u8>>,
+    },
 }
 
 /// One expected outbound request and its scripted response. Connection,
@@ -329,6 +338,14 @@ impl Stream for HeldStream {
     }
 }
 
+impl FixtureTransport {
+    fn held_stream(&self) -> HeldStream {
+        HeldStream {
+            _guard: OutstandingGuard(Arc::clone(&self.state)),
+        }
+    }
+}
+
 impl Transport for FixtureTransport {
     fn send(
         &self,
@@ -341,7 +358,12 @@ impl Transport for FixtureTransport {
                 headers: Vec<(String, String)>,
                 chunks: Vec<Vec<u8>>,
             },
-            Held(HeldStream),
+            Held {
+                status: u16,
+                headers: Vec<(String, String)>,
+                chunks: Vec<Vec<u8>>,
+                stream: HeldStream,
+            },
             Failed(TransportError),
         }
         let prepared = {
@@ -399,9 +421,25 @@ impl Transport for FixtureTransport {
                     }),
                     FixtureResponse::Held => {
                         state.outstanding += 1;
-                        Ok(Prepared::Held(HeldStream {
-                            _guard: OutstandingGuard(Arc::clone(&self.state)),
-                        }))
+                        Ok(Prepared::Held {
+                            status: 200,
+                            headers: Vec::new(),
+                            chunks: Vec::new(),
+                            stream: self.held_stream(),
+                        })
+                    }
+                    FixtureResponse::HeldAfter {
+                        status,
+                        headers,
+                        chunks,
+                    } => {
+                        state.outstanding += 1;
+                        Ok(Prepared::Held {
+                            status,
+                            headers,
+                            chunks,
+                            stream: self.held_stream(),
+                        })
                     }
                 },
             }
@@ -424,10 +462,17 @@ impl Transport for FixtureTransport {
                     body: Box::pin(futures_util::stream::iter(chunks.into_iter().map(Ok)))
                         as ByteStream,
                 }),
-                Prepared::Held(stream) => Ok(TransportResponse {
-                    status: 200,
-                    headers: Vec::new(),
-                    body: Box::pin(stream) as ByteStream,
+                Prepared::Held {
+                    status,
+                    headers,
+                    chunks,
+                    stream,
+                } => Ok(TransportResponse {
+                    status,
+                    headers,
+                    body: Box::pin(
+                        futures_util::stream::iter(chunks.into_iter().map(Ok)).chain(stream),
+                    ) as ByteStream,
                 }),
             }
         })

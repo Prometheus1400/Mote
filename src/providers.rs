@@ -909,7 +909,9 @@ impl ProviderClient {
         if !(200..300).contains(&response.status) {
             let status = response.status;
             let mut body: Vec<u8> = Vec::new();
-            loop {
+            // Stop once the prefix is full: the rest of the body is
+            // never needed, and waiting for its end could wait forever.
+            while body.len() < MAX_ERROR_BODY {
                 tokio::select! {
                     biased;
                     _ = cancel.cancelled() => {
@@ -917,10 +919,8 @@ impl ProviderClient {
                     }
                     chunk = response.body.next() => match chunk {
                         Some(Ok(bytes)) => {
-                            if body.len() < MAX_ERROR_BODY {
-                                let take = (MAX_ERROR_BODY - body.len()).min(bytes.len());
-                                body.extend_from_slice(&bytes[..take]);
-                            }
+                            let take = (MAX_ERROR_BODY - body.len()).min(bytes.len());
+                            body.extend_from_slice(&bytes[..take]);
                         }
                         Some(Err(error)) => {
                             return Err(stamp(error.into_model_error(), resolved));
@@ -1343,6 +1343,84 @@ mod tests {
         transport
             .check()
             .expect("held stream accounted after cancel");
+    }
+
+    #[tokio::test]
+    async fn error_body_read_stops_once_the_prefix_is_full() {
+        let transport = Arc::new(FixtureTransport::new());
+        transport.expect(ExpectedRequest {
+            connection_id: "conn-1".to_string(),
+            route: "/v1/responses".to_string(),
+            body: b"fake-request".to_vec(),
+            response: FixtureResponse::HeldAfter {
+                status: 429,
+                headers: vec![("retry-after".to_string(), "12".to_string())],
+                chunks: vec![vec![b'x'; MAX_ERROR_BODY]],
+            },
+        });
+        let (client, _) = make_client(transport.clone(), key_credentials());
+        let (_, emit) = collect();
+
+        let error = tokio::time::timeout(
+            Duration::from_secs(10),
+            client.attempt(Arc::new(step_request()), CancelToken::new(), emit),
+        )
+        .await
+        .expect("a full error prefix ends the read while the body stays pending")
+        .expect_err("a 429 fails the attempt");
+        assert_eq!(error.http_status, Some(429));
+        assert_eq!(error.retry_after, Some(Duration::from_secs(12)));
+        transport
+            .check()
+            .expect("the unfinished error body was dropped");
+    }
+
+    #[tokio::test]
+    async fn cancel_while_error_body_is_pending_below_the_limit() {
+        let transport = Arc::new(FixtureTransport::new());
+        transport.expect(ExpectedRequest {
+            connection_id: "conn-1".to_string(),
+            route: "/v1/responses".to_string(),
+            body: b"fake-request".to_vec(),
+            response: FixtureResponse::HeldAfter {
+                status: 500,
+                headers: Vec::new(),
+                chunks: vec![b"partial error".to_vec()],
+            },
+        });
+        let (client, _) = make_client(transport.clone(), key_credentials());
+        let (_, emit) = collect();
+        let cancel = CancelToken::new();
+
+        let client = Arc::new(client);
+        let task_cancel = cancel.clone();
+        let handle = tokio::spawn(async move {
+            client
+                .attempt(Arc::new(step_request()), task_cancel, emit)
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while transport.seen().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("request is sent");
+        assert!(
+            !handle.is_finished(),
+            "pending error body must stay pending"
+        );
+
+        cancel.cancel();
+        let error = tokio::time::timeout(Duration::from_secs(10), handle)
+            .await
+            .expect("cancel ends the read")
+            .expect("task joins")
+            .expect_err("cancelled attempt");
+        assert!(error.is_cancelled(), "{error:?}");
+        transport
+            .check()
+            .expect("held error body accounted after cancel");
     }
 
     #[tokio::test]
