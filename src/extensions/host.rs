@@ -1130,6 +1130,21 @@ struct PendingCommand {
     complete: Option<Value>,
 }
 
+struct PendingAction {
+    name: String,
+    options: ActionOptions,
+    callback: Value,
+}
+
+#[derive(Default)]
+struct ActionOptions {
+    view_id: Option<String>,
+    scope: ActionScope,
+    shortcut: Option<String>,
+    priority: i64,
+    when: Vec<ActionCondition>,
+}
+
 #[derive(Default)]
 struct PendingRegs {
     exports: Vec<(String, Value)>,
@@ -1149,15 +1164,7 @@ struct PendingRegs {
     commands: Vec<PendingCommand>,
     views: Vec<PendingView>,
     hidden_views: Vec<String>,
-    actions: Vec<(
-        String,
-        Option<String>,
-        ActionScope,
-        Option<String>,
-        i64,
-        Vec<ActionCondition>,
-        Value,
-    )>,
+    actions: Vec<PendingAction>,
     /// The input callback and the presentation it starts from.
     editors: Vec<(Value, Option<JsonValue>)>,
     /// Priority and callback.
@@ -1172,8 +1179,16 @@ struct PendingRegs {
     themes: Vec<(String, JsonValue)>,
     ui: Vec<PendingUi>,
     selected_theme: Option<String>,
-    /// The last `mote.ui.set_look` made during setup (`Some(None)` for nil).
-    look: Option<Option<LookRegs>>,
+    /// The last `mote.ui.set_look` made during setup.
+    look: PendingLook,
+}
+
+#[derive(Default)]
+enum PendingLook {
+    #[default]
+    Unchanged,
+    Clear,
+    Replace(LookRegs),
 }
 
 struct PendingView {
@@ -2228,19 +2243,20 @@ impl Shared {
             views.retain(|(_, old)| !(old.owner == owner && old.view_id == view.view_id));
             views.push((order, view));
         }
-        for (action_name, view_id, scope, shortcut, priority, when, value) in pending.actions {
+        for action in pending.actions {
+            let action_name = action.name;
             let export = format!("action.{action_name}");
-            self.insert_callback(owner, &export, value);
+            self.insert_callback(owner, &export, action.callback);
             let mut actions = self.actions.lock().unwrap();
             actions.retain(|action| !(action.owner == owner && action.action_name == action_name));
             actions.push(ViewActionRegistration {
-                when,
+                when: action.options.when,
                 owner: owner.to_string(),
                 action_name,
-                view_id,
-                scope,
-                shortcut,
-                priority,
+                view_id: action.options.view_id,
+                scope: action.options.scope,
+                shortcut: action.options.shortcut,
+                priority: action.options.priority,
                 export,
             });
         }
@@ -2652,7 +2668,10 @@ impl PluginCtx {
         };
         let mut pending = self.pending.lock().unwrap();
         if let Some(pending) = &mut *pending {
-            pending.look = Some(regs);
+            pending.look = match regs {
+                Some(regs) => PendingLook::Replace(regs),
+                None => PendingLook::Clear,
+            };
             return Ok(());
         }
         drop(pending);
@@ -2689,14 +2708,21 @@ impl PluginCtx {
     fn commit(&self) {
         let taken = self.pending.lock().unwrap().take();
         if let Some(mut pending) = taken {
-            let look = pending.look.take();
+            let look = std::mem::take(&mut pending.look);
             self.shared.apply_pending(&self.owner, pending);
             // Taken after this owner's own registrations, so its look beats
             // them, and before any later owner's.
             let slot = self.shared.ui_revision.fetch_add(1, Ordering::SeqCst) + 1;
             self.slot.store(slot, Ordering::SeqCst);
-            if let Some(look) = look {
-                self.shared.swap_look(&self.owner, self.ui_rank, slot, look);
+            match look {
+                PendingLook::Unchanged => {}
+                PendingLook::Clear => {
+                    self.shared.swap_look(&self.owner, self.ui_rank, slot, None);
+                }
+                PendingLook::Replace(regs) => {
+                    self.shared
+                        .swap_look(&self.owner, self.ui_rank, slot, Some(regs));
+                }
             }
         }
         self.committed.store(true, Ordering::SeqCst);
@@ -3351,10 +3377,16 @@ pub(crate) fn domain(lua: &Lua, mote: &Table, name: &str) -> mlua::Result<Table>
     Ok(table)
 }
 
+enum HomeSource {
+    Environment,
+    /// An injected home; `None` disables lookup in the process environment.
+    Explicit(Option<PathBuf>),
+}
+
 fn make_mote_table(
     lua: &Lua,
     ctx: &Arc<PluginCtx>,
-    install_home: Option<Option<PathBuf>>,
+    home_source: &HomeSource,
 ) -> mlua::Result<Table> {
     let mote = lua.create_table()?;
     let history = lua.create_table()?;
@@ -3747,15 +3779,15 @@ fn make_mote_table(
 
     mote.raw_set("null", null_sentinel(lua)?)?;
 
-    match &install_home {
-        // `load`: real home via context::install_api ($HOME resolution).
-        None => crate::context::install_api(lua, &mote)?,
-        // `load_with_home`: explicit home (tests/embedders inject fixtures).
-        Some(home) => crate::context::install_api_with_home(lua, &mote, home.clone())?,
+    match home_source {
+        HomeSource::Environment => crate::context::install_api(lua, &mote)?,
+        HomeSource::Explicit(home) => {
+            crate::context::install_api_with_home(lua, &mote, home.clone())?
+        }
     }
-    let home = match &install_home {
-        None => std::env::var_os("HOME").map(PathBuf::from),
-        Some(home) => home.clone(),
+    let home = match home_source {
+        HomeSource::Environment => std::env::var_os("HOME").map(PathBuf::from),
+        HomeSource::Explicit(home) => home.clone(),
     };
     files::install(lua, &mote, ctx, home)?;
     {
@@ -3996,13 +4028,9 @@ fn plugin_module(shared: &Shared, name: &str) -> Option<PathBuf> {
     (inside && file.is_file()).then_some(file)
 }
 
-fn make_env(
-    lua: &Lua,
-    ctx: &Arc<PluginCtx>,
-    install_home: Option<Option<PathBuf>>,
-) -> mlua::Result<Table> {
+fn make_env(lua: &Lua, ctx: &Arc<PluginCtx>, home_source: &HomeSource) -> mlua::Result<Table> {
     let env = lua.create_table()?;
-    env.raw_set("mote", make_mote_table(lua, ctx, install_home)?)?;
+    env.raw_set("mote", make_mote_table(lua, ctx, home_source)?)?;
     let lua_table = lua.create_table()?;
     lua_table.raw_set("null", null_sentinel(lua)?)?;
     env.raw_set("lua", lua_table)?;
@@ -4266,7 +4294,7 @@ impl Drop for LuaCall {
 /// active (the session layer's guard), then bump the old generation so
 /// outstanding callbacks are cancelled and late results discarded.
 pub async fn load(init: Option<&Path>, bundled: Vec<(String, String)>) -> ResultOf<Loaded> {
-    load_inner(init, bundled, None, None, None).await
+    load_inner(init, bundled, HomeSource::Environment, None, None).await
 }
 
 /// [`load`] with an explicit home directory, which `mote.env.home` gives
@@ -4278,7 +4306,7 @@ pub async fn load_with_home(
     bundled: Vec<(String, String)>,
     home: Option<PathBuf>,
 ) -> ResultOf<Loaded> {
-    load_inner(init, bundled, Some(home), None, None).await
+    load_inner(init, bundled, HomeSource::Explicit(home), None, None).await
 }
 
 /// [`load_with_home`] with the directory `mote.settings` writes under.
@@ -4290,7 +4318,14 @@ pub async fn load_with_settings(
     settings_root: Option<PathBuf>,
     plugin_paths: Option<PluginPaths>,
 ) -> ResultOf<Loaded> {
-    load_inner(init, bundled, Some(home), settings_root, plugin_paths).await
+    load_inner(
+        init,
+        bundled,
+        HomeSource::Explicit(home),
+        settings_root,
+        plugin_paths,
+    )
+    .await
 }
 
 /// The plugin repositories `init` names, and what is wrong with its entries.
@@ -4301,7 +4336,7 @@ pub async fn plugin_repos(
     plugin_paths: PluginPaths,
 ) -> ResultOf<(Vec<Repo>, Vec<Diagnostic>)> {
     let vm = LoadVm::new(&bundled, None, Some(plugin_paths))?;
-    vm.resolve_specs(Some(init), &bundled, None);
+    vm.resolve_specs(Some(init), &bundled, &HomeSource::Environment);
     let repos = vm.shared.repos.lock().unwrap().clone();
     let diagnostics = vm.shared.diagnostics.lock().unwrap().clone();
     Ok((repos, diagnostics))
@@ -4376,7 +4411,7 @@ impl LoadVm {
         &self,
         init: Option<&Path>,
         bundled: &[(String, String)],
-        install_home: Option<Option<PathBuf>>,
+        home_source: &HomeSource,
     ) -> Vec<spec::Spec> {
         let LoadVm {
             lua,
@@ -4404,7 +4439,7 @@ impl LoadVm {
             match std::fs::read_to_string(init_path) {
                 Ok(source) => {
                     let init_ctx = PluginCtx::new(INIT_OWNER, shared.clone(), true, UiRank::Inline);
-                    let env_result = make_env(lua, &init_ctx, install_home.clone());
+                    let env_result = make_env(lua, &init_ctx, home_source);
                     match env_result {
                         Ok(env) => {
                             let chunk = lua
@@ -4463,12 +4498,12 @@ impl LoadVm {
 async fn load_inner(
     init: Option<&Path>,
     bundled: Vec<(String, String)>,
-    install_home: Option<Option<PathBuf>>,
+    home_source: HomeSource,
     settings_root: Option<PathBuf>,
     plugin_paths: Option<PluginPaths>,
 ) -> ResultOf<Loaded> {
     let vm = LoadVm::new(&bundled, settings_root, plugin_paths)?;
-    let specs = vm.resolve_specs(init, &bundled, install_home.clone());
+    let specs = vm.resolve_specs(init, &bundled, &home_source);
     let LoadVm {
         lua,
         shared,
@@ -4512,13 +4547,12 @@ async fn load_inner(
         let ctx = PluginCtx::new(&spec.owner, shared.clone(), spec.inline.is_some(), ui_rank);
         let result: anyhow::Result<()> = async {
             let (setup_fn, returned) = if let Some((func, inline_env)) = &spec.inline {
-                let mote_table =
-                    make_mote_table(&lua, &ctx, install_home.clone()).map_err(lua_error)?;
+                let mote_table = make_mote_table(&lua, &ctx, &home_source).map_err(lua_error)?;
                 inline_env.raw_set("mote", mote_table).map_err(lua_error)?;
                 (Some(func.clone()), Value::Nil)
             } else {
                 let source = spec.source.clone().unwrap_or_default();
-                let env = make_env(&lua, &ctx, install_home.clone()).map_err(lua_error)?;
+                let env = make_env(&lua, &ctx, &home_source).map_err(lua_error)?;
                 let chunk_name = spec
                     .path
                     .as_ref()
@@ -4953,8 +4987,14 @@ mote.extensions.export("api_probe", {
         }
     }
 
+    #[derive(Debug, PartialEq, Eq)]
+    struct DirectRequestSeen {
+        model: Option<String>,
+        input_len: usize,
+    }
+
     struct FakeDirect {
-        seen: Arc<Mutex<Vec<(Option<String>, usize)>>>,
+        seen: Arc<Mutex<Vec<DirectRequestSeen>>>,
     }
 
     impl DirectModel for FakeDirect {
@@ -4963,10 +5003,10 @@ mote.extensions.export("api_probe", {
             req: DirectRequest,
             _cancel: CancelToken,
         ) -> Pending<'_, ResultOf<crate::contracts::Reply>> {
-            self.seen
-                .lock()
-                .unwrap()
-                .push((req.model.clone(), req.input.len()));
+            self.seen.lock().unwrap().push(DirectRequestSeen {
+                model: req.model.clone(),
+                input_len: req.input.len(),
+            });
             let text = format!(
                 "model:{}:{}",
                 req.model.as_deref().unwrap_or("default"),
@@ -4987,9 +5027,17 @@ mote.extensions.export("api_probe", {
         }
     }
 
+    #[derive(Clone)]
+    struct NestedCallSeen {
+        id: String,
+        name: String,
+        parent: Option<String>,
+        generation: Generation,
+    }
+
     struct NestedTools {
         host: Arc<Mutex<Option<HostHandle>>>,
-        seen: Arc<Mutex<Vec<(String, String, Option<String>, Generation)>>>,
+        seen: Arc<Mutex<Vec<NestedCallSeen>>>,
     }
 
     impl Tools for NestedTools {
@@ -5013,12 +5061,12 @@ mote.extensions.export("api_probe", {
             })
         }
         fn run_ctx(&self, call: Call, ctx: ToolContext) -> Pending<'_, Outcome> {
-            self.seen.lock().unwrap().push((
-                call.id.clone(),
-                call.name.clone(),
-                ctx.parent.clone(),
-                ctx.generation,
-            ));
+            self.seen.lock().unwrap().push(NestedCallSeen {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                parent: ctx.parent.clone(),
+                generation: ctx.generation,
+            });
             let host = self.host.lock().unwrap().clone();
             Box::pin(async move {
                 let Some(host) = host else {
@@ -6793,9 +6841,10 @@ return {
         assert_eq!(result, json!("reader-bytes:README.md"));
         let seen = tools.seen.lock().unwrap().clone();
         assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0].1, "read");
-        assert_eq!(seen[0].2.as_deref(), Some("outer-1"));
-        assert_eq!(seen[0].3, loaded.host.generation());
+        assert!(seen[0].id.starts_with("outer-1:"));
+        assert_eq!(seen[0].name, "read");
+        assert_eq!(seen[0].parent.as_deref(), Some("outer-1"));
+        assert_eq!(seen[0].generation, loaded.host.generation());
     }
 
     #[tokio::test]
@@ -7003,7 +7052,13 @@ return {
         assert_eq!(result["enc_empty_list"], json!("{\"a\":[]}"));
         assert_eq!(result["enc_decoded"], json!("[]"));
         assert_eq!(result["enc_object"], json!("{}"));
-        assert_eq!(direct_seen.lock().unwrap().clone(), vec![(None, 1)]);
+        assert_eq!(
+            direct_seen.lock().unwrap().as_slice(),
+            &[DirectRequestSeen {
+                model: None,
+                input_len: 1,
+            }]
+        );
         let recorded = entries.lock().unwrap().clone();
         assert_eq!(recorded.len(), 1);
         match &recorded[0] {
@@ -7479,7 +7534,7 @@ return {
         )
         .await;
         assert!(text.as_str().unwrap().contains("fixture-home-guidance"));
-        // Explicit no-home load must not see the fixture home.
+        // Explicit no-home load does not fall back to the environment.
         let loaded = load_with_home(None, bundled(&[("probe", source)]), None)
             .await
             .unwrap();
@@ -7491,7 +7546,7 @@ return {
             vec![],
         )
         .await;
-        assert!(!text.as_str().unwrap().contains("fixture-home-guidance"));
+        assert_eq!(text, json!("none"));
     }
 
     #[tokio::test]

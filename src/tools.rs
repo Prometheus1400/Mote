@@ -1840,10 +1840,16 @@ mod tests {
         );
     }
 
+    struct DispatchedCall {
+        call: Call,
+        parent: Option<String>,
+        scope: crate::contracts::ToolScope,
+    }
+
     /// Inner double advertising one definition per availability and
     /// recording every dispatch (call + inherited parent/scope).
     struct ScopedInner {
-        dispatched: Arc<Mutex<Vec<(Call, Option<String>, crate::contracts::ToolScope)>>>,
+        dispatched: Arc<Mutex<Vec<DispatchedCall>>>,
     }
 
     impl Tools for ScopedInner {
@@ -1878,10 +1884,11 @@ mod tests {
         }
 
         fn run_ctx(&self, call: Call, ctx: ToolContext) -> Pending<'_, Outcome> {
-            self.dispatched
-                .lock()
-                .unwrap()
-                .push((call.clone(), ctx.parent.clone(), ctx.scope));
+            self.dispatched.lock().unwrap().push(DispatchedCall {
+                call: call.clone(),
+                parent: ctx.parent.clone(),
+                scope: ctx.scope,
+            });
             let id = call.id.clone();
             Box::pin(async move {
                 Outcome {
@@ -1895,10 +1902,7 @@ mod tests {
         }
     }
 
-    fn scoped_tools() -> (
-        CheckedTools,
-        Arc<Mutex<Vec<(Call, Option<String>, crate::contracts::ToolScope)>>>,
-    ) {
+    fn scoped_tools() -> (CheckedTools, Arc<Mutex<Vec<DispatchedCall>>>) {
         let dispatched = Arc::new(Mutex::new(Vec::new()));
         let inner = ScopedInner {
             dispatched: dispatched.clone(),
@@ -1964,10 +1968,12 @@ mod tests {
         assert_eq!((first.id.as_str(), second.id.as_str()), ("p1:1", "p1:2"));
         let seen = dispatched.lock().unwrap();
         assert_eq!(seen.len(), 2);
-        assert_eq!(seen[0].1, Some("p1".to_string()));
-        assert_eq!(seen[0].2, ToolScope::InsideCodeMode);
-        assert_eq!(seen[1].1, Some("p1".to_string()));
-        assert_eq!(seen[1].2, ToolScope::InsideCodeMode);
+        assert_eq!(seen[0].call.id, first.id);
+        assert_eq!(seen[0].parent.as_deref(), Some("p1"));
+        assert_eq!(seen[0].scope, ToolScope::InsideCodeMode);
+        assert_eq!(seen[1].call.id, second.id);
+        assert_eq!(seen[1].parent.as_deref(), Some("p1"));
+        assert_eq!(seen[1].scope, ToolScope::InsideCodeMode);
         drop(seen);
         let settled: Vec<String> = reports
             .lock()
@@ -1978,7 +1984,7 @@ mod tests {
                     assert_eq!(parent.as_deref(), Some("p1"));
                     Some(outcome.id.clone())
                 }
-                _ => None,
+                CallReport::Provisional { .. } => None,
             })
             .collect();
         // Provisional + settled per child, through the existing path.
@@ -2089,7 +2095,7 @@ mod tests {
             .iter()
             .filter_map(|report| match report {
                 CallReport::Settled { outcome, .. } => Some(outcome.id.clone()),
-                _ => None,
+                CallReport::Provisional { .. } => None,
             })
             .collect();
         assert_eq!(settled, vec!["p1:1"]);
@@ -2147,18 +2153,24 @@ mod tests {
         }
     }
 
-    fn registry_host() -> (
-        HostHandle,
-        Arc<Mutex<std::collections::HashSet<String>>>,
-        Arc<Mutex<Vec<Value>>>,
-    ) {
+    struct RegistryFixture {
+        host: HostHandle,
+        filter_allow: Arc<Mutex<std::collections::HashSet<String>>>,
+        calls: Arc<Mutex<Vec<Value>>>,
+    }
+
+    fn registry_host() -> RegistryFixture {
         let allow = Arc::new(Mutex::new(std::collections::HashSet::new()));
         let calls = Arc::new(Mutex::new(Vec::new()));
         let host = crate::runtime::spawn_owner(RegistryOwner {
             filter_allow: allow.clone(),
             calls: calls.clone(),
         });
-        (host, allow, calls)
+        RegistryFixture {
+            host,
+            filter_allow: allow,
+            calls,
+        }
     }
 
     fn filter_ref() -> ToolFilterRef {
@@ -2424,7 +2436,11 @@ mod tests {
     #[tokio::test]
     async fn mcp_tools_never_take_a_claimed_name() {
         use crate::contracts::ToolScope;
-        let (host, _allow, plugin_calls) = registry_host();
+        let RegistryFixture {
+            host,
+            filter_allow: _allow,
+            calls: plugin_calls,
+        } = registry_host();
         let generation = host.generation();
         let first_calls = Arc::new(Mutex::new(Vec::new()));
         let second_calls = Arc::new(Mutex::new(Vec::new()));
@@ -2577,7 +2593,11 @@ mod tests {
     #[tokio::test]
     async fn dynamic_filters_gate_listing_fail_closed_without_authority() {
         use crate::contracts::ToolScope;
-        let (host, allow, calls) = registry_host();
+        let RegistryFixture {
+            host,
+            filter_allow: allow,
+            calls,
+        } = registry_host();
         let generation = host.generation();
         allow.lock().unwrap().extend([
             "read".to_string(),
@@ -2640,7 +2660,11 @@ mod tests {
 
     #[tokio::test]
     async fn action_checks_run_only_for_calls_the_filter_allows() {
-        let (host, allow, calls) = registry_host();
+        let RegistryFixture {
+            host,
+            filter_allow: allow,
+            calls,
+        } = registry_host();
         let generation = host.generation();
         allow.lock().unwrap().insert("read".to_string());
         let dispatched = Arc::new(Mutex::new(Vec::new()));
@@ -2809,7 +2833,11 @@ mod tests {
 
     #[tokio::test]
     async fn validation_precedes_filters_and_checks_and_rejects_malformed() {
-        let (host, allow, calls) = registry_host();
+        let RegistryFixture {
+            host,
+            filter_allow: allow,
+            calls,
+        } = registry_host();
         allow.lock().unwrap().insert("strict".to_string());
         let dispatched = Arc::new(Mutex::new(Vec::new()));
         let tools = CheckedTools::new_with_options(
@@ -2925,7 +2953,11 @@ mod tests {
             calls: client_calls.clone(),
         }));
         entry.tools[0].input_schema = json!({"type": "object"});
-        let (host, _allow, plugin_calls) = registry_host();
+        let RegistryFixture {
+            host,
+            filter_allow: _allow,
+            calls: plugin_calls,
+        } = registry_host();
         let tools = CheckedTools::new_with_options(
             Arc::new(ScopedInner {
                 dispatched: Arc::new(Mutex::new(Vec::new())),
@@ -3029,7 +3061,11 @@ mod tests {
     #[tokio::test]
     async fn lua_codemode_replacement_excluded_inside_and_forced_inside_scope() {
         use crate::contracts::ToolScope;
-        let (host, _allow, calls) = registry_host();
+        let RegistryFixture {
+            host,
+            filter_allow: _allow,
+            calls,
+        } = registry_host();
         let generation = host.generation();
         let dispatched = Arc::new(Mutex::new(Vec::new()));
         let tools = CheckedTools::new_with_options(
@@ -3081,7 +3117,11 @@ mod tests {
     #[tokio::test]
     async fn codemode_filter_scope_matches_listing_while_checks_run_inside() {
         use crate::contracts::ToolScope;
-        let (host, allow, calls) = registry_host();
+        let RegistryFixture {
+            host,
+            filter_allow: allow,
+            calls,
+        } = registry_host();
         let generation = host.generation();
         allow.lock().unwrap().insert("codemode".to_string());
         let codes = Arc::new(Mutex::new(Vec::new()));

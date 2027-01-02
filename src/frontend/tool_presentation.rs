@@ -2133,6 +2133,27 @@ pub(crate) struct GroupedPage {
     pub groups: Vec<DrawnGroup>,
 }
 
+struct GroupedPageBuilder {
+    rows: Vec<ToolHistoryRecordRows>,
+    groups: Vec<DrawnGroup>,
+    pos_index: HashMap<Pos, usize>,
+}
+
+/// Where a group may be drawn and the position that closes it.
+struct GroupPlacement {
+    floor: usize,
+    fallback_index: usize,
+    until: Option<Pos>,
+}
+
+#[derive(Default)]
+pub(super) struct GroupBreaks<'a> {
+    /// Notices and streams that interrupt groups within this page.
+    pub(super) positions: &'a [Pos],
+    /// Where the final group ends if a newer replay segment follows this page.
+    pub(super) end: Option<Pos>,
+}
+
 fn assistant_text_record(record: &Record, reply: &Reply) -> Option<Record> {
     if reply.calls.is_empty() {
         return None;
@@ -2508,11 +2529,8 @@ impl ToolHistorySummaryState {
     async fn append_group(
         &mut self,
         loaded: &Loaded,
-        page: &mut GroupedPage,
-        pos_index: &HashMap<Pos, usize>,
-        floor: usize,
-        fallback_index: usize,
-        until: Option<Pos>,
+        page: &mut GroupedPageBuilder,
+        placement: GroupPlacement,
         width: usize,
         limits: &PresentationLimits,
         entries: Vec<PendingCall>,
@@ -2523,26 +2541,26 @@ impl ToolHistorySummaryState {
         let anchor = entries
             .iter()
             .find_map(|entry| {
-                pos_index
+                page.pos_index
                     .get(&entry.call_pos)
                     .copied()
-                    .filter(|index| *index >= floor)
+                    .filter(|index| *index >= placement.floor)
             })
             .or_else(|| {
                 entries.iter().find_map(|entry| {
                     entry
                         .outcome_pos
-                        .and_then(|pos| pos_index.get(&pos).copied())
-                        .filter(|index| *index >= floor)
+                        .and_then(|pos| page.pos_index.get(&pos).copied())
+                        .filter(|index| *index >= placement.floor)
                 })
             })
-            .unwrap_or(fallback_index);
+            .unwrap_or(placement.fallback_index);
         let rows = self
             .render_call_group(loaded, &entries, width, limits)
             .await;
         page.groups.push(DrawnGroup {
             at: page.rows[anchor].pos,
-            until,
+            until: placement.until,
         });
         page.rows[anchor].rows.extend(rows);
     }
@@ -2550,37 +2568,21 @@ impl ToolHistorySummaryState {
     async fn flush_pending_group(
         &mut self,
         loaded: &Loaded,
-        page: &mut GroupedPage,
-        pos_index: &HashMap<Pos, usize>,
-        floor: usize,
-        fallback_index: usize,
-        until: Option<Pos>,
+        page: &mut GroupedPageBuilder,
+        placement: GroupPlacement,
         width: usize,
         limits: &PresentationLimits,
     ) {
         let pending = std::mem::take(&mut self.pending_calls);
-        self.append_group(
-            loaded,
-            page,
-            pos_index,
-            floor,
-            fallback_index,
-            until,
-            width,
-            limits,
-            pending,
-        )
-        .await;
+        self.append_group(loaded, page, placement, width, limits, pending)
+            .await;
     }
 
     async fn flush_completed_group(
         &mut self,
         loaded: &Loaded,
-        page: &mut GroupedPage,
-        pos_index: &HashMap<Pos, usize>,
-        floor: usize,
-        fallback_index: usize,
-        until: Option<Pos>,
+        page: &mut GroupedPageBuilder,
+        placement: GroupPlacement,
         width: usize,
         limits: &PresentationLimits,
     ) {
@@ -2602,18 +2604,8 @@ impl ToolHistorySummaryState {
             }
         }
         self.pending_calls = unresolved;
-        self.append_group(
-            loaded,
-            page,
-            pos_index,
-            floor,
-            fallback_index,
-            until,
-            width,
-            limits,
-            completed,
-        )
-        .await;
+        self.append_group(loaded, page, placement, width, limits, completed)
+            .await;
     }
 
     /// Render one catch-up page. Assistant prose renders independently at
@@ -2621,19 +2613,18 @@ impl ToolHistorySummaryState {
     /// together through `tool_group`, falling back to bounded per-call
     /// summaries. Break positions split groups where a notice or stream is
     /// interleaved between records.
-    pub(crate) async fn render_page_styled_with_breaks(
+    pub(super) async fn render_page_styled_with_breaks(
         &mut self,
         loaded: &Loaded,
         records: &[Record],
         width: usize,
         markdown_style: &MarkdownStyle,
         prefixes: &MessagePrefixes,
-        breaks: &[Pos],
-        end_until: Option<Pos>,
+        breaks: GroupBreaks<'_>,
     ) -> GroupedPage {
         let width = width.max(1);
         let limits = PresentationLimits::default();
-        let mut page = GroupedPage {
+        let mut page = GroupedPageBuilder {
             rows: records
                 .iter()
                 .map(|record| ToolHistoryRecordRows {
@@ -2642,17 +2633,18 @@ impl ToolHistorySummaryState {
                 })
                 .collect(),
             groups: Vec::new(),
+            pos_index: records
+                .iter()
+                .enumerate()
+                .map(|(index, record)| (record.pos, index))
+                .collect(),
         };
-        let pos_index: HashMap<Pos, usize> = records
-            .iter()
-            .enumerate()
-            .map(|(index, record)| (record.pos, index))
-            .collect();
         let mut floor = 0usize;
         for (index, record) in records.iter().enumerate() {
             let split_before_record = (index > 0)
                 .then(|| {
                     breaks
+                        .positions
                         .iter()
                         .copied()
                         .filter(|at| *at > records[index - 1].pos && *at < record.pos)
@@ -2663,10 +2655,11 @@ impl ToolHistorySummaryState {
                 self.flush_completed_group(
                     loaded,
                     &mut page,
-                    &pos_index,
-                    floor,
-                    index,
-                    Some(split),
+                    GroupPlacement {
+                        floor,
+                        fallback_index: index,
+                        until: Some(split),
+                    },
                     width,
                     &limits,
                 )
@@ -2681,10 +2674,11 @@ impl ToolHistorySummaryState {
                         self.flush_pending_group(
                             loaded,
                             &mut page,
-                            &pos_index,
-                            floor,
-                            index,
-                            Some(record.pos),
+                            GroupPlacement {
+                                floor,
+                                fallback_index: index,
+                                until: Some(record.pos),
+                            },
                             width,
                             &limits,
                         )
@@ -2717,10 +2711,11 @@ impl ToolHistorySummaryState {
                         self.flush_pending_group(
                             loaded,
                             &mut page,
-                            &pos_index,
-                            floor,
-                            index,
-                            Some(record.pos),
+                            GroupPlacement {
+                                floor,
+                                fallback_index: index,
+                                until: Some(record.pos),
+                            },
                             width,
                             &limits,
                         )
@@ -2737,10 +2732,11 @@ impl ToolHistorySummaryState {
                     self.flush_completed_group(
                         loaded,
                         &mut page,
-                        &pos_index,
-                        floor,
-                        index,
-                        Some(record.pos),
+                        GroupPlacement {
+                            floor,
+                            fallback_index: index,
+                            until: Some(record.pos),
+                        },
                         width,
                         &limits,
                     )
@@ -2748,10 +2744,11 @@ impl ToolHistorySummaryState {
                     self.flush_pending_group(
                         loaded,
                         &mut page,
-                        &pos_index,
-                        index,
-                        index,
-                        Some(record.pos),
+                        GroupPlacement {
+                            floor: index,
+                            fallback_index: index,
+                            until: Some(record.pos),
+                        },
                         width,
                         &limits,
                     )
@@ -2769,14 +2766,15 @@ impl ToolHistorySummaryState {
                 // Extension state renders no rows and does not end the group.
                 Entry::Extension(_) => {}
             }
-            if breaks.contains(&record.pos) {
+            if breaks.positions.contains(&record.pos) {
                 self.flush_completed_group(
                     loaded,
                     &mut page,
-                    &pos_index,
-                    floor,
-                    index,
-                    Some(record.pos),
+                    GroupPlacement {
+                        floor,
+                        fallback_index: index,
+                        until: Some(record.pos),
+                    },
                     width,
                     &limits,
                 )
@@ -2788,16 +2786,20 @@ impl ToolHistorySummaryState {
             self.flush_completed_group(
                 loaded,
                 &mut page,
-                &pos_index,
-                floor,
-                records.len().saturating_sub(1),
-                end_until,
+                GroupPlacement {
+                    floor,
+                    fallback_index: records.len().saturating_sub(1),
+                    until: breaks.end,
+                },
                 width,
                 &limits,
             )
             .await;
         }
-        page
+        GroupedPage {
+            rows: page.rows,
+            groups: page.groups,
+        }
     }
 
     pub async fn render_page_styled(
@@ -2814,8 +2816,7 @@ impl ToolHistorySummaryState {
             width,
             markdown_style,
             prefixes,
-            &[],
-            None,
+            GroupBreaks::default(),
         )
         .await
         .rows
@@ -2924,8 +2925,10 @@ mod tests {
                 80,
                 &MarkdownStyle::default(),
                 &MessagePrefixes::default(),
-                &[2],
-                None,
+                GroupBreaks {
+                    positions: &[2],
+                    end: None,
+                },
             )
             .await;
         let blocks = page.rows;

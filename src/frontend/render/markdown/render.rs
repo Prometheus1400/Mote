@@ -92,15 +92,14 @@ fn parse_blocks(
 ) -> Vec<Block> {
     let mut blocks = Vec::new();
     while *index < events.len() {
-        if let Event::End(end) = &events[*index] {
-            if is_end(end, stop) {
-                *index += 1;
-                return blocks;
-            }
-            *index += 1;
-            continue;
-        }
         match &events[*index] {
+            Event::End(end) => {
+                let reached_end = is_end(end, stop);
+                *index += 1;
+                if reached_end {
+                    return blocks;
+                }
+            }
             Event::Rule => {
                 *index += 1;
                 blocks.push(Block::Rule);
@@ -254,9 +253,6 @@ fn parse_blocks(
                 if !inlines.is_empty() {
                     blocks.push(Block::Paragraph(inlines));
                 }
-            }
-            _ => {
-                *index += 1;
             }
         }
     }

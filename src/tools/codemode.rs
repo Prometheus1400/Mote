@@ -877,7 +877,7 @@ mod tests {
                 CallReport::Settled { outcome, parent } => {
                     Some((outcome.id.clone(), outcome.status.clone(), parent.clone()))
                 }
-                _ => None,
+                CallReport::Provisional { .. } => None,
             })
             .collect()
     }

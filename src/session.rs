@@ -226,16 +226,13 @@ pub struct Session {
 /// In-memory session: accepted entries stay in the local window and reads
 /// are served entirely from it (the [`Store`] here is append-only).
 pub fn start(store: Arc<dyn Store>, observe: Observe) -> Session {
-    start_inner(
-        store,
-        observe,
-        None,
-        AcceptedHistory::new(1),
-        0,
-        false,
-        None,
-        None,
-    )
+    let history = HistorySource {
+        records: Arc::new(Mutex::new(AcceptedHistory::new(1))),
+        confirmed: Arc::new(AtomicU64::new(0)),
+        backend: None,
+        id: None,
+    };
+    start_inner(store, observe, None, history, false)
 }
 
 /// Called with every reliable live event as the session publishes it, on the
@@ -258,16 +255,13 @@ pub fn start_backend(
     let confirmed = opened.descriptor.confirmed;
     let inherited = opened.descriptor.lineage.forked_through.unwrap_or(0);
     let store: Arc<dyn Store> = Arc::new(BackendWriter::new(Arc::clone(&backend)));
-    let mut session = start_inner(
-        store,
-        observe,
-        live,
-        AcceptedHistory::new(confirmed + 1),
-        confirmed,
-        true,
-        Some(backend),
-        Some(session_id),
-    );
+    let history = HistorySource {
+        records: Arc::new(Mutex::new(AcceptedHistory::new(confirmed + 1))),
+        confirmed: Arc::new(AtomicU64::new(confirmed)),
+        backend: Some(backend),
+        id: Some(session_id),
+    };
+    let mut session = start_inner(store, observe, live, history, true);
     session.inherited = inherited;
     session
 }
@@ -276,30 +270,22 @@ fn start_inner(
     store: Arc<dyn Store>,
     observe: Observe,
     live: Option<LiveHook>,
-    history_init: AcceptedHistory,
-    start_confirmed: Pos,
+    history: HistorySource,
     release_on_ack: bool,
-    backend: Option<Arc<dyn SessionBackend>>,
-    session_id: Option<SessionId>,
 ) -> Session {
+    let start_confirmed = history.confirmed.load(Ordering::SeqCst);
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (writer_tx, writer_rx) = mpsc::unbounded_channel::<QueuedRecord>();
     let (report_tx, report_rx) = mpsc::unbounded_channel::<Report>();
     let (save_tx, save_rx) = watch::channel(None);
     let (confirmed_tx, confirmed_rx) = watch::channel(start_confirmed);
-    let history = HistorySource {
-        records: Arc::new(Mutex::new(history_init)),
-        confirmed: Arc::new(AtomicU64::new(start_confirmed)),
-        backend,
-        id: session_id.clone(),
-    };
     let active = Arc::new(AtomicBool::new(false));
     let context_use = Arc::default();
     let queue = Arc::default();
     let session_span = tracing::info_span!(
         target: "mote::session",
         "session",
-        session_id = session_id.as_deref().unwrap_or("")
+        session_id = history.id.as_deref().unwrap_or("")
     );
     let inbox_span = tracing::info_span!(
         target: "mote::session",
@@ -714,7 +700,7 @@ impl Session {
                         break 'scan;
                     }
                     Entry::Assistant(_) | Entry::User(_) | Entry::Message(_) => break 'scan,
-                    _ => {}
+                    Entry::Extension(_) => {}
                 }
             }
             if start == 1 {
@@ -1134,6 +1120,10 @@ struct Subscriber {
 }
 
 impl InboxState {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "keep independent history policy, observers, published state cells and persistence watches explicit at task startup"
+    )]
     fn new(
         history: HistorySource,
         observe: Observe,
@@ -4717,16 +4707,22 @@ pub(crate) mod tests {
         );
     }
 
+    #[derive(Debug, PartialEq, Eq)]
+    struct CommandInvocation {
+        name: String,
+        arguments: Vec<String>,
+    }
+
     struct RecordingHandler {
-        calls: Arc<Mutex<Vec<(String, Vec<String>)>>>,
+        calls: Arc<Mutex<Vec<CommandInvocation>>>,
     }
 
     impl CommandHandler for RecordingHandler {
         fn invoke(&self, name: &str, arguments: &[String]) -> Pending<'_, ResultOf<InvokeOutcome>> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push((name.to_string(), arguments.to_vec()));
+            self.calls.lock().unwrap().push(CommandInvocation {
+                name: name.to_string(),
+                arguments: arguments.to_vec(),
+            });
             let outcome = match name {
                 "need-args" => Ok(InvokeOutcome::MissingArgs),
                 "boom" => Err(Fault::Invalid("handler failed".into())),
@@ -4763,9 +4759,18 @@ pub(crate) mod tests {
         assert_eq!(
             *calls.lock().unwrap(),
             vec![
-                ("compact".to_string(), vec!["2".to_string()]),
-                ("need-args".to_string(), Vec::new()),
-                ("boom".to_string(), Vec::new()),
+                CommandInvocation {
+                    name: "compact".to_string(),
+                    arguments: vec!["2".to_string()],
+                },
+                CommandInvocation {
+                    name: "need-args".to_string(),
+                    arguments: Vec::new(),
+                },
+                CommandInvocation {
+                    name: "boom".to_string(),
+                    arguments: Vec::new(),
+                },
             ]
         );
         assert_eq!(

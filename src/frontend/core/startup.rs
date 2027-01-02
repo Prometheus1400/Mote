@@ -9,11 +9,18 @@ use crate::terminal::frontend::styled::StyledLine;
 use super::TerminalCore;
 
 #[derive(Default)]
+enum StartupScrollback {
+    #[default]
+    Unwritten,
+    Written(Option<SessionId>),
+}
+
+#[derive(Default)]
 pub(super) struct Startup {
     /// As last drawn, for the session on screen.
     rows: Vec<StyledLine>,
     /// The session whose view is in scrollback.
-    written: Option<Option<SessionId>>,
+    written: StartupScrollback,
     pub(super) dismissed: bool,
 }
 
@@ -38,7 +45,7 @@ impl TerminalCore {
 
     /// The view of the session on screen is in scrollback.
     pub(crate) fn startup_written(&self) -> bool {
-        self.startup.written.as_ref() == Some(&self.session)
+        matches!(&self.startup.written, StartupScrollback::Written(session) if session == &self.session)
     }
 
     pub(crate) fn set_startup_rows(&mut self, rows: Vec<StyledLine>) {
@@ -63,7 +70,7 @@ impl TerminalCore {
         if self.startup_active() || self.startup_written() || self.startup.rows.is_empty() {
             return None;
         }
-        self.startup.written = Some(self.session.clone());
+        self.startup.written = StartupScrollback::Written(self.session.clone());
         let rows = self.startup.rows.clone();
         Some(self.place_commit(BlockKind::Startup, rows))
     }

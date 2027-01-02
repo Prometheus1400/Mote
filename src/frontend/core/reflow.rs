@@ -44,7 +44,7 @@ use crate::terminal::frontend::spacing::{
 };
 use crate::terminal::frontend::styled::{Span, StyledLine, Token, tokens};
 use crate::terminal::frontend::tool_presentation::{
-    DrawnGroup, ToolHistorySummaryState, render_record_without_calls,
+    DrawnGroup, GroupBreaks, ToolHistorySummaryState, render_record_without_calls,
 };
 
 /// Names the action that shows more. Stays one short line at any width.
@@ -436,7 +436,6 @@ async fn replay_inner<P: SessionPort + 'static>(
                     })
                     .collect();
                 unrendered_bytes = unrendered_bytes.saturating_sub(ready_bytes);
-                let include_tail = end_boundary.is_none();
                 let output = render_segment(
                     snapshot,
                     &segment_records,
@@ -444,7 +443,6 @@ async fn replay_inner<P: SessionPort + 'static>(
                     &tracker.suppressed,
                     ready_bytes,
                     end_boundary,
-                    include_tail,
                     host.as_deref(),
                 )
                 .await;
@@ -619,7 +617,6 @@ async fn replay_inner<P: SessionPort + 'static>(
             .collect();
         let slice_len = segment_records.len();
         if !segment_records.is_empty() {
-            let include_tail = end_boundary.is_none();
             let output = render_segment(
                 snapshot,
                 &segment_records,
@@ -627,7 +624,6 @@ async fn replay_inner<P: SessionPort + 'static>(
                 &tracker.suppressed,
                 tail_bytes,
                 end_boundary,
-                include_tail,
                 host.as_deref(),
             )
             .await;
@@ -708,7 +704,6 @@ async fn render_segment(
     suppressed: &HashSet<(Pos, usize)>,
     source_bytes: usize,
     end_boundary: Option<Pos>,
-    include_tail: bool,
     host: Option<&Loaded>,
 ) -> SegmentOutput {
     let width = snapshot.width.max(1);
@@ -769,13 +764,16 @@ async fn render_segment(
                 width,
                 &snapshot.markdown_style,
                 &snapshot.prefixes,
-                &breaks,
-                end_boundary,
+                GroupBreaks {
+                    positions: &breaks,
+                    end: end_boundary,
+                },
             )
             .await;
         raw_rows.extend(page.rows.into_iter().map(|block| block.rows));
         groups = page.groups;
-        if include_tail {
+        // Only the newest segment reaches the tail of the transcript.
+        if end_boundary.is_none() {
             if snapshot.active_turn {
                 // Pending calls belong to the live tracker, not historical rows.
                 let _ = summary.drain_pending_calls();
@@ -1018,6 +1016,10 @@ struct WindowFetch {
     next_cursor: Pos,
     page_budget_exhausted: bool,
 }
+#[expect(
+    clippy::too_many_arguments,
+    reason = "bounded sources, rendered segments and notifier overrides are independent inputs; only the retention counters are mutated"
+)]
 async fn assemble_replay(
     snapshot: &ReplaySnapshot,
     completed: Vec<SegmentOutput>,
@@ -1789,7 +1791,6 @@ mod tests {
             &tracker.suppressed,
             records.iter().map(record_source_bytes).sum(),
             None,
-            true,
             host.map(Arc::as_ref),
         )
         .await;

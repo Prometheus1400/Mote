@@ -5,10 +5,10 @@ use std::sync::Arc;
 use mlua::{Function, Lua, MultiValue, Table, Value};
 
 use super::{
-    Clock, DELAY_MAX_MS, PendingView, PluginCtx, ROLE_COMPOSER_EDITOR, UiSurface, domain,
-    json_to_lua, lua_to_json, only_fields, runtime_err, tool_detail_ui_key,
-    tool_display_from_value, ui_diff_style_options, ui_parse_spans, ui_span_rows_to_lua,
-    ui_spans_to_lua, ui_width, waits,
+    ActionOptions, Clock, DELAY_MAX_MS, PendingAction, PendingView, PluginCtx,
+    ROLE_COMPOSER_EDITOR, UiSurface, domain, json_to_lua, lua_to_json, only_fields, runtime_err,
+    tool_detail_ui_key, tool_display_from_value, ui_diff_style_options, ui_parse_spans,
+    ui_span_rows_to_lua, ui_spans_to_lua, ui_width, waits,
 };
 use crate::contracts::{ActionCondition, ActionScope, NoticeLevel, ViewData, ViewWhen};
 use crate::sanitize::sanitize_text;
@@ -20,6 +20,57 @@ const VIEW_FIELDS: [&str; 6] = ["id", "area", "focusable", "when", "data", "rend
 const ACTION_FIELDS: [&str; 7] = [
     "name", "handler", "view", "scope", "shortcut", "priority", "when",
 ];
+
+fn parse_action_options(name: &str, table: &Table) -> mlua::Result<ActionOptions> {
+    only_fields(
+        table,
+        &format!("mote.ui.register_action: action \"{name}\""),
+        &ACTION_FIELDS,
+    )?;
+    let view_id = table.get::<Option<String>>("view")?;
+    let scope = match table.get::<Option<String>>("scope")? {
+        Some(text) if text == "global" => ActionScope::Global,
+        Some(text) if text == "local" => ActionScope::Local,
+        Some(other) => {
+            return Err(runtime_err(format!(
+                "mote.ui.register_action scope must be \"local\" or \"global\", got \"{other}\""
+            )));
+        }
+        None => ActionScope::Local,
+    };
+    let shortcut = table.get::<Option<String>>("shortcut")?;
+    let priority = table.get::<Option<i64>>("priority")?.unwrap_or(0);
+    let when = table
+        .get::<Option<Vec<String>>>("when")?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|name| {
+            let known = ActionCondition::NAMES;
+            known
+                .iter()
+                .find(|(known, _)| *known == name)
+                .map(|(_, condition)| *condition)
+                .ok_or_else(|| {
+                    runtime_err(format!(
+                        "mote.ui.register_action: no condition \"{name}\"; use {}",
+                        known.map(|(name, _)| name).join(", ")
+                    ))
+                })
+        })
+        .collect::<mlua::Result<Vec<ActionCondition>>>()?;
+    if view_id.is_none() && when.contains(&ActionCondition::ViewVisible) {
+        return Err(runtime_err(
+            "mote.ui.register_action: \"view_visible\" needs a `view`",
+        ));
+    }
+    Ok(ActionOptions {
+        view_id,
+        scope,
+        shortcut,
+        priority,
+        when,
+    })
+}
 
 fn install_text_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
     table.raw_set(
@@ -452,64 +503,26 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
             "register_action",
             lua.create_function(move |_lua, args: MultiValue| {
                 let values: Vec<Value> = args.into_iter().collect();
-                let parse_opts = |name: &str, table: &Table| -> mlua::Result<(Option<String>, ActionScope, Option<String>, i64, Vec<ActionCondition>)> {
-                    only_fields(table, &format!("mote.ui.register_action: action \"{name}\""), &ACTION_FIELDS)?;
-                    let view_id = table.get::<Option<String>>("view")?;
-                    let scope = match table.get::<Option<String>>("scope")? {
-                        Some(text) if text == "global" => ActionScope::Global,
-                        Some(text) if text == "local" => ActionScope::Local,
-                        Some(other) => {
-                            return Err(runtime_err(format!(
-                                "mote.ui.register_action scope must be \"local\" or \"global\", got \"{other}\""
-                            )))
-                        }
-                        None => ActionScope::Local,
-                    };
-                    let shortcut = table.get::<Option<String>>("shortcut")?;
-                    let priority = table.get::<Option<i64>>("priority")?.unwrap_or(0);
-                    let when = table
-                        .get::<Option<Vec<String>>>("when")?
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|name| {
-                            let known = ActionCondition::NAMES;
-                            known.iter().find(|(known, _)| *known == name).map(|(_, c)| *c).ok_or_else(|| {
-                                runtime_err(format!(
-                                    "mote.ui.register_action: no condition \"{name}\"; use {}",
-                                    known.map(|(name, _)| name).join(", ")
-                                ))
-                            })
-                        })
-                        .collect::<mlua::Result<Vec<ActionCondition>>>()?;
-                    if view_id.is_none() && when.contains(&ActionCondition::ViewVisible) {
-                        return Err(runtime_err("mote.ui.register_action: \"view_visible\" needs a `view`"));
-                    }
-                    Ok((view_id, scope, shortcut, priority, when))
-                };
-                let (name, view_id, scope, shortcut, priority, when, func) = match values.as_slice() {
+                let (name, options, func) = match values.as_slice() {
                     [Value::String(name), Value::Function(func)] => (
                         name.to_str()?.to_string(),
-                        None,
-                        ActionScope::Local,
-                        None,
-                        0,
-                        Vec::new(),
+                        ActionOptions::default(),
                         func.clone(),
                     ),
                     [Value::String(name), Value::Function(func), Value::Table(opts)] => {
                         let name = name.to_str()?.to_string();
-                        let (view_id, scope, shortcut, priority, when) = parse_opts(&name, opts)?;
-                        (name, view_id, scope, shortcut, priority, when, func.clone())
+                        let options = parse_action_options(&name, opts)?;
+                        (name, options, func.clone())
                     }
                     [Value::Table(table)] => {
                         let name = table
                             .get::<Option<String>>("name")?
                             .ok_or_else(|| runtime_err("mote.ui.register_action table needs a name"))?;
-                        let (view_id, scope, shortcut, priority, when) = parse_opts(&name, table)?;
+                        let options = parse_action_options(&name, table)?;
                         let func = table.get::<Option<Function>>("handler")?.ok_or_else(|| {
                             runtime_err("mote.ui.register_action table needs a handler function")
                         })?;
-                        (name, view_id, scope, shortcut, priority, when, func)
+                        (name, options, func)
                     }
                     _ => {
                         return Err(runtime_err("mote.ui.register_action expects (name, fn[, opts]) or ({name=..., handler=fn, ...})"));
@@ -518,8 +531,13 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                 if name.is_empty() {
                     return Err(runtime_err("mote.ui.register_action: action name must not be empty"));
                 }
-                let action = (name, view_id, scope, shortcut, priority, when, Value::Function(func));
-                c.register(|regs| regs.actions.push(action));
+                c.register(|regs| {
+                    regs.actions.push(PendingAction {
+                        name,
+                        options,
+                        callback: Value::Function(func),
+                    });
+                });
                 Ok(())
             })?,
         )?;

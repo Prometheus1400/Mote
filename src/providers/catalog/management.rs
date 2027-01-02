@@ -28,6 +28,7 @@ use tokio::task::JoinHandle;
 
 use crate::contracts::CancelToken;
 use crate::effort::EffortChoice;
+use crate::paths::AppPaths;
 use crate::providers::ANTHROPIC_CONNECTION_ID;
 use crate::providers::auth::{
     AccountRecord, AccountSignOut, AccountSource, AccountState, AuthFailure, FailureClass,
@@ -234,9 +235,11 @@ impl ProviderSettings {
             .map_err(|error| SettingsError::InvalidInput(format!("{error:#}")))?;
         let env: EnvLookup = Arc::new(|name: &str| std::env::var(name).ok());
         Self::open_inner(
-            config_root,
-            data_root,
-            cache_root,
+            AppPaths {
+                config: config_root,
+                data: data_root,
+                cache: cache_root,
+            },
             accounts,
             discovery,
             sign_out,
@@ -248,6 +251,10 @@ impl ProviderSettings {
 
     /// Open production roots with injected account, discovery, sign-out,
     /// endpoint and environment seams.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "this public boundary keeps explicit roots and independent account, discovery, sign-out, endpoint and environment seams"
+    )]
     pub fn open_with_roots(
         config_root: PathBuf,
         data_root: PathBuf,
@@ -256,13 +263,15 @@ impl ProviderSettings {
         discovery: Arc<dyn ModelDiscovery>,
         sign_out: Arc<dyn AccountSignOut>,
         endpoints: Arc<Endpoints>,
-        env: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+        env: EnvLookup,
         go_discovery: Arc<dyn GoModelDiscovery>,
     ) -> Result<ProviderSettings, SettingsError> {
         Self::open_inner(
-            config_root,
-            data_root,
-            cache_root,
+            AppPaths {
+                config: config_root,
+                data: data_root,
+                cache: cache_root,
+            },
             accounts,
             discovery,
             sign_out,
@@ -280,12 +289,14 @@ impl ProviderSettings {
         accounts: Arc<dyn AccountSource>,
         discovery: Arc<dyn ModelDiscovery>,
         sign_out: Arc<dyn AccountSignOut>,
-        env: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+        env: EnvLookup,
     ) -> Result<ProviderSettings, SettingsError> {
         Self::open_inner(
-            root.clone(),
-            root.clone(),
-            root,
+            AppPaths {
+                config: root.clone(),
+                data: root.clone(),
+                cache: root,
+            },
             accounts,
             discovery,
             sign_out,
@@ -296,9 +307,7 @@ impl ProviderSettings {
     }
 
     fn open_inner(
-        config_root: PathBuf,
-        data_root: PathBuf,
-        cache_root: PathBuf,
+        paths: AppPaths,
         accounts: Arc<dyn AccountSource>,
         discovery: Arc<dyn ModelDiscovery>,
         sign_out: Arc<dyn AccountSignOut>,
@@ -306,6 +315,11 @@ impl ProviderSettings {
         env: EnvLookup,
         go_discovery: Arc<dyn GoModelDiscovery>,
     ) -> Result<ProviderSettings, SettingsError> {
+        let AppPaths {
+            config: config_root,
+            data: data_root,
+            cache: cache_root,
+        } = paths;
         siwc::store::PrivateFiles::open(&data_root).map_err(|error| {
             store_failure(
                 "data root is not a private directory",

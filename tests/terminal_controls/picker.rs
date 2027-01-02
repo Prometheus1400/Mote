@@ -385,13 +385,13 @@ pub(super) async fn finish_terminal(
     handle.await.expect("terminal task panicked")
 }
 
-pub(super) fn start_terminal(
-    hl: &Arc<PersistentHeadless>,
-) -> (
-    SharedQueueInput,
-    Arc<Mutex<Vec<TraceEntry>>>,
-    tokio::task::JoinHandle<ResultOf<()>>,
-) {
+pub(super) struct RunningTerminal {
+    pub(super) input: SharedQueueInput,
+    pub(super) trace: Arc<Mutex<Vec<TraceEntry>>>,
+    pub(super) handle: tokio::task::JoinHandle<ResultOf<()>>,
+}
+
+pub(super) fn start_terminal(hl: &Arc<PersistentHeadless>) -> RunningTerminal {
     let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
     let sink = CaptureSink::new(clock.clone());
     let trace = sink.trace_handle();
@@ -403,7 +403,11 @@ pub(super) fn start_terminal(
         clock,
         loop_config(),
     ));
-    (input, trace, handle)
+    RunningTerminal {
+        input,
+        trace,
+        handle,
+    }
 }
 
 #[tokio::test]
@@ -735,7 +739,11 @@ async fn real_terminal_picker_filters_duplicate_ids_saves_default_and_resumes() 
     );
     within(hl.create("s1")).await.unwrap();
 
-    let (input, trace, handle) = start_terminal(&hl);
+    let RunningTerminal {
+        input,
+        trace,
+        handle,
+    } = start_terminal(&hl);
     for event in prompt_events("/models") {
         input.push(event);
     }
@@ -843,7 +851,11 @@ async fn real_terminal_default_selection_and_unavailable_row() {
         Arc::clone(&actions) as Arc<dyn ProviderActions>,
     );
     within(hl.create("s1")).await.unwrap();
-    let (input, trace, handle) = start_terminal(&hl);
+    let RunningTerminal {
+        input,
+        trace,
+        handle,
+    } = start_terminal(&hl);
 
     // `/model` opens the same picker; Down then Enter selects and
     // saves the second duplicate-id account as default.
@@ -943,7 +955,11 @@ async fn real_terminal_direct_and_cycle_selections_save_default() {
         Arc::clone(&actions) as Arc<dyn ProviderActions>,
     );
     within(hl.create("s1")).await.unwrap();
-    let (input, trace, handle) = start_terminal(&hl);
+    let RunningTerminal {
+        input,
+        trace,
+        handle,
+    } = start_terminal(&hl);
 
     for event in prompt_events("/model gpt-a") {
         input.push(event);
@@ -1019,7 +1035,11 @@ async fn real_terminal_refresh_reordering_keeps_highlighted_key() {
         Arc::clone(&actions) as Arc<dyn ProviderActions>,
     );
     within(hl.create("s1")).await.unwrap();
-    let (input, trace, handle) = start_terminal(&hl);
+    let RunningTerminal {
+        input,
+        trace,
+        handle,
+    } = start_terminal(&hl);
     for event in prompt_events("/models") {
         input.push(event);
     }
@@ -1157,7 +1177,11 @@ async fn async_provider_login_keeps_input_responsive_and_preserves_later_draft_o
         Arc::clone(&actions) as Arc<dyn ProviderActions>,
     );
     within(hl.create("s1")).await.unwrap();
-    let (input, trace, handle) = start_terminal(&hl);
+    let RunningTerminal {
+        input,
+        trace,
+        handle,
+    } = start_terminal(&hl);
     for event in prompt_events("/login") {
         input.push(event);
     }
@@ -1190,7 +1214,11 @@ async fn masked_secret_entry_stays_out_of_draft_and_trace() {
         Arc::clone(&actions) as Arc<dyn ProviderActions>,
     );
     within(hl.create("s1")).await.unwrap();
-    let (input, trace, handle) = start_terminal(&hl);
+    let RunningTerminal {
+        input,
+        trace,
+        handle,
+    } = start_terminal(&hl);
     for event in prompt_events("/login") {
         input.push(event);
     }

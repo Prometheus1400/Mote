@@ -694,6 +694,12 @@ tokio::task_local! {
     static INVOCATION_APPENDS: AppendTracker;
 }
 
+#[derive(Clone)]
+struct EpochSession {
+    epoch: u64,
+    session: Arc<Session>,
+}
+
 #[doc(hidden)]
 pub struct HeadlessCore {
     cfg: PersistentConfig,
@@ -708,7 +714,7 @@ pub struct HeadlessCore {
     op_lock: Arc<tokio::sync::Mutex<()>>,
     /// A `!` command is running (see `headless::shell`).
     shell_running: std::sync::atomic::AtomicBool,
-    session_cell: Arc<Mutex<Option<(u64, Arc<Session>)>>>,
+    session_cell: Arc<Mutex<Option<EpochSession>>>,
     turn_diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
     /// Weak handle to this core, set once by [`PersistentHeadless::new`]
     /// after the core is `Arc`-wrapped. Command life-cycle closures and
@@ -786,11 +792,7 @@ impl HeadlessCore {
             let Some(core) = weak.as_ref().and_then(|weak| weak.upgrade()) else {
                 return fallback();
             };
-            let session_info = {
-                let cell = core.session_cell.lock().unwrap();
-                cell.as_ref()
-                    .map(|(epoch, session)| (*epoch, Arc::clone(session)))
-            };
+            let session_info = core.session_cell.lock().unwrap().clone();
             let (stamp, tools, direct_model, byte_store) = {
                 let state = core.state.lock().unwrap();
                 let stamp = state
@@ -808,7 +810,7 @@ impl HeadlessCore {
                 return fallback();
             };
             let mut services = HostServices::new(generation, cancel, Arc::new(CharEstimator));
-            if let Some((epoch, session)) = session_info {
+            if let Some(EpochSession { epoch, session }) = session_info {
                 services.history = Some(session.accepted_view());
                 // Capture this invocation's tracker (if the
                 // factory is running inside one) before the
@@ -1460,7 +1462,10 @@ impl HeadlessCore {
             state.session_epoch += 1;
             state.session_epoch
         };
-        *self.session_cell.lock().unwrap() = Some((epoch, Arc::clone(&session)));
+        *self.session_cell.lock().unwrap() = Some(EpochSession {
+            epoch,
+            session: Arc::clone(&session),
+        });
         {
             let mut state = self.state.lock().unwrap();
             state.tools = Some(tools);
@@ -1966,7 +1971,7 @@ impl HeadlessCore {
                 let session = {
                     let guard = cell.lock().unwrap();
                     match guard.as_ref() {
-                        Some((cell_epoch, session)) if *cell_epoch == epoch => Arc::clone(session),
+                        Some(current) if current.epoch == epoch => Arc::clone(&current.session),
                         _ => return Err(Fault::Cancelled),
                     }
                 };
@@ -2547,7 +2552,7 @@ impl HeadlessCore {
                 return;
             };
             let session = match core.session_cell.lock().unwrap().as_ref() {
-                Some((current, session)) if *current == epoch => Arc::clone(session),
+                Some(current) if current.epoch == epoch => Arc::clone(&current.session),
                 _ => return,
             };
             let from = message.from.clone();
@@ -3832,8 +3837,13 @@ mod tests {
     use crate::runtime::FixedResolver;
     use std::collections::VecDeque;
 
+    #[derive(Debug, PartialEq, Eq)]
+    struct RecordedDirectRequest {
+        model: Option<String>,
+    }
+
     struct RecordingDirectModel {
-        seen: Mutex<Option<Option<String>>>,
+        seen: Mutex<Option<RecordedDirectRequest>>,
     }
 
     impl DirectModel for RecordingDirectModel {
@@ -3842,7 +3852,7 @@ mod tests {
             req: DirectRequest,
             _cancel: CancelToken,
         ) -> Pending<'_, ResultOf<Reply>> {
-            *self.seen.lock().unwrap() = Some(req.model.clone());
+            *self.seen.lock().unwrap() = Some(RecordedDirectRequest { model: req.model });
             Box::pin(async {
                 Ok(Reply {
                     thinking: String::new(),
@@ -3883,7 +3893,10 @@ mod tests {
                 .request(direct_request(), CancelToken::new())
                 .await
                 .unwrap();
-            assert_eq!(*recording.seen.lock().unwrap(), Some(alias));
+            assert_eq!(
+                *recording.seen.lock().unwrap(),
+                Some(RecordedDirectRequest { model: alias })
+            );
         }
     }
 

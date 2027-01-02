@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use mote::terminal::{InputEvent, TraceEntry, WriteKind};
 
 use super::picker::{
-    finish_terminal, latest_live_contains, prompt_events, start_terminal, trace_contains,
-    typed_events, wait_for,
+    RunningTerminal, finish_terminal, latest_live_contains, prompt_events, start_terminal,
+    trace_contains, typed_events, wait_for,
 };
 use super::{Fixture, QueueModel, reply_using, within};
 
@@ -34,7 +34,11 @@ async fn a_full_context_is_announced_once_and_again_after_a_resume() {
     model.push(reply_using("third answer", 84_000));
     let hl = fx.headless(model.clone(), None);
     within(hl.create("a")).await.unwrap();
-    let (input, trace, handle) = start_terminal(&hl);
+    let RunningTerminal {
+        input,
+        trace,
+        handle,
+    } = start_terminal(&hl);
     let send = |events: Vec<InputEvent>| events.into_iter().for_each(|event| input.push(event));
 
     send(prompt_events("one"));
@@ -61,7 +65,11 @@ async fn a_full_context_is_announced_once_and_again_after_a_resume() {
     // Resumed, it is said before anything is sent to a model.
     let resumed = fx.headless(model.clone(), None);
     within(resumed.resume("a")).await.unwrap();
-    let (input, trace, handle) = start_terminal(&resumed);
+    let RunningTerminal {
+        input,
+        trace,
+        handle,
+    } = start_terminal(&resumed);
     wait_for(|| trace_contains(&trace, "context 84% full (84.1k of 100k)")).await;
     finish_terminal(input, handle).await.unwrap();
     within(resumed.shutdown()).await;
@@ -78,7 +86,11 @@ async fn a_look_with_a_footer_posts_no_notice() {
     model.push(reply_using("first answer", 92_000));
     let hl = fx.headless(model.clone(), Some(init));
     within(hl.create("a")).await.unwrap();
-    let (input, trace, handle) = start_terminal(&hl);
+    let RunningTerminal {
+        input,
+        trace,
+        handle,
+    } = start_terminal(&hl);
     for event in prompt_events("one") {
         input.push(event);
     }

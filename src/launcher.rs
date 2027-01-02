@@ -389,6 +389,10 @@ async fn choose_chatgpt_account_typed(
 /// from the caller's factory, pinned to the chosen account — the
 /// factory runs here (production: siwc-backed source; tests: fakes)
 /// but no credential is fetched during construction.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "account lookup, discovery, credential creation, client, endpoints and cancellation are independent seams"
+)]
 async fn prepare_chatgpt_launcher(
     model_id: &str,
     account: Option<&str>,
@@ -438,6 +442,10 @@ async fn prepare_chatgpt_launcher(
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the fixture uses the same independent seams as the real launcher"
+)]
 pub async fn build_chatgpt_launcher(
     model_id: &str,
     account: Option<&str>,

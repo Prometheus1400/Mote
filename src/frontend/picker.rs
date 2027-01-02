@@ -836,18 +836,29 @@ impl ModelPicker {
             };
         }
 
+        struct ModelGroup<'a> {
+            provider: &'a str,
+            account_label: &'a str,
+            entries: Vec<(usize, &'a ModelEntry)>,
+        }
+
         // Keep group order and membership without allocating owned group keys.
         // Empty account labels intentionally share a group with no account.
-        let mut groups: Vec<((&str, &str), Vec<(usize, &ModelEntry)>)> = Vec::new();
+        let mut groups = Vec::<ModelGroup<'_>>::new();
         for (visible_index, entry) in self.visible_entries().into_iter().enumerate() {
-            let key = (
-                entry.provider.as_str(),
-                entry.account_label.as_deref().unwrap_or(""),
-            );
-            if let Some((_, list)) = groups.iter_mut().find(|(existing, _)| *existing == key) {
-                list.push((visible_index, entry));
+            let provider = entry.provider.as_str();
+            let account_label = entry.account_label.as_deref().unwrap_or("");
+            if let Some(group) = groups
+                .iter_mut()
+                .find(|group| group.provider == provider && group.account_label == account_label)
+            {
+                group.entries.push((visible_index, entry));
             } else {
-                groups.push((key, vec![(visible_index, entry)]));
+                groups.push(ModelGroup {
+                    provider,
+                    account_label,
+                    entries: vec![(visible_index, entry)],
+                });
             }
         }
         let terms: Vec<String> = self
@@ -863,7 +874,8 @@ impl ModelPicker {
         let mut group_rows = Vec::with_capacity(groups.len());
         let mut total_rows = 0;
         let mut selected_row = None;
-        for (_, entries) in &groups {
+        for group in &groups {
+            let entries = &group.entries;
             let header_row = total_rows;
             total_rows += 1;
             if let Some(position) = entries
@@ -883,7 +895,8 @@ impl ModelPicker {
         };
         let end = scroll + budget.min(total_rows - scroll);
         let mut rows = Vec::with_capacity(end - scroll);
-        for ((_, entries), header_row) in groups.iter().zip(group_rows) {
+        for (group, header_row) in groups.iter().zip(group_rows) {
+            let entries = &group.entries;
             if (scroll..end).contains(&header_row) {
                 let first = entries[0].1;
                 let mut header_spans = vec![

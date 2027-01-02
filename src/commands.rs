@@ -1472,8 +1472,14 @@ mod tests {
     use crate::contracts::CharEstimator;
     use std::sync::Mutex as StdMutex;
 
+    struct PluginInvocation {
+        owner: String,
+        export: String,
+        args: Vec<JsonValue>,
+    }
+
     struct FakeRunner {
-        calls: Arc<StdMutex<Vec<(String, String, Vec<JsonValue>)>>>,
+        calls: Arc<StdMutex<Vec<PluginInvocation>>>,
         result: StdMutex<ResultOf<JsonValue>>,
     }
 
@@ -1494,10 +1500,11 @@ mod tests {
             args: Vec<JsonValue>,
             _services: HostServices,
         ) -> Pending<'static, ResultOf<JsonValue>> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push((owner.to_string(), export.to_string(), args));
+            self.calls.lock().unwrap().push(PluginInvocation {
+                owner: owner.to_string(),
+                export: export.to_string(),
+                args,
+            });
             let result = self.result.lock().unwrap().clone();
             Box::pin(async move { result })
         }
@@ -1622,10 +1629,10 @@ mod tests {
         assert!(builtin_seen.lock().unwrap().is_empty());
         let calls = runner.calls.lock().unwrap();
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].0, "forker");
-        assert_eq!(calls[0].1, command_handler_export("fork"));
-        assert_eq!(calls[0].2[0]["arguments"], json!(["3"]));
-        assert_eq!(calls[0].2[0]["args"], json!("3"));
+        assert_eq!(calls[0].owner, "forker");
+        assert_eq!(calls[0].export, command_handler_export("fork"));
+        assert_eq!(calls[0].args[0]["arguments"], json!(["3"]));
+        assert_eq!(calls[0].args[0]["args"], json!("3"));
     }
 
     #[tokio::test]
@@ -1850,9 +1857,9 @@ mod tests {
         );
         let calls = runner.calls.lock().unwrap();
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].1, command_complete_export("goal"));
-        assert_eq!(calls[0].2[0]["prefix"], json!("p"));
-        assert_eq!(calls[0].2[0]["arguments"], json!(["x"]));
+        assert_eq!(calls[0].export, command_complete_export("goal"));
+        assert_eq!(calls[0].args[0]["prefix"], json!("p"));
+        assert_eq!(calls[0].args[0]["arguments"], json!(["x"]));
     }
 
     #[tokio::test]

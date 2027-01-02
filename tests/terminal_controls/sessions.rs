@@ -7,8 +7,8 @@ use mote::terminal::frontend::composer::KeyStroke;
 use mote::terminal::{InputEvent, SessionPort as _, TerminalCore};
 
 use super::picker::{
-    finish_terminal, latest_live_contains, prompt_events, start_terminal, trace_contains,
-    typed_events, wait_for,
+    RunningTerminal, finish_terminal, latest_live_contains, prompt_events, start_terminal,
+    trace_contains, typed_events, wait_for,
 };
 use super::{
     Attempt, Fixture, Gate, QueueModel, session_with_held_follow_up, turn_ok, wait_idle, within,
@@ -150,7 +150,11 @@ async fn new_resume_and_name_work_from_the_terminal() {
     model.reply("third answer", vec![]);
     let hl = fx.headless(model.clone(), None);
     within(hl.create("s1")).await.unwrap();
-    let (input, trace, handle) = start_terminal(&hl);
+    let RunningTerminal {
+        input,
+        trace,
+        handle,
+    } = start_terminal(&hl);
     let send = |events: Vec<InputEvent>| events.into_iter().for_each(|event| input.push(event));
 
     send(prompt_events("first question"));
@@ -209,14 +213,22 @@ async fn quit_and_ctrl_d_leave_mote() {
     within(hl.create("s1")).await.unwrap();
 
     for command in ["/quit", "/exit"] {
-        let (input, _trace, handle) = start_terminal(&hl);
+        let RunningTerminal {
+            input,
+            trace: _trace,
+            handle,
+        } = start_terminal(&hl);
         prompt_events(command)
             .into_iter()
             .for_each(|event| input.push(event));
         within(handle).await.unwrap().unwrap();
     }
 
-    let (input, trace, handle) = start_terminal(&hl);
+    let RunningTerminal {
+        input,
+        trace,
+        handle,
+    } = start_terminal(&hl);
     typed_events("xyz")
         .into_iter()
         .for_each(|event| input.push(event));
@@ -293,7 +305,11 @@ async fn a_refused_fork_or_reload_keeps_the_queue_on_screen() {
     let hl = session_with_held_follow_up(&fx, &model).await;
 
     for command in ["/fork 2", "/reload"] {
-        let (input, trace, handle) = start_terminal(&hl);
+        let RunningTerminal {
+            input,
+            trace,
+            handle,
+        } = start_terminal(&hl);
         wait_for(|| latest_live_contains(&trace, "waiting words")).await;
         for event in prompt_events(command) {
             input.push(event);
@@ -327,7 +343,11 @@ async fn a_list_asked_for_at_launch_opens_once() {
     turn_ok(&hl, "hello").await;
     within(hl.create("s2")).await.unwrap();
     hl.request_session_picker(String::new());
-    let (input, trace, handle) = start_terminal(&hl);
+    let RunningTerminal {
+        input,
+        trace,
+        handle,
+    } = start_terminal(&hl);
     wait_for(|| latest_live_contains(&trace, "Resume session")).await;
     assert!(latest_live_contains(&trace, "hello"));
     input.push(InputEvent::Enter);

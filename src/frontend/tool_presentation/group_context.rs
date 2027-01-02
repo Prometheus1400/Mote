@@ -4,6 +4,8 @@
 //! recorded calls and outcomes. Full arguments and results remain in
 //! [`super::ToolPresentation`].
 
+use std::ops::Range;
+
 use serde::Serialize;
 use serde_json::Value;
 
@@ -421,7 +423,7 @@ fn highlight_diff_rows(path: Option<&str>, rows: &[DiffRow]) -> Vec<GroupDiffRow
         .iter()
         .map(|row| truncate_field(&row.text, FIELD_TEXT_LIMIT))
         .collect();
-    let mut changed = vec![Vec::new(); rows.len()];
+    let mut changed = vec![None; rows.len()];
     mark_inline_changes(rows, &texts, &mut changed);
     rows.iter()
         .enumerate()
@@ -435,7 +437,7 @@ fn highlight_diff_rows(path: Option<&str>, rows: &[DiffRow]) -> Vec<GroupDiffRow
                 DiffLineKind::Removal => old_highlighter.highlight_line(text, &style),
                 DiffLineKind::Addition => new_highlighter.highlight_line(text, &style),
             };
-            let spans = highlight_to_group_spans(highlighted, &changed[index]);
+            let spans = highlight_to_group_spans(highlighted, changed[index].as_slice());
             GroupDiffRow {
                 number: row.new_line.or(row.old_line).unwrap_or(0),
                 sign: row.sign,
@@ -445,7 +447,7 @@ fn highlight_diff_rows(path: Option<&str>, rows: &[DiffRow]) -> Vec<GroupDiffRow
         .collect()
 }
 
-fn mark_inline_changes(rows: &[DiffRow], texts: &[String], changed: &mut [Vec<(usize, usize)>]) {
+fn mark_inline_changes(rows: &[DiffRow], texts: &[String], changed: &mut [Option<Range<usize>>]) {
     let mut index = 0;
     while index < rows.len() {
         if rows[index].kind == DiffLineKind::Context {
@@ -473,7 +475,7 @@ fn mark_inline_changes(rows: &[DiffRow], texts: &[String], changed: &mut [Vec<(u
     }
 }
 
-fn inline_changed_ranges(old: &str, new: &str) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
+fn inline_changed_ranges(old: &str, new: &str) -> (Option<Range<usize>>, Option<Range<usize>>) {
     let mut prefix = 0;
     for (old_char, new_char) in old.chars().zip(new.chars()) {
         if old_char != new_char {
@@ -493,20 +495,12 @@ fn inline_changed_ranges(old: &str, new: &str) -> (Vec<(usize, usize)>, Vec<(usi
     let old_end = old.len() - suffix;
     let new_end = new.len() - suffix;
     (
-        if old_end > prefix {
-            vec![(prefix, old_end)]
-        } else {
-            Vec::new()
-        },
-        if new_end > prefix {
-            vec![(prefix, new_end)]
-        } else {
-            Vec::new()
-        },
+        (old_end > prefix).then_some(prefix..old_end),
+        (new_end > prefix).then_some(prefix..new_end),
     )
 }
 
-fn highlight_to_group_spans(spans: Vec<Span>, changed: &[(usize, usize)]) -> Vec<GroupSpan> {
+fn highlight_to_group_spans(spans: Vec<Span>, changed: &[Range<usize>]) -> Vec<GroupSpan> {
     let mut out = Vec::new();
     let mut offset = 0usize;
     for span in spans {
@@ -519,7 +513,8 @@ fn highlight_to_group_spans(spans: Vec<Span>, changed: &[(usize, usize)]) -> Vec
             continue;
         }
         let mut cursor = span_start;
-        for &(range_start, range_end) in changed {
+        for range in changed {
+            let (range_start, range_end) = (range.start, range.end);
             if range_end <= span_start || range_start >= span_end {
                 continue;
             }

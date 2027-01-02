@@ -15,8 +15,8 @@ use crate::terminal::frontend::styled::{
     truncate_spans, truncate_text, wrap_styled_line,
 };
 use crate::terminal::frontend::tool_presentation::{
-    PresentationLimits, ToolChild, ToolInput, ToolKind, ToolPresentation, ToolState,
-    diff_styled_lines, split_mcp_name,
+    PresentationLimits, ToolChild, ToolHeaderContext, ToolInput, ToolKind, ToolPresentation,
+    ToolState, diff_styled_lines, split_mcp_name,
 };
 use crate::terminal::frontend::ui_helpers::strip_ansi;
 
@@ -158,16 +158,7 @@ pub fn default_composer_presentation(width: usize) -> ComposerPresentation {
 pub fn call_header(tool: &ToolPresentation, width: usize) -> StyledLine {
     let limits = PresentationLimits::default();
     let context = tool.header_context_with(&limits);
-    header_row(
-        tool,
-        &context.label,
-        &context.argument,
-        context.exit.as_deref(),
-        None,
-        false,
-        width,
-        &limits,
-    )
+    header_row(tool, &context, None, false, width, &limits)
 }
 
 /// Header row of a call followed by its child calls, without a body.
@@ -253,9 +244,7 @@ fn render_call(
     let listed = expanded && tool.state.is_terminal() && tool.lists_arguments();
     let mut rows = vec![header_row(
         tool,
-        &context.label,
-        &context.argument,
-        context.exit.as_deref(),
+        &context,
         elapsed_ms.get(&tool.call_id).copied(),
         listed,
         width,
@@ -297,9 +286,7 @@ fn glyph_for(state: ToolState) -> (&'static str, Token) {
 /// lists the arguments.
 fn header_row(
     tool: &ToolPresentation,
-    label: &str,
-    argument: &str,
-    exit: Option<&str>,
+    context: &ToolHeaderContext,
     elapsed_ms: Option<u64>,
     arguments_below: bool,
     width: usize,
@@ -314,9 +301,9 @@ fn header_row(
     } else if tool.kind == ToolKind::Shell && tool.display.label.is_none() {
         "$".to_string()
     } else {
-        clean_line(label)
+        clean_line(&context.label)
     };
-    let mut argument = clean_line(argument);
+    let mut argument = clean_line(&context.argument);
     if let ToolInput::Read {
         path: Some(_),
         range: Some(range),
@@ -334,7 +321,7 @@ fn header_row(
         // The tool's own words: say where the subject ends.
         rest.insert_str(0, "· ");
     }
-    let meta = meta_text(tool, exit, elapsed_ms);
+    let meta = meta_text(tool, context.exit.as_deref(), elapsed_ms);
     let (glyph, glyph_token) = glyph_for(tool.state);
     let budget = width.saturating_sub(HEADER_LEAD).max(1);
     let server = mcp_server_prefix(tool);

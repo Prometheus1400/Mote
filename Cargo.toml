@@ -56,8 +56,6 @@ tokio = { version = "=1.54.2", features = ["test-util"] }
 [lints.clippy]
 # Matters of taste that would only move the same code around.
 field_reassign_with_default = "allow"
-too_many_arguments = "allow"
-type_complexity = "allow"
 # Test suites share files with `#[path]`.
 duplicate_mod = "allow"
 # Catch debugging leftovers, panicking conversions, work that disappears in
@@ -77,6 +75,11 @@ allow_attributes_without_reason = "deny"
 # A lock guard made where a `match` or an `if let` looks lives to its end, so
 # bind the value first.
 significant_drop_in_scrutinee = "warn"
+# Prefer named states and cohesive inputs. Match known variants explicitly.
+type_complexity = "warn"
+too_many_arguments = "warn"
+option_option = "warn"
+match_wildcard_for_single_variants = "warn"
 
 [[test]]
 name = "agent"

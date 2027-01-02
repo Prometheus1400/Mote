@@ -970,7 +970,7 @@ fn conversation(requests: &[Request]) -> impl Iterator<Item = &Entry> {
     let input = requests.iter().flat_map(|request| &request.input);
     input.filter_map(|message| match message {
         Message::Conversation(entry) => Some(entry),
-        _ => None,
+        Message::Instruction(_) => None,
     })
 }
 
