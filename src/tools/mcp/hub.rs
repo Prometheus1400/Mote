@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -139,8 +140,38 @@ pub struct McpHub {
     clients: Mutex<Vec<Weak<NativeMcpClient>>>,
     /// Sign-ins that wait for the browser, by server, to hand a pasted
     /// address to.
-    logins: Mutex<BTreeMap<String, mpsc::Sender<String>>>,
+    logins: Mutex<BTreeMap<String, Waiting>>,
+    /// Numbers the sign-ins, so that a sign-in ending removes only its own
+    /// entry.
+    next_login: AtomicU64,
     open_browser: fn(&str),
+}
+
+/// A sign-in that waits for its address to be pasted.
+struct Waiting {
+    number: u64,
+    paste: mpsc::Sender<String>,
+}
+
+/// Removes the entry of a sign-in when it ends, unless a newer sign-in for
+/// the same server has replaced it. Dropping the future of the sign-in
+/// drops this too.
+struct WaitingGuard {
+    hub: Arc<McpHub>,
+    name: String,
+    number: u64,
+}
+
+impl Drop for WaitingGuard {
+    fn drop(&mut self) {
+        let mut logins = self.hub.logins.lock().unwrap();
+        if logins
+            .get(&self.name)
+            .is_some_and(|waiting| waiting.number == self.number)
+        {
+            logins.remove(&self.name);
+        }
+    }
 }
 
 impl McpHub {
@@ -154,6 +185,7 @@ impl McpHub {
             inner: Default::default(),
             clients: Default::default(),
             logins: Default::default(),
+            next_login: AtomicU64::new(0),
             open_browser: |_| {},
         }
     }
@@ -482,8 +514,13 @@ impl McpHub {
         let done = |text: String| Reply { text, later: None };
         match arguments {
             [action, name, url] if action == "login" => {
-                let waiting = self.logins.lock().unwrap().get(name).cloned();
-                let sent = waiting.is_some_and(|waiting| waiting.try_send(url.clone()).is_ok());
+                let waiting = self
+                    .logins
+                    .lock()
+                    .unwrap()
+                    .get(name)
+                    .map(|waiting| waiting.paste.clone());
+                let sent = waiting.is_some_and(|paste| paste.try_send(url.clone()).is_ok());
                 if !sent {
                     anyhow::bail!("no sign-in waits for {name:?}; start with /mcp login {name}");
                 }
@@ -536,8 +573,17 @@ impl McpHub {
             .map_err(|_| anyhow::anyhow!("mcp server {name:?} did not answer in time"))?
             .map_err(|error| sign_in_error(name, url, &error))?;
         let (paste, pasted) = mpsc::channel(1);
-        // Dropping the sender of an earlier sign-in ends its wait.
-        self.logins.lock().unwrap().insert(name.to_string(), paste);
+        let number = self.next_login.fetch_add(1, Ordering::Relaxed);
+        // Replacing an earlier sign-in drops its sender, which ends its wait.
+        self.logins
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), Waiting { number, paste });
+        let waiting = WaitingGuard {
+            hub: Arc::clone(self),
+            name: name.to_string(),
+            number,
+        };
         (self.open_browser)(&login.url);
         let text = format!(
             "{name}: sign in with your browser at\n{}\n\
@@ -548,10 +594,13 @@ impl McpHub {
         let hub = Arc::clone(self);
         let name = name.to_string();
         let later: Pending<'static, String> = Box::pin(async move {
-            if let Err(error) = login.finish(pasted).await {
+            // An earlier sign-in that already has its redirect still
+            // finishes and reconnects, even when a later one has replaced it.
+            let finished = login.finish(pasted).await;
+            drop(waiting);
+            if let Err(error) = finished {
                 return format!("{name}: sign-in failed: {error:#}");
             }
-            hub.logins.lock().unwrap().remove(&name);
             match hub.act(Action::Reconnect, &name, None).await {
                 Ok(status) => status,
                 Err(error) => format!("{name}: {error:#}"),
@@ -1244,6 +1293,12 @@ mod tests {
     /// What the browser is sent back to after approving the sign-in shown in
     /// `text`.
     fn redirect(text: &str) -> String {
+        back_to(text, "code=granted")
+    }
+
+    /// The address the browser ends on for the sign-in shown in `text`, with
+    /// `answer` in its query.
+    fn back_to(text: &str, answer: &str) -> String {
         let opened = text.lines().find(|line| line.starts_with("http")).unwrap();
         let opened = reqwest::Url::parse(opened).unwrap();
         let value = |key: &str| {
@@ -1251,10 +1306,115 @@ mod tests {
             found.unwrap().1.into_owned()
         };
         format!(
-            "{}?code=granted&state={}",
+            "{}?{answer}&state={}",
             value("redirect_uri"),
             value("state")
         )
+    }
+
+    fn paste(name: &str, address: String) -> [String; 3] {
+        ["login".to_string(), name.to_string(), address]
+    }
+
+    fn start(name: &str) -> [String; 2] {
+        ["login".to_string(), name.to_string()]
+    }
+
+    /// A hub with one server, `docs`, that wants a sign-in.
+    async fn signing_in_hub() -> (tempfile::TempDir, Arc<McpHub>) {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = http_server(3600).await;
+        write(
+            &dir.path().join(USER_FILE),
+            json!({"docs": {"url": fake.url}}),
+        );
+        let hub = Arc::new(McpHub::new(files(dir.path()), Vec::new(), BOUND));
+        synced(&hub, dir.path(), false).await;
+        (dir, hub)
+    }
+
+    /// Two sign-ins for `docs`, the first still waiting for its address.
+    async fn two_sign_ins(hub: &Arc<McpHub>) -> (Reply, Reply) {
+        let first = hub.command(&start("docs")).await.unwrap();
+        let second = hub.command(&start("docs")).await.unwrap();
+        (first, second)
+    }
+
+    #[tokio::test]
+    async fn an_earlier_sign_in_finishing_keeps_a_later_one_waiting() {
+        let (_dir, hub) = signing_in_hub().await;
+
+        let first = hub.command(&start("docs")).await.unwrap();
+        // The address is queued in the first sign-in before the second starts.
+        let queued = hub.command(&paste("docs", redirect(&first.text))).await;
+        assert_eq!(queued.unwrap().text, "docs: signing in");
+        let second = hub.command(&start("docs")).await.unwrap();
+        // The earlier one still finishes, and connects.
+        let done = first.later.unwrap().await;
+        assert_eq!(done, "docs: connected · 1 tool");
+
+        let pasted = hub.command(&paste("docs", redirect(&second.text))).await;
+        assert_eq!(pasted.unwrap().text, "docs: signing in");
+        assert_eq!(second.later.unwrap().await, "docs: connected · 1 tool");
+        assert!(hub.logins.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_replaced_sign_in_reports_it_and_the_later_one_still_takes_its_address() {
+        let (_dir, hub) = signing_in_hub().await;
+
+        let (first, second) = two_sign_ins(&hub).await;
+        let done = first.later.unwrap().await;
+        assert_eq!(
+            done,
+            "docs: sign-in failed: another sign-in replaced this one"
+        );
+
+        let pasted = hub.command(&paste("docs", redirect(&second.text))).await;
+        assert_eq!(pasted.unwrap().text, "docs: signing in");
+        assert_eq!(second.later.unwrap().await, "docs: connected · 1 tool");
+        assert!(hub.logins.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_dropped_sign_in_leaves_the_later_one_waiting() {
+        let (_dir, hub) = signing_in_hub().await;
+
+        let (first, second) = two_sign_ins(&hub).await;
+        drop(first.later);
+        assert!(hub.logins.lock().unwrap().contains_key("docs"));
+
+        let pasted = hub.command(&paste("docs", redirect(&second.text))).await;
+        assert_eq!(pasted.unwrap().text, "docs: signing in");
+        assert_eq!(second.later.unwrap().await, "docs: connected · 1 tool");
+        assert!(hub.logins.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_sign_in_leaves_no_waiting_entry() {
+        let (_dir, hub) = signing_in_hub().await;
+
+        let reply = hub.command(&start("docs")).await.unwrap();
+        let refused = paste("docs", back_to(&reply.text, "error=denied"));
+        assert_eq!(
+            hub.command(&refused).await.unwrap().text,
+            "docs: signing in"
+        );
+        assert_eq!(
+            reply.later.unwrap().await,
+            "docs: sign-in failed: the server refused the sign-in: denied"
+        );
+        assert!(hub.logins.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_sign_in_leaves_no_waiting_entry() {
+        let (_dir, hub) = signing_in_hub().await;
+
+        let reply = hub.command(&start("docs")).await.unwrap();
+        assert!(hub.logins.lock().unwrap().contains_key("docs"));
+        drop(reply.later);
+        assert!(hub.logins.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
