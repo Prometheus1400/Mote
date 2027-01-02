@@ -6,18 +6,18 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use mote::contracts::{Call, Entry, Outcome, Pos, Record, Reply, Status};
-use mote::extensions::assets::BundledSources;
-use mote::extensions::host::Loaded;
-use mote::terminal::frontend::render::MessagePrefixes;
-use mote::terminal::frontend::render::markdown::MarkdownStyle;
-use mote::terminal::frontend::styled::{
+use mote::clients::tui::render::MessagePrefixes;
+use mote::clients::tui::render::markdown::MarkdownStyle;
+use mote::clients::tui::styled::{
     DefaultPalette, Span, StyledLine, Token, layout_styled_line, tokens,
 };
-use mote::terminal::frontend::tool_presentation::{
+use mote::clients::tui::tool_presentation::{
     PresentationLimits, ToolDetailLevel, ToolPresentation, presentation_detail_lines,
     render_tool_history_styled,
 };
+use mote::contracts::{Call, Entry, Outcome, Pos, Record, Reply, Status};
+use mote::extensions::assets::BundledSources;
+use mote::extensions::host::Loaded;
 
 const TOOL_PENDING_BACKGROUND: &str = "tool.pendingBackground";
 

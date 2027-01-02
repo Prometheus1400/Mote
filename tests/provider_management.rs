@@ -1,7 +1,7 @@
 //! Phase 7E integration coverage for provider management wired through the
 //! production runtime seam with offline injected fakes (ADR 0080).
 
-use mote::headless::PreparedRoute;
+use mote::clients::local::PreparedRoute;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -9,15 +9,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::stream;
+use mote::clients::local::ProviderActions;
+use mote::clients::port::provider::ProviderActionReply;
 use mote::contracts::{
     CancelToken, Fault, Message, Model, ModelError, Pending, Reply, Request, ResultOf, Stop,
 };
-use mote::effort::{EffortLevel, EffortSupport};
-use mote::headless::ProviderActions;
 use mote::providers::auth::{
     AccountRecord, AccountSignOut, AccountSource, AuthFailure, ModelDiscovery, TokenRefresher,
 };
 use mote::providers::catalog::management::{CATALOG_CACHE_FILE, ModelKey, SettingsError};
+use mote::providers::effort::{EffortLevel, EffortSupport};
 use mote::providers::endpoints::Endpoints;
 use mote::providers::openai::OpenAiDecoder;
 use mote::providers::opencode_go::{
@@ -26,7 +27,6 @@ use mote::providers::opencode_go::{
 use mote::providers::transport::{
     ByteStream, Transport, TransportError, TransportRequest, TransportResponse,
 };
-use mote::terminal::frontend::picker::ProviderActionReply;
 use tempfile::TempDir;
 use tokio::sync::watch;
 
@@ -1098,7 +1098,7 @@ async fn go_key_replacement_installs_new_catalog_and_rejects_the_old_refresh() {
 /// one model on a built-in connection.
 #[tokio::test]
 async fn routes_take_the_size_of_their_model_and_the_users_override() {
-    use mote::context_usage::WindowSource::{Budget, Stated};
+    use mote::session::usage::WindowSource::{Budget, Stated};
     for headless in [false, true] {
         let auth = FakeAuth::new(vec![AccountRecord::signed_in("acct-1")]);
         auth.set_discovery(
@@ -1298,7 +1298,7 @@ fn login_secret_masked_logout_env_warning_and_revoked_routes_fail_closed() {
 
         let reply = runtime.login(vec!["api-key".to_string()]).await.unwrap();
         match reply {
-            mote::terminal::ProviderActionReply::Secret { prompt } => {
+            mote::clients::port::provider::ProviderActionReply::Secret { prompt } => {
                 assert_eq!(prompt, "Enter API key for api-key");
             }
             other => panic!("expected secret prompt, got {other:?}"),
@@ -2105,12 +2105,12 @@ fn login_lists_a_key_from_the_environment_by_name_only() {
 
 mod terminal_management {
     use super::*;
-    use mote::contracts::{ModelAddress, ModelResolver};
-    use mote::headless::{PersistentConfig, PersistentHeadless, ProviderActions};
-    use mote::terminal::{
+    use mote::clients::local::{LocalClient, LocalConfig, ProviderActions};
+    use mote::clients::tui::{
         CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, TraceEntry,
         WriteKind, run_terminal,
     };
+    use mote::contracts::{ModelAddress, ModelResolver};
 
     struct UnusedModel;
 
@@ -2217,7 +2217,7 @@ mod terminal_management {
         })
         .await;
 
-        let config = PersistentConfig {
+        let config = LocalConfig {
             init: None,
             home: Some(root.path().join("home")),
             store_root: store_root.clone(),
@@ -2232,7 +2232,7 @@ mod terminal_management {
             observe: Arc::new(|_, _| {}),
         };
         let headless = Arc::new(
-            PersistentHeadless::new(config)
+            LocalClient::new(config)
                 .with_provider_actions(runtime.clone() as Arc<dyn ProviderActions>),
         );
         within(headless.create("s1")).await.unwrap().unwrap();
@@ -2336,7 +2336,7 @@ mod terminal_management {
         root: TempDir,
         transport: Arc<TestTransport>,
         runtime: Arc<Runtime>,
-        headless: Arc<PersistentHeadless>,
+        headless: Arc<LocalClient>,
     }
 
     impl Unprovided {
@@ -2353,7 +2353,7 @@ mod terminal_management {
                 Arc::default(),
             );
             let headless = Arc::new(
-                PersistentHeadless::new(PersistentConfig {
+                LocalClient::new(LocalConfig {
                     init: None,
                     home: Some(root.path().join("home")),
                     store_root,

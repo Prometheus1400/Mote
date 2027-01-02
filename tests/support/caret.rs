@@ -1,8 +1,8 @@
 //! Text with the caret in it, so that a test asserts on the text and on where
 //! the cursor is in it.
 
-use mote::terminal::frontend::styled::Caret;
-use mote::terminal::{Span, StyledLine};
+use mote::clients::tui::styled::Caret;
+use mote::clients::tui::{Span, StyledLine};
 
 /// The line that holds the caret and the span in it: the first mark of the last
 /// marked line, as the terminal writer takes it.

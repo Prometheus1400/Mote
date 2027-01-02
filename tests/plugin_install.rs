@@ -4,9 +4,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use mote::clients::local::{LocalClient, LocalConfig, PreparedRoute};
 use mote::contracts::{InvokeOutcome, Limits};
-use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute};
-use mote::plugins::PluginPaths;
+use mote::extensions::repositories::PluginPaths;
 
 use crate::jsonl;
 use crate::scripted::{QueueModel, Resolver};
@@ -54,7 +54,7 @@ async fn plugins_command_installs_and_reload_enables_the_plugin() {
     .unwrap();
 
     let model = QueueModel::new();
-    let headless = PersistentHeadless::new(PersistentConfig {
+    let headless = LocalClient::new(LocalConfig {
         init: Some(jsonl::init(&path("store"), Some(path("user.lua")))),
         home: Some(path("home")),
         store_root: path("store"),

@@ -4,21 +4,21 @@
 
 use std::{path::Path, sync::Arc, time::Duration};
 
-use mote::contracts::{Call, Entry, LiveEvent, Phase, Pos, Preview, Record, Reply, Snapshot};
-use mote::extensions::assets::BundledSources;
-use mote::extensions::host::{self, Loaded};
-use mote::terminal::frontend::render::markdown::{MarkdownStyle, parse_style_choices};
-use mote::terminal::frontend::render::{
+use mote::clients::tui::render::markdown::{MarkdownStyle, parse_style_choices};
+use mote::clients::tui::render::{
     MessagePrefixes, render_record_styled_with_style, render_user_message,
 };
-use mote::terminal::frontend::styled::{
+use mote::clients::tui::styled::{
     Attributes, Color, Padding, Palette, ResolvedStyle, Span, StyledLine as FrontendStyledLine,
     Token,
 };
-use mote::terminal::{
+use mote::clients::tui::{
     CaptureSink, LoopConfig, ManualClock, QueueInput, StyledLine, TerminalCore, TraceEntry,
     TypedTraceEntry, WriteKind, run_terminal, tokens,
 };
+use mote::contracts::{Call, Entry, LiveEvent, Phase, Pos, Preview, Record, Reply, Snapshot};
+use mote::extensions::assets::BundledSources;
+use mote::extensions::host::{self, Loaded};
 use serde_json::json;
 
 use crate::port;
@@ -613,7 +613,7 @@ fn styled_user_message_tints_padded_wrapped_rows_without_truncating() {
         assert_eq!(line.padding, Padding::horizontal(0, 1));
     }
 
-    let cells = mote::terminal::layout_styled_lines(&lines, width, &UserBackgroundPalette);
+    let cells = mote::clients::tui::layout_styled_lines(&lines, width, &UserBackgroundPalette);
     for row in &cells {
         assert_eq!(row.cells.len(), width);
         for cell in &row.cells {
@@ -656,7 +656,7 @@ fn styled_user_tint_does_not_box_assistant_and_clamps_hostile_metadata() {
     };
     let lines =
         render_record_styled_with_style(&assistant, 20, &MarkdownStyle::default(), &prefixes);
-    let cells = mote::terminal::layout_styled_lines(&lines, 20, &UserBackgroundPalette);
+    let cells = mote::clients::tui::layout_styled_lines(&lines, 20, &UserBackgroundPalette);
     for cell in cells.iter().flat_map(|row| row.cells.iter()) {
         assert_eq!(cell.style.background, Color::Default);
     }
@@ -670,7 +670,7 @@ fn styled_user_tint_does_not_box_assistant_and_clamps_hostile_metadata() {
         let lines = render_user_message("wide 👩‍💻 text", width, &hostile);
         assert!(lines.len() <= 24, "unbounded rows: {}", lines.len());
         let laid =
-            mote::terminal::layout_styled_lines(&lines, width.max(1), &UserBackgroundPalette);
+            mote::clients::tui::layout_styled_lines(&lines, width.max(1), &UserBackgroundPalette);
         assert!(laid.iter().all(|row| row.cells.len() == width.max(1)));
     }
 
@@ -702,7 +702,8 @@ fn narrow_user_messages_keep_content_visible_by_collapsing_padding_and_marker() 
     for prefix in [tinted_user_prefix(), hostile] {
         for width in 1..=4 {
             let lines = render_user_message("abc", width, &prefix);
-            let laid = mote::terminal::layout_styled_lines(&lines, width, &UserBackgroundPalette);
+            let laid =
+                mote::clients::tui::layout_styled_lines(&lines, width, &UserBackgroundPalette);
             assert!(laid.iter().all(|row| row.cells.len() == width));
             let visible: String = laid
                 .iter()
@@ -720,7 +721,8 @@ fn narrow_user_messages_keep_content_visible_by_collapsing_padding_and_marker() 
         }
         for width in 2..=4 {
             let lines = render_user_message("👩", width, &prefix);
-            let laid = mote::terminal::layout_styled_lines(&lines, width, &UserBackgroundPalette);
+            let laid =
+                mote::clients::tui::layout_styled_lines(&lines, width, &UserBackgroundPalette);
             let visible: String = laid
                 .iter()
                 .flat_map(|row| row.cells.iter())
@@ -733,7 +735,7 @@ fn narrow_user_messages_keep_content_visible_by_collapsing_padding_and_marker() 
             }
         }
         let lines = render_user_message("👩", 1, &prefix);
-        let laid = mote::terminal::layout_styled_lines(&lines, 1, &UserBackgroundPalette);
+        let laid = mote::clients::tui::layout_styled_lines(&lines, 1, &UserBackgroundPalette);
         assert!(laid.iter().all(|row| row.cells.len() == 1));
     }
 }

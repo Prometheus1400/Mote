@@ -3,10 +3,10 @@
 
 use std::sync::Arc;
 
+use mote::clients::tui::views::ToolGroupTracker;
 use mote::contracts::{Call, CallActivity, CallState, Entry, Outcome, Record, Reply, Status};
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::{self, Loaded};
-use mote::terminal::frontend::views::ToolGroupTracker;
 use serde_json::{Value, json};
 
 const LOOKS: [&str; 3] = ["native", "codex", "claude-code"];

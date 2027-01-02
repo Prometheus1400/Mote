@@ -3,7 +3,7 @@
 //! where `context.select` runs. MOTE_WINDOW_TOKENS sets its size; MOTE_MANAGER is
 //! `infinite-context` or `default`. See experiments/06-session-resume/infinite-context.md.
 
-use mote::headless::PreparedRoute;
+use mote::clients::local::PreparedRoute;
 use std::{
     io::Write,
     path::PathBuf,
@@ -15,11 +15,11 @@ use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::{Layer, Registry, registry::LookupSpan};
 
 use mote::{
+    clients::local::{LocalClient, LocalConfig},
     contracts::{
         Call, CancelToken, Entry, Limits, Model, ModelAddress, ModelError, ModelResolver, Outcome,
         Pending, Record, RecordData, Reply, Request, ResultOf, Status,
     },
-    headless::{PersistentConfig, PersistentHeadless},
 };
 use tempfile::TempDir;
 
@@ -215,7 +215,7 @@ async fn window_latency() {
         previous: Mutex::new(vec![]),
         prefix_breaks: Mutex::new(0),
     });
-    let client = PersistentHeadless::new(PersistentConfig {
+    let client = LocalClient::new(LocalConfig {
         init: Some(init),
         home: Some(home),
         store_root: store,

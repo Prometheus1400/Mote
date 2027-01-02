@@ -1,7 +1,7 @@
 //! Test-only Lua fixture plugins for Phase 6B editor/input +
 //! autocomplete tests (ADR 0080: offline, scripted sources only).
 //!
-//! Shared by the composer unit tests in `src/frontend/composer.rs`
+//! Shared by the composer unit tests in `src/clients/tui/composer.rs`
 //! (included there via `#[cfg(test)] #[path = ...] mod
 //! editor_fixtures;`) and by integration tests through
 //! `tests/support/extensions.rs`. Kept out of production code:

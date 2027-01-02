@@ -6,16 +6,16 @@ use crate::caret;
 use std::sync::Arc;
 use std::time::Duration;
 
+use mote::clients::tui::TerminalCore;
+use mote::clients::tui::composer::KeyStroke;
+use mote::clients::tui::input::{PointerInput, PointerKind};
+use mote::clients::tui::ui::UiBridge;
+use mote::clients::tui::{Clock, InputEvent, ManualClock, SystemClock};
 use mote::contracts::{
     ControlReply, LiveEvent, ModelError, PendingInput, PendingKind, RetryWait, Stop,
 };
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::{self, Loaded};
-use mote::terminal::frontend::TerminalCore;
-use mote::terminal::frontend::composer::KeyStroke;
-use mote::terminal::frontend::input::{PointerInput, PointerKind};
-use mote::terminal::frontend::ui::UiBridge;
-use mote::terminal::{Clock, InputEvent, ManualClock, SystemClock};
 
 /// Three plugins with views. `me.list` can have the keys, counts how often it
 /// was drawn, and shows nothing after `ctrl+e`.

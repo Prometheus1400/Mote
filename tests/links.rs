@@ -5,10 +5,10 @@ use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use mote::clients::tui::Link;
+use mote::clients::tui::{OutputSink, RatatuiSink, Span, StyledLine, wrap_styled_line};
 use mote::extensions::host;
-use mote::runtime::{CallbackKind, InvokeRequest};
-use mote::terminal::frontend::Link;
-use mote::terminal::{OutputSink, RatatuiSink, Span, StyledLine, wrap_styled_line};
+use mote::extensions::runtime::{CallbackKind, InvokeRequest};
 use serde_json::{Value, json};
 
 use crate::writer::SharedWriter;
@@ -40,7 +40,7 @@ fn links(bytes: &str) -> Vec<(String, String, String)> {
         let (params, after) = rest[start + 4..].split_once(';').unwrap();
         let (url, after) = after.split_once("\x1b\\").unwrap();
         let end = after.find("\x1b]8;").expect("the link is never closed");
-        let inside = mote::terminal::frontend::ui_helpers::strip_ansi(&after[..end]);
+        let inside = mote::clients::tui::ui_helpers::strip_ansi(&after[..end]);
         assert!(!inside.contains('\n'), "a link crosses rows: {inside:?}");
         found.push((params.to_string(), url.to_string(), inside));
         rest = &after[end..];

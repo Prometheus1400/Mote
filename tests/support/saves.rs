@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mlua::{Error, LuaSerdeExt as _, UserData, UserDataMethods, Value};
-use mote::context::fn_appender;
+use mote::agent::context::fn_appender;
 use mote::contracts::{CharEstimator, Entry, Fault, HistoryView, Pending, Pos, Record, ResultOf};
 use mote::extensions::host::{Loaded, load};
-use mote::runtime::{CallbackKind, HostServices, InvokeRequest};
+use mote::extensions::runtime::{CallbackKind, HostServices, InvokeRequest};
 
 /// A session with nothing in it.
 struct Empty;

@@ -5,9 +5,9 @@
 
 use std::path::Path;
 
+use mote::clients::tui::InputEvent;
+use mote::clients::tui::composer::KeyStroke;
 use mote::contracts::Status;
-use mote::terminal::InputEvent;
-use mote::terminal::frontend::composer::KeyStroke;
 use serde_json::json;
 
 use crate::plugin_session::{Session, Store};

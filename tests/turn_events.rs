@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use mote::agent::model_retry::RetryPolicy;
+use mote::clients::port::SessionPort as _;
 use mote::contracts::{Call, ModelError, Reply, Stop, TurnId, Usage};
-use mote::retry::RetryPolicy;
-use mote::terminal::SessionPort;
 use serde_json::{Value, json};
 
 use crate::plugin_session::Session;

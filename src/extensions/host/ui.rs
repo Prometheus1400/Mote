@@ -10,11 +10,11 @@ use super::{
     tool_detail_ui_key, tool_display_from_value, ui_diff_style_options, ui_parse_spans,
     ui_span_rows_to_lua, ui_spans_to_lua, ui_width, waits,
 };
+use crate::clients::tui::composer::EditorPresentation;
+use crate::clients::tui::graphics;
+use crate::clients::tui::styled::tokens;
 use crate::contracts::{ActionCondition, ActionScope, NoticeLevel, ViewData, ViewWhen};
 use crate::sanitize::sanitize_text;
-use crate::terminal::frontend::composer::EditorPresentation;
-use crate::terminal::frontend::graphics;
-use crate::terminal::frontend::styled::tokens;
 
 const VIEW_FIELDS: [&str; 6] = ["id", "area", "focusable", "when", "data", "render"];
 const ACTION_FIELDS: [&str; 7] = [
@@ -76,7 +76,7 @@ fn install_text_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
     table.raw_set(
         "display_width",
         lua.create_function(|_lua, text: String| {
-            Ok(crate::terminal::frontend::styled::display_width(&text) as i64)
+            Ok(crate::clients::tui::styled::display_width(&text) as i64)
         })?,
     )?;
     table.raw_set(
@@ -86,14 +86,14 @@ fn install_text_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
     table.raw_set(
         "strip_ansi",
         lua.create_function(|_lua, text: String| {
-            Ok(crate::terminal::frontend::ui_helpers::strip_ansi(&text))
+            Ok(crate::clients::tui::ui_helpers::strip_ansi(&text))
         })?,
     )?;
     table.raw_set(
         "split_span_lines",
         lua.create_function(|lua, value: Value| {
             let spans = ui_parse_spans(&value)?;
-            let rows = crate::terminal::frontend::ui_helpers::split_span_lines(&spans, 2);
+            let rows = crate::clients::tui::ui_helpers::split_span_lines(&spans, 2);
             ui_span_rows_to_lua(lua, &rows)
         })?,
     )?;
@@ -101,7 +101,7 @@ fn install_text_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
         "spans_width",
         lua.create_function(|_lua, value: Value| {
             let spans = ui_parse_spans(&value)?;
-            Ok(crate::terminal::frontend::styled::spans_width(&spans) as i64)
+            Ok(crate::clients::tui::styled::spans_width(&spans) as i64)
         })?,
     )?;
     table.raw_set(
@@ -121,7 +121,7 @@ fn install_text_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
                         ));
                     }
                 };
-                Ok(crate::terminal::frontend::styled::truncate_text(
+                Ok(crate::clients::tui::styled::truncate_text(
                     &text, width, ellipsis,
                 ))
             },
@@ -145,8 +145,7 @@ fn install_text_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
                         ));
                     }
                 };
-                let clipped =
-                    crate::terminal::frontend::styled::truncate_spans(&spans, width, ellipsis);
+                let clipped = crate::clients::tui::styled::truncate_spans(&spans, width, ellipsis);
                 ui_spans_to_lua(lua, &clipped)
             },
         )?,
@@ -164,10 +163,10 @@ fn install_text_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
                     .flatten();
                 let token = match token {
                     None | Some(Value::Nil) => {
-                        crate::terminal::frontend::styled::Token::new(tokens::TEXT_PRIMARY)
+                        crate::clients::tui::styled::Token::new(tokens::TEXT_PRIMARY)
                     }
                     Some(Value::String(token)) => {
-                        crate::terminal::frontend::styled::Token::new(token.to_str()?.to_string())
+                        crate::clients::tui::styled::Token::new(token.to_str()?.to_string())
                     }
                     Some(_) => {
                         return Err(runtime_err(
@@ -182,16 +181,16 @@ fn install_text_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
                     .flatten();
                 let background = match background {
                     None | Some(Value::Nil) | Some(Value::Boolean(false)) => None,
-                    Some(Value::String(token)) => Some(
-                        crate::terminal::frontend::styled::Token::new(token.to_str()?.to_string()),
-                    ),
+                    Some(Value::String(token)) => Some(crate::clients::tui::styled::Token::new(
+                        token.to_str()?.to_string(),
+                    )),
                     Some(_) => {
                         return Err(runtime_err(
                             "mote.ui.pad_spans background must be a token string or false",
                         ));
                     }
                 };
-                let padded = crate::terminal::frontend::styled::pad_spans(
+                let padded = crate::clients::tui::styled::pad_spans(
                     &spans,
                     width,
                     &token,
@@ -246,9 +245,9 @@ fn install_row_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
                     .transpose()?
                     .flatten()
                     .unwrap_or_else(|| tokens::TEXT_MUTED.to_string());
-                let fill_token = crate::terminal::frontend::styled::Token::new(fill_token);
-                let gap_token = crate::terminal::frontend::styled::Token::new(gap_token);
-                let fitted = crate::terminal::frontend::styled::fit_spans_right(
+                let fill_token = crate::clients::tui::styled::Token::new(fill_token);
+                let gap_token = crate::clients::tui::styled::Token::new(gap_token);
+                let fitted = crate::clients::tui::styled::fit_spans_right(
                     &left,
                     right.as_deref(),
                     width,
@@ -265,8 +264,8 @@ fn install_row_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
         "row",
         lua.create_function(|lua, (value, width): (Value, Option<f64>)| {
             let json = lua_to_json(&value).map_err(runtime_err)?;
-            let spec = crate::terminal::frontend::ui_helpers::parse_row_spec(&json);
-            let row = crate::terminal::frontend::ui_helpers::row(&spec, ui_width(width, 0));
+            let spec = crate::clients::tui::ui_helpers::parse_row_spec(&json);
+            let row = crate::clients::tui::ui_helpers::row(&spec, ui_width(width, 0));
             let output = lua.create_table()?;
             output.raw_set("spans", ui_spans_to_lua(lua, &row)?)?;
             Ok(output)
@@ -280,12 +279,12 @@ fn install_row_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
                 return Ok(Value::Table(lua.create_table()?));
             }
             let json = lua_to_json(&value).map_err(runtime_err)?;
-            let parsed = crate::terminal::frontend::views::parse_diff_row_formats(&json)
-                .map_err(runtime_err)?;
-            let rows: Vec<crate::terminal::frontend::tool_presentation::DiffRow> = parsed
+            let parsed =
+                crate::clients::tui::views::parse_diff_row_formats(&json).map_err(runtime_err)?;
+            let rows: Vec<crate::clients::tui::tool_presentation::DiffRow> = parsed
                 .into_iter()
                 .map(|row| {
-                    use crate::terminal::frontend::tool_presentation::{DiffLineKind, DiffRow};
+                    use crate::clients::tui::tool_presentation::{DiffLineKind, DiffRow};
                     let kind = match row.sign {
                         '+' => DiffLineKind::Addition,
                         '-' => DiffLineKind::Removal,
@@ -298,7 +297,7 @@ fn install_row_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
                         .collect::<String>()
                         .replace(
                             '\t',
-                            crate::terminal::frontend::tool_presentation::TAB_REPLACEMENT,
+                            crate::clients::tui::tool_presentation::TAB_REPLACEMENT,
                         );
                     DiffRow {
                         kind,
@@ -311,15 +310,12 @@ fn install_row_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
                     }
                 })
                 .collect();
-            let mut lines =
-                crate::terminal::frontend::tool_presentation::diff_styled_lines(&rows, width)
-                    .into_iter()
-                    .flat_map(|line| {
-                        crate::terminal::frontend::styled::wrap_styled_line(&line, width)
-                    })
-                    .collect::<Vec<_>>();
+            let mut lines = crate::clients::tui::tool_presentation::diff_styled_lines(&rows, width)
+                .into_iter()
+                .flat_map(|line| crate::clients::tui::styled::wrap_styled_line(&line, width))
+                .collect::<Vec<_>>();
             for line in &mut lines {
-                while crate::terminal::frontend::styled::spans_width(&line.spans) > width {
+                while crate::clients::tui::styled::spans_width(&line.spans) > width {
                     let Some(span) = line.spans.last_mut() else {
                         break;
                     };
@@ -347,11 +343,11 @@ fn install_row_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
         lua.create_function(
             |lua, (value, width, options): (Value, Option<f64>, Option<Table>)| {
                 let json = lua_to_json(&value).map_err(runtime_err)?;
-                let rows = crate::terminal::frontend::views::parse_diff_row_formats(&json)
+                let rows = crate::clients::tui::views::parse_diff_row_formats(&json)
                     .map_err(runtime_err)?;
                 let width = ui_width(width, 0);
                 let (final_closes, tab_width, style) = ui_diff_style_options(options.as_ref())?;
-                let formatted = crate::terminal::frontend::styled::format_diff_rows_styled(
+                let formatted = crate::clients::tui::styled::format_diff_rows_styled(
                     &rows,
                     width,
                     final_closes,

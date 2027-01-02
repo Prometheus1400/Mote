@@ -5,10 +5,10 @@
 //!
 //! | leg | adapter path | frontend |
 //! |---|---|---|
-//! | `openai_headless_*` | `ProviderClient` + `OpenAiDecoder` over the strict fixture transport | `PersistentHeadless::turn` |
-//! | `anthropic_headless_*` | `to_genai_chat_request` + `AnthropicStreamTranslator` over synthetic genai events (`tests/support/anthropic.rs`) | `PersistentHeadless::turn` |
-//! | `openai_terminal_*` | same OpenAI path | actual `terminal::run_terminal` with captured input |
-//! | `anthropic_terminal_*` | same Anthropic path | actual `terminal::run_terminal` with captured input |
+//! | `openai_headless_*` | `ProviderClient` + `OpenAiDecoder` over the strict fixture transport | `LocalClient::turn` |
+//! | `anthropic_headless_*` | `to_genai_chat_request` + `AnthropicStreamTranslator` over synthetic genai events (`tests/support/anthropic.rs`) | `LocalClient::turn` |
+//! | `openai_terminal_*` | same OpenAI path | actual `clients::tui::run_terminal` with captured input |
+//! | `anthropic_terminal_*` | same Anthropic path | actual `clients::tui::run_terminal` with captured input |
 //!
 //! The Anthropic leg never constructs a live genai client: genai's
 //! transport is not injectable, so conversion and stream decoding
@@ -26,7 +26,7 @@ use crate::anthropic as anthropic_support;
 use crate::jsonl;
 use crate::transport as transport_support;
 
-use mote::headless::PreparedRoute;
+use mote::clients::local::PreparedRoute;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::path::PathBuf;
@@ -37,22 +37,22 @@ use genai::chat::ChatStreamEvent;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use mote::clients::local::{LocalClient, LocalConfig};
+use mote::clients::tui::{
+    CaptureSink, InputEvent, LoopConfig, ManualClock, SharedQueueInput, TraceEntry, WriteKind,
+    run_terminal,
+};
 use mote::contracts::{
     CancelToken, Entry, Event, Limits, Model, ModelAddress, ModelError, ModelResolver, Observe,
     Outcome, Pending, Preview, Record, RecordData, Reply, Request, Status, Stop, TurnId,
 };
 use mote::extensions::assets::BundledSources;
-use mote::headless::{PersistentConfig, PersistentHeadless};
+use mote::extensions::runtime::FixedResolver;
 use mote::providers::openai::{OpenAiDecoder, RESPONSES_ROUTE};
 use mote::providers::shared_crate::{AnthropicStreamTranslator, to_genai_chat_request};
 use mote::providers::{
     AliasResolver, ConnectionKind, Credential, CredentialSource, ProviderClient, ResolvedModel,
     SessionUpdate, StaticCatalog, StaticCredentialSource, Transport,
-};
-use mote::runtime::FixedResolver;
-use mote::terminal::{
-    CaptureSink, InputEvent, LoopConfig, ManualClock, SharedQueueInput, TraceEntry, WriteKind,
-    run_terminal,
 };
 
 use anthropic_support::{anthropic_resolved, text_complete_events, tool_exchange_events};
@@ -170,7 +170,7 @@ impl Fx {
         &self,
         model: Arc<dyn Model>,
         resolver: Arc<dyn ModelResolver>,
-    ) -> Arc<PersistentHeadless> {
+    ) -> Arc<LocalClient> {
         let progress = Arc::clone(&self.progress);
         let observe: Observe = Arc::new(move |turn: TurnId, event: Event| {
             let terminal = matches!(event, Event::Completed(_) | Event::Failed(_));
@@ -179,7 +179,7 @@ impl Fx {
                 progress.done.notify_one();
             }
         });
-        Arc::new(PersistentHeadless::new(PersistentConfig {
+        Arc::new(LocalClient::new(LocalConfig {
             init: Some(jsonl::init(&self.store_root, Some(self.init.clone()))),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
@@ -216,7 +216,7 @@ impl Fx {
 // Shared assertions.
 // ---------------------------------------------------------------------------
 
-fn assert_views_of_each_plugin(hl: &PersistentHeadless) {
+fn assert_views_of_each_plugin(hl: &LocalClient) {
     let host = hl.ui_host().expect("VM opened by create");
     let views = host.view_registrations();
     for id in ["spinner", "queue"] {
@@ -237,7 +237,7 @@ fn assert_views_of_each_plugin(hl: &PersistentHeadless) {
     );
 }
 
-fn assert_broken_setup_diagnostic(hl: &PersistentHeadless) {
+fn assert_broken_setup_diagnostic(hl: &LocalClient) {
     let diagnostics = hl.diagnostics();
     assert!(
         diagnostics.iter().any(|d| {
@@ -290,7 +290,7 @@ fn assert_lookup_exchange(records: &[Record], expected_call_id: &str, final_text
 fn openai_resolved() -> ResolvedModel {
     ResolvedModel {
         alias: "fast".to_string(),
-        effort_support: mote::effort::EffortSupport::Unknown,
+        effort_support: mote::providers::effort::EffortSupport::Unknown,
         model_id: OPENAI_MODEL.to_string(),
         connection_id: OPENAI_CONNECTION.to_string(),
         kind: ConnectionKind::ApiKey,
@@ -597,7 +597,7 @@ async fn wait_for_sink<F: Fn(&[TraceEntry]) -> bool>(
 
 /// The plugin widget renders through the public host refresh API,
 /// not merely registers (headless legs).
-async fn assert_plugin_widget_renders(hl: &PersistentHeadless) {
+async fn assert_plugin_widget_renders(hl: &LocalClient) {
     let host = hl.ui_host().expect("VM opened by create");
     let owner = host
         .view_registrations()

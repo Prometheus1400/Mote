@@ -1,7 +1,7 @@
 //! `mote-plugins.json` and the plugins it lists.
 
 use mote::extensions::assets::BundledSources;
-use mote::plugins::{MANIFEST, Repo};
+use mote::extensions::repositories::{MANIFEST, Repo};
 use tempfile::TempDir;
 
 /// Every folder in `plugins/` is in the manifest, and every plugin there sets

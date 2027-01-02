@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use mote::terminal::{InputEvent, TraceEntry, WriteKind};
+use mote::clients::tui::{InputEvent, TraceEntry, WriteKind};
 
 use super::picker::{
     RunningTerminal, finish_terminal, latest_live_contains, prompt_events, start_terminal,

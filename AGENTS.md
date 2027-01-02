@@ -17,15 +17,16 @@ Mote is a terminal coding agent: a Rust core with Lua 5.4 extensions. Read the [
 
 | Path | Contents |
 | --- | --- |
-| `src/session.rs`, `src/agent_loop.rs` | Session task (history, turns, queue) and the loop that runs one step at a time |
-| `src/contracts.rs` | Types and traits shared by every component. Start here when changing an interface |
-| `src/prepare.rs`, `src/context.rs` | Request budget, guidance discovery and the context manager boundary |
-| `src/store.rs`, `src/sqlite.rs` | Session store boundary and the SQLite API for Lua |
-| `src/tools.rs`, `src/tools/` | Tool registry, native tools, Code Mode and the MCP client |
-| `src/providers.rs`, `src/providers/`, `src/effort.rs` | Model adapters, sign-in, model catalog and reasoning effort |
-| `src/extensions.rs`, `src/extensions/` | Lua host, embedded sources and plugin settings |
-| `src/frontend/` | Terminal: event loop, state, composer, rendering and the native look |
-| `src/main.rs`, `src/launcher.rs`, `src/headless.rs`, `src/remote.rs`, `src/remote/`, `src/commands.rs` | Command line, startup, headless client, its JSON mode with a client for it, and slash commands |
+| `src/session/`, `src/agent/` | Session task (history, turns, queue) and the loop that runs one step at a time |
+| `src/contracts/` | Types and traits shared by every component. Start here when changing an interface |
+| `src/agent/` | Request budget, guidance discovery and the context manager boundary |
+| `src/store/mod.rs`, `src/extensions/sqlite.rs` | Session store boundary and the SQLite API for Lua |
+| `src/tools/` | Tool registry, native tools, Code Mode and the MCP client |
+| `src/providers/` | Model adapters, sign-in, model catalog and reasoning effort |
+| `src/extensions/` | Lua host, embedded sources and plugin settings |
+| `src/clients/tui/` | Terminal: event loop, state, composer, rendering and the native look |
+| `src/clients/` | Local session adapter, JSON-lines client/server and shared client ports |
+| `src/main.rs`, `src/launcher.rs`, `src/commands.rs` | Command line, startup, and slash commands |
 | `docs/book/` | The user manual. With the plugin READMEs it makes the site |
 | `assets/` | The particle mark and the brand colours |
 | `bundled/` | Lua that Mote needs or ships as a component: context, store, themes and the effort key |

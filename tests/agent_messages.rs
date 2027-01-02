@@ -1,8 +1,8 @@
 //! A message that a plugin sends the agent is on screen as a block of its own,
 //! which another plugin can draw in place of Mote.
 
-use mote::terminal::InputEvent;
-use mote::terminal::frontend::composer::KeyStroke;
+use mote::clients::tui::InputEvent;
+use mote::clients::tui::composer::KeyStroke;
 
 use crate::plugin_session::Session;
 use crate::plugin_terminal::Terminal;

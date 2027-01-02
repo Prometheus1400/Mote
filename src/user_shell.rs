@@ -2,7 +2,7 @@
 //!
 //! This module holds what the parts that take part must agree on: how a
 //! draft is read, how a run is saved and how the model sees it. Running it
-//! is `headless::shell`; drawing it is `frontend::core::shell`.
+//! is `clients::local::shell`; drawing it is `clients::tui::core::shell`.
 //!
 //! A `!` run is saved as an extension entry owned by [`SHELL_OWNER`], so it
 //! is never a tool call and opens no call group. A `!!` run is not saved at

@@ -140,7 +140,7 @@ async fn anthropic_direct_model_rejects_unknown_alias_and_cancellation() {
             panic!("strict scripted model must not be attempted")
         }
     }
-    let direct = mote::runtime::InjectedDirectModel::new(
+    let direct = mote::extensions::runtime::InjectedDirectModel::new(
         Arc::new(NeverAttemptedModel),
         launcher.resolver.clone(),
         Arc::new(|_| {}),

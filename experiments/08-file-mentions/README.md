@@ -30,7 +30,7 @@ git ls-files > /tmp/paths
 cargo run --release --manifest-path experiments/08-file-mentions/matcher-compare/Cargo.toml -- /tmp/paths
 ```
 
-The [comparison](matcher-compare/src/main.rs) asks both for 20 queries over this repository's 420 files, each with the file a person typing it most plausibly wants. `nucleo-matcher` 0.3.1 ran with its path settings and a length tie break.
+The [comparison](matcher-compare/src/main.rs) runs against the current checkout. The results below are from the original 420-file tree and its 20 queries, each with the file a person typing it most plausibly wants. `nucleo-matcher` 0.3.1 ran with its path settings and a length tie break.
 
 | | Mote | `nucleo-matcher` |
 | --- | --- | --- |
@@ -42,7 +42,7 @@ The [comparison](matcher-compare/src/main.rs) asks both for 20 queries over this
 | 200,000 paths, `vwstr` | 2.6 ms | 5.0 ms |
 | 200,000 paths, `zzzz` (no match) | 3.0 ms | 2.3 ms |
 
-The one query they differ on is `exthost`: Mote puts `docs/design/extension-host.md` above `src/extensions/host.rs`.
+In that run the one query they differed on was `exthost`: Mote put `docs/design/extension-host.md` above `src/extensions/host.rs`.
 
 ## What this does not show
 

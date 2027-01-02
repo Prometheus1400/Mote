@@ -1,9 +1,9 @@
 //! Phase 8E Markdown streaming and highlighting foundation checks.
 
-use mote::terminal::frontend::render::markdown::{
+use mote::clients::tui::render::markdown::{
     MarkdownStream, MarkdownStyle, TextStyle, render, render_with_stats,
 };
-use mote::terminal::frontend::styled::{Attributes, StyledLine, Token, to_plain_lines, tokens};
+use mote::clients::tui::styled::{Attributes, StyledLine, Token, to_plain_lines, tokens};
 
 fn feed_every_boundary(source: &str, width: usize, style: &MarkdownStyle) -> Vec<StyledLine> {
     let mut stream = MarkdownStream::new(style.clone());

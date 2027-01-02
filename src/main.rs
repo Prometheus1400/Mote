@@ -1,10 +1,9 @@
-//! `mote` binary: interactive terminal and headless entry points
-//! over the persistent headless client.
+//! `mote` binary: interactive terminal and headless entry points over
+//! the in-process session adapter.
 //!
 //! Both entry points share one session and the selected command
-//! registry (`src/headless.rs`): the interactive client drives the
-//! terminal frontend through the production `SessionPort`, the
-//! headless client submits literal lines as turns. An explicit
+//! registry (`src/clients/local.rs`). The TUI and JSON server drive it
+//! through `SessionPort`; headless line mode submits literal lines as turns. An explicit
 //! `--connection NAME --model ID` selects that provider route
 //! exactly, until the user picks another model; otherwise a resumed
 //! session's saved model choice takes precedence over the saved
@@ -22,26 +21,26 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{CommandFactory, Parser};
+use mote::clients::json::client::Program;
+use mote::clients::json::server::{self, ServeError, Work};
+use mote::clients::local::{LocalClient, LocalConfig, ProviderActions};
+use mote::clients::tui::picker::model_label;
+use mote::clients::tui::render::report::{countdown_seconds, fault_report, retry_line};
+use mote::clients::tui::{ColorCapability, LoopConfig, run_real_with_startup_lines_and_theme};
 use mote::commands::{COMMAND_MCP, COMMAND_PROMPT, COMMAND_RETRY};
 use mote::contracts::{
     CancelToken, Event, Fault, InvokeOutcome, NoticeLevel, Observe, Pending, Preview, TurnId,
 };
-use mote::effort::EffortChoice;
-use mote::headless::{PersistentConfig, PersistentHeadless, ProviderActions};
 use mote::paths::AppPaths;
 use mote::providers::auth::{AuthFailure, SiwcBackend};
 use mote::providers::catalog::BuiltinConnection;
 use mote::providers::catalog::management::ModelKey;
+use mote::providers::effort::EffortChoice;
 use mote::providers::endpoints::{CONNECTIONS_FILE, Endpoints};
 use mote::providers::openai::OpenAiDecoder;
 use mote::providers::transport::{ReqwestTransport, http_client};
 use mote::providers::{ProviderDecoder, Transport};
-use mote::remote::client::Program;
-use mote::remote::{self, ServeError, Work};
-use mote::session_list::{SessionMatch, find_session};
-use mote::terminal::frontend::picker::model_label;
-use mote::terminal::frontend::render::report::{countdown_seconds, fault_report, retry_line};
-use mote::terminal::{ColorCapability, LoopConfig, run_real_with_startup_lines_and_theme};
+use mote::session::catalog::{SessionMatch, find_session};
 use mote::tools::ToolOptions;
 use mote::tools::mcp::config::USER_FILE;
 use mote::tools::mcp::hub::{McpFiles, McpHub};
@@ -85,7 +84,7 @@ enum Frontend {
     /// `--headless`: previews and endings on stdout, one turn per input.
     Lines(LinesInput),
     /// `--headless --json`: another program drives the session. See
-    /// [`mote::remote`].
+    /// [`mote::clients::json`].
     Json(JsonInput),
 }
 
@@ -690,12 +689,12 @@ fn read_stdin<T: Send + 'static>(
 
 /// Plugin failures already printed, so each is printed once as it happens.
 struct Told<'a> {
-    headless: &'a PersistentHeadless,
+    headless: &'a LocalClient,
     known: usize,
 }
 
 impl<'a> Told<'a> {
-    fn new(headless: &'a PersistentHeadless) -> Told<'a> {
+    fn new(headless: &'a LocalClient) -> Told<'a> {
         Told {
             headless,
             known: headless.diagnostics().len(),
@@ -716,7 +715,7 @@ impl<'a> Told<'a> {
 /// A headless run to its end: a signal stops what runs, and a turn it
 /// interrupts is saved first.
 async fn run_headless(
-    headless: &Arc<PersistentHeadless>,
+    headless: &Arc<LocalClient>,
     frontend: &Frontend,
     output: Option<std::fs::File>,
 ) -> anyhow::Result<()> {
@@ -734,7 +733,7 @@ async fn run_headless(
 /// Do `work` until it ends or Mote is asked to stop, as one of
 /// [`STOP_SIGNALS`] does. A turn that runs then is interrupted and saved.
 async fn lines_until_stopped(
-    headless: &Arc<PersistentHeadless>,
+    headless: &Arc<LocalClient>,
     input: &LinesInput,
     told: &mut Told<'_>,
 ) -> anyhow::Result<()> {
@@ -764,7 +763,7 @@ async fn lines_until_stopped(
 
 /// `--headless`: one registry command, one prompt or prompts from stdin.
 async fn run_lines(
-    headless: &PersistentHeadless,
+    headless: &LocalClient,
     input: &LinesInput,
     told: &mut Told<'_>,
 ) -> anyhow::Result<()> {
@@ -807,11 +806,7 @@ async fn run_lines(
 /// `--invoke NAME`: one command through the registry, never as literal prompt
 /// text, so scripts can drive `/fork`, `/compact`, `/reload` and plugin
 /// commands without a model turn.
-async fn invoke(
-    headless: &PersistentHeadless,
-    name: &str,
-    arguments: &[String],
-) -> anyhow::Result<()> {
+async fn invoke(headless: &LocalClient, name: &str, arguments: &[String]) -> anyhow::Result<()> {
     let display = name.trim_start_matches('/');
     if display == COMMAND_RETRY && arguments.is_empty() {
         return headless.retry().await.map_err(fault_error);
@@ -881,7 +876,7 @@ async fn reader_gone(output: std::os::fd::RawFd) {
 /// `--headless --json`: another program drives the session, and the end of
 /// its input or a signal stops it.
 async fn json_until_stopped(
-    headless: &Arc<PersistentHeadless>,
+    headless: &Arc<LocalClient>,
     input: &JsonInput,
     output: std::fs::File,
     told: &mut Told<'_>,
@@ -893,7 +888,7 @@ async fn json_until_stopped(
         JsonInput::Prompt(text) => Work::Prompt(text.clone()),
         JsonInput::Requests => Work::Requests(read_stdin(Result::ok)),
     };
-    let outcome = remote::serve(headless.clone(), work, output, async {
+    let outcome = server::serve(headless.clone(), work, output, async {
         tokio::select! {
             () = signals.received() => {}
             () = reader_gone(watched.as_raw_fd()) => {}
@@ -1101,7 +1096,7 @@ impl PlannedSession {
 
     /// Open the planned session. A list to choose from needs a terminal, and
     /// the terminal needs an open session, so that case starts a fresh one.
-    async fn open(&self, headless: &PersistentHeadless, choose: bool) -> anyhow::Result<()> {
+    async fn open(&self, headless: &LocalClient, choose: bool) -> anyhow::Result<()> {
         let id = match self {
             PlannedSession::Create(id) => {
                 headless.create(id).await.map_err(fault_error)?;
@@ -1167,7 +1162,7 @@ async fn run_plugins(mut args: Vec<String>) -> anyhow::Result<()> {
         explicit = Some(PathBuf::from(args.remove(at + 1)));
         args.remove(at);
     }
-    let known = |word: &String| mote::plugins::ACTIONS.contains(&word.as_str());
+    let known = |word: &String| mote::extensions::repositories::ACTIONS.contains(&word.as_str());
     if args.len() > 2 || !args.first().is_none_or(known) {
         return Err(usage());
     }
@@ -1178,7 +1173,7 @@ async fn run_plugins(mut args: Vec<String>) -> anyhow::Result<()> {
         .resolve_init(explicit.as_deref())
         .with_context(|| format!("there is no {}", app.config.join("init.lua").display()))?;
     let listing = args.first().is_none_or(|action| action == "list");
-    let outcome = mote::plugins::command(&args, &init, paths).await?;
+    let outcome = mote::extensions::repositories::command(&args, &init, paths).await?;
     println!("{}", outcome.text);
     match outcome.failed {
         _ if listing => Ok(()),
@@ -1357,8 +1352,8 @@ async fn run() -> anyhow::Result<()> {
     };
     options.mcp_servers = hub.servers();
     let init = paths.resolve_init(cli.init.as_deref());
-    let mut headless = PersistentHeadless::new_with_tools(
-        PersistentConfig {
+    let mut headless = LocalClient::new_with_tools(
+        LocalConfig {
             init,
             home: cli.home.clone().or_else(user_home),
             store_root,
@@ -1470,7 +1465,7 @@ enum McpStartup {
 }
 
 async fn open_and_run(
-    headless: &Arc<PersistentHeadless>,
+    headless: &Arc<LocalClient>,
     cli: &Cli,
     planned: &PlannedSession,
     mcp_startup: McpStartup,
@@ -1518,7 +1513,7 @@ async fn open_and_run(
 }
 
 async fn run_terminal(
-    headless: &Arc<PersistentHeadless>,
+    headless: &Arc<LocalClient>,
     startup_lines: Vec<String>,
     mcp_connecting: Pending<'static, Vec<String>>,
     settings_root: PathBuf,
@@ -2039,7 +2034,9 @@ mod tests {
         let cli = parse(&["--effort", "high"]).unwrap();
         assert_eq!(
             cli.effort,
-            Some(EffortChoice::Level(mote::effort::EffortLevel::High))
+            Some(EffortChoice::Level(
+                mote::providers::effort::EffortLevel::High
+            ))
         );
         let headless = parse(&["--headless", "--effort", "default"]).unwrap();
         assert_eq!(headless.effort, Some(EffortChoice::ProviderDefault));
@@ -2168,8 +2165,13 @@ mod tests {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::time::Duration;
 
+        use mote::clients::local::PreparedRoute;
+        use mote::clients::port::{Attached, SessionPort};
+        use mote::clients::tui::{
+            CaptureSink, InputEvent, LoopConfig, ManualClock, SharedQueueInput, TraceEntry,
+            WriteKind, run_terminal,
+        };
         use mote::contracts::{LiveEvent, ModelAddress, ModelResolver, ResultOf, Stop};
-        use mote::headless::PreparedRoute;
         use mote::providers::auth::{
             AccountRecord, AccountSource, AuthFailure, ChatGptCredentialSource, FakeAccountSource,
             FakeTokenRefresher, ModelDiscovery,
@@ -2177,10 +2179,6 @@ mod tests {
         use mote::providers::{
             ByteStream, CredentialSource, Transport, TransportError, TransportRequest,
             TransportResponse,
-        };
-        use mote::terminal::{
-            Attached, CaptureSink, InputEvent, LoopConfig, ManualClock, SessionPort,
-            SharedQueueInput, TraceEntry, WriteKind, run_terminal,
         };
 
         type Trace = Arc<StdMutex<Vec<TraceEntry>>>;
@@ -2325,7 +2323,7 @@ mod tests {
 
         struct Harness {
             _tmp: tempfile::TempDir,
-            headless: Arc<PersistentHeadless>,
+            headless: Arc<LocalClient>,
             discovery: Arc<HeldDiscovery>,
             transport: Arc<CountingTransport>,
             refresher: Arc<FakeTokenRefresher>,
@@ -2415,7 +2413,7 @@ mod tests {
             for path in [&store_root, &directory, &home] {
                 std::fs::create_dir_all(path).unwrap();
             }
-            let headless = Arc::new(PersistentHeadless::new(PersistentConfig {
+            let headless = Arc::new(LocalClient::new(LocalConfig {
                 init: None,
                 home: Some(home),
                 store_root,
@@ -2447,7 +2445,7 @@ mod tests {
             handle: tokio::task::JoinHandle<ResultOf<()>>,
         }
 
-        fn spawn_terminal(headless: Arc<PersistentHeadless>) -> Running {
+        fn spawn_terminal(headless: Arc<LocalClient>) -> Running {
             let clock = Arc::new(ManualClock::new());
             let sink = CaptureSink::new(clock.clone());
             let trace = sink.trace_handle();

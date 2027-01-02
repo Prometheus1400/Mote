@@ -36,7 +36,7 @@ function M.model(model, effort)
 	return effort and effort ~= "default" and model .. "/" .. effort or model
 end
 
--- What a tool call does in one line, such as `read src/store.rs`.
+-- What a tool call does in one line, such as `read src/store/mod.rs`.
 function M.call(name, args)
 	if type(args) ~= "table" then return name end
 	if type(args.command) == "string" then return "$ " .. M.short(args.command, 120) end

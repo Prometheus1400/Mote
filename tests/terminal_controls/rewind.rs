@@ -1,7 +1,7 @@
 //! `/rewind` and the double Escape, through the real session port and the
 //! real terminal loop.
 
-use mote::terminal::InputEvent;
+use mote::clients::tui::InputEvent;
 
 use super::picker::{
     RunningTerminal, finish_terminal, latest_live_contains, prompt_events, start_terminal,
@@ -16,7 +16,7 @@ const PICKER: &str = "Rewind · files on disk are not changed";
 async fn three_prompts() -> (
     Fixture,
     crate::scripted::Scripted,
-    std::sync::Arc<mote::headless::PersistentHeadless>,
+    std::sync::Arc<mote::clients::local::LocalClient>,
 ) {
     let fx = Fixture::new();
     let model = QueueModel::new();

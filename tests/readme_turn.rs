@@ -16,12 +16,12 @@ use std::{
 };
 
 use mote::{
+    clients::local as headless,
     contracts::{
         Call, Definition, Entry, Event, Fault, Limits, Message, Observe, Outcome, Pending, Pos,
         Preview, Record, Reply, Request, ResultOf, Services, Status, Stop, ToolPreview, Tools,
         TurnId,
     },
-    headless,
     tools::NativeTools,
 };
 use tokio::sync::mpsc;

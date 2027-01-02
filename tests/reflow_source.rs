@@ -8,6 +8,13 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use mote::clients::port::SessionPort;
+use mote::clients::tui::core::{
+    TRANSCRIPT_ROW_BUDGET, TRANSCRIPT_SOURCE_BYTE_BUDGET, TerminalCore, TranscriptBoundary,
+    TranscriptReplay,
+};
+use mote::clients::tui::styled::StyledLine;
+use mote::clients::tui::{Effect, PagePurpose};
 use mote::contracts::{
     Call, CallActivity, CallState, Entry, ExtensionEntry, Fault, InvokeOutcome, LiveEvent,
     MAX_PAGE_ENTRIES, NOTICE_KIND, NOTICE_OWNER, Outcome, Page, Phase, Pos, Preview, Record, Reply,
@@ -15,13 +22,6 @@ use mote::contracts::{
 };
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::Loaded;
-use mote::terminal::frontend::core::{
-    TRANSCRIPT_ROW_BUDGET, TRANSCRIPT_SOURCE_BYTE_BUDGET, TerminalCore, TranscriptBoundary,
-    TranscriptReplay,
-};
-use mote::terminal::frontend::session_port::SessionPort;
-use mote::terminal::frontend::styled::StyledLine;
-use mote::terminal::{Effect, PagePurpose};
 
 const UI_OWNERS: [&str; 3] = [
     "bundled.theme.default-dark",
@@ -149,7 +149,7 @@ impl ReplayPort {
 }
 
 impl SessionPort for ReplayPort {
-    fn attach(&self) -> mote::contracts::Pending<'_, ResultOf<mote::terminal::Attached>> {
+    fn attach(&self) -> mote::contracts::Pending<'_, ResultOf<mote::clients::port::Attached>> {
         panic!("replay source never reattaches")
     }
 
@@ -922,7 +922,7 @@ struct ReadyYieldPort {
 }
 
 impl SessionPort for ReadyYieldPort {
-    fn attach(&self) -> mote::contracts::Pending<'_, ResultOf<mote::terminal::Attached>> {
+    fn attach(&self) -> mote::contracts::Pending<'_, ResultOf<mote::clients::port::Attached>> {
         self.inner.attach()
     }
 

@@ -5,9 +5,9 @@
 
 use std::{sync::Arc, time::Duration};
 
+use mote::clients::tui::{LoopConfig, ManualClock, QueueInput, RatatuiSink, run_terminal};
 use mote::contracts::{Call, Entry, LiveEvent, Outcome, Pos, Preview, Record, Reply, Status};
 use mote::extensions::assets::BundledSources;
-use mote::terminal::{LoopConfig, ManualClock, QueueInput, RatatuiSink, run_terminal};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::port;

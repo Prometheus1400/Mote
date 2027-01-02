@@ -8,8 +8,8 @@ use std::{
 };
 
 use mote::{
+    clients::tui::{core::TerminalCore, input::InputEvent, ui::UiBridge},
     extensions::{assets::BundledSources, host},
-    terminal::frontend::{core::TerminalCore, input::InputEvent, ui::UiBridge},
 };
 
 use crate::measure::times;

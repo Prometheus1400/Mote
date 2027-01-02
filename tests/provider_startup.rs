@@ -5,7 +5,7 @@
 //! `--ignored --exact provider_startup_probe --nocapture` and an isolated probe tree
 //! selected by `MOTE_PROBE_*` environment variables. This test exercises the
 //! real `Runtime` (injected account/discovery/auth/transport seams), the real
-//! `PersistentHeadless` VM/session stack, and the real terminal frontend.
+//! `LocalClient` VM/session stack, and the real terminal frontend.
 //!
 //! No production credential store, network client, environment credential, or
 //! model call is reachable from these fixtures. Missing fixtures fail closed.
@@ -22,7 +22,7 @@
 #[expect(dead_code, reason = "this suite uses part of the binary's launcher")]
 mod launcher;
 
-use mote::headless::PreparedRoute;
+use mote::clients::local::PreparedRoute;
 use std::env;
 use std::fs;
 use std::future;
@@ -33,11 +33,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use launcher::ClientDeps;
 use launcher::runtime::{AnthropicHttpFactory, BrowserLogin, Runtime, RuntimeDeps};
+use mote::clients::local::{LocalClient, LocalConfig, ProviderActions};
+use mote::clients::tui::{LoopConfig, runner::run_real_with_startup_lines};
 use mote::contracts::{
     CancelToken, DirectModel, DirectRequest, Limits, Model, ModelAddress, ModelError,
     ModelResolver, Pending, Preview, Reply, Request, ResultOf, Stop,
 };
-use mote::headless::{PersistentConfig, PersistentHeadless, ProviderActions};
 use mote::providers::auth::{
     AccountRecord, AccountSignOut, AccountSource, AuthFailure, FakeAccountSource,
     FakeModelDiscovery, FakeTokenRefresher, ModelDiscovery, TokenRefresher,
@@ -49,7 +50,6 @@ use mote::providers::{
     DecodeSession, EncodedRequest, ProviderDecoder, ResolvedModel, SessionUpdate, Transport,
     TransportError, TransportRequest, TransportResponse,
 };
-use mote::terminal::{LoopConfig, run_real_with_startup_lines};
 use mote::tools::ToolOptions;
 
 const PROBE_ACCOUNT: &str = "probe-account";
@@ -444,8 +444,8 @@ async fn provider_startup_probe() {
         }
     };
 
-    let mut headless = PersistentHeadless::new_with_tools(
-        PersistentConfig {
+    let mut headless = LocalClient::new_with_tools(
+        LocalConfig {
             init: None,
             home: None,
             store_root,

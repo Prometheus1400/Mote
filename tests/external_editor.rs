@@ -3,6 +3,8 @@
 //! re-entered after it exits, and a running turn loses nothing meanwhile.
 #![cfg(unix)]
 
+use mote::clients::port::{Attached, LiveSource, SessionPort};
+
 use crate::quote::shell_word;
 use mote::contracts::UserText;
 use std::fs;
@@ -12,19 +14,19 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use mote::clients::tui::composer::KeyStroke;
+use mote::clients::tui::event_loop::run_terminal_with_editor;
+use mote::clients::tui::external_editor::ExternalEditor;
+use mote::clients::tui::terminal_modes::{KeyboardProtocol, TerminalDevice, TerminalModes};
+use mote::clients::tui::{
+    ColorCapability, InputEvent, LoopConfig, OutputSink, QueueInput, RatatuiSink, SharedQueueInput,
+    StyledLine, SystemClock,
+};
 use mote::contracts::{
     ControlReply, Fault, InvokeOutcome, LiveEvent, Page, Phase, Pos, Preview, ResultOf, SessionId,
     Snapshot, TurnId,
 };
 use mote::extensions::host::{self, Loaded};
-use mote::terminal::frontend::composer::KeyStroke;
-use mote::terminal::frontend::external_editor::ExternalEditor;
-use mote::terminal::frontend::loop_::run_terminal_with_editor;
-use mote::terminal::frontend::terminal_modes::{KeyboardProtocol, TerminalDevice, TerminalModes};
-use mote::terminal::{
-    Attached, ColorCapability, InputEvent, LiveSource, LoopConfig, OutputSink, QueueInput,
-    RatatuiSink, SessionPort, SharedQueueInput, StyledLine, SystemClock,
-};
 use tokio::sync::mpsc;
 
 type Pending<'a, T> = mote::contracts::Pending<'a, T>;

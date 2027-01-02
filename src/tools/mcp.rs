@@ -10,7 +10,7 @@
 //! server with the *original* name, under the caller's original
 //! Mote call id. Configuration and dynamic Lua filters apply to
 //! MCP definitions and dispatch exactly as to native/Lua tools
-//! (enforced by the registry in `src/tools.rs`, before this module
+//! (enforced by the registry in `src/tools/mod.rs`, before this module
 //! is ever reached — a denied/filtered call produces zero server
 //! invocations).
 //!
@@ -52,7 +52,7 @@ use rmcp::transport::streamable_http_client::{
 use serde_json::Value;
 use tokio::io::DuplexStream;
 
-use crate::agent_loop::CANCEL_GRACE;
+use crate::agent::turn_loop::CANCEL_GRACE;
 use crate::contracts::{
     Availability, CancelToken, Definition, Fault, Pending, ResultOf, schema_is_valid,
 };

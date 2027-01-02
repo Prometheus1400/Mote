@@ -8,10 +8,10 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use mote::clients::tui::views::ToolGroupTracker;
 use mote::contracts::{Call, CallActivity, CallState, Entry, Outcome, Pos, Record, Reply, Status};
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::{self, Loaded};
-use mote::terminal::frontend::views::ToolGroupTracker;
 
 const THEMES: [&str; 3] = [
     "bundled.theme.default-dark",

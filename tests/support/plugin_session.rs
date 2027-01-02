@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use mote::clients::local::{LocalClient, LocalConfig, PreparedRoute};
 use mote::contracts::{Call, Entry, Fault, Limits, Message, Model, ResultOf, Status};
-use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute};
 use serde_json::Value;
 
 use crate::jsonl;
@@ -54,7 +54,7 @@ pub struct Session {
     /// Every request needs a reply queued here first. What is missing or left
     /// over fails the test when the session is dropped.
     pub model: Scripted,
-    pub headless: Arc<PersistentHeadless>,
+    pub headless: Arc<LocalClient>,
     calls: AtomicUsize,
     events: AtomicUsize,
     limits: Limits,
@@ -65,7 +65,7 @@ impl Session {
     /// repository as Lua. `finish` adds what a test needs before that.
     pub async fn open(
         plugins: &str,
-        finish: impl FnOnce(&Path, PersistentHeadless) -> PersistentHeadless,
+        finish: impl FnOnce(&Path, LocalClient) -> LocalClient,
     ) -> Session {
         Self::open_with("", plugins, finish).await
     }
@@ -74,7 +74,7 @@ impl Session {
     pub async fn open_with(
         before: &str,
         plugins: &str,
-        finish: impl FnOnce(&Path, PersistentHeadless) -> PersistentHeadless,
+        finish: impl FnOnce(&Path, LocalClient) -> LocalClient,
     ) -> Session {
         Self::open_on(Store::usual(), before, "", plugins, "", finish).await
     }
@@ -87,7 +87,7 @@ impl Session {
         entries: &str,
         plugins: &str,
         after: &str,
-        finish: impl FnOnce(&Path, PersistentHeadless) -> PersistentHeadless,
+        finish: impl FnOnce(&Path, LocalClient) -> LocalClient,
     ) -> Session {
         let parts = [entries, plugins, after];
         Self::open_limited(LIMITS, store, before, parts, finish).await
@@ -100,7 +100,7 @@ impl Session {
         store: Store,
         before: &str,
         parts: [&str; 3],
-        finish: impl FnOnce(&Path, PersistentHeadless) -> PersistentHeadless,
+        finish: impl FnOnce(&Path, LocalClient) -> LocalClient,
     ) -> Session {
         let [entries, plugins, after] = parts;
         let root = tempfile::tempdir().unwrap();
@@ -131,14 +131,9 @@ impl Session {
     }
 
     /// Mote as one process runs it, over the files in `root`.
-    fn process(
-        root: &Path,
-        store: Store,
-        model: &Arc<QueueModel>,
-        limits: Limits,
-    ) -> PersistentHeadless {
+    fn process(root: &Path, store: Store, model: &Arc<QueueModel>, limits: Limits) -> LocalClient {
         let user = root.join("user.lua");
-        PersistentHeadless::new(PersistentConfig {
+        LocalClient::new(LocalConfig {
             init: Some(match store {
                 Store::Sqlite => user,
                 Store::Jsonl => jsonl::init(&root.join("store"), Some(user)),

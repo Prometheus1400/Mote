@@ -1,6 +1,6 @@
 //! `mote.ui.pick`: a list the user filters and chooses from, for plugins. The
 //! terminal draws it and has the keys
-//! ([`crate::terminal::frontend::list_picker`]). Lua gives the rows, at once or
+//! ([`crate::clients::tui::list_picker`]). Lua gives the rows, at once or
 //! from a function that runs beside the terminal, and hears the choice.
 
 use anyhow::Context as _;
@@ -12,7 +12,7 @@ use serde_json::{Value as JsonValue, json};
 
 use super::{Loaded, PluginCtx, lua_to_json, runtime_err};
 use crate::contracts::{Fault, Generation, ResultOf};
-use crate::runtime::CallbackKind;
+use crate::extensions::runtime::CallbackKind;
 
 const DEFAULT_PREVIEW_ROWS: usize = 8;
 
@@ -237,7 +237,7 @@ pub(super) fn install(lua: &Lua, ui: &Table, ctx: &Arc<PluginCtx>) -> mlua::Resu
                 style => Some(lua_to_json(&style).map_err(|error| fail(format!("{error:#}")))?),
             };
             if let Some(style) = &style {
-                let base = crate::terminal::frontend::picker::PickerPresentation::default();
+                let base = crate::clients::tui::picker::PickerPresentation::default();
                 base.restyled(style)
                     .map_err(|error| fail(format!("{error:#}")))?;
             }

@@ -17,11 +17,11 @@
 use std::path::Path;
 
 use mlua::{Lua, LuaSerdeExt as _, Table};
-use mote::extensions::host::{self, Loaded};
-use mote::terminal::frontend::composer::{
+use mote::clients::tui::composer::{
     Composer, ComposerPresentation, EditorPresentation, KeyStroke, RouteContext, RouteOutcome,
 };
-use mote::terminal::frontend::styled::Caret;
+use mote::clients::tui::styled::Caret;
+use mote::extensions::host::{self, Loaded};
 use serde::Deserialize;
 use serde_json::{Value, json};
 

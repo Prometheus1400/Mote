@@ -1,6 +1,6 @@
 //! `mote.queue`: the messages that wait to be sent, for plugins. They belong
 //! to the session on screen, which another one can stand in for
-//! ([`crate::terminal::frontend::shown`]).
+//! ([`crate::clients::tui::shown`]).
 
 use std::sync::Arc;
 

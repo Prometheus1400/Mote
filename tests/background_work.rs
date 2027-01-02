@@ -1,17 +1,18 @@
 //! `mote.process` and `mote.agent`, the building blocks for plugins that work
 //! beside a turn.
 
+use mote::clients::port::{LiveSource, SessionPort};
+
 use crate::quote::{lua_string, shell_word};
 use crate::scripted::{Attempt, Gate, QueueModel, Resolver, Scripted, reply};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use mote::clients::local::{LocalClient, PreparedRoute, ProviderActions};
+use mote::clients::port::provider::ProviderActionReply;
 use mote::contracts::{Entry, Fault, Limits, LiveEvent, Message, Model, Pending, ResultOf};
-use mote::headless::{PersistentHeadless, PreparedRoute, ProviderActions};
 use mote::providers::catalog::management::{ModelEntry, ModelKey};
-use mote::terminal::frontend::picker::ProviderActionReply;
-use mote::terminal::{LiveSource, SessionPort};
 use serde_json::json;
 use tokio::sync::mpsc;
 
@@ -38,7 +39,7 @@ impl Session {
 
     async fn open_with(
         replies: Vec<Attempt>,
-        finish: impl FnOnce(Arc<dyn Model>, PersistentHeadless) -> PersistentHeadless,
+        finish: impl FnOnce(Arc<dyn Model>, LocalClient) -> LocalClient,
     ) -> Session {
         let model = QueueModel::new();
         for reply in replies {

@@ -3,7 +3,7 @@
 //! reply (`read` + `edit` against fixture files in the work dir,
 //! executed by the real native tools), then a gated final-text
 //! reply is held while the group is observed end to end through
-//! the actual `run_terminal` over `PersistentHeadless`.
+//! the actual `run_terminal` over `LocalClient`.
 //!
 //! Asserts, in order:
 //!   1. while the final reply is held, the live frame shows the
@@ -25,19 +25,19 @@
 //! Run: `CARGO_INCREMENTAL=0 cargo test --locked --test ui group_trace:: -- --nocapture`
 
 use crate::scripted::Resolver;
-use mote::headless::PreparedRoute;
+use mote::clients::local::PreparedRoute;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, atomic::Ordering},
     time::Duration,
 };
 
-use mote::contracts::{Call, Limits, Model, ModelResolver, Reply};
-use mote::headless::{PersistentConfig, PersistentHeadless};
-use mote::terminal::{
+use mote::clients::local::{LocalClient, LocalConfig};
+use mote::clients::tui::{
     CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, TraceEntry,
     WriteKind, run_terminal,
 };
+use mote::contracts::{Call, Limits, Model, ModelResolver, Reply};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -171,9 +171,9 @@ impl Fixture {
         }
     }
 
-    fn headless(&self, model: Arc<QueueModel>) -> Arc<PersistentHeadless> {
+    fn headless(&self, model: Arc<QueueModel>) -> Arc<LocalClient> {
         let observe: mote::contracts::Observe = Arc::new(|_turn, _event| {});
-        Arc::new(PersistentHeadless::new(PersistentConfig {
+        Arc::new(LocalClient::new(LocalConfig {
             init: Some(self.init.clone()),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),

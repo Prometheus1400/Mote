@@ -9,14 +9,15 @@ use std::{
 };
 
 use mote::{
-    context_usage::WindowSource,
+    clients::local::{LocalClient, LocalConfig, PreparedRoute, ProviderActions},
+    clients::port::provider::ProviderActionReply,
+    clients::port::{SessionAppearance, SessionPort},
     contracts::{
         CancelToken, Fault, Limits, Model, ModelAddress, ModelError, ModelResolver, Pending,
         Preview, ProviderMetadata, Reply, Request, ResultOf, Usage,
     },
-    headless::{PersistentConfig, PersistentHeadless, PreparedRoute, ProviderActions},
     providers::catalog::management::{ModelEntry, ModelKey},
-    terminal::{ProviderActionReply, SessionPort, frontend::session_port::SessionAppearance},
+    session::usage::WindowSource,
 };
 use tempfile::TempDir;
 
@@ -102,13 +103,13 @@ impl Fixture {
     }
 
     /// A headless client with a 100,000-token window.
-    fn client(&self) -> Arc<PersistentHeadless> {
-        Arc::new(PersistentHeadless::new(PersistentConfig {
+    fn client(&self) -> Arc<LocalClient> {
+        Arc::new(LocalClient::new(LocalConfig {
             init: Some(jsonl::init(&self.path("store"), None)),
             home: Some(self.path("home")),
             store_root: self.path("store"),
             directory: self.path("work"),
-            route: Some(mote::headless::PreparedRoute {
+            route: Some(mote::clients::local::PreparedRoute {
                 effort: Default::default(),
                 model: Arc::clone(&self.model) as Arc<dyn Model>,
                 resolver: Arc::new(Resolver),
@@ -124,22 +125,22 @@ impl Fixture {
     }
 }
 
-fn appearance(client: &PersistentHeadless) -> SessionAppearance {
+fn appearance(client: &LocalClient) -> SessionAppearance {
     SessionPort::session_appearance(client)
 }
 
-fn context(client: &PersistentHeadless) -> (Option<u64>, Option<&'static str>) {
+fn context(client: &LocalClient) -> (Option<u64>, Option<&'static str>) {
     let shown = appearance(client);
     (shown.context_used, shown.context_unknown)
 }
 
-async fn turn(client: &PersistentHeadless, text: &str) {
+async fn turn(client: &LocalClient, text: &str) {
     within(client.turn(text.to_string()))
         .await
         .expect("turn completes");
 }
 
-async fn info_line(client: &PersistentHeadless, label: &str) -> String {
+async fn info_line(client: &LocalClient, label: &str) -> String {
     let info = within(client.session_info()).await.expect("session info");
     info.lines()
         .find_map(|line| line.strip_prefix(label))

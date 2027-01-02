@@ -46,8 +46,8 @@ Install `mote.tools` to draw tool calls with this look.
 Calls fold into quiet lines with a status mark (`·` running, `•` done, `×` failed). A single call draws on its own line, and a finished edit or write keeps its diff beneath it, up to 8 rows (for a write, the lines it added):
 
 ```text
- • read src/session.rs
- • edit src/agent.rs  +1 -1
+ • read src/session/mod.rs
+ • edit src/agent/turn_loop.rs  +1 -1
  │ 1 - let retries = 1;
  ╰ 1 + let retries = 3;
  • write notes/plan.md

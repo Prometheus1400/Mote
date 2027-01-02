@@ -4,16 +4,16 @@
 
 use std::sync::Arc;
 
+use mote::clients::tui::core::{
+    EXPANDED_ROW_BUDGET, EXPANDED_SOURCE_BYTE_BUDGET, HISTORY_ROW_CAP, HistoryDepth,
+    TRANSCRIPT_ROW_BUDGET, TRANSCRIPT_SOURCE_BYTE_BUDGET, TerminalCore, TranscriptReplay,
+};
+use mote::clients::tui::styled::StyledLine;
 use mote::contracts::{
     Call, ChildCallRecord, Entry, LiveEvent, Outcome, Pos, Preview, Record, Status,
 };
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::Loaded;
-use mote::terminal::frontend::core::{
-    EXPANDED_ROW_BUDGET, EXPANDED_SOURCE_BYTE_BUDGET, HISTORY_ROW_CAP, HistoryDepth,
-    TRANSCRIPT_ROW_BUDGET, TRANSCRIPT_SOURCE_BYTE_BUDGET, TerminalCore, TranscriptReplay,
-};
-use mote::terminal::frontend::styled::StyledLine;
 
 use crate::replay;
 use replay::{ReplayPort, assistant, snapshot, tool, user};
@@ -362,7 +362,7 @@ fn toggle_during_streaming_keeps_the_streamed_text_once() {
     assert!(
         effects
             .iter()
-            .any(|effect| matches!(effect, mote::terminal::frontend::core::Effect::ReplayView)),
+            .any(|effect| matches!(effect, mote::clients::tui::core::Effect::ReplayView)),
         "toggle asks for a replay: {effects:?}"
     );
     let _ = core.on_live(LiveEvent::Accepted {

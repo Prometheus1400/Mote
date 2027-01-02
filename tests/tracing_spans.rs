@@ -15,20 +15,20 @@ use tracing::{Dispatch, Event as TraceEvent, Instrument};
 use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::{Layer, Registry};
 
-use mote::agent_loop::{LoopHooks, run_with};
+use mote::agent::model_retry::RetryPolicy;
+use mote::agent::turn_loop::{LoopHooks, run_with};
 use mote::contracts::{
     Call, CancelToken, Definition, DirectModel, DirectRequest, Event, Fault, ForkRequest,
     HistoryView, Limits, Message, Model, ModelError, OpenedSession, Outcome, Pending, Pos, Prepare,
     Preview, Record as SessionRecord, Reply, Request, ResultOf, SessionBackend, SessionDescriptor,
     Status, Stop, ToolContext, Tools, Usage,
 };
-use mote::effort::EffortSupport;
+use mote::providers::effort::EffortSupport;
 use mote::providers::{
     ConnectionKind, Credential, CredentialSource, DecodeSession, EncodedRequest, ProviderClient,
     ProviderDecoder, ResolvedModel, SessionUpdate, StaticCatalog, StaticCredentialSource,
     Transport, TransportError, TransportRequest, TransportResponse,
 };
-use mote::retry::RetryPolicy;
 use mote::session::{self, Session};
 use mote::tools::CheckedTools;
 

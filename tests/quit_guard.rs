@@ -4,10 +4,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use mote::clients::tui::composer::KeyStroke;
+use mote::clients::tui::{Effect, InputEvent, ManualClock, TerminalCore};
 use mote::commands::builtin_definitions;
 use mote::contracts::{LiveEvent, PendingInput, PendingKind};
-use mote::terminal::frontend::composer::KeyStroke;
-use mote::terminal::{Effect, InputEvent, ManualClock, TerminalCore};
 
 fn core() -> (TerminalCore, Arc<ManualClock>) {
     let clock = Arc::new(ManualClock::new());

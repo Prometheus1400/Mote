@@ -2,11 +2,11 @@
 
 use std::{sync::Arc, time::Duration};
 
-use mote::extensions::host::{self, Loaded};
-use mote::terminal::{
+use mote::clients::tui::{
     CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, WriteKind,
     run_terminal,
 };
+use mote::extensions::host::{self, Loaded};
 use tokio::sync::mpsc::unbounded_channel;
 
 use crate::port::ScriptPort;

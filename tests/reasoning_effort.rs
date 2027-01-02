@@ -10,7 +10,7 @@ use mote::{
         EFFORT_KIND, EFFORT_OWNER, EffortChange, Entry, Event, ExtensionEntry, Fault, HistoryView,
         Observe, Pending, Pos, Record, ResultOf, Store,
     },
-    effort::{EffortChoice, EffortLevel},
+    providers::effort::{EffortChoice, EffortLevel},
     session::{self, Session},
 };
 use serde_json::json;
@@ -293,12 +293,12 @@ mod loop_boundary {
     };
 
     use mote::{
-        agent_loop,
+        agent::turn_loop as agent_loop,
         contracts::{
             Call, CancelToken, EffortChange, EffortState, Entry, Limits, Message, Model,
             ModelError, Pending, Pos, Preview, ProviderReplay, Reply, Request, Stop, Tools,
         },
-        effort::{EffortChoice, EffortLevel},
+        providers::effort::{EffortChoice, EffortLevel},
         session::{self, Session},
         tools::NativeTools,
     };
@@ -582,15 +582,15 @@ mod headless {
         time::Duration,
     };
 
+    use mote::clients::local::{LocalClient, LocalConfig, PreparedRoute, ProviderActions};
+    use mote::clients::port::provider::ProviderActionReply;
     use mote::contracts::{
         CancelToken, EFFORT_OWNER, EffortState, Fault, InvokeOutcome, Limits, Model, ModelAddress,
         ModelError, ModelResolver, Observe, Pending, Preview, Reply, Request, ResultOf, Stop,
     };
-    use mote::effort::{EffortChoice, EffortLevel, NativeEffort};
-    use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute, ProviderActions};
     use mote::providers::EffortRoute;
     use mote::providers::catalog::management::{ModelEntry, ModelKey};
-    use mote::terminal::ProviderActionReply;
+    use mote::providers::effort::{EffortChoice, EffortLevel, NativeEffort};
     use tempfile::TempDir;
 
     const API: &str = "api-key";
@@ -840,9 +840,9 @@ mod headless {
         actions: &Arc<Actions>,
         default: &ModelKey,
         model: Arc<Script>,
-    ) -> PersistentHeadless {
+    ) -> LocalClient {
         let observe: Observe = Arc::new(|_, _| {});
-        PersistentHeadless::new(PersistentConfig {
+        LocalClient::new(LocalConfig {
             init: env.init.clone(),
             home: None,
             store_root: env.store.clone(),
@@ -863,7 +863,7 @@ mod headless {
     }
 
     /// Wait until no selection is pending and return the confirmed state.
-    async fn settle(hl: &PersistentHeadless) -> EffortState {
+    async fn settle(hl: &LocalClient) -> EffortState {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let state = hl.effort_status().await.unwrap().state;
@@ -1348,10 +1348,9 @@ end }"#;
     /// notice, with the level it settled on, and no rate-limit warning.
     #[tokio::test]
     async fn shift_tab_burst_posts_one_settled_notice() {
-        use mote::terminal::{
+        use mote::clients::tui::{
             CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, WriteKind,
-            frontend::composer::KeyStroke, frontend::theme::ColorCapability,
-            run_terminal_with_theme,
+            composer::KeyStroke, run_terminal_with_theme, theme::ColorCapability,
         };
         let env = env(false, None);
         let api = key(API, "gpt-5.2");
@@ -1442,9 +1441,9 @@ end }"#;
     /// from the Shift+Tab settle timer.
     #[tokio::test]
     async fn effort_command_posts_exactly_one_notice() {
-        use mote::terminal::{
+        use mote::clients::tui::{
             CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, WriteKind,
-            frontend::theme::ColorCapability, run_terminal_with_theme,
+            run_terminal_with_theme, theme::ColorCapability,
         };
         let env = env(false, None);
         let api = key(API, "gpt-5.2");

@@ -2,13 +2,12 @@
 
 use std::time::Duration;
 
-use mote::terminal::InputEvent;
-use mote::terminal::frontend::composer::KeyStroke;
+use mote::clients::tui::InputEvent;
+use mote::clients::tui::composer::KeyStroke;
 
 use crate::plugin_session;
-use crate::plugin_terminal;
+use crate::plugin_terminal::Terminal;
 use plugin_session::Session;
-use plugin_terminal::Terminal;
 
 /// A terminal in which Ctrl+X runs `body`.
 async fn open(body: &str, plugins: &str) -> (Session, Terminal) {

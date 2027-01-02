@@ -2,7 +2,7 @@
 //! histories as `experiments/03-inline-terminal-rendering/
 //! release_probe.py` (10 vs 10000 entries, alternating user /
 //! assistant records, final `seed-tail-<n>` marker) driven through
-//! the actual `run_terminal` over the real `PersistentHeadless`
+//! the actual `run_terminal` over the real `LocalClient`
 //! session port, a held (gated) scripted model, `ManualClock`, and
 //! `CaptureSink`.
 //!
@@ -24,19 +24,19 @@
 use crate::jsonl;
 use crate::scripted::Resolver;
 
-use mote::headless::PreparedRoute;
+use mote::clients::local::PreparedRoute;
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::Ordering},
     time::Duration,
 };
 
-use mote::contracts::{Limits, Model, ModelResolver};
-use mote::headless::{PersistentConfig, PersistentHeadless};
-use mote::terminal::{
+use mote::clients::local::{LocalClient, LocalConfig};
+use mote::clients::tui::{
     CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, TraceEntry,
     WriteKind, run_terminal,
 };
+use mote::contracts::{Limits, Model, ModelResolver};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -164,7 +164,7 @@ fn spinner_glyph_in_frame(frame: &[String]) -> Option<char> {
         .find(|c| SPINNER_GLYPHS.contains(c))
 }
 
-async fn probe_callbacks(hl: &PersistentHeadless) -> i64 {
+async fn probe_callbacks(hl: &LocalClient) -> i64 {
     let loaded = hl
         .ui_host()
         .expect("VM opened after resume: probe widget must be loaded");
@@ -221,9 +221,9 @@ impl Fixture {
         }
     }
 
-    fn headless(&self, model: Arc<QueueModel>) -> Arc<PersistentHeadless> {
+    fn headless(&self, model: Arc<QueueModel>) -> Arc<LocalClient> {
         let observe: mote::contracts::Observe = Arc::new(|_turn, _event| {});
-        Arc::new(PersistentHeadless::new(PersistentConfig {
+        Arc::new(LocalClient::new(LocalConfig {
             init: Some(jsonl::init(&self.store_root, Some(self.init.clone()))),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),

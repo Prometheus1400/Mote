@@ -3,8 +3,8 @@
 
 use crate::escapes;
 use escapes::{Field, check_every_field, tool_fixture};
+use mote::clients::tui::tool_presentation::ToolPresentation;
 use mote::extensions::host;
-use mote::terminal::frontend::tool_presentation::ToolPresentation;
 
 #[tokio::test]
 async fn the_native_look_cannot_be_used_to_control_the_terminal() {

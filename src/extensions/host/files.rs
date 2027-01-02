@@ -8,8 +8,10 @@ use std::{
 use mlua::{Lua, Table};
 use serde_json::json;
 
+use self::index::{FileIndex, Options};
 use super::{Loaded, PluginCtx, Shared, json_to_lua};
-use crate::file_index::{FileIndex, Options};
+
+mod index;
 
 const DEFAULT_LIMIT: usize = 20;
 const MAX_LIMIT: usize = 1_000;

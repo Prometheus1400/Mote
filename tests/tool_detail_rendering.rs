@@ -1,14 +1,12 @@
 use std::sync::Arc;
 
+use mote::clients::tui::render::MessagePrefixes;
+use mote::clients::tui::render::markdown::MarkdownStyle;
+use mote::clients::tui::styled::StyledLine;
+use mote::clients::tui::tool_presentation::{ToolHistoryRecordRows, render_tool_history_styled};
 use mote::contracts::{Call, ChildCallRecord, Entry, Outcome, Record, Reply, Status};
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::Loaded;
-use mote::terminal::frontend::render::MessagePrefixes;
-use mote::terminal::frontend::render::markdown::MarkdownStyle;
-use mote::terminal::frontend::styled::StyledLine;
-use mote::terminal::frontend::tool_presentation::{
-    ToolHistoryRecordRows, render_tool_history_styled,
-};
 
 const UI_OWNERS: [&str; 3] = [
     "bundled.theme.default-dark",

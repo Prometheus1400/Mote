@@ -3,13 +3,13 @@
 
 use std::sync::Arc;
 
+use mote::clients::tui::InputEvent;
+use mote::clients::tui::TerminalCore;
+use mote::clients::tui::composer::KeyStroke;
+use mote::clients::tui::shown::ShownAs;
+use mote::clients::tui::ui::UiBridge;
 use mote::contracts::{PendingInput, PendingKind};
 use mote::extensions::host::{Loaded, load};
-use mote::terminal::InputEvent;
-use mote::terminal::frontend::TerminalCore;
-use mote::terminal::frontend::composer::KeyStroke;
-use mote::terminal::frontend::shown::ShownAs;
-use mote::terminal::frontend::ui::UiBridge;
 
 const PLUGIN: &str = r#"return { setup = function()
     local log, rows = {}, 2
@@ -286,7 +286,7 @@ fn helper() -> ShownAs {
     ShownAs {
         title: "helper".into(),
         detail: Some("gpt-5/high · a task with a long name".into()),
-        token: Some(mote::terminal::SemanticToken::Warning),
+        token: Some(mote::clients::tui::SemanticToken::Warning),
         placeholder: Some("Ask the helper".into()),
     }
 }

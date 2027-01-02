@@ -59,7 +59,7 @@ test("each call folds to a short summary line, with an edit's diff below it", fu
 		{
 			kind = "edit",
 			label = "edit",
-			argument = "src/agent.rs",
+			argument = "src/agent/turn_loop.rs",
 			status = "success",
 			added = 3,
 			removed = 1,
@@ -87,7 +87,7 @@ test("each call folds to a short summary line, with an edit's diff below it", fu
 		{
 			kind = "read",
 			label = "read",
-			argument = "src/session.rs",
+			argument = "src/session/mod.rs",
 			status = "success",
 			summary = "420 lines",
 		},
@@ -124,12 +124,12 @@ test("each call folds to a short summary line, with an edit's diff below it", fu
 	})
 	eq(rows, {
 		" • $ cargo test",
-		" • edit src/agent.rs  +3 -1",
+		" • edit src/agent/turn_loop.rs  +3 -1",
 		" │ 1 - let retries = 1;",
 		" ╰ 1 + let retries = 3;",
 		" × $ cargo clippy  error: 1 error found",
 		" • write notes/plan.md",
-		" • read src/session.rs",
+		" • read src/session/mod.rs",
 		" · $ cargo build",
 		" • search_issues repo:mote",
 		" • started dev server  npm run dev",
@@ -299,7 +299,7 @@ test("a failed edit shows its error and a cancelled edit never reads as applied"
 		{
 			kind = "edit",
 			label = "edit",
-			argument = "src/agent.rs",
+			argument = "src/agent/turn_loop.rs",
 			status = "error",
 			added = 1,
 			removed = 0,
@@ -310,7 +310,7 @@ test("a failed edit shows its error and a cancelled edit never reads as applied"
 		{
 			kind = "edit",
 			label = "edit",
-			argument = "src/agent.rs",
+			argument = "src/agent/turn_loop.rs",
 			status = "interrupted",
 			added = 1,
 			removed = 0,
@@ -319,8 +319,8 @@ test("a failed edit shows its error and a cancelled edit never reads as applied"
 	})
 	lacks(rows[1], "let broken")
 	lacks(rows[3], "let applied")
-	eq(rows[1], " × edit src/agent.rs  error: patch did not apply")
-	eq(rows[3], " × edit src/agent.rs  not applied")
+	eq(rows[1], " × edit src/agent/turn_loop.rs  error: patch did not apply")
+	eq(rows[3], " × edit src/agent/turn_loop.rs  not applied")
 	lacks(rows[3], "+1 -0")
 end)
 

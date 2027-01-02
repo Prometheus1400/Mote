@@ -11,23 +11,23 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use mote::contracts::{
-    Call, CallActivity, CallState, ChildCallRecord, Entry, Outcome, Pos, Record, Reply, Status,
-};
-use mote::extensions::assets::BundledSources;
-use mote::extensions::host::{self, Loaded};
-use mote::terminal::frontend::core::TerminalCore;
-use mote::terminal::frontend::render::MessagePrefixes;
-use mote::terminal::frontend::render::markdown::MarkdownStyle;
-use mote::terminal::frontend::styled::tokens;
-use mote::terminal::frontend::tool_presentation::{
+use mote::clients::tui::core::TerminalCore;
+use mote::clients::tui::render::MessagePrefixes;
+use mote::clients::tui::render::markdown::MarkdownStyle;
+use mote::clients::tui::styled::tokens;
+use mote::clients::tui::tool_presentation::{
     BoundedText, DiffLineKind, PresentationLimits, ReadRange, ShellExit, TAB_REPLACEMENT,
     TAB_WIDTH, ToolHeaderContext, ToolHistorySummaryState, ToolInput, ToolKind, ToolPresentation,
     ToolResultDetail, ToolState, ToolSummaryDetail, line_diff, line_number_width,
     pair_recorded_tools, render_tool_history_styled, split_mcp_name,
 };
-use mote::terminal::frontend::ui::UiBridge;
-use mote::terminal::frontend::views::ToolGroupTracker;
+use mote::clients::tui::ui::UiBridge;
+use mote::clients::tui::views::ToolGroupTracker;
+use mote::contracts::{
+    Call, CallActivity, CallState, ChildCallRecord, Entry, Outcome, Pos, Record, Reply, Status,
+};
+use mote::extensions::assets::BundledSources;
+use mote::extensions::host::{self, Loaded};
 
 const UI_OWNERS: [&str; 3] = [
     "bundled.theme.default-dark",

@@ -136,7 +136,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::super::{Loaded, load};
-    use crate::runtime::{CallbackKind, InvokeRequest};
+    use crate::extensions::runtime::{CallbackKind, InvokeRequest};
 
     const CONTRIBUTOR: &str = r#"
 local tokens = {}

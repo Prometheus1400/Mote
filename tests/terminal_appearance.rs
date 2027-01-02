@@ -3,6 +3,8 @@
 //! renderer, and the capturing test sink. All runs are offline and use
 //! scripted ports plus JSON fixtures; no provider or model is involved.
 
+use mote::clients::port::{Attached, SessionPort};
+
 #[path = "terminal_appearance/fixtures.rs"]
 mod fixtures;
 
@@ -19,19 +21,19 @@ use crossterm::event::MouseButton;
 use fixtures::{
     SceneFixture, SnapshotCell, load_all_scenes, load_scene, snapshot_cells, snapshot_texts,
 };
+use mote::clients::tui::composer::KeyStroke;
+use mote::clients::tui::input::{PointerInput, PointerKind};
+use mote::clients::tui::{
+    Alignment, Attributes, Border, CaptureSink, Color, InputEvent, LoopConfig, ManualClock,
+    Padding, Palette, QueueInput, RatatuiSink, ResolvedStyle, Rule, SharedQueueInput, Span,
+    StyledBlock, StyledLine, Token, TraceEntry, TypedTraceEntry, WriteKind, layout_styled_line,
+    layout_styled_lines, run_terminal, tokens, wrap_styled_line,
+};
 use mote::contracts::{
     Call, ChildCallRecord, Entry, LiveEvent, Outcome, Page, Phase, Pos, Preview, Record, Reply,
     ResultOf, Snapshot, Status,
 };
 use mote::extensions::host;
-use mote::terminal::frontend::composer::KeyStroke;
-use mote::terminal::frontend::input::{PointerInput, PointerKind};
-use mote::terminal::{
-    Alignment, Attached, Attributes, Border, CaptureSink, Color, InputEvent, LoopConfig,
-    ManualClock, Padding, Palette, QueueInput, RatatuiSink, ResolvedStyle, Rule, SessionPort,
-    SharedQueueInput, Span, StyledBlock, StyledLine, Token, TraceEntry, TypedTraceEntry, WriteKind,
-    layout_styled_line, layout_styled_lines, run_terminal, tokens, wrap_styled_line,
-};
 use serde_json::{Value, json};
 
 use fixtures::styled_symbols;
@@ -76,7 +78,7 @@ struct ScriptSource {
     events: VecDeque<LiveEvent>,
 }
 
-impl mote::terminal::LiveSource for ScriptSource {
+impl mote::clients::port::LiveSource for ScriptSource {
     fn recv(&mut self) -> mote::contracts::Pending<'_, Option<LiveEvent>> {
         if let Some(event) = self.events.pop_front() {
             return Box::pin(async move { Some(event) });
@@ -411,13 +413,13 @@ fn styled_api_layouts_alignment_padding_borders_separators_and_palette_seam() {
     ));
     // Every decorated row is exactly the requested width.
     for line in &laid {
-        assert_eq!(mote::terminal::display_width(&line.plain_text()), 9);
+        assert_eq!(mote::clients::tui::display_width(&line.plain_text()), 9);
     }
     // Degenerate widths still clip/border without exceeding the box.
     for narrow in 1..=2 {
         for line in &block.layout(narrow) {
             assert_eq!(
-                mote::terminal::display_width(&line.plain_text()),
+                mote::clients::tui::display_width(&line.plain_text()),
                 narrow,
                 "narrow block width {narrow}: {line:?}"
             );
@@ -440,7 +442,7 @@ fn wrappers_and_snapshots_handle_graphemes_wide_emoji_clipping_and_styles() {
     );
     for row in &wrapped {
         assert!(
-            mote::terminal::display_width(&row.plain_text()) <= 3,
+            mote::clients::tui::display_width(&row.plain_text()) <= 3,
             "wrapped row fits width 3: {row:?}"
         );
     }
@@ -585,7 +587,10 @@ async fn semantic_spans_flow_through_live_commits_and_expanded_replay() {
     assert_eq!(run.plain.len(), run.typed.len());
     for (plain, typed) in run.plain.iter().zip(&run.typed) {
         assert_eq!(plain.kind, typed.kind);
-        assert_eq!(plain.lines, mote::terminal::to_plain_lines(&typed.lines));
+        assert_eq!(
+            plain.lines,
+            mote::clients::tui::to_plain_lines(&typed.lines)
+        );
     }
     let committed_typed: Vec<StyledLine> = run
         .typed
@@ -1054,7 +1059,7 @@ async fn pointer_geometry_maps_multispan_wrapped_rows_to_semantic_targets() {
     let pointer = load_scene("pointer_scene");
     let (probe_run, _probe_host) = run_capture_scene(&pointer, Vec::new()).await;
     let probe = last_live_styled(&probe_run);
-    let plain = mote::terminal::to_plain_lines(&probe);
+    let plain = mote::clients::tui::to_plain_lines(&probe);
     let second_row = plain
         .iter()
         .position(|line| line.contains("second target"))

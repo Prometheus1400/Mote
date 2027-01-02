@@ -27,13 +27,13 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::contracts::CancelToken;
-use crate::effort::EffortChoice;
 use crate::paths::AppPaths;
 use crate::providers::ANTHROPIC_CONNECTION_ID;
 use crate::providers::auth::{
     AccountRecord, AccountSignOut, AccountSource, AccountState, AuthFailure, FailureClass,
     ModelDiscovery, PrivateApiKeyStore, SiwcBackend, classify_siwc,
 };
+use crate::providers::effort::EffortChoice;
 use crate::providers::endpoints::Endpoints;
 use crate::providers::opencode_go::{
     GoModelDiscovery, GoModelSpec, HttpGoDiscovery, NoopGoDiscovery,

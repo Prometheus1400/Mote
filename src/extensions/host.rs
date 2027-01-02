@@ -77,6 +77,8 @@ use validate::{command_words, only_fields, table_string_field};
 mod values;
 use values::{json_as_array, json_to_lua, lua_to_json, mark_array, null_sentinel};
 
+use crate::clients::tui::graphics::Cell as ImageCell;
+use crate::clients::tui::shown::Shown;
 use crate::commands::{
     BuiltinHandlers, CommandRegistry, CommandTarget, PluginCommand, PluginCommandRunner,
     PluginDispatcher, command_complete_export, command_handler_export, effort_badge,
@@ -90,17 +92,15 @@ use crate::contracts::{
     ReplyData, ResultOf, TokenEstimator, ToolImagesRef, ViewActionRegistration, ViewData,
     ViewRegistration, ViewSnapshot, ViewWhen,
 };
-use crate::effort::{EffortChoice, EffortSupport};
 use crate::extensions::host::prompt::PromptContributor;
 use crate::extensions::process::{self, Process};
+use crate::extensions::repositories::{Pin, PluginPaths, Repo};
+use crate::extensions::runtime::{
+    CallbackKind, HostHandle, HostServices, InvokeRequest, VmOwner, spawn_owner,
+};
 use crate::extensions::settings;
 use crate::extensions::{RoleChoice, assets, resolve_role};
-#[cfg(test)]
-use crate::plugins;
-use crate::plugins::{Pin, PluginPaths, Repo};
-use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest, VmOwner, spawn_owner};
-use crate::terminal::frontend::graphics::Cell as ImageCell;
-use crate::terminal::frontend::shown::Shown;
+use crate::providers::effort::{EffortChoice, EffortSupport};
 use failure::{fault_err, fault_in};
 
 /// Exclusive-role names a registration can fill. `mote.extensions.use(role, owner)`
@@ -1504,9 +1504,9 @@ struct NotifyWindow {
 const UI_HELPER_MAX_WIDTH: usize = u16::MAX as usize;
 const UI_HELPER_MAX_TAB_WIDTH: usize = 32;
 
-fn ui_parse_spans(value: &Value) -> mlua::Result<Vec<crate::terminal::frontend::styled::Span>> {
+fn ui_parse_spans(value: &Value) -> mlua::Result<Vec<crate::clients::tui::styled::Span>> {
     let json = lua_to_json(value).map_err(runtime_err)?;
-    crate::terminal::frontend::views::parse_spans_input(&json).map_err(runtime_err)
+    crate::clients::tui::views::parse_spans_input(&json).map_err(runtime_err)
 }
 
 fn ui_width(value: Option<f64>, default: usize) -> usize {
@@ -1528,14 +1528,14 @@ fn ui_width(value: Option<f64>, default: usize) -> usize {
 fn ui_token_option(
     tokens: Option<&Table>,
     key: &str,
-    fallback: crate::terminal::frontend::styled::Token,
-) -> mlua::Result<crate::terminal::frontend::styled::Token> {
+    fallback: crate::clients::tui::styled::Token,
+) -> mlua::Result<crate::clients::tui::styled::Token> {
     let Some(tokens) = tokens else {
         return Ok(fallback);
     };
     match tokens.get::<Value>(key)? {
         Value::Nil => Ok(fallback),
-        Value::String(token) => Ok(crate::terminal::frontend::styled::Token::new(
+        Value::String(token) => Ok(crate::clients::tui::styled::Token::new(
             token.to_str()?.to_string(),
         )),
         _ => Err(runtime_err(format!(
@@ -1547,15 +1547,15 @@ fn ui_token_option(
 fn ui_optional_token_option(
     tokens: Option<&Table>,
     key: &str,
-    fallback: Option<crate::terminal::frontend::styled::Token>,
-) -> mlua::Result<Option<crate::terminal::frontend::styled::Token>> {
+    fallback: Option<crate::clients::tui::styled::Token>,
+) -> mlua::Result<Option<crate::clients::tui::styled::Token>> {
     let Some(tokens) = tokens else {
         return Ok(fallback);
     };
     match tokens.get::<Value>(key)? {
         Value::Nil => Ok(fallback),
         Value::Boolean(false) => Ok(None),
-        Value::String(token) => Ok(Some(crate::terminal::frontend::styled::Token::new(
+        Value::String(token) => Ok(Some(crate::clients::tui::styled::Token::new(
             token.to_str()?.to_string(),
         ))),
         _ => Err(runtime_err(format!(
@@ -1566,8 +1566,8 @@ fn ui_optional_token_option(
 
 fn ui_diff_style_options(
     options: Option<&Table>,
-) -> mlua::Result<(bool, usize, crate::terminal::frontend::styled::DiffRowStyle)> {
-    let mut style = crate::terminal::frontend::styled::DiffRowStyle::default();
+) -> mlua::Result<(bool, usize, crate::clients::tui::styled::DiffRowStyle)> {
+    let mut style = crate::clients::tui::styled::DiffRowStyle::default();
     let Some(options) = options else {
         return Ok((false, 2, style));
     };
@@ -1601,10 +1601,7 @@ fn ui_diff_style_options(
     Ok((final_closes, tab_width, style))
 }
 
-fn ui_spans_to_lua(
-    lua: &Lua,
-    spans: &[crate::terminal::frontend::styled::Span],
-) -> mlua::Result<Value> {
+fn ui_spans_to_lua(lua: &Lua, spans: &[crate::clients::tui::styled::Span]) -> mlua::Result<Value> {
     let array = lua.create_table()?;
     for (index, span) in spans.iter().enumerate() {
         let item = lua.create_table()?;
@@ -1641,7 +1638,7 @@ fn ui_spans_to_lua(
 
 fn ui_span_rows_to_lua(
     lua: &Lua,
-    rows: &[Vec<crate::terminal::frontend::styled::Span>],
+    rows: &[Vec<crate::clients::tui::styled::Span>],
 ) -> mlua::Result<Value> {
     let array = lua.create_table()?;
     for (index, row) in rows.iter().enumerate() {
@@ -3188,7 +3185,7 @@ fn runtime_err(message: impl std::fmt::Display) -> mlua::Error {
 /// request resolves to; `pending` is an unconfirmed save; `support` is
 /// `levels`, `fixed`, `unsupported` or `unknown`.
 fn effort_status_json(status: &crate::contracts::EffortStatus) -> JsonValue {
-    let labels = |levels: &[crate::effort::EffortLevel]| -> Vec<String> {
+    let labels = |levels: &[crate::providers::effort::EffortLevel]| -> Vec<String> {
         levels
             .iter()
             .map(|level| effort_choice_label(EffortChoice::Level(*level)))
@@ -3674,7 +3671,7 @@ fn make_mote_table(
     mote.raw_set("json", json_table.clone())?;
     {
         let shared = ctx.shared.clone();
-        crate::sqlite::install(lua, &mote, move |lua| {
+        crate::extensions::sqlite::install(lua, &mote, move |lua| {
             let services = shared.services_for(lua);
             services.and_then(|services| {
                 services
@@ -3795,9 +3792,9 @@ fn make_mote_table(
     mote.raw_set("null", null_sentinel(lua)?)?;
 
     match home_source {
-        HomeSource::Environment => crate::context::install_api(lua, &mote)?,
+        HomeSource::Environment => crate::agent::context::install_api(lua, &mote)?,
         HomeSource::Explicit(home) => {
-            crate::context::install_api_with_home(lua, &mote, home.clone())?
+            crate::agent::context::install_api_with_home(lua, &mote, home.clone())?
         }
     }
     let home = match home_source {
@@ -5470,7 +5467,7 @@ return {
         let repo = dir.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         if !manifest.is_empty() {
-            write_file(&repo, plugins::MANIFEST, manifest);
+            write_file(&repo, crate::extensions::repositories::MANIFEST, manifest);
         }
         for (path, source) in files {
             let path = repo.join(path);
@@ -8615,7 +8612,7 @@ mote.extensions.export("probe", {
                 loaded.host.cancel_token(),
                 Arc::new(CharEstimator),
             );
-            services.appender = Some(crate::context::fn_appender(move |_| {
+            services.appender = Some(crate::agent::context::fn_appender(move |_| {
                 let fault = fault.clone();
                 Box::pin(async move { Err(fault) })
             }));
@@ -9280,7 +9277,9 @@ mod effort_api_tests {
     use crate::contracts::{
         EffortChange, EffortControl, EffortState, EffortStatus, Pending, ResultOf,
     };
-    use crate::effort::{EffortChoice, EffortLevel, EffortSupport, NativeEffort, ResolvedEffort};
+    use crate::providers::effort::{
+        EffortChoice, EffortLevel, EffortSupport, NativeEffort, ResolvedEffort,
+    };
 
     struct Recorder {
         sets: std::sync::Mutex<Vec<EffortChoice>>,

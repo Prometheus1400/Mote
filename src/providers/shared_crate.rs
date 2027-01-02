@@ -71,8 +71,8 @@ use crate::contracts::{
     ModelError, Outcome, Pending, Preview, ProviderMetadata, ProviderReplay, READ_TIMEOUT_CODE,
     Reply, Request, ResultOf, Source, Stop, ToolPreview, Usage,
 };
-use crate::effort::{EffortLevel, NativeEffort, ResolvedEffort};
 use crate::images;
+use crate::providers::effort::{EffortLevel, NativeEffort, ResolvedEffort};
 
 use super::endpoints::Endpoint;
 use super::transport::is_silence;
@@ -185,11 +185,11 @@ fn genai_request(
 }
 
 /// Exact Anthropic models whose requests use adaptive thinking with
-/// `output_config.effort`. Mirrors the effort table in `crate::effort`.
+/// `output_config.effort`. Mirrors the effort table in `crate::providers::effort`.
 const ADAPTIVE_EFFORT_MODELS: [&str; 2] = ["claude-opus-4-6", "claude-sonnet-4-6"];
 
 /// Exact models that take a legacy explicit `budget_tokens` thinking
-/// block. Mirrors the budget rows in `crate::effort`.
+/// block. Mirrors the budget rows in `crate::providers::effort`.
 const LEGACY_BUDGET_MODELS: [&str; 4] = [
     "claude-opus-4-5",
     "claude-opus-4-5-20251101",
@@ -1383,7 +1383,7 @@ pub fn classify_genai_error(error: &genai::Error) -> ModelError {
     let mut classified = classify_genai_kind(error);
     if let Some(headers) = error.headers() {
         let header = |name| headers.get(name).and_then(|value| value.to_str().ok());
-        classified.retry_after = crate::retry::server_delay(
+        classified.retry_after = crate::agent::model_retry::server_delay(
             header("retry-after-ms"),
             header("retry-after"),
             std::time::SystemTime::now(),
@@ -3101,8 +3101,8 @@ mod tests {
     // that replays scripted SSE bodies and records each request body. No
     // real service, credential or network route is involved.
 
-    use crate::effort::EffortChoice;
     use crate::providers::EffortRoute;
+    use crate::providers::effort::EffortChoice;
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::time::Duration;

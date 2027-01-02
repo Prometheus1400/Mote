@@ -6,20 +6,20 @@
 use crate::jsonl;
 use crate::scripted::Resolver;
 
-use mote::headless::PreparedRoute;
+use mote::clients::local::PreparedRoute;
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::Ordering},
     time::Duration,
 };
 
-use mote::contracts::{Call, Event, Limits, Model, ModelResolver, TurnId};
-use mote::headless::{PersistentConfig, PersistentHeadless};
-use mote::terminal::frontend::theme::ColorCapability;
-use mote::terminal::{
+use mote::clients::local::{LocalClient, LocalConfig};
+use mote::clients::tui::theme::ColorCapability;
+use mote::clients::tui::{
     CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, TraceEntry,
     TypedTraceEntry, WriteKind, display_width, run_terminal_with_theme,
 };
+use mote::contracts::{Call, Event, Limits, Model, ModelResolver, TurnId};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -90,7 +90,7 @@ impl Fixture {
         &self,
         model: Arc<QueueModel>,
         init: Option<PathBuf>,
-    ) -> Arc<PersistentHeadless> {
+    ) -> Arc<LocalClient> {
         let events: Arc<Mutex<Vec<(TurnId, Event)>>> = Arc::new(Mutex::new(Vec::new()));
         let observe = {
             let events = Arc::clone(&events);
@@ -98,7 +98,7 @@ impl Fixture {
                 events.lock().unwrap().push((turn, event));
             }) as mote::contracts::Observe
         };
-        Arc::new(PersistentHeadless::new(PersistentConfig {
+        Arc::new(LocalClient::new(LocalConfig {
             init: Some(init_band(&self.store_root, init)),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
@@ -118,7 +118,7 @@ impl Fixture {
         }))
     }
 
-    fn headless(&self, model: Arc<QueueModel>) -> Arc<PersistentHeadless> {
+    fn headless(&self, model: Arc<QueueModel>) -> Arc<LocalClient> {
         self.headless_with_init(model, None)
     }
 }
@@ -208,7 +208,7 @@ fn loop_config(width: u16, height: u16) -> LoopConfig {
 }
 
 async fn replay_at(
-    headless: &Arc<PersistentHeadless>,
+    headless: &Arc<LocalClient>,
     width: u16,
     height: u16,
 ) -> (Vec<String>, Vec<TraceEntry>) {
@@ -223,7 +223,7 @@ async fn replay_at(
 }
 
 async fn replay_at_typed(
-    headless: &Arc<PersistentHeadless>,
+    headless: &Arc<LocalClient>,
     width: u16,
     height: u16,
     settled_markers: &[&str],
@@ -541,7 +541,7 @@ fn script_spacing_turn(model: &QueueModel) {
 
 fn latest_typed_live(
     typed: &[TypedTraceEntry],
-) -> Option<Vec<mote::terminal::frontend::styled::StyledLine>> {
+) -> Option<Vec<mote::clients::tui::styled::StyledLine>> {
     typed
         .iter()
         .rev()
@@ -549,13 +549,13 @@ fn latest_typed_live(
         .map(|entry| entry.lines.clone())
 }
 
-fn is_unpainted_blank(line: &mote::terminal::frontend::styled::StyledLine) -> bool {
+fn is_unpainted_blank(line: &mote::clients::tui::styled::StyledLine) -> bool {
     line.plain_text().is_empty()
         && line.background.is_none()
         && line.spans.iter().all(|span| span.background.is_none())
 }
 
-fn is_painted_band(line: &mote::terminal::frontend::styled::StyledLine) -> bool {
+fn is_painted_band(line: &mote::clients::tui::styled::StyledLine) -> bool {
     line.background
         .as_ref()
         .is_some_and(|token| token.as_str() == "message.userBackground")

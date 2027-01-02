@@ -8,8 +8,8 @@
 //! model service is involved.
 
 use mote::contracts::{Entry, Limits, Message, Request};
-use mote::effort::{EffortChoice, EffortLevel, EffortSupport, ResolvedEffort};
 use mote::providers::catalog::{API_KEY_CONNECTION_ID, OPENCODE_GO_CONNECTION_ID};
+use mote::providers::effort::{EffortChoice, EffortLevel, EffortSupport, ResolvedEffort};
 use mote::providers::openai::OpenAiDecoder;
 use mote::providers::opencode_go::{DEEPSEEK_V4_1_FLASH_MODEL_ID, GoCatalog, OpenCodeGoDecoder};
 use mote::providers::shared_crate::to_genai_chat_request;

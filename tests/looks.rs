@@ -3,10 +3,12 @@
 //! directory outside the Mote tree, made of `init.lua` and subfolders, which
 //! uses only the public API. Scripted model only; no provider, no network.
 
+use mote::clients::port::SessionPort;
+
 use crate::jsonl;
 use crate::scripted::{Attempt, Gate, QueueModel, Resolver, Scripted, reply};
 
-use mote::headless::PreparedRoute;
+use mote::clients::local::PreparedRoute;
 use std::{
     future::Future,
     path::{Path, PathBuf},
@@ -14,15 +16,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mote::contracts::{Call, Limits, Model, ModelResolver, Preview, ResultOf};
-use mote::headless::{PersistentConfig, PersistentHeadless};
-use mote::terminal::frontend::composer::KeyStroke;
-use mote::terminal::frontend::styled::StyledLine;
-use mote::terminal::frontend::theme::ColorCapability;
-use mote::terminal::{
-    CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SessionPort, SharedQueueInput,
-    TypedTraceEntry, WriteKind, run_terminal_with_theme,
+use mote::clients::local::{LocalClient, LocalConfig};
+use mote::clients::tui::composer::KeyStroke;
+use mote::clients::tui::styled::StyledLine;
+use mote::clients::tui::theme::ColorCapability;
+use mote::clients::tui::{
+    CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, TypedTraceEntry,
+    WriteKind, run_terminal_with_theme,
 };
+use mote::contracts::{Call, Limits, Model, ModelResolver, Preview, ResultOf};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -189,7 +191,7 @@ impl Fixture {
     }
 
     /// A headless core whose `init.lua` names `specs`.
-    fn headless(&self, specs: &[PathBuf]) -> Arc<PersistentHeadless> {
+    fn headless(&self, specs: &[PathBuf]) -> Arc<LocalClient> {
         let entries: Vec<String> = specs
             .iter()
             .map(|spec| format!("{{ name = {} }}", json!(spec.to_string_lossy())))
@@ -200,7 +202,7 @@ impl Fixture {
         let observe = Arc::new(|_turn: mote::contracts::TurnId, _event: mote::contracts::Event| {})
             as mote::contracts::Observe;
         Arc::new(
-            PersistentHeadless::new(PersistentConfig {
+            LocalClient::new(LocalConfig {
                 init: Some(jsonl::init(&store_root, Some(user))),
                 home: Some(self.path("home")),
                 store_root,
@@ -222,7 +224,7 @@ impl Fixture {
         )
     }
 
-    async fn open(&self, specs: &[PathBuf]) -> Arc<PersistentHeadless> {
+    async fn open(&self, specs: &[PathBuf]) -> Arc<LocalClient> {
         let hl = self.headless(specs);
         within(hl.create("s1")).await.unwrap();
         let problems: Vec<_> = hl
@@ -245,7 +247,7 @@ async fn within<F: Future>(future: F) -> F::Output {
         .expect("deadlock guard expired")
 }
 
-fn turn(hl: &Arc<PersistentHeadless>, text: &str) -> tokio::task::JoinHandle<ResultOf<()>> {
+fn turn(hl: &Arc<LocalClient>, text: &str) -> tokio::task::JoinHandle<ResultOf<()>> {
     let hl = Arc::clone(hl);
     let text = text.to_string();
     tokio::spawn(async move { hl.turn(text).await })
@@ -289,7 +291,7 @@ struct Terminal {
 }
 
 impl Terminal {
-    fn start(hl: &Arc<PersistentHeadless>) -> Terminal {
+    fn start(hl: &Arc<LocalClient>) -> Terminal {
         let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
         let sink = CaptureSink::new(clock.clone());
         let typed = sink.typed_trace_handle();

@@ -1723,7 +1723,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn codemode_children_keep_caller_turn_and_tool_ancestry() {
-        let capture = crate::runtime::test_capture::global();
+        let capture = crate::extensions::runtime::test_capture::global();
         let turn = tracing::info_span!("turn", codemode_test = "turn");
         let tool = turn.in_scope(|| tracing::info_span!("tool", codemode_test = "tool"));
         let handler: Handler = Arc::new(|call: Call, _ctx: ToolContext| {

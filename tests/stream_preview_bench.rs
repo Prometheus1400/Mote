@@ -12,12 +12,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use mote::clients::local::{LocalClient, LocalConfig, PreparedRoute};
+use mote::clients::tui::{
+    InputEvent, LoopConfig, OutputSink, SharedQueueInput, SystemClock, run_terminal,
+};
 use mote::contracts::{
     CancelToken, Event, Limits, Model, ModelError, ModelResolver, Pending, Preview, Reply, Request,
-};
-use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute};
-use mote::terminal::{
-    InputEvent, LoopConfig, OutputSink, SharedQueueInput, SystemClock, run_terminal,
 };
 use tempfile::TempDir;
 use tokio::sync::watch;
@@ -280,7 +280,7 @@ async fn run(
         Event::Failed(fault) => panic!("the turn failed: {fault:?}"),
         _ => {}
     });
-    let client = Arc::new(PersistentHeadless::new(PersistentConfig {
+    let client = Arc::new(LocalClient::new(LocalConfig {
         init: Some(init),
         home: Some(home),
         store_root: store.path().to_path_buf(),

@@ -11,13 +11,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use mote::clients::json::protocol::Line;
+use mote::clients::json::server::{ServeError, Work, serve};
+use mote::clients::local::{LocalClient, LocalConfig, PreparedRoute};
+use mote::clients::port::SessionPort;
 use mote::contracts::{
     CancelToken, Fault, Limits, Model, ModelError, Pending, Preview, ProviderReplay, Reply,
     Request, Stop,
 };
-use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute};
-use mote::remote::{Line, ServeError, Work, serve};
-use mote::terminal::SessionPort;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -107,13 +108,13 @@ impl Write for Lines {
 async fn scripted_session(
     answers: Vec<Answer>,
     session: Option<&str>,
-) -> (tempfile::TempDir, Arc<PersistentHeadless>) {
+) -> (tempfile::TempDir, Arc<LocalClient>) {
     let root = tempfile::tempdir().unwrap();
     let path = |name: &str| -> PathBuf { root.path().join(name) };
     for dir in ["work", "store", "home"] {
         std::fs::create_dir_all(path(dir)).unwrap();
     }
-    let headless = Arc::new(PersistentHeadless::new(PersistentConfig {
+    let headless = Arc::new(LocalClient::new(LocalConfig {
         init: Some(jsonl::init(&path("store"), None)),
         home: Some(path("home")),
         store_root: path("store"),
@@ -139,7 +140,7 @@ async fn scripted_session(
 
 struct Driven {
     _root: tempfile::TempDir,
-    headless: Arc<PersistentHeadless>,
+    headless: Arc<LocalClient>,
     requests: Option<mpsc::Sender<String>>,
     lines: mpsc::UnboundedReceiver<Value>,
     stop: Option<oneshot::Sender<()>>,

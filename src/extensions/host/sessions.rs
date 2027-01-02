@@ -1,5 +1,5 @@
 //! `mote.session`: sessions in other Mote processes, for plugins. The work is
-//! in [`crate::remote::client`]; this turns it into Lua.
+//! in [`crate::clients::json::client`]; this turns it into Lua.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -13,10 +13,10 @@ use super::{
     DELAY_MAX_MS, PluginCtx, call_back, exit_json, failure::fault_as, failure::fault_err,
     json_to_lua, runtime_err,
 };
+use crate::clients::json::client::{self, Client, Ending, Outcome, Program, Told, TurnEnd};
+use crate::clients::tui::shown::{Shown, ShownAs};
+use crate::clients::tui::styled::SemanticToken;
 use crate::contracts::{ControlReply, Fault, LiveEvent, Pending, Pos, ResultOf};
-use crate::remote::client::{self, Client, Ending, Outcome, Program, Told, TurnEnd};
-use crate::terminal::frontend::shown::{Shown, ShownAs};
-use crate::terminal::frontend::styled::SemanticToken;
 
 /// What a plugin may choose for a new run. What it leaves out is the same as
 /// in the open session.

@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mote::terminal::{
+use mote::clients::tui::{
     CaptureSink, Clock, InputEvent, LoopConfig, SharedQueueInput, StatusReport, StyledLine,
     SystemClock, TypedTraceEntry, WriteKind, run_terminal,
 };

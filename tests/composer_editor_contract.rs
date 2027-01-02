@@ -2,13 +2,13 @@
 //! deferred keys, a menu that stays dismissed, turn, draft and row facts in
 //! its input, and a presentation it controls. Offline, with small editors.
 
-use mote::extensions::host::{self, Loaded};
-use mote::terminal::StyledLine;
-use mote::terminal::frontend::composer::{
+use mote::clients::tui::StyledLine;
+use mote::clients::tui::composer::{
     Composer, ComposerFrame, ComposerPresentation, EditorPresentation, KeyStroke, RouteContext,
     RouteOutcome,
 };
-use mote::terminal::frontend::styled::{Caret, Padding};
+use mote::clients::tui::styled::{Caret, Padding};
+use mote::extensions::host::{self, Loaded};
 use serde_json::json;
 
 /// `f1` begins a group and deletes the draft, `f2` ends the group, `f3`

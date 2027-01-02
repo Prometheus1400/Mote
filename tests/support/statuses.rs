@@ -3,8 +3,8 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
+use mote::clients::tui::{ProgramStatus, StatusReport};
 use mote::contracts::WaitKind;
-use mote::terminal::{ProgramStatus, StatusReport};
 
 pub fn name(report: StatusReport) -> &'static str {
     match report {

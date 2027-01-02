@@ -1,7 +1,7 @@
 # Mote's visual language
 
 This is what Mote draws with no UI plugin loaded. It is Rust
-(`src/frontend/native.rs`) and needs no Lua. Plugins replace it surface by
+(`src/clients/tui/native.rs`) and needs no Lua. Plugins replace it surface by
 surface through the public `mote.ui.register_*` hooks.
 
 ## Principles

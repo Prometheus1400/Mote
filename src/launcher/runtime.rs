@@ -15,13 +15,12 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tracing::Instrument;
 
-use mote::context_usage::WindowSource;
+use mote::clients::local::{PreparedRoute, ProviderActions};
+use mote::clients::port::provider::{LoginChoice, ProviderActionReply};
 use mote::contracts::{
     CancelToken, Fault, Model, ModelAddress, ModelError, ModelResolver, Pending, Reply, Request,
     ResultOf, Stop,
 };
-use mote::effort::EffortChoice;
-use mote::headless::{PreparedRoute, ProviderActions};
 use mote::providers::auth::{
     AccountRecord, AccountSignOut, AccountSource, AccountState, AuthFailure, ModelDiscovery,
     TokenRefresher,
@@ -31,6 +30,7 @@ use mote::providers::catalog::{
     API_KEY_CONNECTION_ID, BuiltinConnection, CHATGPT_CONNECTION_ID, CatalogError,
     ConfiguredCatalog, OPENAI_PROVIDER,
 };
+use mote::providers::effort::EffortChoice;
 use mote::providers::endpoints::{Endpoint, EndpointApi, EndpointDecoder, Endpoints};
 use mote::providers::key_command::KeyCommands;
 use mote::providers::opencode_go::{
@@ -43,7 +43,7 @@ use mote::providers::{
     ANTHROPIC_CONNECTION_ID, AuthError, ConnectionKind, Credential, CredentialSource,
     DecodeSession, EncodedRequest, ProviderDecoder, ResolvedModel, Transport,
 };
-use mote::terminal::frontend::picker::{LoginChoice, ProviderActionReply};
+use mote::session::usage::WindowSource;
 
 use super::{ClientDeps, RouteTrace, finish};
 

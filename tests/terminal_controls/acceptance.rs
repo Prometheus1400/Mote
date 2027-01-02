@@ -1,5 +1,5 @@
 //! Phase 3D acceptance (independent): the real terminal loop over
-//! the real `PersistentHeadless` session port must agree with the
+//! the real `LocalClient` session port must agree with the
 //! headless client on history, outcomes, and closure — including
 //! each Phase 2 `init.lua` replacement, save-failure exit, live
 //! interruption without replay, and a true shutdown + reopen that
@@ -14,23 +14,23 @@
 //! polls on observable state (`yield_now`, never sleeps) under the
 //! parent fixture's deadlock guard.
 
-use mote::headless::PreparedRoute;
+use mote::clients::local::PreparedRoute;
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::Ordering},
     time::Duration,
 };
 
+use mote::clients::local::{LocalClient, LocalConfig};
 use mote::contracts::{
     Call, Entry, Fault, Limits, Message, Model, ModelResolver, Page, Phase, Record, Request,
     ResultOf, Snapshot,
 };
-use mote::headless::{PersistentConfig, PersistentHeadless};
 use serde_json::{Value, json};
 
 use super::{Attempt, Fixture, Gate, QueueModel, Resolver, session_records, turn_ok, within};
 use crate::scripted::reply;
-use mote::terminal::{
+use mote::clients::tui::{
     CaptureSink, Clock, Effect, InputEvent, LoopConfig, ManualClock, PagePurpose, PageToken,
     SharedQueueInput, TerminalCore, TraceEntry, WriteKind, run_terminal,
 };
@@ -259,7 +259,7 @@ struct TerminalRun {
     records: Vec<Value>,
     requests: Vec<Request>,
     committed: Vec<String>,
-    headless: Arc<PersistentHeadless>,
+    headless: Arc<LocalClient>,
 }
 
 /// Run the README scenario by typing into the real terminal loop
@@ -714,9 +714,9 @@ async fn terminal_save_failure_exits_cleanly_with_error() {
 
 /// The parent fixture's headless is typed to `QueueModel`; build the
 /// same configuration directly for the gated model.
-fn gated_headless(fx: &Fixture, model: Arc<QueueModel>) -> Arc<PersistentHeadless> {
+fn gated_headless(fx: &Fixture, model: Arc<QueueModel>) -> Arc<LocalClient> {
     let observe: mote::contracts::Observe = Arc::new(|_turn, _event| {});
-    Arc::new(PersistentHeadless::new(PersistentConfig {
+    Arc::new(LocalClient::new(LocalConfig {
         init: Some(super::jsonl::init(&fx.store_root, None)),
         home: Some(fx.home.clone()),
         store_root: fx.store_root.clone(),

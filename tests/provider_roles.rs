@@ -15,7 +15,7 @@ use serde_json::Value;
 fn resolved(provider: &str, connection_id: &str, model_id: &str) -> ResolvedModel {
     ResolvedModel {
         alias: "wire-test".into(),
-        effort_support: mote::effort::EffortSupport::Unknown,
+        effort_support: mote::providers::effort::EffortSupport::Unknown,
         model_id: model_id.into(),
         connection_id: connection_id.into(),
         kind: ConnectionKind::ApiKey,

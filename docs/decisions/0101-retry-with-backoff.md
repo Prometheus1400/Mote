@@ -24,7 +24,7 @@ Alternatives:
 
 - Three attempts, as Pi does, give up after about 6 seconds. Claude Code makes up to 10, which can hold a turn for minutes without telling the user anything new.
 - Without a row, the native look stays as 0089 drew it, but a waiting turn cannot be told from a stuck one.
-- A configurable policy has no asker yet. The numbers are in one place, `RetryPolicy::DEFAULT` in [`src/retry.rs`](../../src/retry.rs).
+- A configurable policy has no asker yet. The numbers are in one place, `RetryPolicy::DEFAULT` in [`src/agent/model_retry.rs`](../../src/agent/model_retry.rs).
 
 ## Consequences
 

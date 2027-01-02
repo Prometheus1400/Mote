@@ -7,11 +7,13 @@
 //! `codex-rs/tui/src/tui/scrollback.rs`). The emulator adds resize
 //! reflow and cursor-relative clearing regressions for Mote.
 
+use mote::clients::port::{Attached, SessionPort};
+
 use mote::contracts::UserText;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
-use mote::terminal::{
+use mote::clients::tui::{
     Attributes, Caret, Color, OutputSink, Palette, RatatuiSink, ResolvedStyle, Span, StyledLine,
     Token, tokens, wrap_styled_line,
 };
@@ -778,13 +780,12 @@ fn spinner_row(spinner: &str) -> StyledLine {
 
 use std::time::Duration;
 
+use mote::clients::tui::{
+    ColorCapability, LoopConfig, ManualClock, QueueInput, run_terminal_with_theme,
+};
 use mote::commands::CommandDefinition;
 use mote::contracts::{
     ControlReply, Fault, InvokeOutcome, Page, Pending, Pos, ResultOf, SessionId, TurnId,
-};
-use mote::terminal::{
-    Attached, ColorCapability, LoopConfig, ManualClock, QueueInput, SessionPort,
-    run_terminal_with_theme,
 };
 
 const SHOW_CURSOR: &str = "\x1b[?25h";
@@ -972,7 +973,7 @@ struct RecordsPort(Vec<mote::contracts::Record>);
 
 struct NoLive;
 
-impl mote::terminal::frontend::session_port::LiveSource for NoLive {
+impl mote::clients::port::LiveSource for NoLive {
     fn recv(&mut self) -> Pending<'_, Option<mote::contracts::LiveEvent>> {
         Box::pin(async { None })
     }
@@ -1114,7 +1115,7 @@ fn shell_records() -> Vec<mote::contracts::Record> {
 
 /// Run the real loop with `inputs` over a scripted record list, feed every
 /// emitted byte through the VT emulator, and return its visible text.
-async fn emulated_transcript(inputs: Vec<mote::terminal::InputEvent>) -> String {
+async fn emulated_transcript(inputs: Vec<mote::clients::tui::InputEvent>) -> String {
     let writer = SharedWriter::default();
     let sink = RatatuiSink::new_with_size(writer.clone(), 4, 60, 12).unwrap();
     let result = run_terminal_with_theme(
@@ -1128,7 +1129,7 @@ async fn emulated_transcript(inputs: Vec<mote::terminal::InputEvent>) -> String 
             tick_interval: Duration::from_millis(5),
         },
         None,
-        mote::terminal::frontend::theme::ColorCapability::Ansi256,
+        mote::clients::tui::theme::ColorCapability::Ansi256,
     )
     .await;
     assert!(result.is_ok(), "loop completes: {result:?}");
@@ -1137,8 +1138,8 @@ async fn emulated_transcript(inputs: Vec<mote::terminal::InputEvent>) -> String 
     term.main_text()
 }
 
-fn ctrl_o() -> mote::terminal::InputEvent {
-    mote::terminal::InputEvent::Key(mote::terminal::frontend::composer::KeyStroke::named(
+fn ctrl_o() -> mote::clients::tui::InputEvent {
+    mote::clients::tui::InputEvent::Key(mote::clients::tui::composer::KeyStroke::named(
         "ctrl+o", None,
     ))
 }
@@ -1249,7 +1250,7 @@ fn assert_screen(vt: &Emulated, live: &[&str], history_count: usize) {
 
 #[tokio::test]
 async fn the_cursor_follows_typing_in_the_composer() {
-    use mote::terminal::InputEvent;
+    use mote::clients::tui::InputEvent;
     let writer = SharedWriter::default();
     let sink = RatatuiSink::new_with_size(writer.clone(), 4, 60, 12).unwrap();
     let inputs = [
@@ -1269,7 +1270,7 @@ async fn the_cursor_follows_typing_in_the_composer() {
             tick_interval: Duration::from_millis(5),
         },
         None,
-        mote::terminal::frontend::theme::ColorCapability::Ansi256,
+        mote::clients::tui::theme::ColorCapability::Ansi256,
     )
     .await;
     assert!(result.is_ok(), "loop completes: {result:?}");

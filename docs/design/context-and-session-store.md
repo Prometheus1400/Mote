@@ -1,6 +1,6 @@
 # Context manager and session store
 
-Code: [`src/context.rs`](../../src/context.rs), [`src/prepare.rs`](../../src/prepare.rs), [`src/store.rs`](../../src/store.rs), [`bundled/context/`](../../bundled/context), [`bundled/store/`](../../bundled/store)
+Code: [`src/agent/context.rs`](../../src/agent/context.rs), [`src/agent/prepare.rs`](../../src/agent/prepare.rs), [`src/store/mod.rs`](../../src/store/mod.rs), [`bundled/context/`](../../bundled/context), [`bundled/store/`](../../bundled/store)
 
 The **store** keeps everything that happened. The **context manager** decides what the next request contains. They are [separate roles](../decisions/0002-separate-context-and-storage.md), and one plugin can fill both.
 
