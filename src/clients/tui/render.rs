@@ -366,7 +366,7 @@ impl Default for MessagePrefixes {
 /// Bundled marker of a message that a plugin sent to the agent.
 pub fn agent_message_prefix() -> Vec<StyledLine> {
     vec![StyledLine::new(vec![Span::new(
-        "◇ ",
+        format!("{}◇ ", super::native::GUTTER),
         Token::new(tokens::TEXT_MUTED),
     )])]
 }

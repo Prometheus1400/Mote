@@ -35,7 +35,7 @@ const BODY_INDENT_MIN_WIDTH: usize = 24;
 /// Bands keep their vertical padding from this width on.
 pub const BAND_VERTICAL_MIN_WIDTH: usize = 24;
 /// Gutter before the glyph: column 0 is empty, the glyph sits at column 1.
-const GUTTER: &str = " ";
+pub(crate) const GUTTER: &str = " ";
 /// Columns used by gutter, glyph and the space after it.
 const HEADER_LEAD: usize = 3;
 /// Collapsed body limits, from the specification's table.
@@ -859,12 +859,12 @@ mod tests {
         assert_eq!(
             plain(&rows),
             [
-                "◇ build ended",
-                "  1",
-                "  2",
-                "  3",
-                "  4",
-                "  … 1 more line (ctrl+o to expand)"
+                " ◇ build ended",
+                "   1",
+                "   2",
+                "   3",
+                "   4",
+                "   … 1 more line (ctrl+o to expand)"
             ]
         );
         assert_eq!(rows[0].spans[1].token.as_str(), tokens::TEXT_SECONDARY);
@@ -875,7 +875,7 @@ mod tests {
             tail: true,
         });
         let rows = agent_message_rows(&message, 60, &prefix, false);
-        assert_eq!(plain(&rows), ["◇ Build failed", "  a", "  b"]);
+        assert_eq!(plain(&rows), [" ◇ Build failed", "   a", "   b"]);
         assert_eq!(rows[0].spans[1].token.as_str(), tokens::ERROR);
     }
 
