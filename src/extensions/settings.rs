@@ -113,7 +113,9 @@ fn private_file() -> OpenOptions {
     options
 }
 
-fn lock(path: &Path) -> anyhow::Result<File> {
+/// Lock the file at `path`, creating it if needed, until the result is
+/// dropped. `None` means that someone else still held it after `wait`.
+pub(crate) fn lock_file(path: &Path, wait: Duration) -> anyhow::Result<Option<File>> {
     let file = private_file()
         .read(true)
         .write(true)
@@ -121,14 +123,17 @@ fn lock(path: &Path) -> anyhow::Result<File> {
         .truncate(false)
         .open(path)
         .with_context(|| format!("open '{}'", path.display()))?;
-    let deadline = Instant::now() + LOCK_WAIT;
+    let deadline = Instant::now() + wait;
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(file),
+            Ok(()) => return Ok(Some(file)),
             Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(2));
             }
-            Err(error) => anyhow::bail!("lock '{}': {error}", path.display()),
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => {
+                return Err(error).with_context(|| format!("lock '{}'", path.display()));
+            }
         }
     }
 }
@@ -153,7 +158,11 @@ pub fn update(
     })?;
     let stem = file_stem(owner);
     // The lock file stays: removing it would let two writers lock two files.
-    let _lock = lock(&directory.join(format!("{stem}.lock")))
+    let lock_path = directory.join(format!("{stem}.lock"));
+    let _lock = lock_file(&lock_path, LOCK_WAIT)
+        .and_then(|held| {
+            held.with_context(|| format!("lock '{}': still held", lock_path.display()))
+        })
         .map_err(|error| SettingsError::Failed(format!("{error:#}")))?;
     let mut values = read(root, owner)?;
     match value {
@@ -345,5 +354,16 @@ mod tests {
         let values = read(root.path(), "shared").unwrap();
         assert_eq!(values.len(), WRITES * 2 + 1, "{values:?}");
         assert!(["parent", "child"].contains(&values["contended"].as_str().unwrap()));
+    }
+
+    #[test]
+    fn a_held_lock_is_given_up_on_after_the_wait() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("guard");
+        let wait = Duration::from_millis(20);
+        let held = lock_file(&path, wait).unwrap().expect("nobody holds it");
+        assert!(lock_file(&path, wait).unwrap().is_none());
+        drop(held);
+        assert!(lock_file(&path, wait).unwrap().is_some());
     }
 }

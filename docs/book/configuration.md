@@ -103,7 +103,8 @@ mote plugins clean         # remove unused checkouts
 `--init PATH`. `mote plugins update REPO` updates one repository. `REPO` is
 its name as `list` shows it, or the end of that name, such as `tools`. When
 several names end that way, nothing is updated and you are asked for the full
-one.
+one. Only one of these commands runs at a time, also across several Motes: a
+second one waits up to a minute for the first, then asks you to try again.
 
 Checkouts live in `$XDG_DATA_HOME/mote/plugins`, and `plugins.lock.json`
 beside `init.lua` records the exact commits. After you change a pin or a URL,

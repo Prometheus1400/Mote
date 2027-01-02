@@ -8,11 +8,15 @@
 
 use anyhow::Context as _;
 use std::collections::BTreeMap;
-use std::io::ErrorKind;
+use std::fs::File;
+use std::io::{ErrorKind, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+use crate::extensions::settings::lock_file;
 
 /// Version of the Lua API in `types/mote.lua`. A manifest must name exactly
 /// this version. It stays 1 during the beta, also when the API breaks.
@@ -28,6 +32,12 @@ const OWN_REFS: &str = "refs/mote";
 
 /// Repositories that git works on at the same time.
 const AT_ONCE: usize = 8;
+
+/// Locked, in the checkouts folder, by the command that changes the plugins.
+const GUARD: &str = ".mote-lock";
+
+/// How long a command waits for another one to finish.
+const GUARD_WAIT: Duration = Duration::from_secs(60);
 
 /// Starts the name of a clone that is not finished.
 const CLONING: &str = ".mote-clone-";
@@ -315,6 +325,7 @@ fn checkout_name(url: &str) -> anyhow::Result<String> {
         if part.starts_with('-')
             || [".", "..", ".git"].contains(&part)
             || part.starts_with(CLONING)
+            || part == GUARD
             || !part
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || "._-~".contains(c))
@@ -373,17 +384,71 @@ fn write_lock(path: &Path, lock: &Lock) -> anyhow::Result<()> {
     let failed = |error: std::io::Error| {
         anyhow::Error::new(error).context(format!("cannot write '{}'", path.display()))
     };
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(failed)?;
-    }
+    // The parent of a bare file name is empty, which means this folder.
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent).map_err(failed)?;
     let mut text = serde_json::to_string_pretty(lock)?;
     text.push('\n');
-    let temporary = path.with_extension(format!("tmp{}", std::process::id()));
-    std::fs::write(&temporary, text).map_err(failed)?;
-    std::fs::rename(&temporary, &path).map_err(|error| {
-        let _ = std::fs::remove_file(&temporary);
-        failed(error)
-    })
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".plugins.lock-");
+    // Readable as any new file is, not only by its owner.
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    // A file of this write's own, which is removed if it does not get through.
+    let mut temporary = builder.tempfile_in(parent).map_err(failed)?;
+    temporary.write_all(text.as_bytes()).map_err(failed)?;
+    temporary
+        .persist(&path)
+        .map_err(|error| failed(error.error))?;
+    Ok(())
+}
+
+/// The lockfile, for as long as one command changes the plugins: from reading
+/// it until it is written again. Other commands, of this Mote or another, wait,
+/// so none works from a checkout or a lockfile that is about to change.
+struct Lockfile<'a> {
+    path: &'a Path,
+    /// As it was read.
+    entries: Lock,
+    /// Held until this is dropped.
+    _guard: File,
+}
+
+impl<'a> Lockfile<'a> {
+    fn open(paths: &'a PluginPaths) -> anyhow::Result<Self> {
+        create_private_dir(&paths.checkouts)?;
+        let guard = lock_file(&paths.checkouts.join(GUARD), GUARD_WAIT)?
+            .context("another plugins command is still running; try again when it has finished")?;
+        Ok(Lockfile {
+            path: &paths.lockfile,
+            entries: read_lock(&paths.lockfile)?,
+            _guard: guard,
+        })
+    }
+
+    /// Write `entries`, unless they are what was read.
+    fn publish(self, entries: &Lock) -> anyhow::Result<()> {
+        if *entries == self.entries {
+            return Ok(());
+        }
+        write_lock(self.path, entries)
+    }
+}
+
+/// Create `path` and the folders above it that are missing. The data folder
+/// above the checkouts also holds credentials, and Mote refuses to use it
+/// unless it is private.
+fn create_private_dir(path: &Path) -> anyhow::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+        .create(path)
+        .with_context(|| format!("cannot create '{}'", path.display()))
 }
 
 /// Run git in `directory` and return its trimmed output.
@@ -891,7 +956,8 @@ impl Manager<'_> {
     /// Delete checkouts that `init.lua` no longer names. One with local
     /// changes or unpublished commits stays, with its lockfile entry.
     pub fn clean(&self) -> anyhow::Result<Vec<Report>> {
-        let mut lock = read_lock(&self.paths.lockfile)?;
+        let lockfile = Lockfile::open(self.paths)?;
+        let mut lock = lockfile.entries.clone();
         let mut reports = Vec::new();
         for (name, root) in checkouts(&self.paths.checkouts) {
             if self.repos.iter().any(|repo| repo.root == root) {
@@ -908,7 +974,6 @@ impl Manager<'_> {
             let change = removed.unwrap_or_else(|error| Change::Failed(format!("{error:#}")));
             reports.push(Report { name, change });
         }
-        let before = lock.len();
         // A checkout that stayed is still what its entry describes.
         lock.retain(|name, _| {
             self.repos.iter().any(|repo| &repo.name == name)
@@ -916,9 +981,7 @@ impl Manager<'_> {
                     &report.name == name && matches!(report.change, Change::Failed(_))
                 })
         });
-        if lock.len() != before {
-            write_lock(&self.paths.lockfile, &lock)?;
-        }
+        lockfile.publish(&lock)?;
         Ok(reports)
     }
 
@@ -930,8 +993,8 @@ impl Manager<'_> {
         record: Record,
         action: impl Fn(&Repo, &str, &Pin, &Lock) -> anyhow::Result<Change> + Sync,
     ) -> anyhow::Result<Vec<Report>> {
-        let mut lock = read_lock(&self.paths.lockfile)?;
-        let before = lock.clone();
+        let lockfile = Lockfile::open(self.paths)?;
+        let mut lock = lockfile.entries.clone();
         let mut reports = Vec::new();
         let git: Vec<(&Repo, &str, &Pin)> = repos
             .iter()
@@ -976,9 +1039,7 @@ impl Manager<'_> {
                 change,
             });
         }
-        if lock != before {
-            write_lock(&self.paths.lockfile, &lock)?;
-        }
+        lockfile.publish(&lock)?;
         Ok(reports)
     }
 }
@@ -994,37 +1055,28 @@ fn locked_commit<'a>(lock: &'a Lock, repo: &Repo, url: &str, pin: &Pin) -> Optio
 /// never leaves a half-made checkout under the real name.
 fn clone(repo: &Repo, url: &str, pin: &Pin, locked: Option<&str>) -> anyhow::Result<String> {
     let parent = repo.root.parent().context("the checkout has no parent")?;
-    // The data folder above the checkouts also holds credentials, and Mote
-    // refuses to use it unless it is private.
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder
-        .create(parent)
-        .with_context(|| format!("cannot create '{}'", parent.display()))?;
+    create_private_dir(parent)?;
     let folder = repo.root.file_name().unwrap_or_default().to_string_lossy();
-    let temporary = parent.join(format!("{CLONING}{folder}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&temporary);
-    let result = (|| {
-        let target = temporary.to_string_lossy();
-        git(
-            parent,
-            &["clone", "--quiet", "--no-checkout", "--", url, &target],
-        )?;
-        let commit = match locked {
-            Some(commit) => resolve(&temporary, commit)?,
-            None => pin.wanted(&temporary)?,
-        };
-        checkout(&temporary, &commit)?;
-        std::fs::rename(&temporary, &repo.root)
-            .with_context(|| format!("cannot create '{}'", repo.root.display()))?;
-        Ok(commit)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_dir_all(&temporary);
-    }
-    result
+    // A folder of this clone's own, which is removed if anything fails.
+    let staging = tempfile::Builder::new()
+        .prefix(&format!("{CLONING}{folder}-"))
+        .tempdir_in(parent)
+        .with_context(|| format!("cannot create a folder in '{}'", parent.display()))?;
+    let target = staging.path().to_string_lossy();
+    git(
+        parent,
+        &["clone", "--quiet", "--no-checkout", "--", url, &target],
+    )?;
+    let commit = match locked {
+        Some(commit) => resolve(staging.path(), commit)?,
+        None => pin.wanted(staging.path())?,
+    };
+    checkout(staging.path(), &commit)?;
+    std::fs::rename(staging.path(), &repo.root)
+        .with_context(|| format!("cannot create '{}'", repo.root.display()))?;
+    // It is the checkout now, so there is nothing left to remove.
+    let _ = staging.keep();
+    Ok(commit)
 }
 
 fn fetch(root: &Path, url: &str) -> anyhow::Result<()> {
@@ -1086,6 +1138,9 @@ fn checkouts(root: &Path) -> Vec<(String, PathBuf)> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Mutex, mpsc};
+    use std::time::Duration;
+
     use super::*;
 
     struct Fixture {
@@ -1681,6 +1736,60 @@ mod tests {
         assert_eq!(read_lock(&fixture.paths.lockfile).unwrap(), before);
     }
 
+    /// Runs `other` while a command on `busy` is in the middle of its work, lets
+    /// that command finish, and says whether `other` had to wait for it.
+    fn waits_for(fixture: &Fixture, busy: &[Repo], other: impl FnOnce() + Send) -> bool {
+        let (entered, inside) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let (done, finished) = mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let work = |_: &Repo, _: &str, _: &Pin, _: &Lock| {
+                    entered.send(()).unwrap();
+                    released.lock().unwrap().recv().unwrap();
+                    Ok(Change::Unchanged)
+                };
+                manager(fixture, busy)
+                    .each(busy, Record::Every, work)
+                    .unwrap();
+            });
+            inside.recv().unwrap();
+            scope.spawn(move || {
+                other();
+                done.send(()).unwrap();
+            });
+            // Long enough for `other` to finish if nothing holds it back.
+            let waited = finished.recv_timeout(Duration::from_millis(500)).is_err();
+            release.send(()).unwrap();
+            waited
+        })
+    }
+
+    #[test]
+    fn a_command_waits_for_the_one_that_is_changing_the_plugins() {
+        let fixture = Fixture::new();
+        let first = [fixture.repo_named("local/first")];
+        let second = [fixture.repo_named("local/second")];
+        manager(&fixture, &first).install().unwrap();
+        manager(&fixture, &second).install().unwrap();
+        std::fs::remove_file(&fixture.paths.lockfile).unwrap();
+
+        let waited = waits_for(&fixture, &first, || {
+            manager(&fixture, &second).update(None).unwrap();
+        });
+        let lock = read_lock(&fixture.paths.lockfile).unwrap();
+        let names: Vec<&str> = lock.keys().map(String::as_str).collect();
+        assert_eq!(names, ["local/first", "local/second"], "both are recorded");
+        assert!(waited);
+
+        // `clean` deletes what its own `init.lua` does not name.
+        let waited = waits_for(&fixture, &first, || {
+            manager(&fixture, &second).clean().unwrap();
+        });
+        assert!(waited);
+    }
+
     #[test]
     fn a_symlinked_lockfile_stays_a_link() {
         let fixture = Fixture::new();
@@ -1757,6 +1866,7 @@ mod tests {
             "http://github.com/owner/repo",
             "https://github.com/../../etc",
             "https://github.com",
+            "https://.mote-lock/owner/repo",
         ] {
             assert!(name(bad).is_err(), "{bad}");
         }
