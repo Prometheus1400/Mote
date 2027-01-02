@@ -3,7 +3,7 @@
 //! model is called (ADR 0080).
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,29 +12,30 @@ use std::time::Duration;
 use mote::remote::client::Program;
 use serde_json::{Value, json};
 
+use crate::listener::{Listener, Stop};
+
 /// A model that echoes the newest message. `HOLD` in a message makes it wait
 /// for [`Endpoint::release`], and `CALL tool {json}` makes it call that tool
 /// and then echo the result.
 pub struct Endpoint {
-    origin: String,
     seen: Arc<Mutex<Vec<Value>>>,
     held: Arc<AtomicBool>,
+    /// Serves until this is dropped, which ends the connections, held answers
+    /// included.
+    listener: Listener,
 }
 
 impl Endpoint {
     pub fn start() -> Endpoint {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let held = Arc::new(AtomicBool::new(true));
         let (log, hold) = (Arc::clone(&seen), Arc::clone(&held));
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let (log, hold) = (Arc::clone(&log), Arc::clone(&hold));
-                std::thread::spawn(move || answer(stream.unwrap(), &log, &hold));
-            }
-        });
-        Endpoint { origin, seen, held }
+        let listener = Listener::start(move |stream, stop| answer(stream, &log, &hold, stop));
+        Endpoint {
+            seen,
+            held,
+            listener,
+        }
     }
 
     pub fn release(&self) {
@@ -59,7 +60,7 @@ pub fn newest(body: &Value) -> (String, String) {
     (message["role"].as_str().unwrap().to_string(), text)
 }
 
-fn answer(mut stream: TcpStream, log: &Mutex<Vec<Value>>, held: &AtomicBool) {
+fn answer(stream: &mut TcpStream, log: &Mutex<Vec<Value>>, held: &AtomicBool, stop: &Stop) {
     let mut bytes = Vec::new();
     let mut chunk = [0u8; 8192];
     let body: Value = loop {
@@ -78,6 +79,10 @@ fn answer(mut stream: TcpStream, log: &Mutex<Vec<Value>>, held: &AtomicBool) {
     log.lock().unwrap().push(body.clone());
     let (role, text) = newest(&body);
     while text.contains("HOLD") && held.load(Ordering::SeqCst) {
+        // Dropped while held: answer nothing.
+        if stop.stopping() {
+            return;
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
     let delta = match text.split_once("CALL ").filter(|_| role == "user") {
@@ -117,7 +122,7 @@ pub fn program(root: &Path, endpoint: &Endpoint, args: &str) -> Program {
     let config = root.join("config/mote");
     std::fs::create_dir_all(&config).unwrap();
     let connections = json!({"box": {
-        "api": "openai-chat", "base_url": format!("{}/v1", endpoint.origin), "auth": "none",
+        "api": "openai-chat", "base_url": format!("http://{}/v1", endpoint.listener.addr()), "auth": "none",
         "models": [{"id": "m", "context_window": 64000, "max_output_tokens": 4096},
             {"id": "small", "context_window": 64000, "max_output_tokens": 4096}],
     }});
@@ -141,5 +146,53 @@ pub fn program(root: &Path, endpoint: &Endpoint, args: &str) -> Program {
             env!("CARGO_BIN_EXE_mote").into(),
             root.join("user.lua").display().to_string(),
         ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    /// Not in the agent suite, which does not compile this file. The plugins
+    /// suite does, through the Lua driver.
+    #[test]
+    fn dropping_the_endpoint_ends_a_held_answer() {
+        let endpoint = Endpoint::start();
+        let mut client = TcpStream::connect(endpoint.listener.addr()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let body = json!({"messages": [{"role": "user", "content": "HOLD"}]}).to_string();
+        write!(
+            client,
+            "POST /v1/chat/completions HTTP/1.1\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        // The request is seen, and its answer waits for a release that never comes.
+        let start = Instant::now();
+        while endpoint.asked("HOLD").is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(10), "never asked");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (done, dropped) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(endpoint);
+            let _ = done.send(());
+        });
+        dropped
+            .recv_timeout(Duration::from_secs(10))
+            .expect("dropping the endpoint hung");
+        let mut received = Vec::new();
+        client
+            .read_to_end(&mut received)
+            .expect("the connection ends");
+        assert!(
+            received.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&received)
+        );
     }
 }

@@ -2,15 +2,18 @@
 //! provider on loopback and the bundled SQLite store.
 
 use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tempfile::TempDir;
 
 use crate::fixture_provider;
+use crate::listener::Listener;
 use fixture_provider::{FixtureProvider, SELECT};
 
 const DEFAULT_DATABASE: &str = "home/data/mote/sessions/sessions.sqlite3";
@@ -346,4 +349,61 @@ fn prompts_from_stdin_run_in_order_and_waiting_for_one_can_be_stopped() {
     assert!(running.0.wait().unwrap().success());
     assert_eq!(provider.asked(), ["first", "second", "third"]);
     provider.check_exhausted();
+}
+
+/// Drops `value` on another thread, and fails if that does not return.
+fn drop_within_limit<T: Send + 'static>(value: T) {
+    let (done, dropped) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(value);
+        let _ = done.send(());
+    });
+    dropped
+        .recv_timeout(Duration::from_secs(10))
+        .expect("dropping the fixture hung");
+}
+
+#[test]
+fn dropping_an_idle_listener_ends_its_thread() {
+    // The accept thread owns the handler and the socket. A port cannot be
+    // probed for this, because another test may be given it next.
+    let held = Arc::new(());
+    let in_handler = Arc::clone(&held);
+    let listener = Listener::start(move |_, _| {
+        let _keep = &in_handler;
+    });
+    drop_within_limit(listener);
+    assert_eq!(Arc::strong_count(&held), 1, "the handler is gone");
+}
+
+#[test]
+fn dropping_a_fixture_ends_a_held_reply() {
+    let provider = FixtureProvider::start();
+    let address = provider.addr();
+    provider.reply_held("Half of", "the rest");
+    let mut client = TcpStream::connect(address).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let body = json!({"model": "m", "messages": [{"role": "user", "content": "hi"}]}).to_string();
+    write!(
+        client,
+        "POST /v1/chat/completions HTTP/1.1\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    // The first half of the reply is out, and the rest waits for a release.
+    let mut received = Vec::new();
+    let mut chunk = [0; 1024];
+    while !text(&received).contains("Half of") {
+        let read = client.read(&mut chunk).expect("the first half");
+        assert!(read > 0, "the reply ended before its first half");
+        received.extend_from_slice(&chunk[..read]);
+    }
+    drop_within_limit(provider);
+    // The connection ends, and the rest is never sent.
+    client
+        .read_to_end(&mut received)
+        .expect("the connection ends");
+    assert!(!text(&received).contains("the rest"), "{}", text(&received));
 }

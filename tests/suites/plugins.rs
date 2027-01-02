@@ -21,6 +21,8 @@ mod fixture_provider;
 #[path = "../support/jsonl.rs"]
 #[allow(dead_code)]
 mod jsonl;
+#[path = "../support/listener.rs"]
+mod listener;
 #[path = "../support/loopback.rs"]
 #[allow(dead_code)]
 mod loopback;

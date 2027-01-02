@@ -53,8 +53,8 @@ const HEAR: &str = r#"
 
 /// Children run with nothing but these variables, so no test can find the
 /// credentials or settings of whoever runs it.
-fn mote(root: &Path) -> Program {
-    FixtureProvider::echoing().connect_default(&root.join("child-config"));
+fn mote(root: &Path, provider: &FixtureProvider) -> Program {
+    provider.connect_default(&root.join("child-config"));
     std::fs::write(root.join("holds.lua"), HOLDS).unwrap();
     std::fs::write(root.join("child.lua"), "return { './holds.lua' }").unwrap();
     Program {
@@ -78,11 +78,17 @@ fn script(text: &str) -> Program {
     }
 }
 
-async fn with_program(program: impl FnOnce(&Path) -> Program) -> Runner {
-    Runner::open(Arc::new(NoModel), |root, headless| {
-        headless.with_program(program(root))
+/// A runner for `program`, and the model that its children ask. Bind the model
+/// first, so that it is dropped after the runner.
+async fn with_program(
+    program: impl FnOnce(&Path, &FixtureProvider) -> Program,
+) -> (FixtureProvider, Runner) {
+    let provider = FixtureProvider::echoing();
+    let runner = Runner::open(Arc::new(NoModel), |root, headless| {
+        headless.with_program(program(root, &provider))
     })
-    .await
+    .await;
+    (provider, runner)
 }
 
 async fn run(runner: &Runner, code: &str) {
@@ -125,7 +131,7 @@ const REFUSAL: &str = r#"
 
 #[tokio::test]
 async fn a_plugin_runs_a_session_reads_it_and_continues_it_later() {
-    let runner = with_program(mote).await;
+    let (_model, runner) = with_program(mote).await;
     run(
         &runner,
         r#"
@@ -204,7 +210,7 @@ async fn a_plugin_runs_a_session_reads_it_and_continues_it_later() {
 
 #[tokio::test]
 async fn a_shown_session_stays_until_something_else_is_shown() {
-    let runner = with_program(mote).await;
+    let (_model, runner) = with_program(mote).await;
     run(
         &runner,
         r#"
@@ -246,7 +252,7 @@ async fn a_shown_session_stays_until_something_else_is_shown() {
 
 #[tokio::test]
 async fn the_queue_is_that_of_the_session_on_screen() {
-    let runner = with_program(mote).await;
+    let (_model, runner) = with_program(mote).await;
     hold(&runner, true);
     run(
         &runner,
@@ -301,7 +307,7 @@ async fn the_queue_is_that_of_the_session_on_screen() {
 
 #[tokio::test]
 async fn a_running_turn_takes_corrections_and_can_be_interrupted() {
-    let runner = with_program(mote).await;
+    let (_model, runner) = with_program(mote).await;
     hold(&runner, true);
     run(
         &runner,
@@ -366,9 +372,10 @@ async fn a_running_turn_takes_corrections_and_can_be_interrupted() {
 
 #[tokio::test]
 async fn a_child_that_dies_says_why_to_everyone_who_waits() {
-    let runner =
-        with_program(|_| script("echo first >&2; echo 'cannot start: no such model' >&2; exit 7"))
-            .await;
+    let (_model, runner) = with_program(|_, _| {
+        script("echo first >&2; echo 'cannot start: no such model' >&2; exit 7")
+    })
+    .await;
     run(
         &runner,
         r#"
@@ -391,7 +398,7 @@ async fn a_child_that_dies_says_why_to_everyone_who_waits() {
     assert_eq!(out["types"], json!(["exit"]));
 
     // Killed in the middle of a turn.
-    let runner = with_program(mote).await;
+    let (_model, runner) = with_program(mote).await;
     hold(&runner, true);
     run(
         &runner,
@@ -429,7 +436,8 @@ async fn a_child_that_writes_something_else_is_stopped() {
             "dancing",
         ),
     ] {
-        let runner = with_program(|_| script(&format!("{writes}; exec sleep 60"))).await;
+        let (_model, runner) =
+            with_program(|_, _| script(&format!("{writes}; exec sleep 60"))).await;
         run(
             &runner,
             r#"
@@ -457,7 +465,7 @@ async fn a_child_that_writes_something_else_is_stopped() {
 
 #[tokio::test]
 async fn reload_saves_and_stops_sessions_before_it_returns() {
-    let runner = with_program(mote).await;
+    let (_model, runner) = with_program(mote).await;
     hold(&runner, true);
     run(
         &runner,
@@ -644,7 +652,8 @@ async fn sessions_start_sessions_and_take_them_along_when_they_stop() {
     let path = |name: &str| root.path().join(name);
     let read = |name: &str| std::fs::read_to_string(path("work").join(name)).unwrap_or_default();
     std::fs::create_dir_all(path("work")).unwrap();
-    FixtureProvider::echoing().connect_default(&path("config"));
+    let provider = FixtureProvider::echoing();
+    provider.connect_default(&path("config"));
     std::fs::write(path("nested.lua"), NESTED).unwrap();
     std::fs::write(path("init.lua"), "return { './nested.lua' }").unwrap();
     let start = || {

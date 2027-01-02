@@ -492,6 +492,8 @@ end }"#;
 struct Program {
     root: tempfile::TempDir,
     child: Child,
+    /// Declared last: the child asks it, so it goes after the child.
+    _provider: FixtureProvider,
 }
 
 impl Program {
@@ -504,7 +506,8 @@ impl Program {
         if hold {
             std::fs::write(path("work/hold"), "").unwrap();
         }
-        FixtureProvider::echoing().connect_default(&path("config"));
+        let provider = FixtureProvider::echoing();
+        provider.connect_default(&path("config"));
         let child = Command::new(env!("CARGO_BIN_EXE_mote"))
             .args(["--headless", "--json"])
             .args(args)
@@ -523,7 +526,11 @@ impl Program {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        Program { root, child }
+        Program {
+            root,
+            child,
+            _provider: provider,
+        }
     }
 
     fn request(&mut self, request: Value) {
