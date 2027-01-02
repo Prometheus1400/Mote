@@ -33,7 +33,7 @@ use crate::call_arguments::argument_line;
 use crate::contracts::{
     AgentMessage, Call, Entry, Image, Outcome, Pos, Record, Reply, Status, ToolPreview,
 };
-use crate::extensions::host::{Loaded, ToolDisplay, UiComponent};
+use crate::extensions::host::{DisplayKind, Loaded, ToolDisplay, UiComponent};
 use crate::sanitize::{strip_escape_sequences, truncate_inline};
 use crate::terminal::frontend::render::markdown::MarkdownStyle;
 use crate::terminal::frontend::render::{MessagePrefixes, render_record_styled_with_style};
@@ -123,10 +123,13 @@ impl ToolKind {
         }
     }
 
-    fn from_display(kind: &str) -> Option<ToolKind> {
+    fn from_display(kind: DisplayKind) -> ToolKind {
         match kind {
-            "read" | "edit" | "write" | "shell" | "codemode" => Some(ToolKind::from_name(kind)),
-            _ => None,
+            DisplayKind::Read => ToolKind::Read,
+            DisplayKind::Edit => ToolKind::Edit,
+            DisplayKind::Write => ToolKind::Write,
+            DisplayKind::Shell => ToolKind::Shell,
+            DisplayKind::CodeMode => ToolKind::CodeMode,
         }
     }
 }
@@ -437,7 +440,7 @@ impl ToolPresentation {
         let Some(display) = display else {
             return tool;
         };
-        if let Some(kind) = display.kind.as_deref().and_then(ToolKind::from_display)
+        if let Some(kind) = display.kind.map(ToolKind::from_display)
             && kind != tool.kind
         {
             let input = parse_input(&tool.name, kind, &tool.raw_args);

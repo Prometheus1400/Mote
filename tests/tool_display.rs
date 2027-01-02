@@ -149,6 +149,48 @@ async fn label_and_kind_hints_reach_the_group_context() {
 }
 
 #[tokio::test]
+async fn every_closed_display_kind_maps_to_its_presentation_kind() {
+    let (loaded, _dir) = load_plugin(&plugin(
+        r#"
+    for _, name in ipairs({ "inspect", "change", "create", "run", "execute" }) do
+        mote.tools.register(name, function() return "ok" end)
+    end
+    mote.ui.register_tool_display("inspect", { kind = "read" })
+    mote.ui.register_tool_display("change", { kind = "edit" })
+    mote.ui.register_tool_display("create", { kind = "write" })
+    mote.ui.register_tool_display("run", { kind = "shell" })
+    mote.ui.register_tool_display("execute", { kind = "codemode" })
+"#,
+    ))
+    .await;
+    let rows = group_rows(
+        &loaded,
+        vec![
+            call("c1", "inspect", json!({ "path": "a.rs" })),
+            call(
+                "c2",
+                "change",
+                json!({ "path": "a.rs", "old": "a", "new": "b" }),
+            ),
+            call("c3", "create", json!({ "path": "b.rs", "content": "b" })),
+            call("c4", "run", json!({ "command": "ls" })),
+            call("c5", "execute", json!({ "code": "return 1" })),
+        ],
+    )
+    .await;
+    assert_eq!(
+        rows,
+        vec![
+            "inspect|inspect|read|a.rs|".to_string(),
+            "change|change|edit|a.rs|".to_string(),
+            "create|create|write|b.rs|".to_string(),
+            "run|run|shell|ls|".to_string(),
+            "execute|execute|codemode||".to_string(),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn kind_hint_falls_back_to_generic_when_arguments_do_not_fit() {
     let (loaded, _dir) = load_plugin(&plugin(
         r#"

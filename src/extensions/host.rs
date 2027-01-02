@@ -1640,6 +1640,40 @@ struct ToolDetailDefault {
     order: u64,
 }
 
+/// The closed set of presentation categories an extension may declare.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayKind {
+    Read,
+    Edit,
+    Write,
+    Shell,
+    CodeMode,
+}
+
+impl DisplayKind {
+    const ALL: [Self; 5] = [
+        Self::Read,
+        Self::Edit,
+        Self::Write,
+        Self::Shell,
+        Self::CodeMode,
+    ];
+
+    fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == value)
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Edit => "edit",
+            Self::Write => "write",
+            Self::Shell => "shell",
+            Self::CodeMode => "codemode",
+        }
+    }
+}
+
 /// How a tool wants its calls labelled, whatever preset draws them. Every
 /// field is optional; presets infer the rest from the recorded call.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1648,7 +1682,7 @@ pub struct ToolDisplay {
     pub label: Option<String>,
     /// A known kind (`read`, `edit`, `write`, `shell`, `codemode`) whose
     /// presentation fits this tool.
-    pub kind: Option<String>,
+    pub kind: Option<DisplayKind>,
     /// Lua function that says what one call does. The frontend calls it with
     /// the call's arguments, status and output.
     pub describe: Option<UiComponent>,
@@ -1670,8 +1704,6 @@ struct ToolDisplayEntry {
     rank: UiRank,
     order: u64,
 }
-
-const TOOL_DISPLAY_KINDS: [&str; 5] = ["read", "edit", "write", "shell", "codemode"];
 
 fn tool_display_from_value(value: &Value, api: &str) -> mlua::Result<(ToolDisplay, Option<Value>)> {
     let Value::Table(table) = value else {
@@ -1708,11 +1740,8 @@ fn tool_display_from_value(value: &Value, api: &str) -> mlua::Result<(ToolDispla
             ))),
         }
     };
-    let display = ToolDisplay {
-        label: field("label")?,
-        kind: field("kind")?,
-        describe: None,
-    };
+    let label = field("label")?;
+    let kind = field("kind")?;
     let describe = match table.get::<Value>("describe")? {
         Value::Nil => None,
         value @ Value::Function(_) => Some(value),
@@ -1722,14 +1751,19 @@ fn tool_display_from_value(value: &Value, api: &str) -> mlua::Result<(ToolDispla
             )));
         }
     };
-    if let Some(kind) = &display.kind
-        && !TOOL_DISPLAY_KINDS.contains(&kind.as_str())
-    {
-        return Err(runtime_err(format!(
-            "{api}: display.kind must be one of {}",
-            TOOL_DISPLAY_KINDS.join(", ")
-        )));
-    }
+    let kind = kind
+        .map(|kind| {
+            DisplayKind::parse(&kind).ok_or_else(|| {
+                let kinds = DisplayKind::ALL.map(DisplayKind::as_str).join(", ");
+                runtime_err(format!("{api}: display.kind must be one of {kinds}"))
+            })
+        })
+        .transpose()?;
+    let display = ToolDisplay {
+        label,
+        kind,
+        describe: None,
+    };
     Ok((display, describe))
 }
 
