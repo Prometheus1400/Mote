@@ -257,7 +257,8 @@ impl LiveSource for PortSource {
                 let notified = state.live_notify.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
-                if let Some(event) = state.live_events.lock().unwrap().pop_front() {
+                let held = state.live_events.lock().unwrap().pop_front();
+                if let Some(event) = held {
                     return Some(event);
                 }
                 notified.await;
@@ -310,7 +311,8 @@ impl InputSource for HeldInput {
                 let notified = sender.notify.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
-                if let Some(event) = sender.queue.lock().unwrap().pop_front() {
+                let held = sender.queue.lock().unwrap().pop_front();
+                if let Some(event) = held {
                     return Some(event);
                 }
                 if sender.closed.load(Ordering::SeqCst) {

@@ -74,6 +74,9 @@ path_buf_push_overwrite = "warn"
 undocumented_unsafe_blocks = "warn"
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
+# A lock guard made where a `match` or an `if let` looks lives to its end, so
+# bind the value first.
+significant_drop_in_scrutinee = "warn"
 
 [[test]]
 name = "agent"

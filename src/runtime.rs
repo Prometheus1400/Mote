@@ -1247,7 +1247,8 @@ mod tests {
             _cancel: CancelToken,
             _emit: Arc<dyn Fn(Preview) + Send + Sync>,
         ) -> Pending<'_, Result<Reply, ModelError>> {
-            if let Some(tx) = self.started_tx.lock().unwrap().take() {
+            let held = self.started_tx.lock().unwrap().take();
+            if let Some(tx) = held {
                 let _ = tx.send(());
             }
             let gate = self.gate_rx.lock().unwrap().take();

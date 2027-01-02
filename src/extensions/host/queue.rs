@@ -19,7 +19,8 @@ fn failed(message: impl std::fmt::Display) -> mlua::Error {
 }
 
 fn waiting(ctx: &PluginCtx) -> Vec<PendingInput> {
-    if let Some(shown) = ctx.shared.shown.lock().unwrap().1.clone() {
+    let shown = ctx.shared.shown.lock().unwrap().1.clone();
+    if let Some(shown) = shown {
         return shown.session.queue();
     }
     let link = ctx.shared.session_link.lock().unwrap().clone();
