@@ -1221,11 +1221,6 @@ impl OpenAiSession {
         } else {
             items
         };
-        struct FinalCall {
-            call: Call,
-            item_id: Option<String>,
-            index: usize,
-        }
         let mut text = String::new();
         let mut sources = Vec::new();
         let mut final_calls: Vec<FinalCall> = Vec::new();
@@ -1404,99 +1399,11 @@ impl OpenAiSession {
                 "completed text differs from streamed text",
             )));
         }
-        for fragment in &self.fragments {
-            let matched = fragment
-                .call_id
-                .as_ref()
-                .and_then(|id| final_calls.iter().find(|fc| &fc.call.id == id))
-                .or_else(|| {
-                    fragment.item_id.as_ref().and_then(|id| {
-                        final_calls
-                            .iter()
-                            .find(|fc| fc.item_id.as_deref() == Some(id.as_str()))
-                    })
-                });
-            let Some(matched) = matched else {
-                // Every fragment represents a streamed call; a
-                // completion that omits it is partial, even when the
-                // streamed fragments never learned the call id.
-                return Some(self.stop(malformed(
-                    "inconsistent_call",
-                    "completed response omits a streamed call",
-                )));
-            };
-            if let (Some(streamed_id), Some(final_id)) = (&fragment.item_id, &matched.item_id)
-                && streamed_id != final_id
-            {
-                return Some(self.stop(malformed(
-                    "inconsistent_call",
-                    "call item id changed between streaming and completion",
-                )));
-            }
-            if let Some(output_index) = fragment.output_index
-                && output_index != matched.index as u64
-            {
-                return Some(self.stop(malformed(
-                    "inconsistent_call",
-                    "call item moved output position between streaming and completion",
-                )));
-            }
-            if let Some(name) = &fragment.name
-                && *name != matched.call.name
-            {
-                return Some(self.stop(malformed(
-                    "inconsistent_call",
-                    "call name changed during streaming",
-                )));
-            }
-            let streamed = fragment
-                .final_args
-                .as_deref()
-                .filter(|args| !args.is_empty())
-                .unwrap_or(&fragment.args);
-            if !streamed.is_empty() && streamed != matched.call.args {
-                return Some(self.stop(malformed(
-                    "inconsistent_call_arguments",
-                    "completed call arguments differ from streamed arguments",
-                )));
-            }
+        if let Err(error) = check_fragments(&self.fragments, &final_calls) {
+            return Some(self.stop(error));
         }
-        for final_call in &final_calls {
-            if let Some(final_id) = &final_call.item_id {
-                for fragment in &self.fragments {
-                    if fragment.output_index == Some(final_call.index as u64)
-                        && let Some(streamed_id) = &fragment.item_id
-                        && streamed_id != final_id
-                    {
-                        return Some(self.stop(malformed(
-                            "inconsistent_call",
-                            "output position carries a different call item id at completion",
-                        )));
-                    }
-                }
-            }
-        }
-
-        // Validate every completed call before it can be dispatched:
-        // unique call IDs and parseable JSON arguments, preserved
-        // exactly as completed. Well-formed but schema-invalid
-        // arguments complete here; tool validation at dispatch
-        // rejects those, and the decoder never rewrites them.
-        let mut seen_ids: HashSet<&str> = HashSet::with_capacity(final_calls.len());
-        for final_call in &final_calls {
-            let call = &final_call.call;
-            if !seen_ids.insert(call.id.as_str()) {
-                return Some(self.stop(malformed(
-                    "inconsistent_call",
-                    "completed response repeats a call id",
-                )));
-            }
-            if serde_json::from_str::<Value>(&call.args).is_err() {
-                return Some(self.stop(malformed(
-                    "malformed_call_arguments",
-                    "completed call arguments are not valid JSON",
-                )));
-            }
+        if let Err(error) = check_calls(&final_calls) {
+            return Some(self.stop(error));
         }
         let calls: Vec<Call> = final_calls
             .into_iter()
@@ -1548,6 +1455,100 @@ impl OpenAiSession {
             })),
         }))
     }
+}
+
+struct FinalCall {
+    call: Call,
+    item_id: Option<String>,
+    index: usize,
+}
+
+/// A completion must match every streamed call on identity, position, name and arguments.
+fn check_fragments(fragments: &[Fragment], final_calls: &[FinalCall]) -> Result<(), ModelError> {
+    for fragment in fragments {
+        let matched = fragment
+            .call_id
+            .as_ref()
+            .and_then(|id| final_calls.iter().find(|fc| &fc.call.id == id))
+            .or_else(|| {
+                fragment.item_id.as_ref().and_then(|id| {
+                    final_calls
+                        .iter()
+                        .find(|fc| fc.item_id.as_deref() == Some(id.as_str()))
+                })
+            });
+        let Some(matched) = matched else {
+            // Every fragment represents a streamed call; a
+            // completion that omits it is partial, even when the
+            // streamed fragments never learned the call id.
+            return Err(malformed(
+                "inconsistent_call",
+                "completed response omits a streamed call",
+            ));
+        };
+        if let (Some(streamed_id), Some(final_id)) = (&fragment.item_id, &matched.item_id)
+            && streamed_id != final_id
+        {
+            return Err(malformed(
+                "inconsistent_call",
+                "call item id changed between streaming and completion",
+            ));
+        }
+        if let Some(output_index) = fragment.output_index
+            && output_index != matched.index as u64
+        {
+            return Err(malformed(
+                "inconsistent_call",
+                "call item moved output position between streaming and completion",
+            ));
+        }
+        if let Some(name) = &fragment.name
+            && *name != matched.call.name
+        {
+            return Err(malformed(
+                "inconsistent_call",
+                "call name changed during streaming",
+            ));
+        }
+        let streamed = fragment
+            .final_args
+            .as_deref()
+            .filter(|args| !args.is_empty())
+            .unwrap_or(&fragment.args);
+        if !streamed.is_empty() && streamed != matched.call.args {
+            return Err(malformed(
+                "inconsistent_call_arguments",
+                "completed call arguments differ from streamed arguments",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Every completed call has a unique call id and arguments that parse as JSON.
+fn check_calls(final_calls: &[FinalCall]) -> Result<(), ModelError> {
+    // Validate every completed call before it can be dispatched:
+    // unique call IDs and parseable JSON arguments, preserved
+    // exactly as completed. Well-formed but schema-invalid
+    // arguments complete here; tool validation at dispatch
+    // rejects those, and the decoder never rewrites them.
+    let mut seen_ids: HashSet<&str> = HashSet::with_capacity(final_calls.len());
+    for final_call in final_calls {
+        let call = &final_call.call;
+        if !seen_ids.insert(call.id.as_str()) {
+            return Err(malformed(
+                "inconsistent_call",
+                "completed response repeats a call id",
+            ));
+        }
+        if serde_json::from_str::<Value>(&call.args).is_err() {
+            return Err(malformed(
+                "malformed_call_arguments",
+                "completed call arguments are not valid JSON",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn summary_text(part: &Value) -> Option<&str> {
@@ -2504,6 +2505,36 @@ description: String::new(),
         let error = stopped(run_stream(delta_only, ConnectionKind::ApiKey));
         assert_eq!(error.stop, Stop::Failed);
         assert_eq!(error.code.as_deref(), Some("inconsistent_call"));
+    }
+
+    #[test]
+    fn streamed_call_renamed_at_completion_is_inconsistent() {
+        // The added item streamed one name; the completed call says another.
+        for completed_name in ["edit", "read_file"] {
+            let stream = format!(
+                concat!(
+                    "event: response.output_item.added\n",
+                    "data: {{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"\"}}}}\n\n",
+                    "event: response.function_call_arguments.delta\n",
+                    "data: {{\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"output_index\":0,\"delta\":\"{{\\\"path\\\":\\\"a\\\"}}\"}}\n\n",
+                    "event: response.completed\n",
+                    "data: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp_1\",\"status\":\"completed\",\"model\":\"gpt-fake\",\"output\":[{{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"{}\",\"arguments\":\"{{\\\"path\\\":\\\"a\\\"}}\"}}]}}}}\n\n",
+                ),
+                completed_name
+            );
+            let error = stopped(run_stream(&stream, ConnectionKind::ApiKey));
+            assert_eq!(error.stop, Stop::Failed, "completed name: {completed_name}");
+            assert_eq!(
+                error.code.as_deref(),
+                Some("inconsistent_call"),
+                "completed name: {completed_name}"
+            );
+            assert_eq!(
+                error.message.as_deref(),
+                Some("call name changed during streaming"),
+                "completed name: {completed_name}"
+            );
+        }
     }
 
     #[test]
