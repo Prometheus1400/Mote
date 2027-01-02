@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -1341,7 +1341,7 @@ struct InboxState {
     /// except that a fresh accepted top-level call removes its
     /// own id (ids may be reused across steps; descendant ids
     /// are Rust-assigned monotonic and stay recorded).
-    recorded_parents: Vec<String>,
+    recorded_parents: HashSet<String>,
     phase: Phase,
     turn_cancel: Option<CancelToken>,
     cancelling: bool,
@@ -1428,7 +1428,7 @@ impl InboxState {
             attempt: 0,
             preview: PreviewState::default(),
             calls: Vec::new(),
-            recorded_parents: Vec::new(),
+            recorded_parents: HashSet::new(),
             phase: Phase::Idle,
             turn_cancel: None,
             cancelling: false,
@@ -1953,30 +1953,6 @@ impl InboxState {
         }
     }
 
-    /// Ids of tracked calls descended from `root` (transitively),
-    /// in first-report order. Reports are applied through the same
-    /// FIFO command channel as record commands, so by the time a
-    /// parent outcome is recorded, every child that settled before
-    /// the parent is already tracked here.
-    fn descendant_ids(&self, root: &str) -> Vec<String> {
-        let mut found: Vec<String> = Vec::new();
-        let mut frontier: Vec<String> = vec![root.to_string()];
-        while let Some(parent) = frontier.pop() {
-            for call in &self.calls {
-                if call.parent.as_deref() == Some(parent.as_str()) && !found.contains(&call.id) {
-                    found.push(call.id.clone());
-                    frontier.push(call.id.clone());
-                }
-            }
-        }
-        // Preserve first-report order rather than traversal order.
-        self.calls
-            .iter()
-            .filter(|call| found.contains(&call.id))
-            .map(|call| call.id.clone())
-            .collect()
-    }
-
     /// Attach compact records for tracked descendants to `outcome`
     /// before it is saved (ADR 0038): the model keeps receiving the
     /// single parent result, while history and the frontend retain
@@ -1985,26 +1961,29 @@ impl InboxState {
     /// is recorded `Unresolved` — settled later, it stays late and
     /// is dropped by the recorded-parent guard instead of mutating
     /// the saved entry.
+    ///
+    /// Reports are applied through the same FIFO command channel as
+    /// record commands, so by the time a parent outcome is recorded,
+    /// every child that settled before the parent is already tracked.
     fn attach_children(&self, outcome: &mut Outcome) {
-        let existing: Vec<String> = outcome.children.iter().map(|c| c.id.clone()).collect();
-        for id in self.descendant_ids(&outcome.id.clone()) {
-            if existing.contains(&id) {
-                continue;
-            }
-            let Some(activity) = self.calls.iter().find(|call| call.id == id) else {
-                continue;
-            };
-            let status = activity
-                .outcome()
-                .map(|settled| settled.status.clone())
-                .unwrap_or(Status::Unresolved);
-            outcome.children.push(ChildCallRecord::new(
-                activity.id.clone(),
-                activity.name.clone(),
-                activity.parent.clone().unwrap_or_default(),
-                status,
-            ));
-        }
+        let recorded: HashSet<&str> = outcome.children.iter().map(|c| c.id.as_str()).collect();
+        let new_children: Vec<ChildCallRecord> = descendants(self.calls.iter(), &outcome.id)
+            .into_iter()
+            .filter(|activity| !recorded.contains(activity.id.as_str()))
+            .map(|activity| {
+                let status = activity
+                    .outcome()
+                    .map(|settled| settled.status.clone())
+                    .unwrap_or(Status::Unresolved);
+                ChildCallRecord::new(
+                    activity.id.clone(),
+                    activity.name.clone(),
+                    activity.parent.clone().unwrap_or_default(),
+                    status,
+                )
+            })
+            .collect();
+        outcome.children.extend(new_children);
     }
 
     fn apply_call_report(&mut self, report: &CallReport) -> CallActivity {
@@ -2360,6 +2339,35 @@ impl InboxState {
     }
 }
 
+/// The activities descended from `root` through parent links, in the
+/// order they were first reported. Each id reachable from `root` is
+/// returned once, and the walk ends on any cycle. `root` itself is
+/// returned only when a cycle leads back to it. The walk keeps an
+/// explicit stack, so a deep chain does not recurse.
+fn descendants<'a>(
+    calls: impl Iterator<Item = &'a CallActivity> + Clone,
+    root: &str,
+) -> Vec<&'a CallActivity> {
+    let mut children: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
+    for call in calls.clone() {
+        if let Some(parent) = call.parent.as_deref() {
+            children.entry(parent).or_default().push(call.id.as_str());
+        }
+    }
+    let mut visited: HashSet<&'a str> = HashSet::new();
+    let mut stack: Vec<&str> = vec![root];
+    while let Some(parent) = stack.pop() {
+        for &child in children.get(parent).into_iter().flatten() {
+            if visited.insert(child) {
+                stack.push(child);
+            }
+        }
+    }
+    calls
+        .filter(|call| visited.contains(call.id.as_str()))
+        .collect()
+}
+
 /// Merge one call-activity report into the active step's call list,
 /// returning the merged entry. A settled report always wins; an
 /// accepted report never downgrades a settled call; a provisional
@@ -2505,7 +2513,7 @@ async fn inbox_task(
                                 // sequence, so fresh children never
                                 // collide with them, and stale reports
                                 // for settled descendants still drop.
-                                state.recorded_parents.retain(|r| r != &id);
+                                state.recorded_parents.remove(&id);
                                 merge_call(
                                     &mut state.calls,
                                     CallActivity {
@@ -2523,10 +2531,13 @@ async fn inbox_task(
                                 // parented by these ids from now on
                                 // settles after the save and must not
                                 // affect later steps or turns.
-                                state.recorded_parents.push(outcome.id.clone());
-                                state
-                                    .recorded_parents
-                                    .extend(state.descendant_ids(&outcome.id.clone()));
+                                let descendant_ids: Vec<String> =
+                                    descendants(state.calls.iter(), &outcome.id)
+                                        .into_iter()
+                                        .map(|call| call.id.clone())
+                                        .collect();
+                                state.recorded_parents.insert(outcome.id.clone());
+                                state.recorded_parents.extend(descendant_ids);
                                 let id = outcome.id.clone();
                                 merge_call(
                                     &mut state.calls,
@@ -2724,17 +2735,16 @@ async fn inbox_task(
                         // it instead of merging it into a later
                         // step's call list, where it could attach
                         // to a future call reusing the parent id.
-                        let (report_id, report_parent) = match &report {
+                        let (report_id, report_parent): (&str, Option<&str>) = match &report {
                             CallReport::Provisional {
                                 id, parent, ..
-                            } => (id.clone(), parent.clone()),
+                            } => (id.as_str(), parent.as_deref()),
                             CallReport::Settled { outcome, parent } => {
-                                (outcome.id.clone(), parent.clone())
+                                (outcome.id.as_str(), parent.as_deref())
                             }
                         };
-                        if state.recorded_parents.contains(&report_id)
+                        if state.recorded_parents.contains(report_id)
                             || report_parent
-                                .as_ref()
                                 .is_some_and(|parent| state.recorded_parents.contains(parent))
                         {
                             continue;
@@ -5250,6 +5260,228 @@ pub(crate) mod tests {
         request.reply.send(Ok(1)).unwrap();
         assert_eq!(next_event(event_rx).await, (turn_id, Event::Confirmed(1)));
         (turn_id, turn)
+    }
+
+    fn call_activity(id: &str, parent: Option<&str>) -> CallActivity {
+        CallActivity {
+            id: id.into(),
+            name: "read".into(),
+            parent: parent.map(Into::into),
+            state: CallState::Accepted,
+            preview: None,
+        }
+    }
+
+    fn ids(calls: &[&CallActivity]) -> Vec<String> {
+        calls.iter().map(|call| call.id.clone()).collect()
+    }
+
+    /// A chain `r <- n0 <- n1 <- ... <- n{len-1}`.
+    fn deep_chain(len: usize) -> Vec<CallActivity> {
+        (0..len)
+            .map(|i| {
+                let parent = if i == 0 {
+                    "r".to_string()
+                } else {
+                    format!("n{}", i - 1)
+                };
+                call_activity(&format!("n{i}"), Some(&parent))
+            })
+            .collect()
+    }
+
+    /// `len` direct children of `r`.
+    fn wide_tree(len: usize) -> Vec<CallActivity> {
+        (0..len)
+            .map(|i| call_activity(&format!("w{i}"), Some("r")))
+            .collect()
+    }
+
+    #[test]
+    fn descendants_keep_first_report_order_and_skip_unrelated_calls() {
+        let calls = [
+            call_activity("g", Some("c")),
+            call_activity("unrelated", Some("elsewhere")),
+            call_activity("c", Some("root")),
+            call_activity("d", Some("root")),
+            call_activity("root", None),
+        ];
+        let found = descendants(calls.iter(), "root");
+        assert_eq!(ids(&found), ["g", "c", "d"]);
+        // The root has no parent link back to itself, so it is not
+        // its own descendant.
+        assert!(found.iter().all(|call| call.id != "root"));
+    }
+
+    #[test]
+    fn descendants_terminate_on_cycles_and_self_parents() {
+        // a and b parent each other: the root is reached again.
+        let calls = [call_activity("b", Some("a")), call_activity("a", Some("b"))];
+        assert_eq!(ids(&descendants(calls.iter(), "a")), ["b", "a"]);
+
+        // A call that parents itself is its own descendant.
+        let calls = [call_activity("s", Some("s"))];
+        assert_eq!(ids(&descendants(calls.iter(), "s")), ["s"]);
+
+        // A cycle that does not reach the root leaves the root out.
+        let calls = [
+            call_activity("x", Some("y")),
+            call_activity("y", Some("x")),
+            call_activity("root", None),
+        ];
+        assert_eq!(
+            ids(&descendants(calls.iter(), "root")),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn descendants_of_a_deep_chain_and_wide_tree_are_complete() {
+        const LEN: usize = 50_000;
+        let chain = deep_chain(LEN);
+        let found = descendants(chain.iter(), "r");
+        assert_eq!(found.len(), LEN);
+        assert_eq!(found.first().map(|call| call.id.as_str()), Some("n0"));
+        assert_eq!(
+            found.last().map(|call| call.id.as_str()),
+            Some(format!("n{}", LEN - 1).as_str())
+        );
+
+        let wide = wide_tree(LEN);
+        let found = descendants(wide.iter(), "r");
+        assert_eq!(found.len(), LEN);
+        assert_eq!(found.last().map(|call| call.id.as_str()), Some("w49999"));
+    }
+
+    #[test]
+    fn descendants_visit_each_call_exactly_twice() {
+        const LEN: usize = 50_000;
+        for calls in [deep_chain(LEN), wide_tree(LEN)] {
+            let visits = std::cell::Cell::new(0usize);
+            let found = descendants(calls.iter().inspect(|_| visits.set(visits.get() + 1)), "r");
+            assert_eq!(found.len(), LEN);
+            assert_eq!(visits.get(), 2 * calls.len());
+        }
+    }
+
+    fn report_provisional(turn: &Arc<dyn ActiveTurn>, id: &str, parent: &str) {
+        turn.report_call(CallReport::Provisional {
+            id: id.into(),
+            name: "read".into(),
+            parent: Some(parent.into()),
+            preview: String::new(),
+        });
+    }
+
+    #[tokio::test]
+    async fn child_records_follow_first_report_order_through_grandchildren() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) =
+            submit_confirmed(&session, &mut store_rx, &mut event_rx, "fix it").await;
+        // The grandchild is reported before its parent; unrelated
+        // calls are not attached.
+        report_provisional(&turn, "c1:2", "c1:1");
+        report_provisional(&turn, "c1:1", "c1");
+        report_provisional(&turn, "other:1", "other");
+        assert_eq!(recorded(&turn, tool_outcome("c1")).await, Ok(2));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(2))
+        );
+        let request = next_append(&mut store_rx).await;
+        let mut expected = tool_outcome("c1");
+        if let Entry::Tool(outcome) = &mut expected {
+            outcome.children.push(ChildCallRecord::new(
+                "c1:2",
+                "read",
+                "c1:1",
+                Status::Unresolved,
+            ));
+            outcome.children.push(ChildCallRecord::new(
+                "c1:1",
+                "read",
+                "c1",
+                Status::Unresolved,
+            ));
+        }
+        assert_eq!(
+            request.record,
+            Record {
+                pos: 2,
+                entry: expected
+            }
+        );
+        request.reply.send(Ok(2)).unwrap();
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(2))
+        );
+    }
+
+    #[tokio::test]
+    async fn child_records_terminate_on_cycles_and_self_parents() {
+        let (store, mut store_rx) = controlled_store();
+        let (session, mut event_rx) = test_session(store);
+        let (turn_id, turn) =
+            submit_confirmed(&session, &mut store_rx, &mut event_rx, "fix it").await;
+        // a and b parent each other: the root is reached again through
+        // the cycle, so it is attached too. s parents itself.
+        report_provisional(&turn, "b", "a");
+        report_provisional(&turn, "a", "b");
+        report_provisional(&turn, "s", "s");
+        assert_eq!(recorded(&turn, tool_outcome("a")).await, Ok(2));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(2))
+        );
+        let request = next_append(&mut store_rx).await;
+        let mut expected = tool_outcome("a");
+        if let Entry::Tool(outcome) = &mut expected {
+            outcome
+                .children
+                .push(ChildCallRecord::new("b", "read", "a", Status::Unresolved));
+            outcome
+                .children
+                .push(ChildCallRecord::new("a", "read", "b", Status::Unresolved));
+        }
+        assert_eq!(
+            request.record,
+            Record {
+                pos: 2,
+                entry: expected
+            }
+        );
+        request.reply.send(Ok(2)).unwrap();
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(2))
+        );
+
+        assert_eq!(recorded(&turn, tool_outcome("s")).await, Ok(3));
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Accepted(3))
+        );
+        let request = next_append(&mut store_rx).await;
+        let mut expected = tool_outcome("s");
+        if let Entry::Tool(outcome) = &mut expected {
+            outcome
+                .children
+                .push(ChildCallRecord::new("s", "read", "s", Status::Unresolved));
+        }
+        assert_eq!(
+            request.record,
+            Record {
+                pos: 3,
+                entry: expected
+            }
+        );
+        request.reply.send(Ok(3)).unwrap();
+        assert_eq!(
+            next_event(&mut event_rx).await,
+            (turn_id, Event::Confirmed(3))
+        );
     }
 
     fn answer(text: &str) -> Entry {
