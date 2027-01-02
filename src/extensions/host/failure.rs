@@ -58,12 +58,8 @@ pub(super) fn fault_as(fault: &Fault, message: String) -> mlua::Error {
     })
 }
 
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "Used directly with map_err to translate owned Rust faults into Lua failures"
-)]
-pub(super) fn fault_err(fault: Fault) -> mlua::Error {
-    fault_as(&fault, text(&fault))
+pub(super) fn fault_err(fault: &Fault) -> mlua::Error {
+    fault_as(fault, text(fault))
 }
 
 /// For `map_err`: a failure of the Lua function `api`.
@@ -104,7 +100,7 @@ mod tests {
             "unsafe code!",
             "quota\u{1b}[31m exhausted",
         ));
-        let failure = fault_err(fault);
+        let failure = fault_err(&fault);
         assert_eq!(
             failure.to_string(),
             "model: usage limit reached: quota[31m exhausted"

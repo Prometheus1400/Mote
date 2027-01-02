@@ -3039,7 +3039,7 @@ impl PluginCtx {
         let generation = self.generation_for(lua);
         let (current, retired) = host.generation_scope();
         if current != generation {
-            return Err(fault_err(Fault::Cancelled));
+            return Err(fault_err(&Fault::Cancelled));
         }
         let key = (
             self.owner.clone(),
@@ -3168,11 +3168,7 @@ impl Drop for ServicesGuard {
 
 /// A Lua error as text. Its message has its cause already, so keeping the
 /// cause as well would show it twice.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "The map_err adapter takes the Lua error and keeps only its rendered text, which already contains the cause"
-)]
-fn lua_error(error: mlua::Error) -> anyhow::Error {
+fn lua_error(error: &mlua::Error) -> anyhow::Error {
     anyhow::anyhow!("{error}")
 }
 
@@ -3426,7 +3422,7 @@ fn install_history_bindings(lua: &Lua, history: &Table, ctx: &Arc<PluginCtx>) ->
                 let c = c.clone();
                 async move {
                     let services = services_or_err(&c.shared, &lua)?;
-                    services.cancel.check().map_err(fault_err)?;
+                    services.cancel.check().map_err(|fault| fault_err(&fault))?;
                     let view = services
                         .history
                         .clone()
@@ -3452,7 +3448,7 @@ fn install_history_bindings(lua: &Lua, history: &Table, ctx: &Arc<PluginCtx>) ->
                 let c = c.clone();
                 async move {
                     let services = services_or_err(&c.shared, &lua)?;
-                    services.cancel.check().map_err(fault_err)?;
+                    services.cancel.check().map_err(|fault| fault_err(&fault))?;
                     let view = services
                         .history
                         .clone()
@@ -3483,7 +3479,7 @@ fn install_history_bindings(lua: &Lua, history: &Table, ctx: &Arc<PluginCtx>) ->
                 let c = c.clone();
                 async move {
                     let services = services_or_err(&c.shared, &lua)?;
-                    services.cancel.check().map_err(fault_err)?;
+                    services.cancel.check().map_err(|fault| fault_err(&fault))?;
                     let appender = services
                         .appender
                         .clone()
@@ -3515,7 +3511,7 @@ fn install_model_bindings(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua
             let c = c.clone();
             async move {
                 let services = services_or_err(&c.shared, &lua)?;
-                services.cancel.check().map_err(fault_err)?;
+                services.cancel.check().map_err(|fault| fault_err(&fault))?;
                 let direct = services
                     .direct_model
                     .clone()
@@ -3594,12 +3590,12 @@ fn install_effort_bindings(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlu
             let c = c.clone();
             async move {
                 let services = services_or_err(&c.shared, &lua)?;
-                services.cancel.check().map_err(fault_err)?;
+                services.cancel.check().map_err(|fault| fault_err(&fault))?;
                 let control = services
                     .effort
                     .clone()
                     .ok_or_else(|| runtime_err("no effort control in this callback"))?;
-                let status = control.status().await.map_err(fault_err)?;
+                let status = control.status().await.map_err(|fault| fault_err(&fault))?;
                 json_to_lua(&lua, &effort_status_json(&status))
             }
         })?,
@@ -3611,13 +3607,16 @@ fn install_effort_bindings(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlu
             let c = c.clone();
             async move {
                 let services = services_or_err(&c.shared, &lua)?;
-                services.cancel.check().map_err(fault_err)?;
+                services.cancel.check().map_err(|fault| fault_err(&fault))?;
                 let control = services
                     .effort
                     .clone()
                     .ok_or_else(|| runtime_err("no effort control in this callback"))?;
                 let choice = parse_effort_choice(&choice).map_err(runtime_err)?;
-                let change = control.set(choice).await.map_err(fault_err)?;
+                let change = control
+                    .set(choice)
+                    .await
+                    .map_err(|fault| fault_err(&fault))?;
                 Ok(Value::Boolean(matches!(
                     change,
                     crate::contracts::EffortChange::Recorded(_)
@@ -3632,12 +3631,12 @@ fn install_effort_bindings(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlu
             let c = c.clone();
             async move {
                 let services = services_or_err(&c.shared, &lua)?;
-                services.cancel.check().map_err(fault_err)?;
+                services.cancel.check().map_err(|fault| fault_err(&fault))?;
                 let control = services
                     .effort
                     .clone()
                     .ok_or_else(|| runtime_err("no effort control in this callback"))?;
-                let change = control.cycle().await.map_err(fault_err)?;
+                let change = control.cycle().await.map_err(|fault| fault_err(&fault))?;
                 Ok(Value::Boolean(matches!(
                     change,
                     crate::contracts::EffortChange::Recorded(_)
@@ -4227,8 +4226,8 @@ async fn call_lua_services(
             services: services.clone(),
         }
     });
-    let (call, _guard) = call.map_err(lua_error)?;
-    call.await.map_err(lua_error)
+    let (call, _guard) = call.map_err(|error| lua_error(&error))?;
+    call.await.map_err(|error| lua_error(&error))
 }
 
 /// A Lua call that ends when it is dropped. What it holds, such as its turn
@@ -4564,12 +4563,15 @@ async fn load_inner(
         let ctx = PluginCtx::new(&spec.owner, shared.clone(), spec.inline.is_some(), ui_rank);
         let result: anyhow::Result<()> = async {
             let (setup_fn, returned) = if let Some((func, inline_env)) = &spec.inline {
-                let mote_table = make_mote_table(&lua, &ctx, &home_source).map_err(lua_error)?;
-                inline_env.raw_set("mote", mote_table).map_err(lua_error)?;
+                let mote_table =
+                    make_mote_table(&lua, &ctx, &home_source).map_err(|error| lua_error(&error))?;
+                inline_env
+                    .raw_set("mote", mote_table)
+                    .map_err(|error| lua_error(&error))?;
                 (Some(func.clone()), Value::Nil)
             } else {
                 let source = spec.source.clone().unwrap_or_default();
-                let env = make_env(&lua, &ctx, &home_source).map_err(lua_error)?;
+                let env = make_env(&lua, &ctx, &home_source).map_err(|error| lua_error(&error))?;
                 let chunk_name = spec
                     .path
                     .as_ref()
@@ -4580,7 +4582,7 @@ async fn load_inner(
                     .set_name(chunk_name)
                     .set_environment(env)
                     .into_function()
-                    .map_err(lua_error)?;
+                    .map_err(|error| lua_error(&error))?;
                 let returned =
                     call_lua_services(&lua, &shared, load_services.clone(), &chunk_fn, Vec::new())
                         .await?;
@@ -4602,7 +4604,7 @@ async fn load_inner(
             if let Some(setup_fn) = setup_fn {
                 let opts = match &spec.opts {
                     Some(opts) => opts.clone(),
-                    None => Value::Table(lua.create_table().map_err(lua_error)?),
+                    None => Value::Table(lua.create_table().map_err(|error| lua_error(&error))?),
                 };
                 call_lua_services(&lua, &shared, load_services.clone(), &setup_fn, vec![opts])
                     .await?;
@@ -9410,7 +9412,7 @@ mod effort_api_tests {
             traceback: String::new(),
             cause: Arc::new(thrown),
         };
-        let text = format!("{:#}", lua_error(outer));
+        let text = format!("{:#}", lua_error(&outer));
         assert_eq!(text.matches("boom").count(), 1, "{text}");
     }
 }

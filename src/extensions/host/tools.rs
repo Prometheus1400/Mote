@@ -222,7 +222,7 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                 let c = c.clone();
                 async move {
                     let services = services_or_err(&c.shared, &lua)?;
-                    services.cancel.check().map_err(fault_err)?;
+                    services.cancel.check().map_err(|fault| fault_err(&fault))?;
                     let tools = services
                         .tools
                         .clone()

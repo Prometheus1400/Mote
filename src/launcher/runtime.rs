@@ -62,17 +62,16 @@ pub trait BrowserLogin: Send + Sync {
 pub type AnthropicHttpFactory =
     Arc<dyn Fn(Duration) -> anyhow::Result<reqwest::Client> + Send + Sync>;
 
+/// Looks up an environment variable for a connection's configuration.
+pub type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 /// Everything injected into a runtime instance.
 pub struct RuntimeDeps {
     pub accounts: Arc<dyn AccountSource>,
     pub discovery: Arc<dyn ModelDiscovery>,
     pub sign_out: Arc<dyn AccountSignOut>,
     pub refresher: Arc<dyn TokenRefresher>,
-    #[expect(
-        clippy::type_complexity,
-        reason = "the runtime accepts an environment lookup closure without exporting the catalog's internal alias"
-    )]
-    pub env: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+    pub env: EnvLookup,
     pub client: ClientDeps,
     /// Endpoints from the user's `connections.json`.
     pub endpoints: Arc<Endpoints>,

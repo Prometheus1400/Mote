@@ -24,11 +24,7 @@ static STREAMS: AtomicU64 = AtomicU64::new(1);
 
 impl LuaReplyFilter {
     /// `None` without filters, so unfiltered replies pay nothing.
-    #[expect(
-        clippy::new_ret_no_self,
-        reason = "it returns the filter behind the trait it is used as"
-    )]
-    pub fn new(
+    pub fn build(
         host: HostHandle,
         filters: &[ReplyFilterRef],
         report: ReportFailure,
@@ -144,7 +140,7 @@ mod tests {
             .collect();
         let loaded = load(None, bundled).await.unwrap();
         let failures = Arc::new(Mutex::new(Vec::new()));
-        let filter = LuaReplyFilter::new(loaded.host.clone(), loaded.reply_filters(), {
+        let filter = LuaReplyFilter::build(loaded.host.clone(), loaded.reply_filters(), {
             let failures = Arc::clone(&failures);
             Arc::new(move |owner, message| {
                 failures.lock().unwrap().push((owner.to_string(), message));

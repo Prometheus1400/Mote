@@ -1779,17 +1779,14 @@ impl TerminalCore {
     }
 
     /// Text that was not sent stays with the session it was written in.
-    #[expect(
-        clippy::ref_option,
-        reason = "The draft map needs a borrow of its exact optional key for removal without cloning the session ID"
-    )]
-    fn swap_draft(&mut self, next: &Option<SessionId>) {
+    fn swap_draft(&mut self, next: Option<SessionId>) {
         self.collecting = None;
         self.reset_completion();
         let cursor = self.composer.cursor();
         let draft = self.composer.draft().to_string();
-        self.drafts.insert(self.session.clone(), (draft, cursor));
-        let (draft, cursor) = self.drafts.remove(next).unwrap_or_default();
+        let previous = std::mem::replace(&mut self.session, next);
+        self.drafts.insert(previous, (draft, cursor));
+        let (draft, cursor) = self.drafts.remove(&self.session).unwrap_or_default();
         self.composer.load_draft(&draft, cursor);
     }
 
@@ -1832,9 +1829,10 @@ impl TerminalCore {
         }
         self.started = true;
         if switched && turning {
-            self.swap_draft(&snapshot.session);
+            self.swap_draft(snapshot.session);
+        } else {
+            self.session = snapshot.session;
         }
-        self.session = snapshot.session;
         self.restore_batch(snapshot.ended_undelivered.as_ref());
         self.effort = snapshot.effort;
         if switched {

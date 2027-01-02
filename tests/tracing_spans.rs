@@ -470,7 +470,7 @@ fn open_session_observing(
     backend: Arc<TestBackend>,
     observe: mote::contracts::Observe,
 ) -> Session {
-    session::start_backend(backend, id, opened(id), observe, None)
+    session::start_backend(backend, id, &opened(id), observe, None)
 }
 
 struct FakePrepare {

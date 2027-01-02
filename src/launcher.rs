@@ -321,11 +321,7 @@ fn chatgpt_error(stop: Stop, code: &str, message: impl Into<String>) -> ModelErr
         .with_connection(CHATGPT_CONNECTION_ID)
 }
 
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "The launcher uses this directly in map_err to translate an owned account failure to a model error"
-)]
-fn auth_failure_error(failure: AuthFailure) -> ModelError {
+fn auth_failure_error(failure: &AuthFailure) -> ModelError {
     let stop = match failure.class {
         mote::providers::auth::FailureClass::Denied
         | mote::providers::auth::FailureClass::Unavailable => Stop::AuthDenied,
@@ -352,7 +348,7 @@ async fn choose_chatgpt_account_typed(
     let all = accounts
         .accounts(cancel)
         .await
-        .map_err(auth_failure_error)?;
+        .map_err(|failure| auth_failure_error(&failure))?;
     if let Some(id) = explicit {
         return all
             .into_iter()
@@ -419,7 +415,7 @@ async fn prepare_chatgpt_launcher(
     let discovered = discovery
         .models(&pinned.account_id, cancel)
         .await
-        .map_err(auth_failure_error)?;
+        .map_err(|failure| auth_failure_error(&failure))?;
     if !discovered.iter().any(|id| id == model_id) {
         return Err(chatgpt_error(
             Stop::Failed,

@@ -639,12 +639,8 @@ fn absolute_dir(dir: &Path) -> anyhow::Result<PathBuf> {
 /// What a failed command, prompt or request says: one readable message with
 /// no debug dump. A model fault keeps its report but not the commands only a
 /// terminal could run.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "The CLI uses this directly in map_err to replace an owned fault with its display text"
-)]
-fn fault_error(fault: Fault) -> anyhow::Error {
-    anyhow::Error::msg(fault_message(&fault))
+fn fault_error(fault: &Fault) -> anyhow::Error {
+    anyhow::Error::msg(fault_message(fault))
 }
 
 fn fault_message(fault: &Fault) -> String {
@@ -774,7 +770,7 @@ async fn run_lines(
         LinesInput::Prompt(text) => {
             let outcome = headless.turn(text.clone()).await;
             told.tell();
-            outcome.map_err(fault_error)?;
+            outcome.map_err(|fault| fault_error(&fault))?;
             Ok(())
         }
         LinesInput::Stdin => {
@@ -796,7 +792,7 @@ async fn run_lines(
                     headless.turn(line.to_string()).await
                 };
                 told.tell();
-                outcome.map_err(fault_error)?;
+                outcome.map_err(|fault| fault_error(&fault))?;
             }
             Ok(())
         }
@@ -809,14 +805,23 @@ async fn run_lines(
 async fn invoke(headless: &LocalClient, name: &str, arguments: &[String]) -> anyhow::Result<()> {
     let display = name.trim_start_matches('/');
     if display == COMMAND_RETRY && arguments.is_empty() {
-        return headless.retry().await.map_err(fault_error);
+        return headless.retry().await.map_err(|fault| fault_error(&fault));
     }
     if display == COMMAND_PROMPT && arguments.is_empty() {
-        println!("{}", headless.system_prompt().await.map_err(fault_error)?);
+        println!(
+            "{}",
+            headless
+                .system_prompt()
+                .await
+                .map_err(|fault| fault_error(&fault))?
+        );
         return Ok(());
     }
     if display == COMMAND_MCP {
-        let reply = headless.mcp_command(arguments).await.map_err(fault_error)?;
+        let reply = headless
+            .mcp_command(arguments)
+            .await
+            .map_err(|fault| fault_error(&fault))?;
         println!("{}", reply.text);
         // This program waits for a sign-in, or it would be lost.
         if let Some(later) = reply.later {
@@ -827,7 +832,7 @@ async fn invoke(headless: &LocalClient, name: &str, arguments: &[String]) -> any
     match headless
         .invoke_command(name, arguments.to_vec())
         .await
-        .map_err(fault_error)?
+        .map_err(|fault| fault_error(&fault))?
     {
         InvokeOutcome::Handled => {
             println!("/{display}: handled");
@@ -899,7 +904,7 @@ async fn json_until_stopped(
     signals.release(&STOP_SIGNALS);
     outcome.map_err(|error| match error {
         ServeError::Session(Fault::Cancelled) => anyhow::anyhow!(STOPPED),
-        ServeError::Session(fault) => fault_error(fault),
+        ServeError::Session(fault) => fault_error(&fault),
         error => error.into(),
     })
 }
@@ -1099,29 +1104,45 @@ impl PlannedSession {
     async fn open(&self, headless: &LocalClient, choose: bool) -> anyhow::Result<()> {
         let id = match self {
             PlannedSession::Create(id) => {
-                headless.create(id).await.map_err(fault_error)?;
+                headless
+                    .create(id)
+                    .await
+                    .map_err(|fault| fault_error(&fault))?;
                 return Ok(());
             }
             PlannedSession::Fresh => {
-                headless.start().await.map_err(fault_error)?;
+                headless
+                    .start()
+                    .await
+                    .map_err(|fault| fault_error(&fault))?;
                 return Ok(());
             }
             PlannedSession::Resume(id) => id.clone(),
-            PlannedSession::Latest => match headless.latest_session().await.map_err(fault_error)? {
+            PlannedSession::Latest => match headless
+                .latest_session()
+                .await
+                .map_err(|fault| fault_error(&fault))?
+            {
                 Some(descriptor) => descriptor.id,
                 None => {
                     anyhow::bail!("no saved session for {}", headless.directory().display());
                 }
             },
             PlannedSession::Find(query) => {
-                let rows = headless.session_rows(true).await.map_err(fault_error)?;
+                let rows = headless
+                    .session_rows(true)
+                    .await
+                    .map_err(|fault| fault_error(&fault))?;
                 match find_session(&rows, query) {
                     SessionMatch::One(id) => id,
                     SessionMatch::None if !query.is_empty() => {
                         anyhow::bail!("no saved session has the ID or name {query:?}");
                     }
                     _ if choose => {
-                        headless.start().await.map_err(fault_error)?;
+                        headless
+                            .start()
+                            .await
+                            .map_err(|fault| fault_error(&fault))?;
                         headless.request_session_picker(query.clone());
                         return Ok(());
                     }
@@ -1131,7 +1152,10 @@ impl PlannedSession {
                 }
             }
         };
-        headless.resume(&id).await.map_err(fault_error)?;
+        headless
+            .resume(&id)
+            .await
+            .map_err(|fault| fault_error(&fault))?;
         Ok(())
     }
 }
@@ -1211,7 +1235,7 @@ async fn run_list_models(paths: &AppPaths) -> anyhow::Result<()> {
         Ok(entries) => entries,
         Err(fault) => {
             runtime.close().await;
-            return Err(fault_error(fault));
+            return Err(fault_error(&fault));
         }
     };
     if entries.is_empty() {
@@ -1386,7 +1410,7 @@ async fn run() -> anyhow::Result<()> {
         && let Err(fault) = headless.set_launch_effort(choice)
     {
         runtime.close().await;
-        return Err(fault_error(fault));
+        return Err(fault_error(&fault));
     }
     let headless = Arc::new(headless);
     runtime.start_background_refresh();
@@ -1550,7 +1574,7 @@ async fn run_terminal(
     // Ending the terminal in the middle of anything restores it. The
     // caller then stops the turn and all that runs.
     let ended = tokio::select! {
-        ended = terminal => ended.map_err(fault_error),
+        ended = terminal => ended.map_err(|fault| fault_error(&fault)),
         () = signals.received() => Err(anyhow::anyhow!(STOPPED)),
     };
     // A second one of these ends the process at once. A terminal that

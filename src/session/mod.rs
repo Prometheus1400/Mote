@@ -206,14 +206,10 @@ pub type LiveHook = Arc<dyn Fn(&LiveEvent) + Send + Sync>;
 /// the backend on demand, merge it with the pending (accepted but not yet
 /// confirmed) suffix held locally, and entries are released from the
 /// local window as soon as the backend acknowledges them.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "The public startup API takes the backend's open result and retains only its confirmed and inherited positions"
-)]
 pub fn start_backend(
     backend: Arc<dyn SessionBackend>,
     id: impl Into<SessionId>,
-    opened: OpenedSession,
+    opened: &OpenedSession,
     observe: Observe,
     live: Option<LiveHook>,
 ) -> Session {
@@ -2032,7 +2028,7 @@ pub(crate) mod tests {
         let observe: Observe = Arc::new(move |turn, event| {
             let _ = event_tx.send((turn, event));
         });
-        let session = start_backend(backend.clone(), "s1", opened, observe, None);
+        let session = start_backend(backend.clone(), "s1", &opened, observe, None);
         // Starting is lazy: nothing was read from the backend.
         assert!(reads.lock().unwrap().is_empty());
         assert_eq!(session.confirmed_through(), 2);
@@ -2648,7 +2644,7 @@ pub(crate) mod tests {
         let observe: Observe = Arc::new(move |turn, event| {
             let _ = event_tx.send((turn, event));
         });
-        let session = Arc::new(start_backend(backend, "s1", opened, observe, None));
+        let session = Arc::new(start_backend(backend, "s1", &opened, observe, None));
 
         let (turn_id, submit_pos, turn) = session.submit("fix it".into()).await.unwrap();
         assert_eq!((turn_id, submit_pos), (1, 2));
@@ -4622,7 +4618,7 @@ pub(crate) mod tests {
         let observe: Observe = Arc::new(move |turn, event| {
             let _ = event_tx.send((turn, event));
         });
-        let session = start_backend(backend.clone(), "s1", opened, observe, None);
+        let session = start_backend(backend.clone(), "s1", &opened, observe, None);
         let (turn_id, turn) =
             submit_confirmed(&session, &mut store_rx, &mut event_rx, "persist me").await;
         assert_eq!(
