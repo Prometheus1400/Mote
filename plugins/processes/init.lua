@@ -97,18 +97,28 @@ local function leaves_background(command)
 end
 
 local MAX_WATCHES = 32
-local ATTENTION = { type = "string", enum = { "turn", "context", "ignore" } }
+local function attention(description)
+	return { type = "string", enum = { "turn", "context", "ignore" }, description = description }
+end
 local WATCH_FIELDS = {
-	pattern = { type = "string", minLength = 1, maxLength = 512 },
+	pattern = {
+		type = "string",
+		minLength = 1,
+		maxLength = 512,
+		description = "Text to find on one output line; use a stable substring",
+	},
 	mode = { type = "string", enum = { "literal", "regex" }, description = "Defaults to literal" },
 	stream = { type = "string", enum = { "both", "stdout", "stderr" }, description = "Defaults to both" },
 	["repeat"] = { type = "boolean", description = "Keep matching after the first hit; defaults to false" },
-	on = ATTENTION,
+	on = attention(
+		"Match notification: turn wakes the agent, context queues a message without waking it, ignore suppresses it; defaults to turn"
+	),
 }
 
-local function watch_items(fields, required)
+local function watch_items(fields, required, description)
 	return {
 		type = "array",
+		description = description,
 		maxItems = MAX_WATCHES,
 		items = { type = "object", properties = fields, required = required, additionalProperties = false },
 	}
@@ -127,8 +137,14 @@ local SCHEMA = {
 			type = "object",
 			description = "start: turn wakes the agent, context queues a message without waking it, ignore suppresses it",
 			properties = {
-				log_matches = watch_items(WATCH_FIELDS, { "pattern" }),
-				exit = ATTENTION,
+				log_matches = watch_items(
+					WATCH_FIELDS,
+					{ "pattern" },
+					'start: new output lines to notify on; set before the line can print. Example: { "pattern": "Listening on", "stream": "stdout" }'
+				),
+				exit = attention(
+					"Exit notification: turn wakes the agent, context queues a message without waking it, ignore suppresses it; defaults to turn"
+				),
 			},
 			additionalProperties = false,
 		},
@@ -157,11 +173,14 @@ local SCHEMA = {
 	additionalProperties = false,
 }
 
-local ABOUT = "Run long-lived commands beside the conversation, such as servers, watchers, builds and tests. "
-	.. "Give each process a specific name. After start, move on or end your turn; do not sleep, poll, or hold the turn. "
-	.. "Set notify.log_matches when starting for readiness or error signals; the agent is notified on matches and exit. "
-	.. "Output is a snapshot of existing logs. Use update to change watches without restarting. "
-	.. "Processes stop when Mote reloads or exits."
+local ABOUT = "Start, list, stop, inspect output, write to stdin, and update watches for slow or long-running commands "
+	.. "such as servers, watchers, builds and tests. Processes stop when Mote reloads or exits."
+
+local PROCESS_GUIDANCE = [[
+Choose `shell` for quick commands whose result you need now. If a command is likely to take more than about 30 seconds, use `process` start even if it exits on its own, such as a full test suite, clean build or CI check. Give it a short, specific name.
+For a slow one-shot command, the exit notification is usually enough. After start, do not sleep, poll or hold the turn: continue other work or end the turn, and a notification brings you back.
+For servers, watchers or an earlier signal, set `notify.log_matches` in start before the line can print. Prefer a stable literal substring and name the stream to cut noise; use regex only when needed. Watches see new output only. Use repeat for recurring errors or progress and on `context` for queued messages that need no immediate reaction. Fix noisy watches with update instead of restarting.
+`output` reads a snapshot of output already logged; use containing to search it.]]
 
 local function pattern_of(spec)
 	if type(spec.pattern) ~= "string" or #spec.pattern == 0 or #spec.pattern > 512 then
@@ -550,6 +569,11 @@ return {
 				return run(args)
 			end,
 		})
+
+		mote.prompt.register_contributor(
+			function() return PROCESS_GUIDANCE end,
+			{ section = "Processes", tool = "process" }
+		)
 
 		if opts.block_background then
 			mote.tools.register_check("shell", function(ctx)

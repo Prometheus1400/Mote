@@ -259,3 +259,22 @@ test("per-process attention can silence success and queue failure without waking
 	eq(#messages, 1)
 	has(messages[1], "bad (p2) failed with exit code 4")
 end)
+
+test("the prompt explains choosing process and watching output", function()
+	local s = start("{ grace_ms = 0 }")
+	s:turn("next")
+	local prompt = s:requests()[1]
+	has(prompt, "Choose `shell` for quick commands")
+	has(prompt, "more than about 30 seconds")
+	has(prompt, "do not sleep, poll or hold the turn")
+	has(prompt, "notify.log_matches")
+	has(prompt, "repeat for recurring errors or progress")
+	has(prompt, "update instead of restarting")
+
+	local hidden = open({
+		plugins = "'mote.processes'",
+		entries = "{ name = 'hide', setup = function() mote.tools.register_filter(function(info) return info.name ~= 'process' end) end },",
+	})
+	hidden:turn("next")
+	lacks(hidden:requests()[1], "Choose `shell` for quick commands")
+end)
