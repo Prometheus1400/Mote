@@ -115,6 +115,7 @@ end)
 | --- | --- |
 | `mote.json` | Read and write JSON |
 | `mote.errors` | Tell why a call to Mote failed |
+| `mote.regex` | Compile a regular expression and test text for a match |
 | `mote.text` | Split text into the characters a reader sees |
 | `mote.tokens` | Estimate how many tokens a text takes |
 

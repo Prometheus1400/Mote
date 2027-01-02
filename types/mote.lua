@@ -1241,6 +1241,25 @@ mote.text = {}
 ---@return string[]
 function mote.text.graphemes(text) end
 
+---Test text against a regular expression. Compile once and keep the returned
+---function if you will test more than one string.
+---
+---```lua
+---local is_ready = mote.regex.compile([[^ready on port \d+$]])
+---assert(is_ready("ready on port 8080"))
+---assert(not is_ready("starting"))
+---```
+---@class MoteRegexApi
+mote.regex = {}
+
+---Compile a regular expression into a function that tests for a match anywhere in `text`.
+---Uses Rust `regex` syntax, with Unicode enabled by default and no look-around or backreferences.
+---Both arguments must be UTF-8 strings. Raises on invalid input, a pattern over
+---4 KiB, a pattern the engine cannot compile within its limits, or text over 1 MiB.
+---@param pattern string
+---@return fun(text: string): boolean
+function mote.regex.compile(pattern) end
+
 ---Read and write JSON, for example the output of a program or a file of your
 ---own.
 ---

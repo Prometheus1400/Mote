@@ -127,6 +127,7 @@ pub use pick::{PickLoad, PickRequest, PickRow, PickRows, PickTab};
 mod promise;
 mod prompts;
 mod queue;
+mod regex;
 mod sessions;
 mod suggestions;
 mod waits;
@@ -3665,6 +3666,7 @@ fn make_mote_table(
         })?,
     )?;
     mote.raw_set("text", text)?;
+    regex::install(lua, &mote)?;
     mote.raw_set("history", history.clone())?;
     mote.raw_set("tokens", tokens.clone())?;
     mote.raw_set("json", json_table.clone())?;

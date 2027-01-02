@@ -218,6 +218,12 @@ Ask for providers each time you need them, since a plugin that loads later or a 
 
 Only what a plugin passes to `mote.extensions.export` is public. The functions it gives Mote for a tool, view, listener or role are kept in a separate table, so another plugin cannot call them, and an export may have the same name as one of them.
 
+## Regular expressions
+
+Extensions can compile a pattern in `setup` and keep the returned function for use in callbacks. It tests for a match anywhere in the text unless the pattern anchors it. The Rust `regex` crate supplies Unicode matching and avoids exponential backtracking. The API returns only a boolean, not the match or any captures.
+
+Compilation and matching run synchronously in the VM. The host checks the byte lengths before validating UTF-8, and bounds compiled automaton size and lazy DFA cache capacity. The Lua function owns the compiled regex: there is no host-wide cache or background task, and the regex is dropped when Lua collects the function or the VM is retired. The [API reference](../../types/mote.lua) gives the argument limits and errors.
+
 ## Running and reloading
 
 Callbacks take turns. One that waits for Rust, such as a tool call or a model request, [yields](../decisions/0017-cooperative-luau-callbacks.md) and lets others run. One that computes without yielding holds up every other plugin.

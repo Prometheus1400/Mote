@@ -127,6 +127,8 @@ mod provider_tools;
 mod readme_turn;
 #[path = "../reasoning_effort.rs"]
 mod reasoning_effort;
+#[path = "../regex_api.rs"]
+mod regex_api;
 #[path = "../release_contracts.rs"]
 mod release_contracts;
 #[path = "../session_launch.rs"]
