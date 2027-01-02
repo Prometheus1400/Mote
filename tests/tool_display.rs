@@ -68,7 +68,6 @@ fn activity(id: &str, name: &str) -> CallActivity {
         parent: None,
         state: CallState::Accepted,
         preview: None,
-        outcome: None,
     }
 }
 

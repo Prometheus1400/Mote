@@ -71,7 +71,6 @@ fn activity(id: &str, name: &str, parent: Option<&str>, state: CallState) -> Cal
         parent: parent.map(str::to_string),
         state,
         preview: None,
-        outcome: None,
     }
 }
 
@@ -97,8 +96,10 @@ fn feed_tracked_call(
     call: &Call,
     outcome: Option<&Outcome>,
 ) {
-    let mut active = activity(&call.id, &call.name, None, CallState::Accepted);
-    active.outcome = outcome.cloned();
+    let state = outcome
+        .cloned()
+        .map_or(CallState::Accepted, CallState::Settled);
+    let active = activity(&call.id, &call.name, None, state);
     tracker.on_call(active);
     assert!(tracker.feed_record(&assistant_record(pos, vec![call.clone()])));
     if let Some(outcome) = outcome {

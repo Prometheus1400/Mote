@@ -770,7 +770,6 @@ async fn historical_resolved_call_with_reused_id_is_not_suppressed() {
         parent: None,
         state: CallState::Accepted,
         preview: None,
-        outcome: None,
     }];
 
     let mut core = TerminalCore::new(72, 24);
@@ -824,7 +823,6 @@ async fn open_call_ids_do_not_remove_resolved_history() {
         parent: None,
         state: CallState::Accepted,
         preview: None,
-        outcome: None,
     }];
     let _ = snap;
     let mut core = TerminalCore::new(64, 24);

@@ -969,7 +969,7 @@ impl TerminalCore {
     pub fn open_calls(&self) -> Vec<crate::contracts::CallActivity> {
         self.calls
             .iter()
-            .filter(|call| call.outcome.is_none())
+            .filter(|call| call.outcome().is_none())
             .cloned()
             .collect()
     }
@@ -2391,7 +2391,7 @@ impl TerminalCore {
                         .preview
                         .as_deref()
                         .is_some_and(|preview| !preview.trim().is_empty())
-                    || call.outcome.is_some();
+                    || call.outcome().is_some();
                 if activity {
                     self.dismiss_startup();
                 }
@@ -6028,7 +6028,6 @@ mod tests {
                 parent: None,
                 state: CallState::Accepted,
                 preview: None,
-                outcome: None,
             },
         });
         let _ = core.on_live(LiveEvent::PendingInput {
@@ -6074,9 +6073,8 @@ mod tests {
                 id: "c1".to_string(),
                 name: "review".to_string(),
                 parent: None,
-                state: CallState::Settled,
+                state: CallState::Settled(outcome),
                 preview: None,
-                outcome: Some(outcome),
             },
         });
         assert!(commits(&effects).is_empty(), "live calls never commit");

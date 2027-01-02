@@ -1415,12 +1415,8 @@ async fn attach_to_a_running_call(arrival: Arrival) -> Vec<String> {
         id: call.id.clone(),
         name: call.name.clone(),
         parent: None,
-        state: match outcome {
-            Some(_) => CallState::Settled,
-            None => CallState::Accepted,
-        },
+        state: outcome.map_or(CallState::Accepted, CallState::Settled),
         preview: None,
-        outcome,
     };
     let outcome = Outcome::new("c1", Status::Succeeded, "FOUND-IT");
     let asking = Record {
@@ -1619,12 +1615,8 @@ async fn a_call_accepted_during_the_first_replay_is_printed_once() {
             id: call.id.clone(),
             name: call.name.clone(),
             parent: None,
-            state: match outcome {
-                Some(_) => CallState::Settled,
-                None => CallState::Provisional,
-            },
             preview: outcome.is_none().then(|| "partial".to_string()),
-            outcome,
+            state: outcome.map_or(CallState::Provisional, CallState::Settled),
         },
     };
     let accepted = |record: Record| LiveEvent::Accepted { turn: TURN, record };

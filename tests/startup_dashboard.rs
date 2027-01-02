@@ -1070,7 +1070,6 @@ fn fresh_startup_dismisses_on_nonempty_pending_or_child_call_activity() {
             parent: None,
             state: CallState::Provisional,
             preview: None,
-            outcome: None,
         },
     });
     assert!(
@@ -1087,7 +1086,6 @@ fn fresh_startup_dismisses_on_nonempty_pending_or_child_call_activity() {
             parent: Some("parent-1".to_string()),
             state: CallState::Provisional,
             preview: None,
-            outcome: None,
         },
     });
     assert!(
