@@ -10,8 +10,8 @@ use mlua::{Lua, Table, Value};
 use serde_json::{Value as JsonValue, json};
 
 use super::{
-    DELAY_MAX_MS, PluginCtx, ProcessEntry, call_back, exit_json, failure::fault_as,
-    failure::fault_err, json_to_lua, runtime_err,
+    DELAY_MAX_MS, PluginCtx, call_back, exit_json, failure::fault_as, failure::fault_err,
+    json_to_lua, runtime_err,
 };
 use crate::contracts::{ControlReply, Fault, LiveEvent, Pending, Pos, ResultOf};
 use crate::remote::client::{self, Client, Ending, Outcome, Program, Told, TurnEnd};
@@ -152,25 +152,25 @@ async fn start(ctx: &Arc<PluginCtx>, lua: &Lua, spec: &Table) -> mlua::Result<Se
                 )
                 .await;
             if last && let Some(shared) = shared.upgrade() {
-                shared.processes.lock().unwrap().remove(&key);
+                shared.processes.remove(&key);
             }
             heard
         })
     });
-    // Held until the entry is in place, so the first event finds it.
-    let mut processes = ctx.shared.processes.lock().unwrap();
-    let client =
-        client::start(program, env.unwrap_or_default(), retired, listener).map_err(failed)?;
-    processes.insert(
-        key,
-        ProcessEntry {
-            process: client.process().clone(),
-            callbacks: on_event
-                .into_iter()
-                .map(|value| ("on_event", value))
-                .collect(),
-        },
-    );
+    let callbacks = on_event
+        .into_iter()
+        .map(|value| ("on_event", value))
+        .collect();
+    let client = ctx
+        .shared
+        .processes
+        .start(
+            key,
+            callbacks,
+            || client::start(program, env.unwrap_or_default(), retired, listener),
+            Client::process,
+        )
+        .map_err(failed)?;
     Ok(SessionHandle {
         client,
         ctx: Arc::clone(ctx),

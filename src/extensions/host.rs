@@ -119,6 +119,8 @@ pub const ROLE_AUTOCOMPLETE_RANKER: &str = "autocomplete.ranker";
 mod loader;
 mod models;
 mod pick;
+mod process_registry;
+use process_registry::ProcessRegistry;
 mod spec;
 pub use models::{ListModels, UsableModel};
 pub use pick::{PickLoad, PickRequest, PickRow, PickRows, PickTab};
@@ -827,11 +829,7 @@ impl Loaded {
     /// Wait until every process has ended. For use after the generation has
     /// retired, which stops them.
     pub async fn processes_ended(&self) {
-        let running: Vec<Process> = std::mem::take(&mut *self.shared.processes.lock().unwrap())
-            .into_values()
-            .map(|entry| entry.process)
-            .collect();
-        for process in running {
+        for process in self.shared.processes.take_running() {
             process.wait().await;
         }
     }
@@ -1890,17 +1888,10 @@ pub struct SessionLink {
     pub models: ListModels,
 }
 
-/// One process and the plugin functions that listen to it, by name.
-struct ProcessEntry {
-    process: Process,
-    callbacks: BTreeMap<&'static str, Value>,
-}
-
 struct Shared {
     /// Unset while no session is open.
     session_link: Mutex<Option<SessionLink>>,
-    /// Processes that run, or whose listeners are still being called.
-    processes: Mutex<BTreeMap<(String, String), ProcessEntry>>,
+    processes: ProcessRegistry,
     /// Where plugin repositories are kept. `None` in tests and embedding
     /// hosts that allow only local folders.
     plugin_paths: Option<PluginPaths>,
@@ -2025,7 +2016,7 @@ impl Shared {
             selected_theme: Mutex::new(None),
             action_services: Mutex::new(None),
             session_link: Mutex::new(None),
-            processes: Mutex::new(BTreeMap::new()),
+            processes: ProcessRegistry::default(),
             commands: Mutex::new(Vec::new()),
             views: Mutex::new(Vec::new()),
             hidden_views: Mutex::new(BTreeSet::new()),
@@ -3026,37 +3017,40 @@ impl PluginCtx {
             self.owner.clone(),
             format!("process-{}", self.shared.next_id()),
         );
-        // Held until the entry is in place, so its first line finds it.
-        let mut processes = self.shared.processes.lock().unwrap();
-        let process = process::spawn(
-            process::Spec {
-                program,
-                cwd,
-                env: env.unwrap_or_default(),
-                input,
-                grace: process::STOP_GRACE,
-            },
-            retired,
-            process::Hears::Lines(process_listener(
-                handle,
-                Arc::downgrade(&self.shared),
-                key.clone(),
-                generation,
-                on_lines.is_some(),
-                on_exit.is_some(),
-            )),
-        )
-        .map_err(|error| fail(format!("{error:#}")))?;
-        processes.insert(
-            key,
-            ProcessEntry {
-                process: process.clone(),
-                callbacks: [("on_lines", on_lines), ("on_exit", on_exit)]
-                    .into_iter()
-                    .filter_map(|(name, value)| Some((name, value?)))
-                    .collect(),
-            },
+        let listener = process_listener(
+            handle,
+            Arc::downgrade(&self.shared),
+            key.clone(),
+            generation,
+            on_lines.is_some(),
+            on_exit.is_some(),
         );
+        let callbacks = [("on_lines", on_lines), ("on_exit", on_exit)]
+            .into_iter()
+            .filter_map(|(name, value)| Some((name, value?)))
+            .collect();
+        let process = self
+            .shared
+            .processes
+            .start(
+                key,
+                callbacks,
+                || {
+                    process::spawn(
+                        process::Spec {
+                            program,
+                            cwd,
+                            env: env.unwrap_or_default(),
+                            input,
+                            grace: process::STOP_GRACE,
+                        },
+                        retired,
+                        process::Hears::Lines(listener),
+                    )
+                },
+                |process| process,
+            )
+            .map_err(|error| fail(format!("{error:#}")))?;
         Ok(ProcessHandle(process))
     }
 
@@ -3867,7 +3861,7 @@ fn process_listener(
             let heard = (!ended || hears_exit)
                 && call_back(&host, &shared, &key, generation, name, args).await;
             if ended && let Some(shared) = shared.upgrade() {
-                shared.processes.lock().unwrap().remove(&key);
+                shared.processes.remove(&key);
             }
             heard
         })
@@ -4085,12 +4079,12 @@ impl VmOwner for LuaHostOwner {
             }
             timers.callbacks.remove(&slot).map(|(_, callback)| callback)
         } else if req.kind == CallbackKind::Process {
-            let processes = self.shared.processes.lock().unwrap();
-            let entry = processes.get(&(owner.clone(), export.clone()));
             let name = req.args.first().and_then(JsonValue::as_str);
-            entry
-                .zip(name)
-                .and_then(|(entry, name)| entry.callbacks.get(name).cloned())
+            name.and_then(|name| {
+                self.shared
+                    .processes
+                    .callback(&(owner.clone(), export.clone()), name)
+            })
         } else if req.kind == CallbackKind::Pick {
             let name = req.args.first().and_then(JsonValue::as_str);
             let picks = self.shared.picks.lock().unwrap();
