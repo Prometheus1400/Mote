@@ -21,6 +21,295 @@ const ACTION_FIELDS: [&str; 7] = [
     "name", "handler", "view", "scope", "shortcut", "priority", "when",
 ];
 
+fn install_text_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
+    table.raw_set(
+        "display_width",
+        lua.create_function(|_lua, text: String| {
+            Ok(crate::terminal::frontend::styled::display_width(&text) as i64)
+        })?,
+    )?;
+    table.raw_set(
+        "sanitize_text",
+        lua.create_function(|_lua, text: String| Ok(sanitize_text(&text)))?,
+    )?;
+    table.raw_set(
+        "strip_ansi",
+        lua.create_function(|_lua, text: String| {
+            Ok(crate::terminal::frontend::ui_helpers::strip_ansi(&text))
+        })?,
+    )?;
+    table.raw_set(
+        "split_span_lines",
+        lua.create_function(|lua, value: Value| {
+            let spans = ui_parse_spans(&value)?;
+            let rows = crate::terminal::frontend::ui_helpers::split_span_lines(&spans, 2);
+            ui_span_rows_to_lua(lua, &rows)
+        })?,
+    )?;
+    table.raw_set(
+        "spans_width",
+        lua.create_function(|_lua, value: Value| {
+            let spans = ui_parse_spans(&value)?;
+            Ok(crate::terminal::frontend::styled::spans_width(&spans) as i64)
+        })?,
+    )?;
+    table.raw_set(
+        "truncate_text",
+        lua.create_function(
+            |_lua, (text, width, option): (String, Option<f64>, Option<Value>)| {
+                let width = ui_width(width, 0);
+                let ellipsis = match option {
+                    Some(Value::Boolean(ellipsis)) => ellipsis,
+                    Some(Value::Table(options)) => {
+                        options.get::<Option<bool>>("ellipsis")?.unwrap_or(true)
+                    }
+                    Some(Value::Nil) | None => true,
+                    Some(_) => {
+                        return Err(runtime_err(
+                            "mote.ui.truncate_text ellipsis option must be a boolean or table",
+                        ));
+                    }
+                };
+                Ok(crate::terminal::frontend::styled::truncate_text(
+                    &text, width, ellipsis,
+                ))
+            },
+        )?,
+    )?;
+    table.raw_set(
+        "truncate_spans",
+        lua.create_function(
+            |lua, (spans, width, option): (Value, Option<f64>, Option<Value>)| {
+                let spans = ui_parse_spans(&spans)?;
+                let width = ui_width(width, 0);
+                let ellipsis = match option {
+                    Some(Value::Boolean(ellipsis)) => ellipsis,
+                    Some(Value::Table(options)) => {
+                        options.get::<Option<bool>>("ellipsis")?.unwrap_or(true)
+                    }
+                    Some(Value::Nil) | None => true,
+                    Some(_) => {
+                        return Err(runtime_err(
+                            "mote.ui.truncate_spans ellipsis option must be a boolean or table",
+                        ));
+                    }
+                };
+                let clipped =
+                    crate::terminal::frontend::styled::truncate_spans(&spans, width, ellipsis);
+                ui_spans_to_lua(lua, &clipped)
+            },
+        )?,
+    )?;
+    table.raw_set(
+        "pad_spans",
+        lua.create_function(
+            |lua, (spans, width, options): (Value, Option<f64>, Option<Table>)| {
+                let spans = ui_parse_spans(&spans)?;
+                let width = ui_width(width, 0);
+                let token = options
+                    .as_ref()
+                    .map(|table| table.get::<Option<Value>>("token"))
+                    .transpose()?
+                    .flatten();
+                let token = match token {
+                    None | Some(Value::Nil) => {
+                        crate::terminal::frontend::styled::Token::new(tokens::TEXT_PRIMARY)
+                    }
+                    Some(Value::String(token)) => {
+                        crate::terminal::frontend::styled::Token::new(token.to_str()?.to_string())
+                    }
+                    Some(_) => {
+                        return Err(runtime_err(
+                            "mote.ui.pad_spans token must be a token string",
+                        ));
+                    }
+                };
+                let background = options
+                    .as_ref()
+                    .map(|table| table.get::<Option<Value>>("background"))
+                    .transpose()?
+                    .flatten();
+                let background = match background {
+                    None | Some(Value::Nil) | Some(Value::Boolean(false)) => None,
+                    Some(Value::String(token)) => Some(
+                        crate::terminal::frontend::styled::Token::new(token.to_str()?.to_string()),
+                    ),
+                    Some(_) => {
+                        return Err(runtime_err(
+                            "mote.ui.pad_spans background must be a token string or false",
+                        ));
+                    }
+                };
+                let padded = crate::terminal::frontend::styled::pad_spans(
+                    &spans,
+                    width,
+                    &token,
+                    background.as_ref(),
+                );
+                ui_spans_to_lua(lua, &padded)
+            },
+        )?,
+    )?;
+    table.raw_set(
+        "fit_spans_right",
+        lua.create_function(
+            |lua,
+             (left, right, width, options): (
+                Value,
+                Option<Value>,
+                Option<f64>,
+                Option<Table>,
+            )| {
+                let left = ui_parse_spans(&left)?;
+                let right = right.as_ref().map(ui_parse_spans).transpose()?;
+                let width = ui_width(width, 0);
+                let min_left = ui_width(
+                    options
+                        .as_ref()
+                        .map(|table| table.get::<Option<f64>>("min_left"))
+                        .transpose()?
+                        .flatten(),
+                    0,
+                );
+                let gap = ui_width(
+                    options
+                        .as_ref()
+                        .map(|table| table.get::<Option<f64>>("gap"))
+                        .transpose()?
+                        .flatten(),
+                    2,
+                );
+                let fill_token = options
+                    .as_ref()
+                    .map(|table| table.get::<Option<String>>("fill_token"))
+                    .transpose()?
+                    .flatten()
+                    .unwrap_or_else(|| tokens::TEXT_MUTED.to_string());
+                let gap_token = options
+                    .as_ref()
+                    .map(|table| table.get::<Option<String>>("gap_token"))
+                    .transpose()?
+                    .flatten()
+                    .unwrap_or_else(|| tokens::TEXT_MUTED.to_string());
+                let fill_token = crate::terminal::frontend::styled::Token::new(fill_token);
+                let gap_token = crate::terminal::frontend::styled::Token::new(gap_token);
+                let fitted = crate::terminal::frontend::styled::fit_spans_right(
+                    &left,
+                    right.as_deref(),
+                    width,
+                    min_left,
+                    gap,
+                    &fill_token,
+                    &gap_token,
+                );
+                ui_spans_to_lua(lua, &fitted)
+            },
+        )?,
+    )?;
+    table.raw_set(
+        "row",
+        lua.create_function(|lua, (value, width): (Value, Option<f64>)| {
+            let json = lua_to_json(&value).map_err(runtime_err)?;
+            let spec = crate::terminal::frontend::ui_helpers::parse_row_spec(&json);
+            let row = crate::terminal::frontend::ui_helpers::row(&spec, ui_width(width, 0));
+            let output = lua.create_table()?;
+            output.raw_set("spans", ui_spans_to_lua(lua, &row)?)?;
+            Ok(output)
+        })?,
+    )?;
+    table.raw_set(
+        "detail_diff_rows",
+        lua.create_function(|lua, (value, width): (Value, Option<f64>)| {
+            let width = ui_width(width, 0);
+            if width == 0 {
+                return Ok(Value::Table(lua.create_table()?));
+            }
+            let json = lua_to_json(&value).map_err(runtime_err)?;
+            let parsed = crate::terminal::frontend::views::parse_diff_row_formats(&json)
+                .map_err(runtime_err)?;
+            let rows: Vec<crate::terminal::frontend::tool_presentation::DiffRow> = parsed
+                .into_iter()
+                .map(|row| {
+                    use crate::terminal::frontend::tool_presentation::{DiffLineKind, DiffRow};
+                    let kind = match row.sign {
+                        '+' => DiffLineKind::Addition,
+                        '-' => DiffLineKind::Removal,
+                        _ => DiffLineKind::Context,
+                    };
+                    let text = row
+                        .spans
+                        .into_iter()
+                        .map(|span| span.text)
+                        .collect::<String>()
+                        .replace(
+                            '\t',
+                            crate::terminal::frontend::tool_presentation::TAB_REPLACEMENT,
+                        );
+                    DiffRow {
+                        kind,
+                        sign: kind.gutter_sign(),
+                        old_line: (kind == DiffLineKind::Removal).then_some(row.number),
+                        new_line: (kind != DiffLineKind::Removal).then_some(row.number),
+                        text,
+                        text_token: kind.text_token(),
+                        background_token: kind.background_token(),
+                    }
+                })
+                .collect();
+            let mut lines =
+                crate::terminal::frontend::tool_presentation::diff_styled_lines(&rows, width)
+                    .into_iter()
+                    .flat_map(|line| {
+                        crate::terminal::frontend::styled::wrap_styled_line(&line, width)
+                    })
+                    .collect::<Vec<_>>();
+            for line in &mut lines {
+                while crate::terminal::frontend::styled::spans_width(&line.spans) > width {
+                    let Some(span) = line.spans.last_mut() else {
+                        break;
+                    };
+                    if span.text.is_empty() {
+                        line.spans.pop();
+                    } else if span
+                        .text
+                        .chars()
+                        .next_back()
+                        .is_some_and(char::is_whitespace)
+                    {
+                        span.text.pop();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            let serialized =
+                serde_json::to_value(lines).map_err(|error| runtime_err(error.to_string()))?;
+            json_to_lua(lua, &serialized)
+        })?,
+    )?;
+    table.raw_set(
+        "format_diff_rows",
+        lua.create_function(
+            |lua, (value, width, options): (Value, Option<f64>, Option<Table>)| {
+                let json = lua_to_json(&value).map_err(runtime_err)?;
+                let rows = crate::terminal::frontend::views::parse_diff_row_formats(&json)
+                    .map_err(runtime_err)?;
+                let width = ui_width(width, 0);
+                let (final_closes, tab_width, style) = ui_diff_style_options(&options)?;
+                let formatted = crate::terminal::frontend::styled::format_diff_rows_styled(
+                    &rows,
+                    width,
+                    final_closes,
+                    tab_width,
+                    &style,
+                );
+                ui_span_rows_to_lua(lua, &formatted)
+            },
+        )?,
+    )?;
+    Ok(())
+}
+
 pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Result<()> {
     let table = domain(lua, mote, "ui")?;
     waits::install(lua, &table, ctx)?;
@@ -397,295 +686,7 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                 })?,
             )?;
         }
-        table.raw_set(
-            "display_width",
-            lua.create_function(|_lua, text: String| {
-                Ok(crate::terminal::frontend::styled::display_width(&text) as i64)
-            })?,
-        )?;
-        table.raw_set(
-            "sanitize_text",
-            lua.create_function(|_lua, text: String| Ok(sanitize_text(&text)))?,
-        )?;
-        table.raw_set(
-            "strip_ansi",
-            lua.create_function(|_lua, text: String| {
-                Ok(crate::terminal::frontend::ui_helpers::strip_ansi(&text))
-            })?,
-        )?;
-        table.raw_set(
-            "split_span_lines",
-            lua.create_function(|lua, value: Value| {
-                let spans = ui_parse_spans(&value)?;
-                let rows = crate::terminal::frontend::ui_helpers::split_span_lines(&spans, 2);
-                ui_span_rows_to_lua(lua, &rows)
-            })?,
-        )?;
-        table.raw_set(
-            "spans_width",
-            lua.create_function(|_lua, value: Value| {
-                let spans = ui_parse_spans(&value)?;
-                Ok(crate::terminal::frontend::styled::spans_width(&spans) as i64)
-            })?,
-        )?;
-        table.raw_set(
-            "truncate_text",
-            lua.create_function(
-                |_lua, (text, width, option): (String, Option<f64>, Option<Value>)| {
-                    let width = ui_width(width, 0);
-                    let ellipsis = match option {
-                        Some(Value::Boolean(ellipsis)) => ellipsis,
-                        Some(Value::Table(options)) => {
-                            options.get::<Option<bool>>("ellipsis")?.unwrap_or(true)
-                        }
-                        Some(Value::Nil) | None => true,
-                        Some(_) => {
-                            return Err(runtime_err(
-                                "mote.ui.truncate_text ellipsis option must be a boolean or table",
-                            ));
-                        }
-                    };
-                    Ok(crate::terminal::frontend::styled::truncate_text(
-                        &text, width, ellipsis,
-                    ))
-                },
-            )?,
-        )?;
-        table.raw_set(
-            "truncate_spans",
-            lua.create_function(
-                |lua, (spans, width, option): (Value, Option<f64>, Option<Value>)| {
-                    let spans = ui_parse_spans(&spans)?;
-                    let width = ui_width(width, 0);
-                    let ellipsis = match option {
-                        Some(Value::Boolean(ellipsis)) => ellipsis,
-                        Some(Value::Table(options)) => {
-                            options.get::<Option<bool>>("ellipsis")?.unwrap_or(true)
-                        }
-                        Some(Value::Nil) | None => true,
-                        Some(_) => {
-                            return Err(runtime_err(
-                                "mote.ui.truncate_spans ellipsis option must be a boolean or table",
-                            ));
-                        }
-                    };
-                    let clipped =
-                        crate::terminal::frontend::styled::truncate_spans(&spans, width, ellipsis);
-                    ui_spans_to_lua(lua, &clipped)
-                },
-            )?,
-        )?;
-        table.raw_set(
-            "pad_spans",
-            lua.create_function(
-                |lua, (spans, width, options): (Value, Option<f64>, Option<Table>)| {
-                    let spans = ui_parse_spans(&spans)?;
-                    let width = ui_width(width, 0);
-                    let token = options
-                        .as_ref()
-                        .map(|table| table.get::<Option<Value>>("token"))
-                        .transpose()?
-                        .flatten();
-                    let token = match token {
-                        None | Some(Value::Nil) => {
-                            crate::terminal::frontend::styled::Token::new(tokens::TEXT_PRIMARY)
-                        }
-                        Some(Value::String(token)) => {
-                            crate::terminal::frontend::styled::Token::new(
-                                token.to_str()?.to_string(),
-                            )
-                        }
-                        Some(_) => {
-                            return Err(runtime_err(
-                                "mote.ui.pad_spans token must be a token string",
-                            ));
-                        }
-                    };
-                    let background = options
-                        .as_ref()
-                        .map(|table| table.get::<Option<Value>>("background"))
-                        .transpose()?
-                        .flatten();
-                    let background = match background {
-                        None | Some(Value::Nil) | Some(Value::Boolean(false)) => None,
-                        Some(Value::String(token)) => {
-                            Some(crate::terminal::frontend::styled::Token::new(
-                                token.to_str()?.to_string(),
-                            ))
-                        }
-                        Some(_) => {
-                            return Err(runtime_err(
-                                "mote.ui.pad_spans background must be a token string or false",
-                            ));
-                        }
-                    };
-                    let padded = crate::terminal::frontend::styled::pad_spans(
-                        &spans,
-                        width,
-                        &token,
-                        background.as_ref(),
-                    );
-                    ui_spans_to_lua(lua, &padded)
-                },
-            )?,
-        )?;
-        table.raw_set(
-            "fit_spans_right",
-            lua.create_function(
-                |lua,
-                 (left, right, width, options): (
-                    Value,
-                    Option<Value>,
-                    Option<f64>,
-                    Option<Table>,
-                )| {
-                    let left = ui_parse_spans(&left)?;
-                    let right = right.as_ref().map(ui_parse_spans).transpose()?;
-                    let width = ui_width(width, 0);
-                    let min_left = ui_width(
-                        options
-                            .as_ref()
-                            .map(|table| table.get::<Option<f64>>("min_left"))
-                            .transpose()?
-                            .flatten(),
-                        0,
-                    );
-                    let gap = ui_width(
-                        options
-                            .as_ref()
-                            .map(|table| table.get::<Option<f64>>("gap"))
-                            .transpose()?
-                            .flatten(),
-                        2,
-                    );
-                    let fill_token = options
-                        .as_ref()
-                        .map(|table| table.get::<Option<String>>("fill_token"))
-                        .transpose()?
-                        .flatten()
-                        .unwrap_or_else(|| tokens::TEXT_MUTED.to_string());
-                    let gap_token = options
-                        .as_ref()
-                        .map(|table| table.get::<Option<String>>("gap_token"))
-                        .transpose()?
-                        .flatten()
-                        .unwrap_or_else(|| tokens::TEXT_MUTED.to_string());
-                    let fill_token = crate::terminal::frontend::styled::Token::new(fill_token);
-                    let gap_token = crate::terminal::frontend::styled::Token::new(gap_token);
-                    let fitted = crate::terminal::frontend::styled::fit_spans_right(
-                        &left,
-                        right.as_deref(),
-                        width,
-                        min_left,
-                        gap,
-                        &fill_token,
-                        &gap_token,
-                    );
-                    ui_spans_to_lua(lua, &fitted)
-                },
-            )?,
-        )?;
-        table.raw_set(
-            "row",
-            lua.create_function(|lua, (value, width): (Value, Option<f64>)| {
-                let json = lua_to_json(&value).map_err(runtime_err)?;
-                let spec = crate::terminal::frontend::ui_helpers::parse_row_spec(&json);
-                let row = crate::terminal::frontend::ui_helpers::row(&spec, ui_width(width, 0));
-                let output = lua.create_table()?;
-                output.raw_set("spans", ui_spans_to_lua(lua, &row)?)?;
-                Ok(output)
-            })?,
-        )?;
-        table.raw_set(
-            "detail_diff_rows",
-            lua.create_function(|lua, (value, width): (Value, Option<f64>)| {
-                let width = ui_width(width, 0);
-                if width == 0 {
-                    return Ok(Value::Table(lua.create_table()?));
-                }
-                let json = lua_to_json(&value).map_err(runtime_err)?;
-                let parsed = crate::terminal::frontend::views::parse_diff_row_formats(&json)
-                    .map_err(runtime_err)?;
-                let rows: Vec<crate::terminal::frontend::tool_presentation::DiffRow> = parsed
-                    .into_iter()
-                    .map(|row| {
-                        use crate::terminal::frontend::tool_presentation::{DiffLineKind, DiffRow};
-                        let kind = match row.sign {
-                            '+' => DiffLineKind::Addition,
-                            '-' => DiffLineKind::Removal,
-                            _ => DiffLineKind::Context,
-                        };
-                        let text = row
-                            .spans
-                            .into_iter()
-                            .map(|span| span.text)
-                            .collect::<String>()
-                            .replace(
-                                '\t',
-                                crate::terminal::frontend::tool_presentation::TAB_REPLACEMENT,
-                            );
-                        DiffRow {
-                            kind,
-                            sign: kind.gutter_sign(),
-                            old_line: (kind == DiffLineKind::Removal).then_some(row.number),
-                            new_line: (kind != DiffLineKind::Removal).then_some(row.number),
-                            text,
-                            text_token: kind.text_token(),
-                            background_token: kind.background_token(),
-                        }
-                    })
-                    .collect();
-                let mut lines =
-                    crate::terminal::frontend::tool_presentation::diff_styled_lines(&rows, width)
-                        .into_iter()
-                        .flat_map(|line| {
-                            crate::terminal::frontend::styled::wrap_styled_line(&line, width)
-                        })
-                        .collect::<Vec<_>>();
-                for line in &mut lines {
-                    while crate::terminal::frontend::styled::spans_width(&line.spans) > width {
-                        let Some(span) = line.spans.last_mut() else {
-                            break;
-                        };
-                        if span.text.is_empty() {
-                            line.spans.pop();
-                        } else if span
-                            .text
-                            .chars()
-                            .next_back()
-                            .is_some_and(char::is_whitespace)
-                        {
-                            span.text.pop();
-                        } else {
-                            break;
-                        }
-                    }
-                }
-                let serialized =
-                    serde_json::to_value(lines).map_err(|error| runtime_err(error.to_string()))?;
-                json_to_lua(lua, &serialized)
-            })?,
-        )?;
-        table.raw_set(
-            "format_diff_rows",
-            lua.create_function(
-                |lua, (value, width, options): (Value, Option<f64>, Option<Table>)| {
-                    let json = lua_to_json(&value).map_err(runtime_err)?;
-                    let rows = crate::terminal::frontend::views::parse_diff_row_formats(&json)
-                        .map_err(runtime_err)?;
-                    let width = ui_width(width, 0);
-                    let (final_closes, tab_width, style) = ui_diff_style_options(&options)?;
-                    let formatted = crate::terminal::frontend::styled::format_diff_rows_styled(
-                        &rows,
-                        width,
-                        final_closes,
-                        tab_width,
-                        &style,
-                    );
-                    ui_span_rows_to_lua(lua, &formatted)
-                },
-            )?,
-        )?;
+        install_text_bindings(lua, &table)?;
     }
     {
         let c = ctx.clone();
