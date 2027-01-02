@@ -488,7 +488,7 @@ impl ContextAdapter {
 
     fn generation_cancel(&self) -> (Generation, CancelToken) {
         match &self.host {
-            Some(host) => (host.generation(), host.cancel_token()),
+            Some(host) => host.generation_scope(),
             None => (1, CancelToken::new()),
         }
     }

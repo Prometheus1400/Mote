@@ -983,9 +983,10 @@ impl PluginCommandRunner for HostHandle {
         let owner = owner.to_string();
         let export = export.to_string();
         Box::pin(async move {
+            let (generation, cancel) = handle.generation_scope();
             let req = InvokeRequest::new(
-                handle.generation(),
-                handle.cancel_token(),
+                generation,
+                cancel,
                 owner,
                 export,
                 CallbackKind::Command,

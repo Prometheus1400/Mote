@@ -535,8 +535,7 @@ impl Loaded {
         payload: JsonValue,
         services: Option<HostServices>,
     ) -> Vec<ResultOf<JsonValue>> {
-        let generation = self.host.generation();
-        let cancel = self.host.cancel_token();
+        let (generation, cancel) = self.host.generation_scope();
         let services = services.unwrap_or_else(|| {
             HostServices::new(generation, cancel.clone(), Arc::new(CharEstimator))
         });
@@ -893,8 +892,7 @@ impl Loaded {
     /// this (setup-time requests queue on commit; rolled-back
     /// setups never queue). No lock is held across the await.
     pub async fn wait_for_refresh(&self) -> bool {
-        let generation = self.host.generation();
-        let cancel = self.host.cancel_token();
+        let (generation, cancel) = self.host.generation_scope();
         loop {
             let notified = self.shared.refresh_notify.notified();
             tokio::pin!(notified);
@@ -923,8 +921,7 @@ impl Loaded {
         args: Vec<JsonValue>,
         services: Option<HostServices>,
     ) -> Pending<'_, ResultOf<JsonValue>> {
-        let generation = self.host.generation();
-        let cancel = self.host.cancel_token();
+        let (generation, cancel) = self.host.generation_scope();
         let services = services.unwrap_or_else(|| {
             HostServices::new(generation, cancel.clone(), Arc::new(CharEstimator))
         });
@@ -2490,7 +2487,7 @@ impl Shared {
             return (services.generation, services.cancel.clone());
         }
         if let Some(handle) = self.handle.lock().unwrap().as_ref().and_then(Weak::upgrade) {
-            return (handle.generation(), handle.cancel_token());
+            return handle.generation_scope();
         }
         (1, CancelToken::new())
     }
@@ -2930,7 +2927,8 @@ impl PluginCtx {
             .live_host()
             .map_err(|error| fail(format!("{error:#}")))?;
         let generation = self.generation_for(lua);
-        if host.generation() != generation {
+        let (current, retired) = host.generation_scope();
+        if current != generation {
             return Err(fault_err(Fault::Cancelled));
         }
         let key = (
@@ -2947,7 +2945,7 @@ impl PluginCtx {
                 input,
                 grace: process::STOP_GRACE,
             },
-            host.cancel_token(),
+            retired,
             process::Hears::Lines(process_listener(
                 handle,
                 Arc::downgrade(&self.shared),

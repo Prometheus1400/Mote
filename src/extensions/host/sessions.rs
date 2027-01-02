@@ -127,7 +127,8 @@ async fn start(ctx: &Arc<PluginCtx>, lua: &Lua, spec: &Table) -> mlua::Result<Se
     let program = (link.programs)(run).await.map_err(refused)?;
 
     let (handle, host) = ctx.live_host().map_err(failed)?;
-    if host.generation() != generation {
+    let (current, retired) = host.generation_scope();
+    if current != generation {
         return Err(fault_err(Fault::Cancelled));
     }
     let key = (
@@ -159,13 +160,8 @@ async fn start(ctx: &Arc<PluginCtx>, lua: &Lua, spec: &Table) -> mlua::Result<Se
     });
     // Held until the entry is in place, so the first event finds it.
     let mut processes = ctx.shared.processes.lock().unwrap();
-    let client = client::start(
-        program,
-        env.unwrap_or_default(),
-        host.cancel_token(),
-        listener,
-    )
-    .map_err(failed)?;
+    let client =
+        client::start(program, env.unwrap_or_default(), retired, listener).map_err(failed)?;
     processes.insert(
         key,
         ProcessEntry {
