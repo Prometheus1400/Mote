@@ -93,7 +93,8 @@ pub async fn saved_prompts(
             if prompts.len() >= PROMPT_LIMIT || records >= RECORD_LIMIT {
                 break 'sessions;
             }
-            let start = end.saturating_sub(PAGE - 1).max(1);
+            let size = PAGE.min(RECORD_LIMIT - records);
+            let start = end.saturating_sub(size - 1).max(1);
             let Ok(page) = store.read(&session.id, start, end).await else {
                 break;
             };
@@ -115,4 +116,196 @@ pub async fn saved_prompts(
     }
     prompts.truncate(PROMPT_LIMIT);
     Ok(prompts)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::contracts::{ForkRequest, OpenedSession, Page, Pending, Record, UserText};
+
+    /// A store of sessions that keeps only the prompts, at their positions.
+    /// `saved_prompts` counts positions, not the records a read returns, and
+    /// it never reads `Record::pos`, so the other records are not kept. Every
+    /// read is logged, so a test can check the order and size of the reads.
+    struct FakeStore {
+        sessions: Vec<(SessionDescriptor, BTreeMap<Pos, Entry>)>,
+        reads: Mutex<Vec<(String, Pos, Pos)>>,
+    }
+
+    impl SessionBackend for FakeStore {
+        fn list(&self) -> Pending<'_, ResultOf<Vec<SessionDescriptor>>> {
+            let sessions = self.sessions.iter().map(|(s, _)| s.clone()).collect();
+            Box::pin(async move { Ok(sessions) })
+        }
+
+        fn read(&self, id: &str, first: Pos, last: Pos) -> Pending<'_, ResultOf<Page>> {
+            self.reads
+                .lock()
+                .unwrap()
+                .push((id.to_owned(), first, last));
+            let (session, entries) = self
+                .sessions
+                .iter()
+                .find(|(s, _)| s.id == id)
+                .expect("read of an unknown session");
+            assert!(
+                1 <= first && first <= last && last <= session.confirmed,
+                "read {first}..={last} outside 1..={}",
+                session.confirmed
+            );
+            let records = entries
+                .range(first..=last)
+                .map(|(pos, entry)| Record {
+                    pos: *pos,
+                    entry: entry.clone(),
+                })
+                .collect();
+            Box::pin(async move {
+                Ok(Page {
+                    records,
+                    next: None,
+                })
+            })
+        }
+
+        fn create(
+            &self,
+            _id: &str,
+            _directory: &std::path::Path,
+        ) -> Pending<'_, ResultOf<SessionDescriptor>> {
+            unreachable!("saved_prompts does not create sessions")
+        }
+
+        fn open(&self, _id: &str) -> Pending<'_, ResultOf<OpenedSession>> {
+            unreachable!("saved_prompts does not open sessions")
+        }
+
+        fn fork(&self, _req: ForkRequest) -> Pending<'_, ResultOf<SessionDescriptor>> {
+            unreachable!("saved_prompts does not fork sessions")
+        }
+
+        fn append(&self, _record: Record) -> Pending<'_, ResultOf<Pos>> {
+            unreachable!("saved_prompts does not append records")
+        }
+    }
+
+    /// A session of `confirmed` records whose user prompts sit at `prompts`.
+    fn session(
+        id: &str,
+        confirmed: Pos,
+        updated_at: i64,
+        prompts: &[Pos],
+    ) -> (SessionDescriptor, BTreeMap<Pos, Entry>) {
+        let descriptor = SessionDescriptor {
+            id: id.to_owned(),
+            directory: PathBuf::from("/work"),
+            confirmed,
+            updated_at: Some(updated_at),
+            ..Default::default()
+        };
+        let entries = prompts
+            .iter()
+            .map(|&pos| {
+                let text = format!("{id} prompt at {pos}");
+                (pos, Entry::User(UserText::new(text, Vec::new())))
+            })
+            .collect();
+        (descriptor, entries)
+    }
+
+    /// The `(first, last)` of each read of `id`, in the order they happened.
+    fn reads_of(store: &FakeStore, id: &str) -> Vec<(Pos, Pos)> {
+        store
+            .reads
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(read_id, _, _)| read_id == id)
+            .map(|(_, first, last)| (*first, *last))
+            .collect()
+    }
+
+    /// Reads of `id` run from `confirmed` down, each one page or less, with
+    /// no gap or overlap between them.
+    fn assert_newest_first(reads: &[(Pos, Pos)], confirmed: Pos) {
+        let mut next_last = confirmed;
+        for &(first, last) in reads {
+            assert_eq!(
+                last, next_last,
+                "read {first}..={last} leaves a gap or overlaps"
+            );
+            assert!(
+                first <= last && last - first < PAGE,
+                "read {first}..={last} is too large"
+            );
+            next_last = first - 1;
+        }
+    }
+
+    #[tokio::test]
+    async fn reads_stop_at_the_record_limit() {
+        // Prompts every 1000 positions: the budget covers 10001..=20000.
+        let prompts: Vec<Pos> = (1..=20).map(|n| n * 1000).collect();
+        let store = FakeStore {
+            sessions: vec![session("only", 20_000, 1, &prompts)],
+            reads: Mutex::new(Vec::new()),
+        };
+
+        let found = saved_prompts(&store, None, &PromptScope::All)
+            .await
+            .unwrap();
+
+        let reads = reads_of(&store, "only");
+        let positions: Pos = reads.iter().map(|(first, last)| last - first + 1).sum();
+        assert_eq!(positions, RECORD_LIMIT);
+        assert_eq!(reads.last(), Some(&(10_001, 10_016)));
+        assert_newest_first(&reads, 20_000);
+        let texts: Vec<String> = found.into_iter().map(|p| p.text).collect();
+        let expected: Vec<String> = (11..=20)
+            .rev()
+            .map(|n| format!("only prompt at {}", n * 1000))
+            .collect();
+        assert_eq!(texts, expected);
+    }
+
+    #[tokio::test]
+    async fn budget_spanning_sessions_has_no_gaps_or_overlap() {
+        // The newer session uses 9,990 of the budget, so the older one gets
+        // the last 10 positions, 91..=100, and its prompt at 1 is not read.
+        let store = FakeStore {
+            sessions: vec![
+                session("newer", 9_990, 2, &[9_990, 3]),
+                session("older", 100, 1, &[95, 1]),
+            ],
+            reads: Mutex::new(Vec::new()),
+        };
+
+        let found = saved_prompts(&store, None, &PromptScope::All)
+            .await
+            .unwrap();
+
+        let newer = reads_of(&store, "newer");
+        let older = reads_of(&store, "older");
+        assert_newest_first(&newer, 9_990);
+        assert_newest_first(&older, 100);
+        assert_eq!(older.last(), Some(&(91, 100)));
+        let positions: Pos = newer
+            .iter()
+            .chain(&older)
+            .map(|(first, last)| last - first + 1)
+            .sum();
+        assert_eq!(positions, RECORD_LIMIT);
+        let texts: Vec<String> = found.into_iter().map(|p| p.text).collect();
+        assert_eq!(
+            texts,
+            [
+                "newer prompt at 9990",
+                "newer prompt at 3",
+                "older prompt at 95"
+            ]
+        );
+    }
 }
