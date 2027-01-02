@@ -220,6 +220,14 @@ fn waits_for(label: &str, gate: &str) -> String {
     format!("echo OUT\"\"PUT_{label}; while [ ! -f {gate} ]; do sleep 0.02; done")
 }
 
+/// A plugin entry for the Lua file at `path`.
+fn lua_entry(path: &std::path::Path) -> String {
+    format!(
+        "{{ name = {} }}",
+        crate::quote::lua_string(path.to_str().unwrap())
+    )
+}
+
 #[tokio::test]
 async fn a_running_native_call_shows_its_row_before_it_finishes() {
     let fixture = Fixture::new();
@@ -376,7 +384,7 @@ async fn turn_with_a_message(
     let entry = plugin.map(|lua| {
         let path = fixture.path("message.lua");
         std::fs::write(&path, lua).unwrap();
-        format!("{{ name = '{}' }}", path.display())
+        lua_entry(&path)
     });
     let hl = fixture.open(entry.as_deref()).await;
     fixture
@@ -554,7 +562,7 @@ async fn a_resumed_session_draws_a_mid_turn_notice_above_its_calls() {
     let (lua, tell) = telling(true);
     let path = fixture.path("message.lua");
     std::fs::write(&path, lua).unwrap();
-    let entry = format!("{{ name = '{}' }}", path.display());
+    let entry = lua_entry(&path);
     let hl = fixture.open(Some(&entry)).await;
     fixture
         .model
@@ -592,7 +600,7 @@ async fn a_notice_posted_after_the_calls_were_printed_stays_below_them() {
         end)
     end }";
     std::fs::write(&path, lua).unwrap();
-    let entry = format!("{{ name = '{}' }}", path.display());
+    let entry = lua_entry(&path);
     let hl = fixture.open(Some(&entry)).await;
     fixture
         .model

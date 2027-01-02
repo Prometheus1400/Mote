@@ -643,6 +643,12 @@ async fn semantic_spans_flow_through_live_commits_and_expanded_replay() {
 
 #[tokio::test]
 async fn fixture_scenes_render_semantic_spans_through_capture_and_ratatui() {
+    if !crate::color::runs_with_color(
+        module_path!(),
+        "fixture_scenes_render_semantic_spans_through_capture_and_ratatui",
+    ) {
+        return;
+    }
     let scenes = load_all_scenes();
     let names: Vec<&str> = scenes.iter().map(|scene| scene.name.as_str()).collect();
     for expected in [

@@ -28,10 +28,14 @@ fn git(repo: &Path, args: &[&str]) {
 async fn plugins_command_installs_and_reload_enables_the_plugin() {
     let root = tempfile::tempdir().unwrap();
     let path = |name: &str| root.path().join(name);
-    for dir in ["work", "store", "home", "remote"] {
+    for dir in ["work", "store", "home"] {
         std::fs::create_dir_all(path(dir)).unwrap();
     }
-    let remote = path("remote");
+    // Mote names the checkout after the URL's path and takes only plain
+    // characters there, which the temporary directory need not have.
+    let hosted = tempfile::tempdir_in("/tmp").unwrap();
+    let remote = hosted.path().join("remote");
+    std::fs::create_dir(&remote).unwrap();
     git(&remote, &["init", "-q", "-b", "main"]);
     std::fs::write(
         remote.join("init.lua"),
