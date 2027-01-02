@@ -554,6 +554,15 @@ struct RetainedPrinted {
     stream: MarkdownStream,
 }
 
+/// Whether a record came from the live subscription or a history page.
+/// Tracker ownership applies only to live records and is captured when
+/// that event arrives, before paging can delay its rendering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecordOrigin {
+    History,
+    Live { tracker_owned: bool },
+}
+
 /// Keys that reach the native provider layer even when an extension UI
 /// host has focus (the picker's own keys are handled by its modal state).
 pub fn is_provider_global_shortcut(input: &InputEvent) -> bool {
@@ -597,7 +606,7 @@ pub struct TerminalCore {
     /// the bridge's tool tracker already owns. Catch-up page
     /// records are never tracker-owned, so historical calls are
     /// never lost to suppression.
-    buffered: BTreeMap<Pos, (Record, bool, bool)>,
+    buffered: BTreeMap<Pos, (Record, bool)>,
     /// Per-position rendered rows prepared for buffered live records
     /// (for example catch-up tool summaries prepared before flushing).
     buffered_rendered: HashMap<Pos, Vec<StyledLine>>,
@@ -605,7 +614,7 @@ pub struct TerminalCore {
     /// have been flushed (for example catch-up ending outside a turn).
     buffered_tail_rendered: Vec<StyledLine>,
     active_turn: Option<TurnId>,
-    phase_label: String,
+    phase: Phase,
     step: u64,
     attempt: u64,
     pending_input: Vec<PendingInput>,
@@ -797,7 +806,7 @@ impl TerminalCore {
             buffered_rendered: HashMap::new(),
             buffered_tail_rendered: Vec::new(),
             active_turn: None,
-            phase_label: "idle".to_string(),
+            phase: Phase::Idle,
             step: 0,
             attempt: 0,
             pending_input: Vec::new(),
@@ -1175,12 +1184,8 @@ impl TerminalCore {
         self.active_turn
     }
 
-    pub fn phase_label(&self) -> &str {
-        if self.active_turn.is_some() && self.phase_label == "idle" {
-            "working"
-        } else {
-            &self.phase_label
-        }
+    pub fn phase(&self) -> Phase {
+        self.phase
     }
 
     pub fn markdown_style(&self) -> &MarkdownStyle {
@@ -1977,7 +1982,7 @@ impl TerminalCore {
         self.buffered_rendered.clear();
         self.buffered_tail_rendered.clear();
         self.pending_input = snapshot.pending_input;
-        self.phase_label = phase_label(&snapshot.phase).to_string();
+        self.phase = snapshot.phase;
         self.step = snapshot.step;
         self.attempt = snapshot.attempt;
         // Preview identity is the (turn, step, attempt) key, never
@@ -2039,15 +2044,6 @@ impl TerminalCore {
         });
         self.calls = snapshot.calls;
         self.active_turn = snapshot.turn;
-        if matches!(snapshot.phase, Phase::Idle) {
-            // An idle snapshot supersedes any pre-overflow status
-            // (retrying/started/…): it must not linger on the
-            // reattached live frame.
-        }
-        if !matches!(snapshot.phase, Phase::Idle) && snapshot.turn.is_none() {
-            // Phase without a turn id: treat as running for display.
-            self.phase_label = phase_label(&snapshot.phase).to_string();
-        }
         let cursor = self.printed_here().saturating_add(1);
         if cursor <= self.bound {
             self.catchup_through = Some(self.bound);
@@ -2109,7 +2105,7 @@ impl TerminalCore {
             return Vec::new();
         }
         let held = self.buffered.split_off(&(boundary.through + 1));
-        held.into_values().map(|(record, _, _)| record).collect()
+        held.into_values().map(|(record, _)| record).collect()
     }
 
     /// Finish an initial long-session replay. Commits any buffered stable
@@ -2229,7 +2225,7 @@ impl TerminalCore {
     pub fn buffered_records(&self) -> Vec<Record> {
         self.buffered
             .values()
-            .map(|(record, _, _)| record.clone())
+            .map(|(record, _)| record.clone())
             .collect()
     }
 
@@ -2301,7 +2297,7 @@ impl TerminalCore {
         for record in page.records {
             if record.pos > self.printed_here() {
                 let rendered = pre_rendered.remove(&record.pos);
-                effects.extend(self.print_record_styled(record, false, false, rendered));
+                effects.extend(self.print_record_styled(record, RecordOrigin::History, rendered));
             }
         }
         let cursor = match page.next {
@@ -2536,7 +2532,7 @@ impl TerminalCore {
         self.dismiss_startup();
         if !self.paging_done {
             let owned = self.tracker_active;
-            self.buffered.insert(record.pos, (record, owned, true));
+            self.buffered.insert(record.pos, (record, owned));
             return Vec::new();
         }
         if record.pos <= self.printed_here() {
@@ -2554,7 +2550,13 @@ impl TerminalCore {
         }
         if record.pos == self.printed_here() + 1 {
             let rendered = self.buffered_rendered.remove(&record.pos);
-            let mut effects = self.print_record_styled(record, self.tracker_active, true, rendered);
+            let mut effects = self.print_record_styled(
+                record,
+                RecordOrigin::Live {
+                    tracker_owned: self.tracker_active,
+                },
+                rendered,
+            );
             effects.extend(self.flush_buffered());
             if !effects.is_empty() {
                 effects.push(self.live());
@@ -2564,8 +2566,7 @@ impl TerminalCore {
         // Gap: buffer and fetch the missing range through the bound.
         let pos = record.pos;
         self.bound = self.bound.max(pos);
-        self.buffered
-            .insert(pos, (record, self.tracker_active, true));
+        self.buffered.insert(pos, (record, self.tracker_active));
         self.catchup_through = Some(self.bound);
         self.paging_done = false;
         vec![
@@ -2584,12 +2585,11 @@ impl TerminalCore {
         loop {
             let next_pos = self.printed_here() + 1;
             match self.buffered.remove(&next_pos) {
-                Some((record, owned, live_accepted)) => {
+                Some((record, tracker_owned)) => {
                     let rendered = self.buffered_rendered.remove(&next_pos);
                     effects.extend(self.print_record_styled(
                         record,
-                        owned,
-                        live_accepted,
+                        RecordOrigin::Live { tracker_owned },
                         rendered,
                     ));
                 }
@@ -2611,10 +2611,13 @@ impl TerminalCore {
     fn print_record_styled(
         &mut self,
         record: Record,
-        tracker_owned: bool,
-        live_accepted: bool,
+        origin: RecordOrigin,
         pre_rendered: Option<Vec<StyledLine>>,
     ) -> Vec<Effect> {
+        let (tracker_owned, live_accepted) = match origin {
+            RecordOrigin::History => (false, false),
+            RecordOrigin::Live { tracker_owned } => (tracker_owned, true),
+        };
         self.mark_printed(record.pos);
         // An assistant record for the turn whose preview is being
         // tracked consumes that preview: stable blocks may already
@@ -2907,7 +2910,7 @@ impl TerminalCore {
         self.reset_markdown_attempt();
         self.preview_key = None;
         self.active_turn = None;
-        self.phase_label = "idle".to_string();
+        self.phase = Phase::Idle;
         effects.push(self.live());
         effects
     }
@@ -2931,7 +2934,7 @@ impl TerminalCore {
         self.countdown = None;
         self.calls.clear();
         self.active_turn = None;
-        self.phase_label = "idle".to_string();
+        self.phase = Phase::Idle;
         effects.extend(self.notice(outcome));
         effects.push(self.live());
         effects
@@ -4790,17 +4793,6 @@ fn command_rest<'a>(original: &'a str, name: &str) -> &'a str {
     body.get(name.len()..).unwrap_or_default().trim_start()
 }
 
-fn phase_label(phase: &Phase) -> &'static str {
-    match phase {
-        Phase::Idle => "idle",
-        Phase::Preparing => "preparing",
-        Phase::Executing => "executing",
-        Phase::Cancelling => "cancelling",
-        Phase::Running => "running",
-        Phase::Closing => "closing",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5100,6 +5092,48 @@ mod tests {
             record: user(3, "third"),
         });
         assert!(commits(&effects).is_empty());
+    }
+
+    #[test]
+    fn buffered_live_record_keeps_tracker_ownership_from_arrival() {
+        let mut core = TerminalCore::new(40, 10);
+        let effects = core.on_attached(idle_snapshot(1));
+        let token = pages(&effects).into_iter().next().unwrap();
+        core.set_tracker_active(true);
+        let _ = core.on_live(LiveEvent::Accepted {
+            turn: 1,
+            record: Record {
+                pos: 2,
+                entry: Entry::Assistant(Reply {
+                    thinking: String::new(),
+                    sources: Vec::new(),
+                    effort: None,
+                    replay: None,
+                    usage: None,
+                    metadata: None,
+                    text: "reply text".to_string(),
+                    calls: vec![Call {
+                        id: "c1".into(),
+                        name: "read".into(),
+                        args: "{}".into(),
+                    }],
+                }),
+            },
+        });
+
+        // The tracker stops owning new events while the older page is still
+        // in flight. The buffered record must retain its arrival ownership.
+        core.set_tracker_active(false);
+        let effects = core.on_page(
+            token,
+            Ok(Page {
+                records: vec![user(1, "prompt")],
+                next: None,
+            }),
+        );
+        let output = commits(&effects).join("\n");
+        assert!(output.contains("reply text"), "{output}");
+        assert!(!output.contains("· read"), "{output}");
     }
 
     #[test]
