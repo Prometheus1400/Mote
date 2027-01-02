@@ -9,7 +9,9 @@
 //! ignore them. A support query would read type-ahead and wait up to two
 //! seconds on a terminal that never answers.
 
+use std::future::Future;
 use std::io::{self, Write};
+use std::process::Stdio;
 use std::time::Duration;
 
 use crossterm::event::{
@@ -17,6 +19,7 @@ use crossterm::event::{
     PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::queue;
+use tokio::io::AsyncReadExt;
 
 /// Set to `1` to keep legacy key encoding, for terminals or keyboard
 /// layouts where the kitty protocol misreports keys.
@@ -46,25 +49,33 @@ impl KeyboardProtocol {
         modify_other_keys: false,
     };
 
-    pub fn from_env() -> KeyboardProtocol {
+    pub async fn from_env() -> KeyboardProtocol {
         let disabled = std::env::var(DISABLE_KEYBOARD_ENV).is_ok_and(|value| value == "1");
         let term = std::env::var("TERM").unwrap_or_default();
         let in_tmux = std::env::var_os("TMUX").is_some();
-        KeyboardProtocol::resolve(disabled, &term, in_tmux, &tmux_key_format)
+        KeyboardProtocol::resolve(
+            disabled,
+            &term,
+            in_tmux,
+            probe_key_format(tmux_key_command(), TMUX_PROBE_TIMEOUT),
+        )
+        .await
     }
 
-    fn resolve(
+    /// `tmux_key_format` is awaited only inside a tmux session with
+    /// enhancement enabled, so the probe process never starts otherwise.
+    async fn resolve(
         disabled: bool,
         term: &str,
         in_tmux: bool,
-        tmux_key_format: &dyn Fn() -> Option<String>,
+        tmux_key_format: impl Future<Output = Option<String>>,
     ) -> KeyboardProtocol {
         if disabled || matches!(term, "dumb" | "linux") {
             return KeyboardProtocol::LEGACY;
         }
         KeyboardProtocol {
             kitty: true,
-            modify_other_keys: in_tmux && tmux_key_format().as_deref() == Some("csi-u"),
+            modify_other_keys: in_tmux && tmux_key_format.await.as_deref() == Some("csi-u"),
         }
     }
 
@@ -97,20 +108,37 @@ impl KeyboardProtocol {
     }
 }
 
-/// tmux's `extended-keys-format`, or `None` when tmux is too old to have the
-/// option or does not answer in time.
-fn tmux_key_format() -> Option<String> {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let output = std::process::Command::new("tmux")
-            .args(["show-options", "-sqv", "extended-keys-format"])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output();
-        let _ = sender.send(output);
-    });
-    let output = receiver.recv_timeout(TMUX_PROBE_TIMEOUT).ok()?.ok()?;
-    Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+fn tmux_key_command() -> tokio::process::Command {
+    let mut command = tokio::process::Command::new("tmux");
+    command.args(["show-options", "-sqv", "extended-keys-format"]);
+    command
+}
+
+/// Run `command` and return its trimmed stdout, or `None` when it cannot be
+/// started, fails, or has not finished within `limit`. The child is killed
+/// and reaped on expiry, and killed if this future is dropped first.
+async fn probe_key_format(mut command: tokio::process::Command, limit: Duration) -> Option<String> {
+    command
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = command.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let mut output = Vec::new();
+    let finished = tokio::time::timeout(limit, async {
+        stdout.read_to_end(&mut output).await?;
+        child.wait().await
+    })
+    .await;
+    match finished {
+        Ok(Ok(_status)) => Some(String::from_utf8_lossy(&output).trim().to_string()),
+        Ok(Err(_)) => None,
+        Err(_elapsed) => {
+            let _ = child.kill().await;
+            None
+        }
+    }
 }
 
 /// The parts of the terminal that are not escape sequences. Tests record
@@ -208,25 +236,87 @@ mod tests {
         String::from_utf8(out).unwrap()
     }
 
-    #[test]
-    fn protocol_follows_the_terminal() {
-        let csi_u = &|| Some("csi-u".to_string());
-        let xterm = &|| Some("xterm".to_string());
-        let resolve = KeyboardProtocol::resolve;
+    /// A format probe that fails the test if it is ever awaited.
+    async fn never_probed() -> Option<String> {
+        panic!("the tmux probe should not run here")
+    }
+
+    fn sh(script: &str) -> tokio::process::Command {
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.arg("-c").arg(script);
+        command
+    }
+
+    #[tokio::test]
+    async fn protocol_follows_the_terminal() {
         assert_eq!(
-            resolve(false, "xterm-256color", false, csi_u),
+            KeyboardProtocol::resolve(false, "xterm-256color", false, never_probed()).await,
             KeyboardProtocol::KITTY
         );
-        assert!(resolve(false, "tmux-256color", true, csi_u).modify_other_keys);
+        assert!(
+            KeyboardProtocol::resolve(false, "tmux-256color", true, async {
+                Some("csi-u".to_string())
+            })
+            .await
+            .modify_other_keys
+        );
         // crossterm cannot parse tmux's xterm format, so never request it.
-        assert!(!resolve(false, "tmux-256color", true, xterm).modify_other_keys);
-        assert!(!resolve(false, "tmux-256color", true, &|| None).modify_other_keys);
+        assert!(
+            !KeyboardProtocol::resolve(false, "tmux-256color", true, async {
+                Some("xterm".to_string())
+            })
+            .await
+            .modify_other_keys
+        );
+        assert!(
+            !KeyboardProtocol::resolve(false, "tmux-256color", true, async { None })
+                .await
+                .modify_other_keys
+        );
         for (disabled, term) in [(true, "xterm"), (false, "dumb"), (false, "linux")] {
             assert_eq!(
-                resolve(disabled, term, true, csi_u),
+                KeyboardProtocol::resolve(disabled, term, true, never_probed()).await,
                 KeyboardProtocol::LEGACY
             );
         }
+    }
+
+    #[tokio::test]
+    async fn probe_returns_trimmed_output() {
+        let format = probe_key_format(sh("echo ' csi-u '"), Duration::from_secs(10)).await;
+        assert_eq!(format.as_deref(), Some("csi-u"));
+    }
+
+    #[tokio::test]
+    async fn probe_of_a_missing_program_is_none() {
+        let command = tokio::process::Command::new("mote-no-such-program-for-probe-test");
+        assert_eq!(
+            probe_key_format(command, Duration::from_secs(10)).await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn stalled_probe_is_killed_and_reaped() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let mut command = sh("echo $$ > \"$1\"; exec sleep 30");
+        command.arg("sh").arg(&pid_file);
+
+        let started = std::time::Instant::now();
+        let format = probe_key_format(command, Duration::from_secs(2)).await;
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(format, None);
+
+        let pid: libc::pid_t = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // SAFETY: signal 0 only checks whether the process exists.
+        let signalled = unsafe { libc::kill(pid, 0) };
+        assert_eq!(signalled, -1);
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
     }
 
     #[test]

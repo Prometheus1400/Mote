@@ -132,7 +132,7 @@ where
     W: Write + Send + 'static,
 {
     let (width, height) = crossterm::terminal::size().unwrap_or((config.width, config.height));
-    let keyboard = KeyboardProtocol::from_env();
+    let keyboard = KeyboardProtocol::from_env().await;
     let modes = || TerminalModes::new(Box::new(RealTerminal::default()), keyboard);
     let mut terminal_mode = TerminalModeGuard::claim_stdout(modes());
     terminal_mode
