@@ -154,7 +154,7 @@ enum StaleRetry {
 fn replay_check(
     capture: &ReplayCapture,
     core: &TerminalCore,
-    current_host: &Option<Arc<Loaded>>,
+    current_host: Option<&Arc<Loaded>>,
     active_theme: &str,
     initial_resume_pending: bool,
     initial_resume_error: bool,
@@ -187,7 +187,7 @@ fn replay_check(
         }
     };
     ReplayCheck {
-        host_ok: host_identity_matches(&capture.host, current_host),
+        host_ok: host_identity_matches(capture.host.as_ref(), current_host),
         boundary_ok,
         theme_ok: active_theme == capture.theme,
         geometry_ok: capture_geometry(core) == capture.geometry,
@@ -363,7 +363,7 @@ fn capture_geometry(core: &TerminalCore) -> TranscriptGeometry {
     TranscriptGeometry::new(core.width() as u16, core.height() as u16)
 }
 
-fn host_identity_matches(host: &Option<Weak<Loaded>>, current: &Option<Arc<Loaded>>) -> bool {
+fn host_identity_matches(host: Option<&Weak<Loaded>>, current: Option<&Arc<Loaded>>) -> bool {
     match (host, current) {
         (Some(host), Some(current)) => host
             .upgrade()
@@ -1250,7 +1250,7 @@ where
                             Effect::Rewind { prompt } => port
                                 .session_rewind(prompt)
                                 .await
-                                .map(|rewound| core.on_rewound(rewound)),
+                                .map(|rewound| core.on_rewound(&rewound)),
                             _ => unreachable!("matched above"),
                         };
                         // A failed switch may have closed this session and
@@ -1499,7 +1499,7 @@ where
             let check = replay_check(
                 capture,
                 &core,
-                &current_host,
+                current_host.as_ref(),
                 theme.active(),
                 initial_resume_pending,
                 initial_resume_error,
@@ -1767,16 +1767,16 @@ where
                     }
                     if styled {
                         pending_effects.extend(core.on_page_styled(
-                            token,
+                            &token,
                             reply,
                             catchup_rows,
                             None,
                         ));
                     } else {
-                        pending_effects.extend(core.on_page(token, reply));
+                        pending_effects.extend(core.on_page(&token, reply));
                     }
                 } else {
-                    pending_effects.extend(core.on_page(token, reply));
+                    pending_effects.extend(core.on_page(&token, reply));
                 }
             }
             Some(reply) = overview_jobs.next(), if !overview_jobs.is_empty() => {
@@ -1995,7 +1995,7 @@ where
                 let check = replay_check(
                     &capture,
                     &core,
-                    &current_host,
+                    current_host.as_ref(),
                     theme.active(),
                     initial_resume_pending,
                     initial_resume_error,

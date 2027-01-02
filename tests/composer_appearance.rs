@@ -280,7 +280,7 @@ fn picker_groups_highlights_marks_state_and_preserves_selection_across_updates()
     first.current_model = Some(gpt4.key.clone());
     first.default_model = Some(gpt4.key.clone());
     let mut picker = ModelPicker::new(first, "gpt".to_string());
-    assert_eq!(picker.selected_key(), Some(gpt4.key.clone()));
+    assert_eq!(picker.selected_key(), Some(gpt4.key));
 
     let presentation = PickerPresentation::default();
     let frame = picker.styled_frame(100, 10, &presentation);
@@ -297,7 +297,7 @@ fn picker_groups_highlights_marks_state_and_preserves_selection_across_updates()
     assert!(rows[2].contains("⊘ unavailable"), "{rows:?}");
 
     picker.move_selection(1);
-    assert_eq!(picker.selected_key(), Some(gpt4o.key.clone()));
+    assert_eq!(picker.selected_key(), Some(gpt4o.key));
     let frame = picker.styled_frame(100, 10, &presentation);
     let unavailable_line = &frame.rows[2];
     let row_text = unavailable_line.plain_text();
@@ -322,7 +322,7 @@ fn picker_groups_highlights_marks_state_and_preserves_selection_across_updates()
             .plain_text()
             .contains("no models configured — use /login to connect a provider")
     );
-    let filtered = ModelPicker::new(overview(vec![claude.clone()]), "none-match".to_string());
+    let filtered = ModelPicker::new(overview(vec![claude]), "none-match".to_string());
     let filtered_frame = filtered.styled_frame(80, 6, &presentation);
     assert!(
         filtered_frame.rows[0]
@@ -361,7 +361,7 @@ fn picker_omits_redundant_state_and_connection_but_keeps_distinct_connections_se
             entries: vec![local.clone(), remote, distinct.clone()],
             default_model: Some(local.key.clone()),
             preferred: vec![local.key.clone()],
-            current_model: Some(local.key.clone()),
+            current_model: Some(local.key),
         },
         String::new(),
     );
@@ -517,7 +517,7 @@ fn status_footer_formats_known_fields_and_omits_unknown_or_inactive_ones() {
 
     let idle = StatusDisplay {
         active: false,
-        ..display.clone()
+        ..display
     };
     let idle_text = render_status_frame(&presentation, &idle, 140)[0].plain_text();
     assert!(!idle_text.contains("1m 02s"), "{idle_text:?}");

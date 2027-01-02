@@ -72,7 +72,7 @@ impl TerminalCore {
     }
 
     /// The row chosen in the list.
-    pub(super) fn rewind_to(&mut self, id: &str) -> Vec<Effect> {
+    pub(super) fn rewind_to(&self, id: &str) -> Vec<Effect> {
         match id.parse::<Pos>() {
             Ok(prompt) => vec![Effect::Rewind { prompt }, self.live()],
             Err(_) => vec![self.live()],
@@ -81,7 +81,7 @@ impl TerminalCore {
 
     /// Put the chosen prompt back in the composer and keep the notice for the
     /// attach that follows.
-    pub fn on_rewound(&mut self, rewound: Rewound) {
+    pub fn on_rewound(&mut self, rewound: &Rewound) {
         self.restore_before_draft(&rewound.draft);
         let original = match rewound.original.as_deref().and_then(clean_label) {
             Some(label) => format!("\"{}\"", truncate_text(&label, 60, true)),

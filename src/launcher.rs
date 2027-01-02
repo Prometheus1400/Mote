@@ -321,6 +321,10 @@ fn chatgpt_error(stop: Stop, code: &str, message: impl Into<String>) -> ModelErr
         .with_connection(CHATGPT_CONNECTION_ID)
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "The launcher uses this directly in map_err to translate an owned account failure to a model error"
+)]
 fn auth_failure_error(failure: AuthFailure) -> ModelError {
     let stop = match failure.class {
         mote::providers::auth::FailureClass::Denied

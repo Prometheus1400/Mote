@@ -244,6 +244,10 @@ pub type LiveHook = Arc<dyn Fn(&LiveEvent) + Send + Sync>;
 /// the backend on demand, merge it with the pending (accepted but not yet
 /// confirmed) suffix held locally, and entries are released from the
 /// local window as soon as the backend acknowledges them.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "The public startup API takes the backend's open result and retains only its confirmed and inherited positions"
+)]
 pub fn start_backend(
     backend: Arc<dyn SessionBackend>,
     id: impl Into<SessionId>,
@@ -1232,7 +1236,7 @@ impl InboxState {
     fn publish_pending(&mut self) {
         let pending_input = self.pending_snapshot();
         self.queue.lock().unwrap().clone_from(&pending_input);
-        self.broadcast_reliable(LiveEvent::PendingInput { pending_input });
+        self.broadcast_reliable(&LiveEvent::PendingInput { pending_input });
     }
 
     fn enqueue(&mut self, text: UserText) -> Queued {
@@ -1255,12 +1259,12 @@ impl InboxState {
     }
 
     /// See [`Session::change_queue`]. Starting a turn is left to the caller.
-    fn change_queue(&mut self, change: QueueChange) -> ResultOf<Vec<String>> {
+    fn change_queue(&mut self, change: &QueueChange) -> ResultOf<Vec<String>> {
         if let Some(fault) = self.save_fault.clone() {
             return Err(fault);
         }
         let one;
-        let ids = match &change {
+        let ids = match change {
             QueueChange::Take { ids } | QueueChange::Steer { ids } | QueueChange::Send { ids } => {
                 ids.as_slice()
             }
@@ -1282,7 +1286,7 @@ impl InboxState {
             return Ok(Vec::new());
         }
         let mut texts = Vec::new();
-        match &change {
+        match change {
             QueueChange::Take { .. } => {
                 let taken = self.unqueue(ids).into_iter();
                 texts.extend(taken.map(|queued| queued.text.text));
@@ -1422,7 +1426,7 @@ impl InboxState {
 
     fn publish_effort(&mut self) {
         let state = self.effort_state();
-        self.broadcast_reliable(LiveEvent::Effort(state));
+        self.broadcast_reliable(&LiveEvent::Effort(state));
     }
 
     fn trace_span(&self) -> tracing::Span {
@@ -1444,7 +1448,7 @@ impl InboxState {
         }
     }
 
-    fn turn_end_fields(&mut self, outcome: &'static str) -> (String, TurnId, tracing::Span, u64) {
+    fn turn_end_fields(&self, outcome: &'static str) -> (String, TurnId, tracing::Span, u64) {
         let elapsed_ms = self
             .turn_started
             .map(|started| started.elapsed().as_millis() as u64)
@@ -1495,7 +1499,7 @@ impl InboxState {
         );
         self.turn_span = Some(span);
         self.turn_started = Some(Instant::now());
-        self.broadcast_reliable(LiveEvent::Started {
+        self.broadcast_reliable(&LiveEvent::Started {
             turn: turn_id,
             cause,
         });
@@ -1646,9 +1650,9 @@ impl InboxState {
         true
     }
 
-    fn broadcast_reliable(&mut self, event: LiveEvent) {
+    fn broadcast_reliable(&mut self, event: &LiveEvent) {
         if let Some(live) = &self.live {
-            live(&event);
+            live(event);
         }
         let mut index = 0;
         while index < self.subscribers.len() {
@@ -1667,13 +1671,16 @@ impl InboxState {
         }
     }
 
-    fn broadcast_preview(&mut self, event: LiveEvent) {
-        for subscriber in &self.subscribers {
-            subscriber.slot.offer(Some(event.clone()));
+    fn broadcast_preview(&self, event: LiveEvent) {
+        if let Some((last, others)) = self.subscribers.split_last() {
+            for subscriber in others {
+                subscriber.slot.offer(Some(event.clone()));
+            }
+            last.slot.offer(Some(event));
         }
     }
 
-    fn clear_preview_slots(&mut self) {
+    fn clear_preview_slots(&self) {
         for subscriber in &self.subscribers {
             subscriber.slot.offer(None);
         }
@@ -1811,7 +1818,7 @@ impl InboxState {
             (self.observe)(turn, Event::Failed(fault.clone()));
         }
         let queue_changed = undelivered.is_some();
-        self.broadcast_reliable(LiveEvent::Failed {
+        self.broadcast_reliable(&LiveEvent::Failed {
             turn: live_turn,
             fault,
             undelivered,
@@ -1863,7 +1870,7 @@ impl InboxState {
         } else {
             0
         };
-        self.broadcast_reliable(LiveEvent::Confirmed {
+        self.broadcast_reliable(&LiveEvent::Confirmed {
             turn: live_turn,
             through: ack,
         });
@@ -1919,7 +1926,7 @@ impl InboxState {
             *self.context_use.lock().expect("context use lock poisoned") = context_use;
         }
         (self.observe)(turn, Event::Accepted(pos));
-        self.broadcast_reliable(LiveEvent::Accepted {
+        self.broadcast_reliable(&LiveEvent::Accepted {
             turn: live_turn,
             record: accepted_record,
         });
@@ -1972,7 +1979,7 @@ impl InboxState {
             elapsed_ms = elapsed_ms
         );
         (self.observe)(turn, Event::Completed(through));
-        self.broadcast_reliable(LiveEvent::Completed { turn, through });
+        self.broadcast_reliable(&LiveEvent::Completed { turn, through });
         self.clear_finished_turn();
         let _ = reply.send(Ok(Next::Closed));
         // Confirmed completion is the only automatic start: accept
@@ -2007,7 +2014,7 @@ impl InboxState {
         self.ended_undelivered = undelivered.clone();
         let queue_changed = undelivered.is_some()
             || (was_held != self.follow_ups_paused && !self.follow_ups.is_empty());
-        self.broadcast_reliable(LiveEvent::Interrupted {
+        self.broadcast_reliable(&LiveEvent::Interrupted {
             turn,
             through,
             undelivered,
@@ -2055,7 +2062,7 @@ impl InboxState {
         self.ended_undelivered = undelivered.clone();
         let queue_changed = undelivered.is_some()
             || (was_held != self.follow_ups_paused && !self.follow_ups.is_empty());
-        self.broadcast_reliable(LiveEvent::Failed {
+        self.broadcast_reliable(&LiveEvent::Failed {
             turn,
             fault: fault.clone(),
             undelivered,
@@ -2443,7 +2450,7 @@ async fn inbox_task(
                         state.attempt += 1;
                         state.preview = PreviewState::default();
                         state.clear_preview_slots();
-                        state.broadcast_reliable(LiveEvent::Retrying {
+                        state.broadcast_reliable(&LiveEvent::Retrying {
                             turn,
                             step: state.step,
                             attempt: state.attempt,
@@ -2479,7 +2486,7 @@ async fn inbox_task(
                             continue;
                         }
                         let call = state.apply_call_report(&report);
-                        state.broadcast_reliable(LiveEvent::Call {
+                        state.broadcast_reliable(&LiveEvent::Call {
                             turn,
                             step: state.step,
                             attempt: state.attempt,
@@ -2577,7 +2584,7 @@ async fn inbox_task(
                     }
                     Command::ChangeQueue { change, reply } => {
                         let send = matches!(change, QueueChange::Send { .. });
-                        let result = state.change_queue(change).map(|texts| {
+                        let result = state.change_queue(&change).map(|texts| {
                             let started = send
                                 && state.active.is_none()
                                 && state.start_next_followup(&writer_tx, &turn_tx);

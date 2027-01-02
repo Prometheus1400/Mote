@@ -498,7 +498,7 @@ impl Loaded {
             return;
         }
         let services = services.map(Arc::new);
-        let (generation, cancel) = self.shared.event_stamp(&services);
+        let (generation, cancel) = self.shared.event_stamp(services.as_deref());
         self.shared.events.lock().unwrap().push(QueuedEvent {
             targets,
             payload,
@@ -1526,7 +1526,7 @@ fn ui_width(value: Option<f64>, default: usize) -> usize {
 }
 
 fn ui_token_option(
-    tokens: &Option<Table>,
+    tokens: Option<&Table>,
     key: &str,
     fallback: crate::terminal::frontend::styled::Token,
 ) -> mlua::Result<crate::terminal::frontend::styled::Token> {
@@ -1545,7 +1545,7 @@ fn ui_token_option(
 }
 
 fn ui_optional_token_option(
-    tokens: &Option<Table>,
+    tokens: Option<&Table>,
     key: &str,
     fallback: Option<crate::terminal::frontend::styled::Token>,
 ) -> mlua::Result<Option<crate::terminal::frontend::styled::Token>> {
@@ -1565,7 +1565,7 @@ fn ui_optional_token_option(
 }
 
 fn ui_diff_style_options(
-    options: &Option<Table>,
+    options: Option<&Table>,
 ) -> mlua::Result<(bool, usize, crate::terminal::frontend::styled::DiffRowStyle)> {
     let mut style = crate::terminal::frontend::styled::DiffRowStyle::default();
     let Some(options) = options else {
@@ -1585,18 +1585,19 @@ fn ui_diff_style_options(
         style.number_width = Some(number_width);
     }
     let tokens = options.get::<Option<Table>>("tokens")?;
-    style.gutter_token = ui_token_option(&tokens, "gutter", style.gutter_token)?;
-    style.context_token = ui_token_option(&tokens, "context", style.context_token)?;
-    style.added_token = ui_token_option(&tokens, "added", style.added_token)?;
-    style.removed_token = ui_token_option(&tokens, "removed", style.removed_token)?;
+    let tokens = tokens.as_ref();
+    style.gutter_token = ui_token_option(tokens, "gutter", style.gutter_token)?;
+    style.context_token = ui_token_option(tokens, "context", style.context_token)?;
+    style.added_token = ui_token_option(tokens, "added", style.added_token)?;
+    style.removed_token = ui_token_option(tokens, "removed", style.removed_token)?;
     style.added_background =
-        ui_optional_token_option(&tokens, "added_background", style.added_background)?;
+        ui_optional_token_option(tokens, "added_background", style.added_background)?;
     style.removed_background =
-        ui_optional_token_option(&tokens, "removed_background", style.removed_background)?;
+        ui_optional_token_option(tokens, "removed_background", style.removed_background)?;
     style.added_emphasis =
-        ui_optional_token_option(&tokens, "added_emphasis", style.added_emphasis)?;
+        ui_optional_token_option(tokens, "added_emphasis", style.added_emphasis)?;
     style.removed_emphasis =
-        ui_optional_token_option(&tokens, "removed_emphasis", style.removed_emphasis)?;
+        ui_optional_token_option(tokens, "removed_emphasis", style.removed_emphasis)?;
     Ok((final_closes, tab_width, style))
 }
 
@@ -2579,7 +2580,7 @@ impl Shared {
     /// Generation/token stamp for a newly queued event: the emitting
     /// callback's services when present, else the handle's current
     /// generation at emit time.
-    fn event_stamp(&self, services: &Option<Arc<HostServices>>) -> (Generation, CancelToken) {
+    fn event_stamp(&self, services: Option<&HostServices>) -> (Generation, CancelToken) {
         if let Some(services) = services {
             return (services.generation, services.cancel.clone());
         }
@@ -3166,6 +3167,10 @@ impl Drop for ServicesGuard {
 
 /// A Lua error as text. Its message has its cause already, so keeping the
 /// cause as well would show it twice.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "The map_err adapter takes the Lua error and keeps only its rendered text, which already contains the cause"
+)]
 fn lua_error(error: mlua::Error) -> anyhow::Error {
     anyhow::anyhow!("{error}")
 }
@@ -3445,7 +3450,7 @@ fn make_mote_table(
                     .map(|listener| (listener.owner.clone(), listener.export.clone()))
                     .collect();
                 if !targets.is_empty() {
-                    let (generation, cancel) = c.shared.event_stamp(&services);
+                    let (generation, cancel) = c.shared.event_stamp(services.as_deref());
                     c.shared.events.lock().unwrap().push(QueuedEvent {
                         targets,
                         payload: json,

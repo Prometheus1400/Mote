@@ -40,12 +40,12 @@ pub const BUNDLED_SKILL_GUIDANCE_OWNER: &str = "bundled.skill-guidance";
 /// (debug: disk on every call so idle reload sees edits; release:
 /// embedded only).
 pub fn bundled() -> Vec<(String, String)> {
-    bundled_with(crate::extensions::assets::BundledSources::default_mode())
+    bundled_with(&crate::extensions::assets::BundledSources::default_mode())
 }
 
 /// [`bundled`] over an explicit source set (tests point the disk
 /// mode at a temporary tree; the same loader serves both).
-pub fn bundled_with(sources: crate::extensions::assets::BundledSources) -> Vec<(String, String)> {
+pub fn bundled_with(sources: &crate::extensions::assets::BundledSources) -> Vec<(String, String)> {
     sources.specs_for(&[
         BUNDLED_CONTEXT_OWNER,
         BUNDLED_PROMPT_OWNER,
@@ -57,7 +57,7 @@ pub fn bundled_with(sources: crate::extensions::assets::BundledSources) -> Vec<(
 /// [`bundled`] with the disk mode rooted at `root` (a `bundled/`
 /// shaped temporary tree in tests).
 pub fn bundled_with_root(root: &Path) -> Vec<(String, String)> {
-    bundled_with(crate::extensions::assets::BundledSources::with_disk_root(
+    bundled_with(&crate::extensions::assets::BundledSources::with_disk_root(
         root.to_path_buf(),
     ))
 }
@@ -141,11 +141,10 @@ pub fn install_api_with_home(
         })?,
     )?;
 
-    let home_value = home.clone();
     env.set(
         "home",
         lua.create_function(move |_lua, (): ()| {
-            Ok(home_value.clone().map(|h| h.display().to_string()))
+            Ok(home.as_deref().map(|h| h.display().to_string()))
         })?,
     )?;
 
@@ -481,7 +480,7 @@ impl ContextManager for LuaContextManager {
         })];
         let req = InvokeRequest::new(
             ctx.generation,
-            ctx.cancel.clone(),
+            ctx.cancel,
             owner,
             "context.select",
             CallbackKind::ContextSelect,
@@ -518,7 +517,7 @@ impl ContextManager for LuaContextManager {
         })];
         let req = InvokeRequest::new(
             ctx.generation,
-            ctx.cancel.clone(),
+            ctx.cancel,
             owner.clone(),
             "context.compact",
             CallbackKind::ContextCompact,
@@ -567,10 +566,7 @@ mod tests {
 
     impl VmOwner for CannedOwner {
         fn invoke(&mut self, req: InvokeRequest) -> Pending<'static, ResultOf<JsonValue>> {
-            self.seen
-                .lock()
-                .unwrap()
-                .push((req.owner.clone(), req.export.clone()));
+            self.seen.lock().unwrap().push((req.owner, req.export));
             let reply = self
                 .replies
                 .lock()
@@ -1002,13 +998,13 @@ mod tests {
     }
 
     fn load_bundled(h: &Harness, owner: &str) {
-        load_bundled_with_opts(h, owner, json!({})).unwrap();
+        load_bundled_with_opts(h, owner, &json!({})).unwrap();
     }
 
     fn load_bundled_with_opts(
         h: &Harness,
         owner: &str,
-        opts: JsonValue,
+        opts: &JsonValue,
     ) -> Result<(), mlua::Error> {
         let source = bundled()
             .into_iter()
@@ -1017,21 +1013,21 @@ mod tests {
             .unwrap();
         let table: mlua::Table = h.lua.load(source).call(())?;
         let setup: mlua::Function = table.get("setup")?;
-        let opts = h.lua.to_value(&opts)?;
+        let opts = h.lua.to_value(opts)?;
         setup.call::<()>(opts).map(|_| ())
     }
 
-    fn call_registered(h: &Harness, name: &str, ctx: JsonValue) -> JsonValue {
+    fn call_registered(h: &Harness, name: &str, ctx: &JsonValue) -> JsonValue {
         call_registered_result(h, name, ctx).unwrap()
     }
 
     fn call_registered_result(
         h: &Harness,
         name: &str,
-        ctx: JsonValue,
+        ctx: &JsonValue,
     ) -> Result<JsonValue, mlua::Error> {
         let f: mlua::Function = h.lua.named_registry_value(name).unwrap();
-        let arg = h.lua.to_value(&ctx).unwrap();
+        let arg = h.lua.to_value(ctx).unwrap();
         let value: mlua::Value = f.call(arg)?;
         h.lua.from_value(value)
     }
@@ -1080,7 +1076,7 @@ mod tests {
     fn lua_select_fits_without_compaction() {
         let h = harness(vec![user(1, "hello"), user(2, "world")], vec![]);
         load_bundled(&h, BUNDLED_CONTEXT_OWNER);
-        let items = call_registered(&h, "bundled_select", select_ctx(2, 1000));
+        let items = call_registered(&h, "bundled_select", &select_ctx(2, 1000));
         assert_eq!(items[0]["kind"], "new");
         assert_eq!(items[0]["message"]["text"], "guide");
         // Explicit messages from the cache, never history references
@@ -1103,8 +1099,8 @@ mod tests {
             vec![],
         );
         load_bundled(&h, BUNDLED_CONTEXT_OWNER);
-        call_registered(&h, "bundled_select", select_ctx(2, 1000));
-        let items = call_registered(&h, "bundled_select", select_ctx(4, 1000));
+        call_registered(&h, "bundled_select", &select_ctx(2, 1000));
+        let items = call_registered(&h, "bundled_select", &select_ctx(4, 1000));
         assert_eq!(items.as_array().unwrap().len(), 5);
         assert!(items.as_array().unwrap().iter().all(|i| i["kind"] == "new"));
         assert_eq!(items[4]["message"]["entry"]["text"], "d");
@@ -1120,12 +1116,12 @@ mod tests {
             vec![],
         );
         load_bundled(&h, BUNDLED_CONTEXT_OWNER);
-        let items = call_registered(&h, "bundled_select", select_ctx(4, 1000));
+        let items = call_registered(&h, "bundled_select", &select_ctx(4, 1000));
         assert_eq!(items.as_array().unwrap().len(), 5);
         // Same session, lower bound (rewound/forked history): the
         // manager must reset and re-read cold, never emitting the
         // cached records past the new bound.
-        let items = call_registered(&h, "bundled_select", select_ctx(2, 1000));
+        let items = call_registered(&h, "bundled_select", &select_ctx(2, 1000));
         assert_eq!(items.as_array().unwrap().len(), 3);
         assert_eq!(items[1]["message"]["entry"]["text"], "a");
         assert_eq!(items[2]["message"]["entry"]["text"], "b");
@@ -1148,7 +1144,7 @@ mod tests {
             vec![],
         );
         load_bundled(&h, BUNDLED_CONTEXT_OWNER);
-        let items = call_registered(&h, "bundled_select", select_ctx(4, 1000));
+        let items = call_registered(&h, "bundled_select", &select_ctx(4, 1000));
         assert_eq!(*h.reads.lock().unwrap(), vec![(2, 4)]);
         assert_eq!(items[1]["kind"], "new");
         assert!(
@@ -1235,7 +1231,7 @@ mod tests {
         ];
         let h = harness(records, vec!["scripted summary"]);
         load_bundled(&h, BUNDLED_CONTEXT_OWNER);
-        let items = call_registered(&h, "bundled_select", select_ctx(7, 37));
+        let items = call_registered(&h, "bundled_select", &select_ctx(7, 37));
 
         // Tiny budget: the recent window (50% net of guidance) keeps
         // only the e1 call group (positions 6..=7); the r1 group and
@@ -1302,7 +1298,7 @@ mod tests {
         ];
         let h = harness(records, vec!["manual summary"]);
         load_bundled(&h, BUNDLED_CONTEXT_OWNER);
-        let draft = call_registered(&h, "bundled_compact", select_ctx(5, 50));
+        let draft = call_registered(&h, "bundled_compact", &select_ctx(5, 50));
         assert_eq!(draft["covered_through"], 1);
         assert_eq!(draft["payload"], "manual summary");
         let calls = h.model_calls.lock().unwrap();
@@ -1360,7 +1356,7 @@ mod tests {
         ];
         let h = harness(records, vec!["short summary"]);
         load_bundled(&h, BUNDLED_CONTEXT_OWNER);
-        let draft = call_registered(&h, "bundled_compact", select_ctx(4, 100_000));
+        let draft = call_registered(&h, "bundled_compact", &select_ctx(4, 100_000));
         assert_eq!(draft["covered_through"], 3);
         assert_eq!(draft["payload"], "short summary");
         let calls = h.model_calls.lock().unwrap();
@@ -1374,7 +1370,7 @@ mod tests {
             vec!["manual text"],
         );
         load_bundled(&h, BUNDLED_CONTEXT_OWNER);
-        let draft = call_registered(&h, "bundled_compact", select_ctx(3, 100_000));
+        let draft = call_registered(&h, "bundled_compact", &select_ctx(3, 100_000));
         assert_eq!(draft["covered_through"], 2);
         // Rust appends the stamped summary at the next position.
         h.records.lock().unwrap().push(record(
@@ -1385,7 +1381,7 @@ mod tests {
                 payload: json!({"covered_through": 2, "summary": "manual text"}),
             }),
         ));
-        let items = call_registered(&h, "bundled_select", select_ctx(4, 100_000));
+        let items = call_registered(&h, "bundled_select", &select_ctx(4, 100_000));
         assert!(
             items[1]["message"]["text"]
                 .as_str()
@@ -1442,7 +1438,7 @@ mod tests {
             vec![],
         );
         load_bundled(&h, BUNDLED_CONTEXT_OWNER);
-        let items = call_registered(&h, "bundled_select", select_ctx(8, 1000));
+        let items = call_registered(&h, "bundled_select", &select_ctx(8, 1000));
         assert_eq!(*h.reads.lock().unwrap(), vec![(1, 8)]);
         assert_eq!(items[0]["message"]["text"], "guide");
         assert_eq!(items[1]["message"]["entry"]["text"], "kept one");
@@ -1456,7 +1452,7 @@ mod tests {
     fn lua_warm_malformed_summary_does_not_prune_history() {
         let h = harness(vec![user(1, "first"), user(2, "second")], vec![]);
         load_bundled(&h, BUNDLED_CONTEXT_OWNER);
-        call_registered(&h, "bundled_select", select_ctx(2, 1000));
+        call_registered(&h, "bundled_select", &select_ctx(2, 1000));
         {
             let mut records = h.records.lock().unwrap();
             records.push(summary_record(
@@ -1466,7 +1462,7 @@ mod tests {
             ));
             records.push(user(4, "fourth"));
         }
-        let items = call_registered(&h, "bundled_select", select_ctx(4, 1000));
+        let items = call_registered(&h, "bundled_select", &select_ctx(4, 1000));
         assert_eq!(*h.reads.lock().unwrap(), vec![(1, 2), (3, 4)]);
         assert_eq!(items[1]["message"]["entry"]["text"], "first");
         assert_eq!(items[2]["message"]["entry"]["text"], "second");
@@ -1491,7 +1487,11 @@ mod tests {
         );
         load_bundled(&h, BUNDLED_CONTEXT_OWNER);
         let custom = "custom.manager";
-        let items = call_registered(&h, "bundled_select", select_ctx_with_owner(4, 1000, custom));
+        let items = call_registered(
+            &h,
+            "bundled_select",
+            &select_ctx_with_owner(4, 1000, custom),
+        );
         assert_eq!(*h.reads.lock().unwrap(), vec![(1, 4)]);
         assert_eq!(items[1]["message"]["entry"]["text"], "old");
         assert_eq!(items[2]["message"]["entry"]["text"], "three");
@@ -1506,7 +1506,11 @@ mod tests {
             ));
             records.push(user(6, "six"));
         }
-        let items = call_registered(&h, "bundled_select", select_ctx_with_owner(6, 1000, custom));
+        let items = call_registered(
+            &h,
+            "bundled_select",
+            &select_ctx_with_owner(6, 1000, custom),
+        );
         assert_eq!(*h.reads.lock().unwrap(), vec![(1, 4), (5, 6)]);
         assert!(
             items[1]["message"]["text"]
@@ -1530,7 +1534,7 @@ mod tests {
             json!({"manual_keep_recent": -0.1}),
         ] {
             assert!(
-                load_bundled_with_opts(&h, BUNDLED_CONTEXT_OWNER, opts.clone()).is_err(),
+                load_bundled_with_opts(&h, BUNDLED_CONTEXT_OWNER, &opts).is_err(),
                 "options should be rejected: {opts}"
             );
         }
@@ -1546,13 +1550,13 @@ mod tests {
         ];
         let h = harness(records.clone(), vec!["sum"]);
         load_bundled(&h, BUNDLED_CONTEXT_OWNER);
-        call_registered(&h, "bundled_select", select_ctx(3, 35));
+        call_registered(&h, "bundled_select", &select_ctx(3, 35));
         assert_eq!(h.model_calls.lock().unwrap().len(), 1);
         assert_eq!(h.recorded.lock().unwrap().len(), 1);
 
         let h = harness(records, vec!["sum"]);
-        load_bundled_with_opts(&h, BUNDLED_CONTEXT_OWNER, json!({"compact_at": 0.99})).unwrap();
-        let items = call_registered(&h, "bundled_select", select_ctx(3, 35));
+        load_bundled_with_opts(&h, BUNDLED_CONTEXT_OWNER, &json!({"compact_at": 0.99})).unwrap();
+        let items = call_registered(&h, "bundled_select", &select_ctx(3, 35));
         assert_eq!(items.as_array().unwrap().len(), 4);
         assert_eq!(items[1]["message"]["entry"]["text"], "a".repeat(40));
         assert_eq!(items[2]["message"]["entry"]["text"], "b".repeat(40));
@@ -1570,12 +1574,12 @@ mod tests {
         ];
         let h = harness(records.clone(), vec!["sum"]);
         load_bundled(&h, BUNDLED_CONTEXT_OWNER);
-        call_registered(&h, "bundled_select", select_ctx(3, 65));
+        call_registered(&h, "bundled_select", &select_ctx(3, 65));
         assert_eq!(h.recorded.lock().unwrap()[0].1["covered_through"], 1);
 
         let h = harness(records, vec!["sum"]);
-        load_bundled_with_opts(&h, BUNDLED_CONTEXT_OWNER, json!({"keep_recent": 0.1})).unwrap();
-        call_registered(&h, "bundled_select", select_ctx(3, 65));
+        load_bundled_with_opts(&h, BUNDLED_CONTEXT_OWNER, &json!({"keep_recent": 0.1})).unwrap();
+        call_registered(&h, "bundled_select", &select_ctx(3, 65));
         assert_eq!(h.recorded.lock().unwrap()[0].1["covered_through"], 2);
     }
 
@@ -1588,17 +1592,17 @@ mod tests {
         ];
         let h = harness(records.clone(), vec!["sum"]);
         load_bundled(&h, BUNDLED_CONTEXT_OWNER);
-        let draft = call_registered(&h, "bundled_compact", select_ctx(3, 100));
+        let draft = call_registered(&h, "bundled_compact", &select_ctx(3, 100));
         assert_eq!(draft["covered_through"], 1);
 
         let h = harness(records, vec!["sum"]);
         load_bundled_with_opts(
             &h,
             BUNDLED_CONTEXT_OWNER,
-            json!({"manual_keep_recent": 0.1}),
+            &json!({"manual_keep_recent": 0.1}),
         )
         .unwrap();
-        let draft = call_registered(&h, "bundled_compact", select_ctx(3, 100));
+        let draft = call_registered(&h, "bundled_compact", &select_ctx(3, 100));
         assert_eq!(draft["covered_through"], 2);
     }
 
@@ -1626,7 +1630,7 @@ mod tests {
         // is ceil(99/4)=25, plus three 20-token users = 85 >
         // floor(99 * 0.85)=84, so compaction triggers. The old
         // heuristic (21 + 3*21 = 84) would not have triggered.
-        let items = call_registered(&h, "bundled_select", select_ctx_without_guidance(4, 99));
+        let items = call_registered(&h, "bundled_select", &select_ctx_without_guidance(4, 99));
         assert_eq!(h.model_calls.lock().unwrap().len(), 1);
         let calls = h.model_calls.lock().unwrap();
         let input = calls[0]["input"].as_array().unwrap();
@@ -1663,7 +1667,7 @@ mod tests {
         // 22 tokens; old/new records cost 1+20. Total 43 exceeds
         // floor(40 * 0.85)=34, so compaction triggers. Ignoring the
         // prefix (10 + 1 + 20 = 31) would leave it uncompacted.
-        let items = call_registered(&h, "bundled_select", select_ctx_without_guidance(4, 40));
+        let items = call_registered(&h, "bundled_select", &select_ctx_without_guidance(4, 40));
         assert_eq!(h.model_calls.lock().unwrap().len(), 1);
         assert_eq!(h.recorded.lock().unwrap()[0].1["covered_through"], 3);
         assert_eq!(items.as_array().unwrap().len(), 2);
@@ -1682,7 +1686,7 @@ mod tests {
                 vec![&summary],
             );
             load_bundled(&h, BUNDLED_CONTEXT_OWNER);
-            let items = call_registered(&h, "bundled_select", select_ctx(3, 30));
+            let items = call_registered(&h, "bundled_select", &select_ctx(3, 30));
             assert_eq!(h.boundary_calls.lock().unwrap().len(), 1);
             assert_eq!(h.model_calls.lock().unwrap().len(), 1);
             assert!(h.recorded.lock().unwrap().is_empty());
@@ -1701,7 +1705,7 @@ mod tests {
         let h = harness(vec![user(1, "a")], vec![]);
         load_bundled(&h, BUNDLED_CONTEXT_OWNER);
         h.latest_error.store(true, Ordering::SeqCst);
-        let result = call_registered_result(&h, "bundled_select", select_ctx(1, 1000));
+        let result = call_registered_result(&h, "bundled_select", &select_ctx(1, 1000));
         assert!(result.is_err(), "latest failure must not be swallowed");
     }
 
@@ -1715,7 +1719,7 @@ mod tests {
         let h = harness(records, vec!["sum"]);
         load_bundled(&h, BUNDLED_CONTEXT_OWNER);
         h.record_error.store(true, Ordering::SeqCst);
-        let result = call_registered_result(&h, "bundled_select", select_ctx(3, 35));
+        let result = call_registered_result(&h, "bundled_select", &select_ctx(3, 35));
         assert!(result.is_err(), "record_extension failure must propagate");
         assert!(h.recorded.lock().unwrap().is_empty());
     }
@@ -1913,7 +1917,7 @@ mod tests {
         let guidance = call_registered(
             &h,
             "bundled_prompt_fn",
-            json!({
+            &json!({
                 "contributions": contributions,
                 "tools": [{"name": "read", "schema": "{\"path\":\"string\"}"}],
                 "model": {"model": "scripted"},

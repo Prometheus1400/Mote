@@ -3,7 +3,7 @@
 
 use mote::headless::PreparedRoute;
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -543,7 +543,7 @@ fn go_spec(id: &str, protocol: GoProtocol) -> GoModelSpec {
 }
 
 fn open_go_runtime(
-    root: PathBuf,
+    root: &Path,
     transport: Arc<dyn Transport>,
     discovery: Arc<ScriptedGoDiscovery>,
     env: Arc<Mutex<HashMap<String, String>>>,
@@ -558,7 +558,7 @@ fn open_go_runtime(
 }
 
 fn open_go_runtime_with_http(
-    root: PathBuf,
+    root: &Path,
     transport: Arc<dyn Transport>,
     discovery: Arc<ScriptedGoDiscovery>,
     env: Arc<Mutex<HashMap<String, String>>>,
@@ -608,7 +608,7 @@ async fn go_refresh_cache_restart_keeps_native_protocol_and_failed_discovery_kee
     discovery.push(Ok(specs.clone()));
     let env = go_env();
     let runtime = open_go_runtime(
-        root.path().to_path_buf(),
+        root.path(),
         transport.clone(),
         discovery.clone(),
         env.clone(),
@@ -636,12 +636,7 @@ async fn go_refresh_cache_restart_keeps_native_protocol_and_failed_discovery_kee
     runtime.close().await;
 
     discovery.push(Err(anyhow::anyhow!("offline discovery unavailable")));
-    let restarted = open_go_runtime(
-        root.path().to_path_buf(),
-        transport.clone(),
-        discovery.clone(),
-        env,
-    );
+    let restarted = open_go_runtime(root.path(), transport.clone(), discovery.clone(), env);
     assert_eq!(
         discovery.keys().len(),
         1,
@@ -721,7 +716,7 @@ async fn go_shutdown_drops_pending_startup_discovery() {
     let discovery = ScriptedGoDiscovery::new();
     let release = discovery.hold(vec![go_spec("pending", GoProtocol::Responses)]);
     let runtime = open_go_runtime(
-        root.path().to_path_buf(),
+        root.path(),
         TestTransport::new(),
         discovery.clone(),
         go_env(),
@@ -747,7 +742,7 @@ async fn go_web_search_is_rejected_before_any_native_adapter_sends() {
     ];
     discovery.push(Ok(specs.clone()));
     let runtime = open_go_runtime_with_http(
-        root.path().to_path_buf(),
+        root.path(),
         transport.clone(),
         discovery.clone(),
         go_env(),
@@ -785,7 +780,7 @@ async fn go_discovery_requires_a_key_and_login_refreshes_with_the_stored_key() {
     let root = TempDir::new().unwrap();
     let discovery = ScriptedGoDiscovery::new();
     let runtime = open_go_runtime(
-        root.path().to_path_buf(),
+        root.path(),
         TestTransport::new(),
         discovery.clone(),
         Arc::new(Mutex::new(HashMap::new())),
@@ -846,7 +841,7 @@ async fn go_prepared_protocol_and_effort_stay_pinned_during_refresh_but_session_
             gate: Mutex::new(Some(gate)),
             sent,
         });
-        let runtime = open_go_runtime(root.path().to_path_buf(), held, discovery.clone(), go_env());
+        let runtime = open_go_runtime(root.path(), held, discovery.clone(), go_env());
         runtime.list_models(true).await.unwrap();
         let key = ModelKey::new("opencode-go", None, "fixture-switch");
         let prepared = runtime.prepare_route(&key).await.unwrap();
@@ -937,7 +932,7 @@ async fn go_concurrent_explicit_refreshes_share_one_discovery() {
     let discovery = ScriptedGoDiscovery::new();
     let release = discovery.hold(vec![go_spec("fixture-coalesced", GoProtocol::Responses)]);
     let runtime = open_go_runtime(
-        root.path().to_path_buf(),
+        root.path(),
         TestTransport::new(),
         discovery.clone(),
         go_env(),
@@ -973,7 +968,7 @@ async fn go_logout_rejects_an_inflight_catalog_and_removes_its_cache() {
         GoProtocol::Responses,
     )]));
     let runtime = open_go_runtime(
-        root.path().to_path_buf(),
+        root.path(),
         TestTransport::new(),
         discovery.clone(),
         Arc::new(Mutex::new(HashMap::new())),
@@ -1025,7 +1020,7 @@ async fn go_key_replacement_installs_new_catalog_and_rejects_the_old_refresh() {
     )]));
     let transport = TestTransport::new();
     let runtime = open_go_runtime(
-        root.path().to_path_buf(),
+        root.path(),
         transport.clone(),
         discovery.clone(),
         Arc::new(Mutex::new(HashMap::new())),

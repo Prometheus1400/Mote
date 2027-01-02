@@ -31,10 +31,10 @@ impl PromptContributor {
 }
 
 /// `section` and `tool` of `register_contributor`.
-fn contributor_options(options: Option<Table>) -> mlua::Result<(Option<String>, Option<String>)> {
+fn contributor_options(options: Option<&Table>) -> mlua::Result<(Option<String>, Option<String>)> {
     let (mut section, mut tool) = (None, None);
     for pair in options
-        .iter()
+        .into_iter()
         .flat_map(|table| table.pairs::<Value, Value>())
     {
         let (field, value) = pair?;
@@ -80,7 +80,7 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
         table.raw_set(
             "register_contributor",
             lua.create_function(move |_lua, (func, options): (Function, Option<Table>)| {
-                let (section, tool) = contributor_options(options)?;
+                let (section, tool) = contributor_options(options.as_ref())?;
                 c.add_contribution(Value::Function(func), section, tool);
                 Ok(())
             })?,

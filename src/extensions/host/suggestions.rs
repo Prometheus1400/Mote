@@ -104,7 +104,7 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
         };
         table.raw_set(
             "register_contributor",
-            lua.create_function(make_contributor(c.clone()))?,
+            lua.create_function(make_contributor(c))?,
         )?;
     }
     {
@@ -115,10 +115,7 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                 Ok(())
             }
         };
-        table.raw_set(
-            "register_filter",
-            lua.create_function(make_filter(c.clone()))?,
-        )?;
+        table.raw_set("register_filter", lua.create_function(make_filter(c))?)?;
     }
     {
         let c = ctx.clone();
@@ -129,10 +126,7 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                 Ok(())
             }
         };
-        table.raw_set(
-            "register_ranker",
-            lua.create_function(make_ranker(c.clone()))?,
-        )?;
+        table.raw_set("register_ranker", lua.create_function(make_ranker(c))?)?;
     }
     Ok(())
 }

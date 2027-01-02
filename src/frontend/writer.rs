@@ -317,7 +317,7 @@ impl<W: Write> TrackedBackend<W> {
         }
     }
 
-    fn set_basic_ansi(&mut self, basic: bool) {
+    fn set_basic_ansi(&self, basic: bool) {
         self.basic_ansi
             .store(basic, std::sync::atomic::Ordering::Relaxed);
     }
@@ -1509,7 +1509,7 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
     }
 
     fn keep_status(&mut self) {
-        if let Some(writer) = &mut self.status {
+        if let Some(writer) = &self.status {
             writer.keep();
         }
     }

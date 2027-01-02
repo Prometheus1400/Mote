@@ -576,11 +576,11 @@ mod tests {
     use super::*;
     use crate::contracts::{Call, ChildCallRecord, Outcome, Status};
 
-    fn presentation(call: Call, outcome: Option<Outcome>) -> ToolPresentation {
-        ToolPresentation::from_recorded(&call, outcome.as_ref())
+    fn presentation(call: &Call, outcome: Option<&Outcome>) -> ToolPresentation {
+        ToolPresentation::from_recorded(call, outcome)
     }
 
-    fn call(name: &str, args: Value) -> Call {
+    fn call(name: &str, args: &Value) -> Call {
         Call {
             id: "call-1".to_string(),
             name: name.to_string(),
@@ -591,8 +591,8 @@ mod tests {
     #[test]
     fn group_context_includes_header_fields_and_always_present_fields() {
         let tool = presentation(
-            call("read", json!({"path": "src/lib.rs"})),
-            Some(Outcome::new(
+            &call("read", &json!({"path": "src/lib.rs"})),
+            Some(&Outcome::new(
                 "call-1",
                 Status::Succeeded,
                 "one\ntwo\nthree\n",
@@ -635,8 +635,8 @@ mod tests {
         let long_path = format!("{}/{}", "very/long/".repeat(80), "script.sh");
         assert!(long_path.len() > 512);
         let read = presentation(
-            call("read", json!({"path": long_path})),
-            Some(Outcome::new("call-1", Status::Succeeded, "contents")),
+            &call("read", &json!({"path": long_path})),
+            Some(&Outcome::new("call-1", Status::Succeeded, "contents")),
         );
         let read_context = group_call_context(&read, &PresentationLimits::default());
         let path = read_context["path"].as_str().unwrap();
@@ -651,7 +651,7 @@ mod tests {
             ChildCallRecord::new("c2", "grep", "call-1", Status::Failed),
             ChildCallRecord::new("c3", "grep", "call-1", Status::Rejected),
         ];
-        let shell = presentation(call("shell", json!({"command": command})), Some(outcome));
+        let shell = presentation(&call("shell", &json!({"command": command})), Some(&outcome));
         let context = group_call_context(&shell, &PresentationLimits::default());
         assert_eq!(context["exit"], "exit 0");
         assert_eq!(context["output"], "ok");
@@ -673,8 +673,8 @@ mod tests {
     fn group_context_highlights_multiline_code_mode_and_preserves_newlines() {
         let code = "function add(a, b) {\n  return a + b;\n}\n";
         let tool = presentation(
-            call("codemode", json!({"code": code})),
-            Some(Outcome::new("call-1", Status::Succeeded, "result")),
+            &call("codemode", &json!({"code": code})),
+            Some(&Outcome::new("call-1", Status::Succeeded, "result")),
         );
         let context = group_call_context(&tool, &PresentationLimits::default());
         assert_eq!(context["kind"], "codemode");
@@ -701,11 +701,11 @@ mod tests {
         let old = "fn one() {}\nfn two() {}\nfn three() {}\n";
         let new = "fn one() {}\nfn two(x: u8) {}\nfn three() {}\n";
         let tool = presentation(
-            call(
+            &call(
                 "edit",
-                json!({"path": "src/lib.rs", "old": old, "new": new}),
+                &json!({"path": "src/lib.rs", "old": old, "new": new}),
             ),
-            Some(Outcome::new("call-1", Status::Succeeded, "ok")),
+            Some(&Outcome::new("call-1", Status::Succeeded, "ok")),
         );
         let context = group_call_context(&tool, &PresentationLimits::default());
         assert_eq!(context["kind"], "edit");
@@ -746,8 +746,11 @@ mod tests {
             .join("\n")
             + "\n";
         let tool = presentation(
-            call("write", json!({"path": "src/model.rs", "content": content})),
-            Some(Outcome::new("call-1", Status::Succeeded, "wrote file")),
+            &call(
+                "write",
+                &json!({"path": "src/model.rs", "content": content}),
+            ),
+            Some(&Outcome::new("call-1", Status::Succeeded, "wrote file")),
         );
         let context = group_call_context(&tool, &PresentationLimits::default());
         assert_eq!(context["kind"], "write");
@@ -780,8 +783,8 @@ mod tests {
     fn group_context_bounds_single_huge_preview_line() {
         let huge = format!("let value = {};", "x".repeat(5_000));
         let write = presentation(
-            call("write", json!({"path": "src/model.rs", "content": huge})),
-            Some(Outcome::new("call-1", Status::Succeeded, "wrote file")),
+            &call("write", &json!({"path": "src/model.rs", "content": huge})),
+            Some(&Outcome::new("call-1", Status::Succeeded, "wrote file")),
         );
         let write_context = group_call_context(&write, &PresentationLimits::default());
         assert_eq!(write_context["added"], 1);
@@ -797,15 +800,15 @@ mod tests {
         assert!(write_text.ends_with('…'));
 
         let edit = presentation(
-            call(
+            &call(
                 "edit",
-                json!({
+                &json!({
                     "path": "src/model.rs",
                     "old": "let value = 1;",
                     "new": huge,
                 }),
             ),
-            Some(Outcome::new("call-1", Status::Succeeded, "ok")),
+            Some(&Outcome::new("call-1", Status::Succeeded, "ok")),
         );
         let edit_context = group_call_context(&edit, &PresentationLimits::default());
         let edit_rows = edit_context["diff"].as_array().unwrap();
@@ -826,8 +829,8 @@ mod tests {
             body.push_str(&format!("line {line:02} {}\n", "x".repeat(40)));
         }
         let shell = presentation(
-            call("shell", json!({"command": "seq 30"})),
-            Some(Outcome::new(
+            &call("shell", &json!({"command": "seq 30"})),
+            Some(&Outcome::new(
                 "call-1",
                 Status::Succeeded,
                 format!("{body}exit status: 0"),
@@ -854,19 +857,19 @@ mod tests {
             .map(|line| format!("let v{line} = {line};\n"))
             .collect();
         let run = presentation(
-            call("codemode", json!({"code": code})),
-            Some(Outcome::new("call-1", Status::Succeeded, "ok")),
+            &call("codemode", &json!({"code": code})),
+            Some(&Outcome::new("call-1", Status::Succeeded, "ok")),
         );
         let run_context = group_call_context(&run, &PresentationLimits::default());
         assert_eq!(run_context["code_lines"], 40);
 
         let write_body: String = (1..=25).map(|line| format!("row {line}\n")).collect();
         let write = presentation(
-            call(
+            &call(
                 "write",
-                json!({"path": "notes/a.md", "content": write_body}),
+                &json!({"path": "notes/a.md", "content": write_body}),
             ),
-            Some(Outcome::new("call-1", Status::Succeeded, "ok")),
+            Some(&Outcome::new("call-1", Status::Succeeded, "ok")),
         );
         let write_context = group_call_context(&write, &PresentationLimits::default());
         assert_eq!(write_context["diff_rows"], 25);

@@ -834,9 +834,9 @@ impl AnthropicStreamTranslator {
         }
         // Genai tool chunks are cumulative: the newest snapshot
         // replaces the fragment's arguments wholesale.
-        let snapshot = match &tool_call.fn_arguments {
-            Value::String(text) => text.clone(),
-            value => serde_json::to_string(value).unwrap_or_default(),
+        let snapshot = match tool_call.fn_arguments {
+            Value::String(text) => text,
+            value => serde_json::to_string(&value).unwrap_or_default(),
         };
         let index = match self
             .calls
@@ -855,8 +855,8 @@ impl AnthropicStreamTranslator {
             }
             None => {
                 self.calls.push(CallFragment {
-                    call_id: tool_call.call_id.clone(),
-                    fn_name: tool_call.fn_name.clone(),
+                    call_id: tool_call.call_id,
+                    fn_name: tool_call.fn_name,
                     args: String::new(),
                 });
                 self.calls.len() - 1
@@ -2177,7 +2177,7 @@ mod tests {
             model_id: "gpt-fake".to_string(),
             connection_id: "conn-1".to_string(),
             provider: "openai".to_string(),
-            ..resolved.clone()
+            ..resolved
         };
         let encoded = OpenAiDecoder
             .encode(&openai_resolved, &req)
@@ -3973,7 +3973,7 @@ mod tests {
                 .is_empty()
         );
 
-        let mut other_version = reply.clone();
+        let mut other_version = reply;
         other_version.replay.as_mut().unwrap().version = 2;
         assert!(
             replay_parts(&route(SONNET), &other_version)

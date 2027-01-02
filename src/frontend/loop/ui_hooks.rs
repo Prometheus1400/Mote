@@ -32,7 +32,7 @@ struct HookFailure {
     message: String,
 }
 
-fn invalid_output(surface: UiSurface, owner: Option<&str>, error: anyhow::Error) -> HookFailure {
+fn invalid_output(surface: UiSurface, owner: Option<&str>, error: &anyhow::Error) -> HookFailure {
     HookFailure {
         owner: owner.map(str::to_string),
         message: format!(
@@ -88,7 +88,7 @@ async fn load_markdown(host: &Loaded) -> Result<Option<MarkdownStyle>, HookFailu
     .await?;
     markdown::parse_style_choices(&value)
         .map(Some)
-        .map_err(|error| invalid_output(surface, owner.as_deref(), error))
+        .map_err(|error| invalid_output(surface, owner.as_deref(), &error))
 }
 
 async fn load_transcript(host: &Loaded) -> Result<Option<TranscriptStyle>, HookFailure> {
@@ -106,7 +106,7 @@ async fn load_transcript(host: &Loaded) -> Result<Option<TranscriptStyle>, HookF
     .await?;
     parse_transcript_style(&value)
         .map(Some)
-        .map_err(|error| invalid_output(surface, owner.as_deref(), error))
+        .map_err(|error| invalid_output(surface, owner.as_deref(), &error))
 }
 
 async fn load_messages(host: &Loaded) -> Result<Option<MessagePrefixes>, HookFailure> {
@@ -119,7 +119,7 @@ async fn load_messages(host: &Loaded) -> Result<Option<MessagePrefixes>, HookFai
     for role in ["user", "assistant", "message"] {
         let value = invoke(host, surface, &component, vec![json!({ "role": role })]).await?;
         let lines = parse_ui_lines(&value)
-            .map_err(|error| invalid_output(surface, owner.as_deref(), error))?;
+            .map_err(|error| invalid_output(surface, owner.as_deref(), &error))?;
         prefixes.push(lines);
     }
     // A look may not know this role, and an unmarked message would pass for
@@ -152,7 +152,7 @@ async fn load_composer(host: &Loaded) -> Result<Option<ComposerStyle>, HookFailu
     .await?;
     parse_composer_style(&value)
         .map(Some)
-        .map_err(|error| invalid_output(surface, owner.as_deref(), error))
+        .map_err(|error| invalid_output(surface, owner.as_deref(), &error))
 }
 
 async fn load_picker(host: &Loaded) -> Result<Option<PickerStyle>, HookFailure> {
@@ -170,7 +170,7 @@ async fn load_picker(host: &Loaded) -> Result<Option<PickerStyle>, HookFailure> 
     .await?;
     parse_picker_style(&value)
         .map(Some)
-        .map_err(|error| invalid_output(surface, owner.as_deref(), error))
+        .map_err(|error| invalid_output(surface, owner.as_deref(), &error))
 }
 
 /// Load the synchronous UI styles in the established callback order.
@@ -235,7 +235,7 @@ pub(super) async fn thinking_prefix(host: Option<&Loaded>) -> (Vec<StyledLine>, 
             return Ok(None);
         }
         let lines = parse_ui_lines(&value)
-            .map_err(|error| invalid_output(surface, owner.as_deref(), error))?;
+            .map_err(|error| invalid_output(surface, owner.as_deref(), &error))?;
         Ok((!lines.is_empty()).then_some(lines))
     }
     .await;

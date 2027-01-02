@@ -831,7 +831,7 @@ mod tests {
     use std::time::{Duration, Instant};
     use tempfile::tempdir;
 
-    fn call(id: &str, name: &str, args: Value) -> Call {
+    fn call(id: &str, name: &str, args: &Value) -> Call {
         Call {
             id: id.to_string(),
             name: name.to_string(),
@@ -847,7 +847,7 @@ mod tests {
             .run(call(
                 "w1",
                 "write",
-                json!({"path": "notes/new.txt", "content": "first\n"}),
+                &json!({"path": "notes/new.txt", "content": "first\n"}),
             ))
             .await;
         assert_eq!(
@@ -869,7 +869,7 @@ mod tests {
             .run(call(
                 "w2",
                 "write",
-                json!({"path": "notes/new.txt", "content": ""}),
+                &json!({"path": "notes/new.txt", "content": ""}),
             ))
             .await;
         assert_eq!(overwritten.status, Status::Succeeded);
@@ -884,18 +884,18 @@ mod tests {
         let dir = tempdir().unwrap();
         let tools = NativeTools::new(dir.path().to_path_buf());
         for case in [
-            call("missing-content", "write", json!({"path": "x.txt"})),
+            call("missing-content", "write", &json!({"path": "x.txt"})),
             call(
                 "non-string-content",
                 "write",
-                json!({"path": "x.txt", "content": 7}),
+                &json!({"path": "x.txt", "content": 7}),
             ),
             call(
                 "extra-field",
                 "write",
-                json!({"path": "x.txt", "content": "y", "extra": true}),
+                &json!({"path": "x.txt", "content": "y", "extra": true}),
             ),
-            call("empty-path", "write", json!({"path": "", "content": "y"})),
+            call("empty-path", "write", &json!({"path": "", "content": "y"})),
         ] {
             let outcome = tools.run(case).await;
             assert_eq!(outcome.status, Status::Failed, "{}", outcome.content);
@@ -931,7 +931,7 @@ mod tests {
             ),
             ("s1", "shell", json!({"command": "touch ran.txt"})),
         ] {
-            let outcome = tools.run_ctx(call(id, name, args), ctx(id)).await;
+            let outcome = tools.run_ctx(call(id, name, &args), ctx(id)).await;
             assert_eq!(outcome.status, Status::Cancelled, "{name}");
         }
         assert!(!dir.path().join("ran.txt").exists());
@@ -948,7 +948,7 @@ mod tests {
         let tools = NativeTools::new(dir.path().to_path_buf());
 
         let outcome = tools
-            .run(call("r1", "read", json!({"path": "README.md"})))
+            .run(call("r1", "read", &json!({"path": "README.md"})))
             .await;
         assert_eq!(
             outcome,
@@ -972,7 +972,7 @@ mod tests {
             .run(call(
                 "e1",
                 "edit",
-                json!({"path": "README.md", "old": "recieve", "new": "receive"}),
+                &json!({"path": "README.md", "old": "recieve", "new": "receive"}),
             ))
             .await;
         assert_eq!(
@@ -1009,34 +1009,34 @@ mod tests {
                 name: "read".to_string(),
                 args: "[]".to_string(),
             },
-            call("missing-path", "read", json!({})),
-            call("non-string-path", "read", json!({"path": 7})),
+            call("missing-path", "read", &json!({})),
+            call("non-string-path", "read", &json!({"path": 7})),
             call(
                 "extra-field",
                 "read",
-                json!({"path": "README.md", "extra": true}),
+                &json!({"path": "README.md", "extra": true}),
             ),
             call(
                 "missing-old",
                 "edit",
-                json!({"path": "README.md", "new": "receive"}),
+                &json!({"path": "README.md", "new": "receive"}),
             ),
             call(
                 "missing-new",
                 "edit",
-                json!({"path": "README.md", "old": "recieve"}),
+                &json!({"path": "README.md", "old": "recieve"}),
             ),
             call(
                 "non-string-old",
                 "edit",
-                json!({"path": "README.md", "old": 1, "new": "receive"}),
+                &json!({"path": "README.md", "old": 1, "new": "receive"}),
             ),
             call(
                 "empty-old",
                 "edit",
-                json!({"path": "README.md", "old": "", "new": "receive"}),
+                &json!({"path": "README.md", "old": "", "new": "receive"}),
             ),
-            call("empty-path", "read", json!({"path": ""})),
+            call("empty-path", "read", &json!({"path": ""})),
         ];
         for case in cases {
             let id = case.id.clone();
@@ -1073,7 +1073,7 @@ mod tests {
                 .run(call(
                     name,
                     "edit",
-                    json!({"path": name, "old": old, "new": "changed"}),
+                    &json!({"path": name, "old": old, "new": "changed"}),
                 ))
                 .await;
             assert_eq!(outcome.status, Status::Failed, "{name}");
@@ -1119,7 +1119,7 @@ mod tests {
                 .run(call(
                     name,
                     "edit",
-                    json!({"path": name, "old": old, "new": new}),
+                    &json!({"path": name, "old": old, "new": new}),
                 ))
                 .await;
             assert_eq!(
@@ -1142,7 +1142,7 @@ mod tests {
             ("image.png", "not valid UTF-8"),
             ("folder", "not a regular file"),
         ] {
-            let outcome = tools.run(call(path, "read", json!({"path": path}))).await;
+            let outcome = tools.run(call(path, "read", &json!({"path": path}))).await;
             assert_eq!(outcome.status, Status::Failed, "{path}");
             assert!(
                 outcome.content.contains(reason) && outcome.content.contains(path),
@@ -1164,7 +1164,7 @@ mod tests {
         let tools = NativeTools::new(session.clone());
 
         let read = tools
-            .run(call("r", "read", json!({"path": "../outside.txt"})))
+            .run(call("r", "read", &json!({"path": "../outside.txt"})))
             .await;
         assert_eq!(read.status, Status::Succeeded);
         assert_eq!(read.content, "recieve\n");
@@ -1173,7 +1173,7 @@ mod tests {
             .run(call(
                 "e",
                 "edit",
-                json!({"path": outside.to_str().unwrap(), "old": "recieve", "new": "receive"}),
+                &json!({"path": outside.to_str().unwrap(), "old": "recieve", "new": "receive"}),
             ))
             .await;
         assert_eq!(edit.status, Status::Succeeded, "{}", edit.content);
@@ -1189,7 +1189,7 @@ mod tests {
         let edit = call(
             "e1",
             "edit",
-            json!({"path": "README.md", "old": "recieve", "new": "receive"}),
+            &json!({"path": "README.md", "old": "recieve", "new": "receive"}),
         );
         let other = b"Another writer changed this.\n".to_vec();
         let other_for_hook = other.clone();
@@ -1225,12 +1225,12 @@ mod tests {
     async fn a_change_waits_for_an_edit_of_the_same_file_and_both_land() {
         let edit_beta = |path: &str| {
             let args = json!({"path": path, "old": "beta", "new": "BETA"});
-            call("second", "edit", args)
+            call("second", "edit", &args)
         };
         let write = call(
             "second",
             "write",
-            json!({"path": "file.txt", "content": "written\n"}),
+            &json!({"path": "file.txt", "content": "written\n"}),
         );
         let mut cases = vec![
             ("edit", edit_beta("file.txt"), "ALPHA BETA\n"),
@@ -1254,7 +1254,7 @@ mod tests {
                 move || {
                     let args = json!({"path": "file.txt", "old": "alpha", "new": "ALPHA"});
                     tools.dispatch(
-                        &call("first", "edit", args),
+                        &call("first", "edit", &args),
                         Some(NativeOperation::Edit),
                         &CancelToken::new(),
                         |_| {
@@ -1324,7 +1324,7 @@ mod tests {
             let _ = released.recv_timeout(DEADLOCK);
         });
         holding.await.unwrap();
-        let script = tools.run(call("c1", "codemode", json!({"code": code})));
+        let script = tools.run(call("c1", "codemode", &json!({"code": code})));
         tokio::pin!(script);
         let waited = tokio::time::timeout(DEADLOCK, async {
             for _ in 0..2 {
@@ -1381,7 +1381,7 @@ mod tests {
                 parent: None,
                 report: None,
             };
-            let mut change = tools.run_ctx(call("c1", name, args.clone()), ctx);
+            let mut change = tools.run_ctx(call("c1", name, &args), ctx);
             tokio::time::timeout(DEADLOCK, async {
                 tokio::select! {
                     _ = contended.recv() => {}
@@ -1410,7 +1410,7 @@ mod tests {
         let args = json!({"path": "file.txt", "old": "alpha", "new": "omega"});
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             tools.dispatch(
-                &call("e1", "edit", args.clone()),
+                &call("e1", "edit", &args),
                 Some(NativeOperation::Edit),
                 &CancelToken::new(),
                 |_| panic!("broken edit"),
@@ -1429,7 +1429,7 @@ mod tests {
         let tools = NativeTools::new(dir.path().to_path_buf());
 
         let read = tools
-            .run(call("r1", "read", json!({"path": "missing.txt"})))
+            .run(call("r1", "read", &json!({"path": "missing.txt"})))
             .await;
         assert_eq!(read.id, "r1");
         assert_eq!(read.status, Status::Failed);
@@ -1438,14 +1438,14 @@ mod tests {
             .run(call(
                 "e1",
                 "edit",
-                json!({"path": "missing.txt", "old": "a", "new": "b"}),
+                &json!({"path": "missing.txt", "old": "a", "new": "b"}),
             ))
             .await;
         assert_eq!(edit.id, "e1");
         assert_eq!(edit.status, Status::Failed);
 
         let unknown = tools
-            .run(call("u1", "bogus", json!({"path": "missing.txt"})))
+            .run(call("u1", "bogus", &json!({"path": "missing.txt"})))
             .await;
         assert_eq!(unknown.id, "u1");
         assert_eq!(unknown.status, Status::Failed);
@@ -1495,7 +1495,9 @@ mod tests {
     const DEADLOCK: Duration = Duration::from_secs(10);
 
     async fn run(tools: &NativeTools, id: &str, name: &str, args: Value) -> Outcome {
-        tokio::time::timeout(DEADLOCK, tools.run(call(id, name, args)))
+        let call = call(id, name, &args);
+        drop(args);
+        tokio::time::timeout(DEADLOCK, tools.run(call))
             .await
             .expect("deadlock: the tool did not return")
     }
@@ -1943,7 +1945,7 @@ mod tests {
             ("w", "write", json!({"path": "pipe", "content": "x"})),
         ] {
             let outcome =
-                match tokio::time::timeout(DEADLOCK, tools.run(call(id, name, args))).await {
+                match tokio::time::timeout(DEADLOCK, tools.run(call(id, name, &args))).await {
                     Ok(outcome) => outcome,
                     Err(_) => {
                         // A blocked read is released by a writer, so the runtime

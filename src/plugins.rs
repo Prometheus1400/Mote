@@ -1284,7 +1284,7 @@ mod tests {
         let Change::Moved { from, to, log } = manager.update(None).unwrap().remove(0).change else {
             panic!("the update must move the checkout");
         };
-        assert_eq!((from, to), (first.clone(), second.clone()));
+        assert_eq!((&from, &to), (&first, &second));
         assert_eq!(log.len(), 1);
         assert!(log[0].ends_with(" two"), "{log:?}");
         assert_eq!(fixture.source(), "-- two\n");

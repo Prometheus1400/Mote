@@ -223,7 +223,7 @@ impl CaptureSink {
             });
     }
 
-    fn record_styled(&mut self, kind: WriteKind, lines: &[StyledLine]) {
+    fn record_styled(&self, kind: WriteKind, lines: &[StyledLine]) {
         let clean = sanitize_styled_lines(lines);
         self.record(kind, &styled::to_plain_lines(&clean));
         if let Some(entry) = self

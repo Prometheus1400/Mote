@@ -640,6 +640,10 @@ fn absolute_dir(dir: &Path) -> anyhow::Result<PathBuf> {
 /// What a failed command, prompt or request says: one readable message with
 /// no debug dump. A model fault keeps its report but not the commands only a
 /// terminal could run.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "The CLI uses this directly in map_err to replace an owned fault with its display text"
+)]
 fn fault_error(fault: Fault) -> anyhow::Error {
     anyhow::Error::msg(fault_message(&fault))
 }
@@ -2472,9 +2476,9 @@ mod tests {
             }
         }
 
-        fn trace_has(trace: &Trace, kind: WriteKind, text: &str) -> bool {
+        fn trace_has(trace: &Trace, kind: &WriteKind, text: &str) -> bool {
             trace.lock().unwrap().iter().any(|entry| {
-                entry.kind == kind && entry.lines.iter().any(|line| line.contains(text))
+                entry.kind == *kind && entry.lines.iter().any(|line| line.contains(text))
             })
         }
 
@@ -2579,7 +2583,7 @@ mod tests {
 
             type_text(&running.input, "held draft");
             wait_trace(&running.trace, |trace| {
-                trace_has(trace, WriteKind::Live, "held draft")
+                trace_has(trace, &WriteKind::Live, "held draft")
             })
             .await;
             assert_eq!(

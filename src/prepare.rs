@@ -1425,7 +1425,7 @@ mod tests {
             self.seen.lock().unwrap().push(PromptInvocation {
                 owner: owner.clone(),
                 export: export.clone(),
-                args: req.args.clone(),
+                args: req.args,
             });
             let fail = self.fail_owners.contains(&owner);
             Box::pin(async move {

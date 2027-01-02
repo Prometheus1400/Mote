@@ -24,7 +24,7 @@ fn wide_cjk_wrapped_startup_preserves_all_39_glyphs() {
     let writer = SharedWriter::default();
     let mut term = Terminal::new(40, 20);
     let cjk = "界".repeat(39);
-    let wrapped = wrap_styled_line(&StyledLine::plain(cjk.clone()), 40)
+    let wrapped = wrap_styled_line(&StyledLine::plain(cjk), 40)
         .iter()
         .map(StyledLine::plain_text)
         .collect::<Vec<_>>();

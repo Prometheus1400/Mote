@@ -147,12 +147,9 @@ impl Fixture {
         events: Arc<Mutex<Vec<(TurnId, Event)>>>,
     ) -> (Arc<PersistentHeadless>, Arc<TestResolver>) {
         let resolver = TestResolver::new();
-        let observe = {
-            let events = Arc::clone(&events);
-            Arc::new(move |turn: TurnId, event: Event| {
-                events.lock().unwrap().push((turn, event));
-            }) as mote::contracts::Observe
-        };
+        let observe: mote::contracts::Observe = Arc::new(move |turn: TurnId, event: Event| {
+            events.lock().unwrap().push((turn, event));
+        });
         let headless = PersistentHeadless::new(PersistentConfig {
             init: self.jsonl_init(init),
             home: Some(self.home.clone()),
@@ -258,13 +255,16 @@ const TYPO_README: &str = "# Proejct\nFix teh typo in this file.\n";
 const FIXED_README: &str = "# Proejct\nFix the typo in this file.\n";
 
 async fn readme_typo_turn(headless: &PersistentHeadless, model: &QueueModel) {
-    model.reply("", vec![call("c1", "read", json!({ "path": "README.md" }))]);
+    model.reply(
+        "",
+        vec![call("c1", "read", &json!({ "path": "README.md" }))],
+    );
     model.reply(
         "",
         vec![call(
             "c2",
             "edit",
-            json!({ "path": "README.md", "old": "teh", "new": "the" }),
+            &json!({ "path": "README.md", "old": "teh", "new": "the" }),
         )],
     );
     model.reply("Explained: 'teh' now reads 'the'.", vec![]);
@@ -363,21 +363,30 @@ async fn lifecycle_create_list_resume_fork_reload_and_isolation() {
     std::fs::write(work_b.join("README.md"), BETA).unwrap();
 
     let model = QueueModel::new();
-    model.reply("", vec![call("c1", "read", json!({ "path": "README.md" }))]);
+    model.reply(
+        "",
+        vec![call("c1", "read", &json!({ "path": "README.md" }))],
+    );
     model.reply("done-1", vec![]);
     model.reply("done-2", vec![]);
-    model.reply("", vec![call("k1", "read", json!({ "path": "README.md" }))]);
+    model.reply(
+        "",
+        vec![call("k1", "read", &json!({ "path": "README.md" }))],
+    );
     model.reply("child-done", vec![]);
     model.reply(
         "",
         vec![call(
             "k2",
             "edit",
-            json!({ "path": "README.md", "old": "beta", "new": "gamma" }),
+            &json!({ "path": "README.md", "old": "beta", "new": "gamma" }),
         )],
     );
     model.reply("edited", vec![]);
-    model.reply("", vec![call("c1", "read", json!({ "path": "README.md" }))]);
+    model.reply(
+        "",
+        vec![call("c1", "read", &json!({ "path": "README.md" }))],
+    );
     model.reply("parent-done", vec![]);
     model.reply("reloaded-ok", vec![]);
 
@@ -544,7 +553,7 @@ end }}"#
             vec![call(
                 "c1",
                 "edit",
-                json!({ "path": "README.md", "old": "alpha", "new": "omega" }),
+                &json!({ "path": "README.md", "old": "alpha", "new": "omega" }),
             )],
         );
         model.reply("done", vec![]);
@@ -599,7 +608,7 @@ end }}"#
         vec![call(
             "c1",
             "edit",
-            json!({ "path": "README.md", "old": "alpha", "new": "omega" }),
+            &json!({ "path": "README.md", "old": "alpha", "new": "omega" }),
         )],
     );
     model.reply("done", vec![]);
@@ -744,7 +753,10 @@ async fn a_selection_that_splits_a_call_from_its_result_is_refused() {
     fx.write("plugins/manager.lua", SPLITTING_MANAGER);
     let init = fx.write("plugins/init.lua", r#"return { "./manager.lua" }"#);
     let model = QueueModel::new();
-    model.reply("", vec![call("c1", "read", json!({ "path": "README.md" }))]);
+    model.reply(
+        "",
+        vec![call("c1", "read", &json!({ "path": "README.md" }))],
+    );
     model.reply("read it", vec![]);
     let (hl, _r) = fx.headless(model.clone(), Some(init), big_limits(), events_log());
     within(hl.create("s1")).await.unwrap();
@@ -825,13 +837,13 @@ async fn histories_mote_writes_keep_each_call_with_its_result() {
     let model = QueueModel::new();
     let (hl, _r) = fx.headless(model.clone(), None, big_limits(), events_log());
     within(hl.create("s1")).await.unwrap();
-    let read = |id| call(id, "read", json!({ "path": "README.md" }));
+    let read = |id| call(id, "read", &json!({ "path": "README.md" }));
 
     // Interrupted while the first of two calls runs.
     let wait = "touch started; while [ ! -f go ]; do sleep 0.02; done";
     model.reply(
         "",
-        vec![call("c1", "shell", json!({ "command": wait })), read("c2")],
+        vec![call("c1", "shell", &json!({ "command": wait })), read("c2")],
     );
     let running = tokio::spawn({
         let hl = Arc::clone(&hl);
@@ -934,7 +946,7 @@ async fn no_fork_keeps_two_calls_with_one_id() {
     let before = hl.confirmed_through();
 
     // The calls run, and the request with their results is refused.
-    let read = || call("same", "read", json!({ "path": "README.md" }));
+    let read = || call("same", "read", &json!({ "path": "README.md" }));
     model.reply("", vec![read(), read()]);
     within(hl.turn("two".to_string())).await.unwrap_err();
 
@@ -1187,7 +1199,7 @@ end }"#,
     );
     let init = fx.write("plugins/init.lua", r#"return { "./guard.lua" }"#);
     let model = QueueModel::new();
-    let read = |id: usize| call(&format!("c{id}"), "read", json!({ "path": "README.md" }));
+    let read = |id: usize| call(&format!("c{id}"), "read", &json!({ "path": "README.md" }));
     model.reply("", (1..=5).map(read).collect());
     model.reply("done", vec![]);
     let (hl, _r) = fx.headless(model.clone(), Some(init), big_limits(), events_log());
@@ -1262,9 +1274,9 @@ end }"#,
     model.reply(
         "",
         vec![
-            call("c1", "read", json!({ "path": "README.md" })),
-            call("c2", "wrap", json!({ "path": "README.md" })),
-            call("c3", "read", json!({ "path": "secret.txt" })),
+            call("c1", "read", &json!({ "path": "README.md" })),
+            call("c2", "wrap", &json!({ "path": "README.md" })),
+            call("c3", "read", &json!({ "path": "secret.txt" })),
         ],
     );
     model.reply("answer-v1", vec![]);
@@ -1378,7 +1390,10 @@ end }"#,
     let init = fx.write("plugins/init.lua", r#"return { "./guidance.lua" }"#);
 
     let model = QueueModel::new();
-    model.reply("", vec![call("c1", "read", json!({ "path": "README.md" }))]);
+    model.reply(
+        "",
+        vec![call("c1", "read", &json!({ "path": "README.md" }))],
+    );
     // Step 2's first attempt is dropped (transient stop) after the
     // tool result was accepted; the retry reuses the prepared
     // step-2 request verbatim.
@@ -2084,7 +2099,7 @@ async fn a_notice_posted_during_a_turn_is_saved() {
             vec![call(
                 "s1",
                 "shell",
-                json!({"command": "while [ ! -f go ]; do sleep 0.02; done"}),
+                &json!({"command": "while [ ! -f go ]; do sleep 0.02; done"}),
             )],
         );
         model.reply("answer-1", vec![]);
@@ -2668,7 +2683,10 @@ end }"#,
     );
     let init = fx.write("plugins/init.lua", r#"return { "./results.lua" }"#);
     let model = QueueModel::new();
-    model.reply("", vec![call("c1", "read", json!({ "path": "README.md" }))]);
+    model.reply(
+        "",
+        vec![call("c1", "read", &json!({ "path": "README.md" }))],
+    );
     model.reply("done", vec![]);
     let (headless, _r) = fx.headless(model.clone(), Some(init), big_limits(), events_log());
     within(headless.create("s1")).await.unwrap();
@@ -2693,7 +2711,10 @@ end }"#,
     );
     let init = fx.write("plugins/init.lua", r#"return { "./guidance.lua" }"#);
     let model = QueueModel::new();
-    model.reply("", vec![call("c1", "read", json!({ "path": "README.md" }))]);
+    model.reply(
+        "",
+        vec![call("c1", "read", &json!({ "path": "README.md" }))],
+    );
     model.reply("done", vec![]);
     let (headless, _r) = fx.headless(model.clone(), Some(init), big_limits(), events_log());
     within(headless.create("s1")).await.unwrap();

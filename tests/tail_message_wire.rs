@@ -34,9 +34,9 @@ fn resolved(provider: &str, connection_id: &str, model_id: &str) -> ResolvedMode
     }
 }
 
-fn encoded(decoder: impl ProviderDecoder, model: ResolvedModel, request: &Request) -> Value {
-    let body = decoder.encode(&model, request).unwrap().body;
-    let again = decoder.encode(&model, request).unwrap().body;
+fn encoded(decoder: &impl ProviderDecoder, model: &ResolvedModel, request: &Request) -> Value {
+    let body = decoder.encode(model, request).unwrap().body;
+    let again = decoder.encode(model, request).unwrap().body;
     assert_eq!(body, again, "a retry sends the same bytes");
     serde_json::from_slice(&body).unwrap()
 }
@@ -49,7 +49,7 @@ async fn a_user_message_after_a_tool_result_stays_last_on_every_wire() {
     })
     .await;
     let args = json!({ "path": "weather.txt" });
-    let call = session.new_call("read", args.clone());
+    let call = session.new_call("read", &args);
     let id = call.id.clone();
     session.model.push(reply("", vec![call]));
     session.model.push(reply("Sunny.", vec![]));
@@ -68,8 +68,8 @@ async fn a_user_message_after_a_tool_result_stays_last_on_every_wire() {
     let args_text = args.to_string();
 
     let openai = encoded(
-        OpenAiDecoder,
-        resolved("openai", "api-key", "test-model"),
+        &OpenAiDecoder,
+        &resolved("openai", "api-key", "test-model"),
         &request,
     );
     let input = openai["input"].as_array().unwrap();
@@ -85,11 +85,11 @@ async fn a_user_message_after_a_tool_result_stays_last_on_every_wire() {
     assert!(!system.contains(TAIL));
 
     let go = encoded(
-        OpenCodeGoDecoder::new(
+        &OpenCodeGoDecoder::new(
             GoCatalog::bundled().spec_or_unlisted(DEEPSEEK_V4_1_FLASH_MODEL_ID),
             "s1",
         ),
-        resolved(
+        &resolved(
             "opencode-go",
             OPENCODE_CONNECTION,
             DEEPSEEK_V4_1_FLASH_MODEL_ID,

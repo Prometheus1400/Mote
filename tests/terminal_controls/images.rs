@@ -14,7 +14,7 @@ fn draw(path: &Path, width: u32, height: u32) {
         .unwrap();
 }
 
-fn call(name: &str, args: serde_json::Value) -> Call {
+fn call(name: &str, args: &serde_json::Value) -> Call {
     Call {
         id: format!("call-{name}"),
         name: name.to_string(),
@@ -52,7 +52,7 @@ async fn a_read_image_stays_with_the_conversation_after_the_file_is_gone() {
     let model = QueueModel::new();
     let hl = fx.headless(model.clone(), None);
     within(hl.create("a")).await.unwrap();
-    model.reply("", vec![call("read", json!({ "path": shot }))]);
+    model.reply("", vec![call("read", &json!({ "path": shot }))]);
     model.reply("it is red", vec![]);
     turn_ok(&hl, &format!("what is in {}", shot.display())).await;
 
@@ -111,13 +111,13 @@ end }"#,
     let model = QueueModel::new();
     let hl = fx.headless(model.clone(), Some(init));
     within(hl.create("a")).await.unwrap();
-    model.reply("", vec![call("look", json!({}))]);
+    model.reply("", vec![call("look", &json!({}))]);
     model.reply("seen", vec![]);
     turn_ok(&hl, "look").await;
     assert_eq!(only_image(&model.requests()[1]).width, 4);
 
     let code = "return (await tools.read({ path: 'a.png' })).content;";
-    model.reply("", vec![call("codemode", json!({ "code": code }))]);
+    model.reply("", vec![call("codemode", &json!({ "code": code }))]);
     model.reply("ok", vec![]);
     turn_ok(&hl, "script").await;
     let requests = model.requests();

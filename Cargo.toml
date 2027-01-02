@@ -80,6 +80,11 @@ type_complexity = "warn"
 too_many_arguments = "warn"
 option_option = "warn"
 match_wildcard_for_single_variants = "warn"
+# Borrow read-only inputs and move values that have no remaining owner.
+redundant_clone = "warn"
+needless_pass_by_ref_mut = "warn"
+ref_option = "warn"
+needless_pass_by_value = "warn"
 
 [[test]]
 name = "agent"

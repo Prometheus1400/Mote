@@ -10,11 +10,11 @@ use mote::contracts::{
 use super::gate::{Gate, GateOpener};
 
 /// Build a [`Call`] by serializing its JSON arguments into `Call::args`.
-pub fn call(id: &str, name: &str, args: serde_json::Value) -> Call {
+pub fn call(id: &str, name: &str, args: &serde_json::Value) -> Call {
     Call {
         id: id.to_owned(),
         name: name.to_owned(),
-        args: serde_json::to_string(&args).expect("fixture call args serialize"),
+        args: serde_json::to_string(args).expect("fixture call args serialize"),
     }
 }
 
@@ -164,11 +164,7 @@ impl Model for ScriptedModel {
                     started.open();
                 }
                 state.outstanding += 1;
-                (
-                    expected.previews.clone(),
-                    expected.hold.clone(),
-                    expected.result.clone(),
-                )
+                (expected.previews, expected.hold, expected.result)
             };
 
             if let Some(gate) = hold {

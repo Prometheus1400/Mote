@@ -472,7 +472,7 @@ pub fn load_preference(settings_root: &Path) -> (Option<String>, Option<String>)
                 )),
             ),
         },
-        Ok(Value::String(name)) if !name.trim().is_empty() => (Some(name.clone()), None),
+        Ok(Value::String(name)) if !name.trim().is_empty() => (Some(name), None),
         Ok(_) => (
             None,
             Some(format!(

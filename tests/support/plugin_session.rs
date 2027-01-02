@@ -178,7 +178,7 @@ impl Session {
     }
 
     /// Queue a reply that calls `name`, and return the id of the call.
-    pub fn expect_call(&self, name: &str, args: Value) -> String {
+    pub fn expect_call(&self, name: &str, args: &Value) -> String {
         let call = self.new_call(name, args);
         let id = call.id.clone();
         self.model.reply("ok", vec![call]);
@@ -186,7 +186,7 @@ impl Session {
     }
 
     /// A call with an id of its own, for a reply the test builds.
-    pub fn new_call(&self, name: &str, args: Value) -> Call {
+    pub fn new_call(&self, name: &str, args: &Value) -> Call {
         let number = self.calls.fetch_add(1, Ordering::SeqCst);
         Call {
             id: format!("c{number}"),
@@ -255,7 +255,8 @@ impl Session {
 
     /// The same, when the turn takes `answers` replies after the call.
     pub async fn call_with(&self, name: &str, args: Value, answers: usize) -> (Status, String) {
-        let id = self.expect_call(name, args);
+        let id = self.expect_call(name, &args);
+        drop(args);
         self.expect_answers(answers);
         self.drive("go").await.unwrap();
         let requests = self.model.requests();

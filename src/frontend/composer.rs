@@ -217,7 +217,7 @@ pub fn normalize_key(raw: &str) -> String {
             Some(_) => {}
             None => {
                 if !extras.contains(&lower) {
-                    extras.push(lower.clone());
+                    extras.push(lower);
                 }
             }
         }
@@ -228,11 +228,7 @@ pub fn normalize_key(raw: &str) -> String {
     out.extend(extras);
     let key_lower = key_part.to_ascii_lowercase();
     let final_key = if key_part.chars().count() == 1 {
-        if out.is_empty() {
-            key_part.clone()
-        } else {
-            key_lower.clone()
-        }
+        if out.is_empty() { key_part } else { key_lower }
     } else {
         key_alias(&key_lower).to_string()
     };
@@ -1023,7 +1019,7 @@ impl Composer {
             &self.draft,
             width,
             self.cursor,
-            self.elements.labels(&self.draft),
+            &self.elements.labels(&self.draft),
             LayoutPurpose::Motion,
         );
         let (row, column) = layout.cursor_position();
@@ -1079,7 +1075,7 @@ impl Composer {
             &self.draft,
             width,
             self.cursor,
-            self.elements.labels(&self.draft),
+            &self.elements.labels(&self.draft),
             LayoutPurpose::Rows,
         )
         .row_ranges
@@ -2039,7 +2035,7 @@ impl MenuState {
             Some(i) => i - 1,
         });
     }
-    fn take_selected(&mut self) -> Option<Suggestion> {
+    fn take_selected(&self) -> Option<Suggestion> {
         self.suggestions.get(self.selected?).cloned()
     }
 }
@@ -2639,7 +2635,7 @@ impl Composer {
             draft,
             content_width,
             cursor_scalar,
-            self.elements.labels(draft),
+            &self.elements.labels(draft),
             LayoutPurpose::Paint,
         );
         self.layout_width.set(content_width);
@@ -3390,7 +3386,8 @@ mod tests {
             "painted cursor row remains addressable"
         );
 
-        let painted = ComposerLayout::new("abcd\nx", 4, 4, Labels::default(), LayoutPurpose::Paint);
+        let painted =
+            ComposerLayout::new("abcd\nx", 4, 4, &Labels::default(), LayoutPurpose::Paint);
         assert_eq!(painted.rows.len(), 3);
         assert_eq!(
             painted.rows[0]
@@ -3402,8 +3399,13 @@ mod tests {
         );
         assert!(painted.rows[1].cells[0].cursor);
 
-        let motion =
-            ComposerLayout::new("abcd\nabcd", 4, 4, Labels::default(), LayoutPurpose::Motion);
+        let motion = ComposerLayout::new(
+            "abcd\nabcd",
+            4,
+            4,
+            &Labels::default(),
+            LayoutPurpose::Motion,
+        );
         assert_eq!(motion.painted_rows, 3);
         assert_eq!(motion.end_painted_rows, 3);
         composer.load_draft("abcd\nabcd", 4);
@@ -3417,10 +3419,10 @@ mod tests {
             draft,
             3,
             usize::MAX,
-            Labels::default(),
+            &Labels::default(),
             LayoutPurpose::Paint,
         );
-        let ranges = ComposerLayout::new(draft, 3, 0, Labels::default(), LayoutPurpose::Rows);
+        let ranges = ComposerLayout::new(draft, 3, 0, &Labels::default(), LayoutPurpose::Rows);
         assert_eq!(ranges.row_ranges, [(0, 2), (2, 4), (5, 7)]);
         assert!(
             layout
@@ -3430,8 +3432,8 @@ mod tests {
         );
 
         let bidi = "a\u{202e}b";
-        let painted = ComposerLayout::new(bidi, 2, 0, Labels::default(), LayoutPurpose::Paint);
-        let ranges = ComposerLayout::new(bidi, 2, 0, Labels::default(), LayoutPurpose::Rows);
+        let painted = ComposerLayout::new(bidi, 2, 0, &Labels::default(), LayoutPurpose::Paint);
+        let ranges = ComposerLayout::new(bidi, 2, 0, &Labels::default(), LayoutPurpose::Rows);
         assert_eq!(ranges.row_ranges, [(0, 3)]);
         assert_eq!(
             painted.rows.len(),

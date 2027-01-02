@@ -408,7 +408,7 @@ fn accepted_history_cannot_consume_the_thinking_preview_from_an_attach() {
     snapshot.partial_thinking = "working on the next step".into();
     let token = pages(&core.on_attached(snapshot)).pop().unwrap();
     let effects = core.on_page(
-        token,
+        &token,
         Ok(Page {
             records: vec![user(1, "prompt"), assistant(2, "previous answer")],
             next: None,

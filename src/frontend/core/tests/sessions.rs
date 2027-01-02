@@ -67,7 +67,7 @@ fn attach_requests_initial_page_then_prints_once() {
     assert_eq!(requested[0].through, 2);
     let token = requested.into_iter().next().unwrap();
     let effects = core.on_page(
-        token,
+        &token,
         Ok(Page {
             records: vec![user(1, "hello"), assistant(2, "hi there")],
             next: None,
@@ -94,7 +94,7 @@ fn live_accepted_during_initial_page_is_buffered_and_printed_once() {
         cursor: 1,
     };
     let effects = core.on_page(
-        token,
+        &token,
         Ok(Page {
             records: vec![user(1, "one"), user(2, "two")],
             next: None,
@@ -143,7 +143,7 @@ fn buffered_live_record_keeps_tracker_ownership_from_arrival() {
     // in flight. The buffered record must retain its arrival ownership.
     core.set_tracker_active(false);
     let effects = core.on_page(
-        token,
+        &token,
         Ok(Page {
             records: vec![user(1, "prompt")],
             next: None,
@@ -165,7 +165,7 @@ fn overflow_reattaches_and_session_switch_prints_boundary() {
         cursor: 1,
     };
     let _ = core.on_page(
-        token,
+        &token,
         Ok(Page {
             records: vec![user(1, "in s1")],
             next: None,
@@ -212,7 +212,7 @@ fn resume_catchup_page_renders_persisted_children() {
         cursor: 1,
     };
     let effects = core.on_page(
-        token,
+        &token,
         Ok(Page {
             records: vec![tool_record(1)],
             next: None,

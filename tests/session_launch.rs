@@ -282,7 +282,7 @@ fn a_terminated_prompt_stops_its_command_and_is_saved() {
     let provider = FixtureProvider::start();
     provider.connect(&root.join("home/cfg"));
     let command = "echo $$ > ../pid.new; mv ../pid.new ../pid; exec sleep 60";
-    provider.call("shell", json!({ "command": command }));
+    provider.call("shell", &json!({ "command": command }));
     let running = Running::start(root, &["--new", "s1", "--prompt", "run it"]);
     let pid = root.join("pid");
     until("the command", || pid.exists());

@@ -76,7 +76,7 @@ impl Composer {
                 });
             }
         }
-        self.show_prompt(text);
+        self.show_prompt(&text);
         // At the end of the first row, so that Up carries on to older ones.
         let width = match self.layout_width.get() {
             0 => usize::MAX / 4,
@@ -86,7 +86,7 @@ impl Composer {
             &self.draft,
             width,
             0,
-            self.elements.labels(&self.draft),
+            &self.elements.labels(&self.draft),
             LayoutPurpose::Recall,
         );
         self.cursor = layout.cursor_in_row(0, usize::MAX);
@@ -113,7 +113,7 @@ impl Composer {
             if let Some(browse) = &mut self.recall.browse {
                 browse.index = index;
             }
-            self.show_prompt(text);
+            self.show_prompt(&text);
         } else if let Some(browse) = self.recall.browse.take() {
             self.undo_stack.pop();
             self.redo_stack = browse.redo;
@@ -142,8 +142,8 @@ impl Composer {
         self.recall.waiting = false;
     }
 
-    fn show_prompt(&mut self, text: String) {
-        self.draft = self.elements.collapse(&text, |_| true);
+    fn show_prompt(&mut self, text: &str) {
+        self.draft = self.elements.collapse(text, |_| true);
         self.cursor = self.char_len();
         self.selection = None;
         self.typing_run = false;

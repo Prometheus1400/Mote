@@ -380,8 +380,8 @@ impl FileByteStoreInner {
         Ok(self.register(file, resolved))
     }
 
-    fn open_sync(&self, path: PathBuf) -> ResultOf<crate::contracts::StoreHandle> {
-        let resolved = self.resolve(&path)?;
+    fn open_sync(&self, path: &Path) -> ResultOf<crate::contracts::StoreHandle> {
+        let resolved = self.resolve(path)?;
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -444,7 +444,7 @@ impl FileByteStoreInner {
         &self,
         handle: crate::contracts::StoreHandle,
         expected_len: u64,
-        bytes: Vec<u8>,
+        bytes: &[u8],
     ) -> ResultOf<Option<u64>> {
         let open = self.handle_file(handle)?;
         let guard = open.lock().unwrap();
@@ -457,7 +457,7 @@ impl FileByteStoreInner {
         if len != expected_len {
             return Ok(None);
         }
-        let written = write_and_flush(&guard.file, expected_len, &bytes);
+        let written = write_and_flush(&guard.file, expected_len, bytes);
         if let Err(err) = written {
             let _ = guard.file.set_len(expected_len);
             return Err(err);
@@ -518,7 +518,7 @@ impl ByteStore for FileByteStore {
 
     fn open(&self, path: PathBuf) -> Pending<'_, ResultOf<crate::contracts::StoreHandle>> {
         let inner = self.inner.clone();
-        Box::pin(async move { run_blocking(inner, move |inner| inner.open_sync(path)).await })
+        Box::pin(async move { run_blocking(inner, move |inner| inner.open_sync(&path)).await })
     }
 
     fn read_at(
@@ -542,7 +542,7 @@ impl ByteStore for FileByteStore {
         let inner = self.inner.clone();
         Box::pin(async move {
             run_blocking(inner, move |inner| {
-                inner.append_sync(handle, expected_len, bytes)
+                inner.append_sync(handle, expected_len, &bytes)
             })
             .await
         })

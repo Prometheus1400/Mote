@@ -39,13 +39,13 @@ impl LiveTail {
     }
 }
 
-fn presentation(shell: &ShellCommand, outcome: Option<Outcome>) -> ToolPresentation {
+fn presentation(shell: &ShellCommand, outcome: Option<&Outcome>) -> ToolPresentation {
     let call = Call {
         id: CALL_ID.to_string(),
         name: "shell".to_string(),
         args: serde_json::json!({ "command": shell.command }).to_string(),
     };
-    let mut tool = ToolPresentation::from_recorded(&call, outcome.as_ref());
+    let mut tool = ToolPresentation::from_recorded(&call, outcome);
     tool.display.label = Some(shell.marker().to_string());
     tool
 }
@@ -59,7 +59,7 @@ pub fn finished_rows(
     expanded: bool,
 ) -> Vec<StyledLine> {
     let outcome = Outcome::new(CALL_ID, status.clone(), output);
-    let tool = presentation(shell, Some(outcome));
+    let tool = presentation(shell, Some(&outcome));
     render_tool_group(&[tool], &HashMap::new(), width, expanded)
 }
 

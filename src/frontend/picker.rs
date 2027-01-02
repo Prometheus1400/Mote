@@ -759,7 +759,7 @@ impl ModelPicker {
         let width = width.max(1);
         let title_text = sanitize_text(&presentation.title);
         let title = picker_line(vec![Span::new(
-            title_text.clone(),
+            title_text,
             Token::from(presentation.tokens.title),
         )]);
         let title = clip_styled_line(&title, width);

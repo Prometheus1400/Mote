@@ -115,12 +115,12 @@ fn translate(
                     "pos": record.pos,
                     "calls": calls,
                 });
-                set(&mut payload, "usage", &reply.usage);
-                set(&mut payload, "turn_usage", &known.usage);
+                set(&mut payload, "usage", reply.usage.as_ref());
+                set(&mut payload, "turn_usage", known.usage.as_ref());
                 set(
                     &mut payload,
                     "model",
-                    &reply.metadata.as_ref().map(|from| &from.model),
+                    reply.metadata.as_ref().map(|from| &from.model),
                 );
                 Some((REPLY_ACCEPTED, payload))
             }
@@ -171,13 +171,15 @@ fn end(
         "steps": known.steps,
         "tools": known.tools,
     });
-    set(&mut payload, "usage", &known.usage);
-    set(&mut payload, "error", &error);
+    set(&mut payload, "usage", known.usage.as_ref());
+    if let Some(error) = error {
+        payload["error"] = Value::String(error);
+    }
     Some((TURN_ENDED, payload))
 }
 
 /// Add an optional field. A missing one stays absent, so Lua sees `nil`.
-fn set<T: serde::Serialize>(payload: &mut Value, name: &str, value: &Option<T>) {
+fn set<T: serde::Serialize>(payload: &mut Value, name: &str, value: Option<&T>) {
     if let Some(value) = value {
         payload[name] = json!(value);
     }

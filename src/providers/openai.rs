@@ -3086,7 +3086,7 @@ description: String::new(),
         let api_key = resolved_on(ConnectionKind::ApiKey, "conn-1");
         let body = encode_body(
             &api_key,
-            &next_turn(reply.clone(), NativeEffort::Level(EffortLevel::High)),
+            &next_turn(reply, NativeEffort::Level(EffortLevel::High)),
         );
         assert!(body.get("additional_tools").is_none());
         assert_eq!(body["tools"][0]["name"], "read");

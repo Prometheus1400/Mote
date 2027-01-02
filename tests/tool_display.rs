@@ -53,7 +53,7 @@ end }}"#
     )
 }
 
-fn call(id: &str, name: &str, args: Value) -> Call {
+fn call(id: &str, name: &str, args: &Value) -> Call {
     Call {
         id: id.into(),
         name: name.into(),
@@ -133,9 +133,9 @@ async fn label_and_kind_hints_reach_the_group_context() {
             call(
                 "c1",
                 "lookup",
-                json!({"path": "ignored", "query": "rust", "limit": 3}),
+                &json!({"path": "ignored", "query": "rust", "limit": 3}),
             ),
-            call("c2", "peek", json!({"path": "src/lib.rs"})),
+            call("c2", "peek", &json!({"path": "src/lib.rs"})),
         ],
     )
     .await;
@@ -166,15 +166,15 @@ async fn every_closed_display_kind_maps_to_its_presentation_kind() {
     let rows = group_rows(
         &loaded,
         vec![
-            call("c1", "inspect", json!({ "path": "a.rs" })),
+            call("c1", "inspect", &json!({ "path": "a.rs" })),
             call(
                 "c2",
                 "change",
-                json!({ "path": "a.rs", "old": "a", "new": "b" }),
+                &json!({ "path": "a.rs", "old": "a", "new": "b" }),
             ),
-            call("c3", "create", json!({ "path": "b.rs", "content": "b" })),
-            call("c4", "run", json!({ "command": "ls" })),
-            call("c5", "execute", json!({ "code": "return 1" })),
+            call("c3", "create", &json!({ "path": "b.rs", "content": "b" })),
+            call("c4", "run", &json!({ "command": "ls" })),
+            call("c5", "execute", &json!({ "code": "return 1" })),
         ],
     )
     .await;
@@ -201,7 +201,7 @@ async fn kind_hint_falls_back_to_generic_when_arguments_do_not_fit() {
     .await;
     // A read needs a path; without one the call stays generic and shows what
     // it was given.
-    let rows = group_rows(&loaded, vec![call("c1", "peek", json!({"query": "x"}))]).await;
+    let rows = group_rows(&loaded, vec![call("c1", "peek", &json!({"query": "x"}))]).await;
     assert_eq!(rows, vec![r#"peek|peek|generic||query="x""#.to_string()]);
 }
 
@@ -220,7 +220,7 @@ async fn register_tool_display_overrides_the_tools_own_hint() {
     .await;
     let rows = group_rows(
         &loaded,
-        vec![call("c1", "lookup", json!({"query": "rust"}))],
+        vec![call("c1", "lookup", &json!({"query": "rust"}))],
     )
     .await;
     // The explicit hint replaces the tool's own hint as a whole.
@@ -319,7 +319,7 @@ end }}"#
             "shell|shell|shell||ls||success",
         ),
     ] {
-        let made = || vec![call("c1", name, args.clone())];
+        let made = || vec![call("c1", name, &args)];
         let one = group_rows(&alone, made()).await;
         assert!(one.contains(&wanted.to_string()), "{name}: {one:?}");
         assert_eq!(group_rows(&grouped, made()).await, [wanted]);

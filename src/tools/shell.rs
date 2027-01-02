@@ -152,7 +152,11 @@ impl StreamGate {
         let end = floor_char_boundary(&text, allowed);
         if end > 0 {
             *sent += end;
-            sink(text[..end].to_string());
+            sink(if end == text.len() {
+                text
+            } else {
+                text[..end].to_string()
+            });
         }
     }
 }
@@ -315,7 +319,7 @@ pub(crate) async fn execute(
 fn outcome(call_id: &str, end: End) -> Outcome {
     match end {
         End::Exited(status, output) => render(call_id, &status, output),
-        End::TimedOut(limit, output) => timed_out(call_id, limit, output),
+        End::TimedOut(limit, output) => timed_out(call_id, limit, &output),
         End::Cancelled(Some(status), mut output) => {
             output.push_str("cancelled: the output may be incomplete\n");
             render(call_id, &status, output)
@@ -538,6 +542,13 @@ impl OwnedChild {
     /// Kill the process group and, while the leader is unreaped, the rest
     /// of its process tree. False when the search for that tree gave up, so
     /// processes that left the group may still be running.
+    #[cfg_attr(
+        unix,
+        expect(
+            clippy::needless_pass_by_ref_mut,
+            reason = "The non-Unix path needs mutable access to the child handle for start_kill"
+        )
+    )]
     pub(crate) fn kill_group(&mut self) -> bool {
         #[cfg(unix)]
         if let Some(pgid) = self.pgid {
@@ -826,7 +837,7 @@ fn proc_info(_pid: i32) -> Option<ProcInfo> {
     None
 }
 
-fn timed_out(call_id: &str, limit: Duration, output: String) -> Outcome {
+fn timed_out(call_id: &str, limit: Duration, output: &str) -> Outcome {
     failed(
         call_id,
         format!("{output}timed out after {} s", limit.as_secs()),

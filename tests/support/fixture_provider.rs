@@ -152,7 +152,7 @@ impl FixtureProvider {
     }
 
     /// Queue a reply that calls a tool.
-    pub fn call(&self, name: &str, args: Value) {
+    pub fn call(&self, name: &str, args: &Value) {
         let call = json!({"index": 0, "id": "c1", "type": "function",
             "function": {"name": name, "arguments": args.to_string()}});
         let delta = json!({"role": "assistant", "tool_calls": [call]});
@@ -195,7 +195,8 @@ impl FixtureProvider {
 
 /// One event of a reply, and the end of the reply if there is a reason.
 fn event(delta: Value, reason: Option<&str>) -> String {
-    let event = json!({"id": "a", "choices": [{"delta": delta}]});
+    let mut event = json!({"id": "a", "choices": [{"delta": null}]});
+    event["choices"][0]["delta"] = delta;
     let end = reason.map(|reason| json!({"id": "a", "choices": [{"finish_reason": reason}]}));
     let events = [Some(event), end];
     let events = events.iter().flatten();

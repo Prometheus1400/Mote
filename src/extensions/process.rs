@@ -216,8 +216,8 @@ impl Process {
 /// Start a process that lives until it ends, [`Process::stop`] is called or
 /// `retired` fires.
 pub fn spawn(spec: Spec, retired: CancelToken, hears: Hears) -> anyhow::Result<Process> {
-    let mut command = match &spec.program {
-        Program::Shell(line) => shell_command(line),
+    let mut command = match spec.program {
+        Program::Shell(line) => shell_command(&line),
         Program::Direct { program, args } => {
             let mut command = Command::new(program);
             command.args(args);
@@ -225,8 +225,8 @@ pub fn spawn(spec: Spec, retired: CancelToken, hears: Hears) -> anyhow::Result<P
         }
     };
     command
-        .current_dir(&spec.cwd)
-        .envs(&spec.env)
+        .current_dir(spec.cwd)
+        .envs(spec.env)
         .stdin(if spec.input {
             Stdio::piped()
         } else {

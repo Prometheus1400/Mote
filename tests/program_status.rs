@@ -91,7 +91,7 @@ async fn follow_up(terminal: &Terminal, text: &str) {
 #[tokio::test]
 async fn a_question_and_a_queued_turn_report_done_once() {
     let session = session().await;
-    session.expect_call("wait_for", json!({ "kind": "question" }));
+    session.expect_call("wait_for", &json!({ "kind": "question" }));
     session.expect_answers(2);
     let terminal = Terminal::open(&session);
     terminal.reported(&["idle"]).await;
@@ -111,7 +111,7 @@ async fn a_question_and_a_queued_turn_report_done_once() {
 #[tokio::test]
 async fn a_failure_stays_until_a_key_and_a_held_follow_up_does_not_hide_it() {
     let session = session().await;
-    session.expect_call("wait_for", json!({ "kind": "permission" }));
+    session.expect_call("wait_for", &json!({ "kind": "permission" }));
     session.model.fail(Stop::Limit);
     let terminal = Terminal::open(&session);
     terminal.send("first");
@@ -161,7 +161,7 @@ async fn a_retried_request_stays_working() {
 #[tokio::test]
 async fn stopping_a_turn_that_waits_leaves_idle() {
     let session = session().await;
-    session.expect_call("wait_for", json!({ "kind": "auth" }));
+    session.expect_call("wait_for", &json!({ "kind": "auth" }));
     let terminal = Terminal::open(&session);
     terminal.send("first");
     terminal.reported(&["idle", "working", "auth"]).await;
@@ -230,7 +230,7 @@ async fn a_wait_inside_a_call_that_the_loop_awaits_is_told() {
 #[tokio::test]
 async fn a_wait_of_the_open_session_is_not_told_over_another_one() {
     let session = session().await;
-    session.expect_call("wait_for", json!({ "kind": "question" }));
+    session.expect_call("wait_for", &json!({ "kind": "question" }));
     session.expect_answers(1);
     let terminal = Terminal::open(&session);
     terminal.send("first");

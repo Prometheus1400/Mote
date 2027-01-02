@@ -172,7 +172,7 @@ impl AuthCoordinator {
                         let (sender, receiver) = watch::channel(None);
                         entry.insert(Flight {
                             id,
-                            result: receiver.clone(),
+                            result: receiver,
                         });
                         (None, Some((id, sender)))
                     }

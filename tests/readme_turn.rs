@@ -176,11 +176,11 @@ async fn successful_turn(drop_preview: bool) {
         ["read", "edit", "write", "shell"]
     );
 
-    let read_call = call("r1", "read", serde_json::json!({"path": "README.md"}));
+    let read_call = call("r1", "read", &serde_json::json!({"path": "README.md"}));
     let edit_call = call(
         "e1",
         "edit",
-        serde_json::json!({"path": "README.md", "old": "recieve", "new": "receive"}),
+        &serde_json::json!({"path": "README.md", "old": "recieve", "new": "receive"}),
     );
     let read_reply = Reply {
         thinking: String::new(),
@@ -480,7 +480,11 @@ async fn save_failure_while_response_held() {
         usage: None,
         metadata: None,
         text: String::new(),
-        calls: vec![call("r1", "read", serde_json::json!({"path": "README.md"}))],
+        calls: vec![call(
+            "r1",
+            "read",
+            &serde_json::json!({"path": "README.md"}),
+        )],
     };
     let model = Arc::new(ScriptedModel::new(vec![
         ExpectedAttempt::reply(request1.clone(), reply)

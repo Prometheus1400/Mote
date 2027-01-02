@@ -43,7 +43,7 @@ impl ComposerLayout {
         draft: &str,
         content_width: usize,
         cursor: usize,
-        labels: Labels,
+        labels: &Labels,
         purpose: LayoutPurpose,
     ) -> Self {
         let content_width = content_width.max(1);
@@ -121,7 +121,7 @@ impl ComposerLayout {
             }
 
             let mut raw_width = if ranges || track_navigation {
-                layout_width(grapheme, text_used, content_width, &labels)
+                layout_width(grapheme, text_used, content_width, labels)
             } else {
                 0
             };
@@ -142,18 +142,18 @@ impl ComposerLayout {
                     navigation.resize_with(text_row + 1, Vec::new);
                 }
                 text_used = 0;
-                raw_width = layout_width(grapheme, 0, content_width, &labels);
+                raw_width = layout_width(grapheme, 0, content_width, labels);
             }
             if ranges || track_navigation {
                 text_used += raw_width;
             }
 
             let (mut text, mut width) = if paint {
-                layout_grapheme(grapheme, paint_used, content_width, &labels)
+                layout_grapheme(grapheme, paint_used, content_width, labels)
             } else if motion {
                 (
                     String::new(),
-                    paint_width(grapheme, paint_used, content_width, &labels),
+                    paint_width(grapheme, paint_used, content_width, labels),
                 )
             } else {
                 (String::new(), 0)
@@ -169,11 +169,11 @@ impl ComposerLayout {
                     paint_used = 0;
                 }
                 (text, width) = if paint {
-                    layout_grapheme(grapheme, 0, content_width, &labels)
+                    layout_grapheme(grapheme, 0, content_width, labels)
                 } else {
                     (
                         String::new(),
-                        paint_width(grapheme, 0, content_width, &labels),
+                        paint_width(grapheme, 0, content_width, labels),
                     )
                 };
             }

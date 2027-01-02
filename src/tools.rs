@@ -1305,7 +1305,7 @@ mod tests {
     use crate::contracts::CallReporter;
     use tempfile::tempdir;
 
-    fn call(id: &str, name: &str, args: Value) -> Call {
+    fn call(id: &str, name: &str, args: &Value) -> Call {
         Call {
             id: id.to_string(),
             name: name.to_string(),
@@ -1348,7 +1348,7 @@ mod tests {
         let tools = checked_native(&dir, Some(host.clone()), vec![]);
 
         let read = tools
-            .run(call("r1", "read", json!({"path": "README.md"})))
+            .run(call("r1", "read", &json!({"path": "README.md"})))
             .await;
         assert_eq!(read.status, Status::Succeeded);
         assert_eq!(read.content, "alpha\n");
@@ -1364,7 +1364,7 @@ mod tests {
             .run(call(
                 "e1",
                 "edit",
-                json!({"path": "README.md", "old": "alpha", "new": "omega"}),
+                &json!({"path": "README.md", "old": "alpha", "new": "omega"}),
             ))
             .await;
         assert_eq!(edit.status, Status::Cancelled);
@@ -1388,7 +1388,7 @@ mod tests {
                 call(
                     "e2",
                     "edit",
-                    json!({"path": "README.md", "old": "alpha", "new": "omega"}),
+                    &json!({"path": "README.md", "old": "alpha", "new": "omega"}),
                 ),
                 ctx,
             )
@@ -1419,7 +1419,7 @@ mod tests {
                 }],
             );
             let outcome = tools
-                .run(call("c3", "read", json!({"path": "secret.txt"})))
+                .run(call("c3", "read", &json!({"path": "secret.txt"})))
                 .await;
             assert_eq!(outcome.status, Status::Rejected);
             assert_eq!(outcome.content, "blocked: secret.txt");
@@ -1465,7 +1465,7 @@ mod tests {
         // callback may have taken effect, so the outcome is
         // unresolved rather than cancelled.
         let outcome = tools
-            .run(call("w1", "write", json!({"path": "x.txt"})))
+            .run(call("w1", "write", &json!({"path": "x.txt"})))
             .await;
         assert_eq!(
             outcome.status,
@@ -1484,7 +1484,7 @@ mod tests {
         // cancellation, exactly as stale native dispatches are.
         host.bump_generation();
         let stale = tools
-            .run(call("w2", "write", json!({"path": "x.txt"})))
+            .run(call("w2", "write", &json!({"path": "x.txt"})))
             .await;
         assert_eq!(stale.status, Status::Cancelled);
     }
@@ -1516,7 +1516,7 @@ mod tests {
             report: Some(Arc::clone(&reporter)),
         };
         let outcome = tools
-            .run_ctx(call("n1", "read", json!({"path": "README.md"})), ctx)
+            .run_ctx(call("n1", "read", &json!({"path": "README.md"})), ctx)
             .await;
         assert_eq!(outcome.status, Status::Succeeded);
         assert_eq!(
@@ -1539,7 +1539,7 @@ mod tests {
         reports.lock().unwrap().clear();
         let top = tools
             .run_ctx(
-                call("t1", "read", json!({"path": "README.md"})),
+                call("t1", "read", &json!({"path": "README.md"})),
                 ToolContext {
                     report: Some(reporter),
                     ..tools.context_for("t1", CancelToken::new())
@@ -1615,7 +1615,7 @@ mod tests {
             report: Some(reporter),
             ..tools.context_for("s1", CancelToken::new())
         };
-        let outcome = tools.run_ctx(call("s1", "shell", json!({})), ctx).await;
+        let outcome = tools.run_ctx(call("s1", "shell", &json!({})), ctx).await;
         assert_eq!(outcome.status, Status::Succeeded);
         assert_eq!(
             *reports.lock().unwrap(),
@@ -1641,7 +1641,7 @@ mod tests {
 
         // A call dispatched without a reporter reaches no earlier one.
         reports.lock().unwrap().clear();
-        let again = tools.run(call("s2", "shell", json!({}))).await;
+        let again = tools.run(call("s2", "shell", &json!({}))).await;
         assert_eq!(again.status, Status::Succeeded);
         assert!(reports.lock().unwrap().is_empty());
     }
@@ -1655,7 +1655,7 @@ mod tests {
             report: Some(collector().0),
             ..tools.context_for("s1", CancelToken::new())
         };
-        let outcome = tools.run_ctx(call("s1", "shell", json!({})), ctx).await;
+        let outcome = tools.run_ctx(call("s1", "shell", &json!({})), ctx).await;
         assert_eq!(outcome.status, Status::Succeeded);
         drop(tools);
         assert!(
@@ -1703,13 +1703,13 @@ mod tests {
             std::fs::write(dir.path().join("seen.txt"), "ok").unwrap();
             let reason = format!("blocked: {blocked} is disabled");
             let (tools, _loaded) = checked_with_lua_check(&dir, blocked, &reason).await;
-            let rejected = tools.run(call("b1", blocked, args)).await;
+            let rejected = tools.run(call("b1", blocked, &args)).await;
             assert_eq!(rejected.status, Status::Rejected);
             assert_eq!(rejected.content, reason);
             assert!(!dir.path().join(marker).exists(), "{blocked} still ran");
 
             let read = tools
-                .run(call("r1", "read", json!({"path": "seen.txt"})))
+                .run(call("r1", "read", &json!({"path": "seen.txt"})))
                 .await;
             assert_eq!(
                 read.status,
@@ -1759,7 +1759,7 @@ mod tests {
                         call(
                             id,
                             "shell",
-                            json!({"command": format!("until [ -f {gate} ]; do sleep 0.02; done; printf {text}")}),
+                            &json!({"command": format!("until [ -f {gate} ]; do sleep 0.02; done; printf {text}")}),
                         ),
                         ctx,
                     )
@@ -1889,7 +1889,7 @@ mod tests {
                 parent: ctx.parent.clone(),
                 scope: ctx.scope,
             });
-            let id = call.id.clone();
+            let id = call.id;
             Box::pin(async move {
                 Outcome {
                     children: Vec::new(),
@@ -2029,7 +2029,7 @@ mod tests {
         fn run_ctx(&self, call: Call, _ctx: ToolContext) -> Pending<'_, Outcome> {
             let entered = Arc::clone(&self.entered);
             let mut gate = self.gate.clone();
-            let id = call.id.clone();
+            let id = call.id;
             Box::pin(async move {
                 entered.notify_one();
                 let _ = gate.wait_for(|open| *open).await;
@@ -2129,11 +2129,11 @@ mod tests {
             &mut self,
             req: InvokeRequest,
         ) -> Pending<'static, crate::contracts::ResultOf<JsonValue>> {
-            let info = req.args.first().cloned().unwrap_or(Value::Null);
+            let info = req.args.first().unwrap_or(&Value::Null);
             self.calls.lock().unwrap().push(json!({
                 "owner": req.owner,
                 "export": req.export,
-                "info": info.clone(),
+                "info": info,
                 "tools": req.services.tools.is_some(),
                 "direct": req.services.direct_model.is_some(),
                 "appender": req.services.appender.is_some(),
@@ -2300,7 +2300,7 @@ mod tests {
                 options,
             );
             let outcome = tools
-                .run(call("m1", "srv__edit", json!({"path": "x"})))
+                .run(call("m1", "srv__edit", &json!({"path": "x"})))
                 .await;
             assert_eq!(outcome.status, status);
             assert_eq!(outcome.content, content);
@@ -2359,7 +2359,7 @@ mod tests {
         assert!(!description.contains("srv__edit"), "{description}");
         // Not declared, yet callable by plugins and by name.
         let outcome = tools
-            .run(call("m1", "srv__edit", json!({"path": "x"})))
+            .run(call("m1", "srv__edit", &json!({"path": "x"})))
             .await;
         assert_eq!(outcome.status, Status::Succeeded, "{}", outcome.content);
 
@@ -2494,7 +2494,7 @@ mod tests {
             listed.iter().filter(|def| def.name == "srv__edit").count(),
             1
         );
-        let outcome = native.run(call("n1", "srv__edit", json!({}))).await;
+        let outcome = native.run(call("n1", "srv__edit", &json!({}))).await;
         assert_eq!(outcome.content, "native");
         assert!(first_calls.lock().unwrap().is_empty());
 
@@ -2508,7 +2508,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(edits.len(), 1);
         assert_eq!(edits[0].description, "plugin srv__edit");
-        let outcome = planned.run(call("p1", "srv__edit", json!({}))).await;
+        let outcome = planned.run(call("p1", "srv__edit", &json!({}))).await;
         assert_eq!(outcome.content, "ran");
         assert_eq!(plugin_calls.lock().unwrap().len(), 1);
         assert!(first_calls.lock().unwrap().is_empty());
@@ -2535,7 +2535,7 @@ mod tests {
             .collect();
         assert_eq!(descriptions, ["first MCP tool"]);
         let outcome = mcp_only
-            .run(call("m1", "srv__edit", json!({"path": "x"})))
+            .run(call("m1", "srv__edit", &json!({"path": "x"})))
             .await;
         assert_eq!(outcome.status, Status::Succeeded, "{}", outcome.content);
         assert_eq!(first_calls.lock().unwrap().len(), 1);
@@ -2584,7 +2584,7 @@ mod tests {
             ["read", "codemode", "srv__edit"]
         );
         let outcome = tools
-            .run(call("m1", "srv__edit", json!({"path": "x"})))
+            .run(call("m1", "srv__edit", &json!({"path": "x"})))
             .await;
         assert_eq!(outcome.status, Status::Succeeded, "{}", outcome.content);
         assert_eq!(client_calls.lock().unwrap().len(), 1);
@@ -2652,7 +2652,7 @@ mod tests {
         }
         // Denying the name afterwards re-gates dispatch: no tool runs.
         allow.lock().unwrap().remove("read");
-        let denied = tools.run(call("d1", "read", json!({}))).await;
+        let denied = tools.run(call("d1", "read", &json!({}))).await;
         assert_eq!(denied.status, Status::Rejected);
         assert!(denied.content.contains("not currently available"));
         assert!(dispatched.lock().unwrap().is_empty());
@@ -2696,11 +2696,11 @@ mod tests {
                 .all(|c| c["export"] == "filter_tool")
         );
         assert!(dispatched.lock().unwrap().is_empty());
-        let first = tools.run(call("d1", "read", json!({}))).await;
+        let first = tools.run(call("d1", "read", &json!({}))).await;
         assert_eq!(first.status, Status::Succeeded);
         assert_eq!(dispatched.lock().unwrap().len(), 1);
         allow.lock().unwrap().remove("read");
-        let second = tools.run(call("d2", "read", json!({}))).await;
+        let second = tools.run(call("d2", "read", &json!({}))).await;
         assert_eq!(second.status, Status::Rejected);
         assert_eq!(dispatched.lock().unwrap().len(), 1);
         // The action check ran only for the allowed dispatch.
@@ -2759,11 +2759,11 @@ mod tests {
             vec!["js_only"]
         );
         // Restriction and non-expansion both hold at dispatch too.
-        let widened = tools.run(call("d1", "js_only", json!({}))).await;
+        let widened = tools.run(call("d1", "js_only", &json!({}))).await;
         assert_eq!(widened.status, Status::Rejected);
         let narrowed = tools
             .run_ctx(
-                call("d2", "read", json!({})),
+                call("d2", "read", &json!({})),
                 ctx_for("d2", ToolScope::InsideCodeMode),
             )
             .await;
@@ -2792,7 +2792,7 @@ mod tests {
             ),
             vec!["codemode"]
         );
-        let hidden = hidden_tools.run(call("d3", "read", json!({}))).await;
+        let hidden = hidden_tools.run(call("d3", "read", &json!({}))).await;
         assert_eq!(hidden.status, Status::Rejected);
         assert!(dispatched.lock().unwrap().is_empty());
     }
@@ -2817,8 +2817,8 @@ mod tests {
         }
 
         fn run_ctx(&self, call: Call, _ctx: ToolContext) -> Pending<'_, Outcome> {
-            self.dispatched.lock().unwrap().push(call.name.clone());
-            let id = call.id.clone();
+            self.dispatched.lock().unwrap().push(call.name);
+            let id = call.id;
             Box::pin(async move {
                 Outcome {
                     children: Vec::new(),
@@ -2856,7 +2856,7 @@ mod tests {
             ToolOptions::default(),
         );
         // Missing required property: rejected before filter/check/work.
-        let missing = tools.run(call("v1", "strict", json!({}))).await;
+        let missing = tools.run(call("v1", "strict", &json!({}))).await;
         assert_eq!(missing.status, Status::Rejected);
         assert!(
             missing.content.contains("invalid arguments"),
@@ -2874,7 +2874,7 @@ mod tests {
         assert_eq!(malformed.status, Status::Rejected);
         assert!(calls.lock().unwrap().is_empty());
         assert!(dispatched.lock().unwrap().is_empty());
-        let ok = tools.run(call("v3", "strict", json!({"path": "x"}))).await;
+        let ok = tools.run(call("v3", "strict", &json!({"path": "x"}))).await;
         assert_eq!(ok.status, Status::Succeeded);
         assert_eq!(*dispatched.lock().unwrap(), vec!["strict".to_string()]);
         // `{}` schemas still reject malformed JSON, but the Lua nil
@@ -2918,7 +2918,7 @@ mod tests {
             options_with_mcp(client),
         );
         let ok = tools
-            .run(call("m1", "srv__edit", json!({"path": "x"})))
+            .run(call("m1", "srv__edit", &json!({"path": "x"})))
             .await;
         assert_eq!(ok.status, Status::Succeeded);
         assert_eq!(ok.content, "mcp-result");
@@ -2927,12 +2927,12 @@ mod tests {
             vec![("srv".to_string(), "edit".to_string(), json!({"path": "x"}))]
         );
         // Schema violations never reach the server.
-        let invalid = tools.run(call("m2", "srv__edit", json!({}))).await;
+        let invalid = tools.run(call("m2", "srv__edit", &json!({}))).await;
         assert_eq!(invalid.status, Status::Rejected);
         assert_eq!(client_calls.lock().unwrap().len(), 1);
         // Unknown names are refused structurally — never by parsing.
         for name in ["srv__nope", "edit", "srv_edit"] {
-            let unknown = tools.run(call("m3", name, json!({"path": "x"}))).await;
+            let unknown = tools.run(call("m3", name, &json!({"path": "x"}))).await;
             assert_eq!(unknown.status, Status::Rejected, "{name}");
         }
         assert_eq!(client_calls.lock().unwrap().len(), 1);
@@ -3000,7 +3000,7 @@ mod tests {
             ctx: &'a ToolContext,
             code: String,
         ) -> Pending<'a, crate::contracts::ResultOf<String>> {
-            self.codes.lock().unwrap().push(code.clone());
+            self.codes.lock().unwrap().push(code);
             Box::pin(async move {
                 let outcome = tools
                     .invoke_child(
@@ -3036,7 +3036,7 @@ mod tests {
             },
         );
         let outer = tools
-            .run(call("c1", "codemode", json!({"code": "go"})))
+            .run(call("c1", "codemode", &json!({"code": "go"})))
             .await;
         assert_eq!(outer.status, Status::Succeeded);
         assert!(outer.content.contains("Rejected"), "{}", outer.content);
@@ -3050,7 +3050,7 @@ mod tests {
         // A direct inside-scope call never reaches the engine at all.
         let inside = tools
             .run_ctx(
-                call("c2", "codemode", json!({"code": "go"})),
+                call("c2", "codemode", &json!({"code": "go"})),
                 ctx_for("c2", ToolScope::InsideCodeMode),
             )
             .await;
@@ -3086,7 +3086,7 @@ mod tests {
             ToolOptions::default(),
         );
         // Outside: the Lua replacement runs, with descendants scoped inside.
-        let outside = tools.run(call("l1", "codemode", json!({}))).await;
+        let outside = tools.run(call("l1", "codemode", &json!({}))).await;
         assert_eq!(outside.status, Status::Succeeded);
         assert_eq!(outside.content, "ran");
         {
@@ -3151,7 +3151,7 @@ mod tests {
         let listed = tools.definitions_scoped(&listing_ctx).await;
         assert!(listed.iter().any(|def| def.name == "codemode"));
         let outer = tools
-            .run(call("c1", "codemode", json!({"code": "go"})))
+            .run(call("c1", "codemode", &json!({"code": "go"})))
             .await;
         assert_eq!(outer.status, Status::Succeeded);
         let seen = calls.lock().unwrap();
@@ -3178,12 +3178,12 @@ mod tests {
     #[tokio::test]
     async fn unknown_and_cancelled_dispatch_never_run_work() {
         let (tools, dispatched) = scoped_tools();
-        let unknown = tools.run(call("u1", "nope", json!({}))).await;
+        let unknown = tools.run(call("u1", "nope", &json!({}))).await;
         assert_eq!(unknown.status, Status::Rejected);
         assert!(unknown.content.contains("unknown tool"));
         let ctx = ctx_for("u2", crate::contracts::ToolScope::OutsideCodeMode);
         ctx.cancel.cancel();
-        let cancelled = tools.run_ctx(call("u2", "read", json!({})), ctx).await;
+        let cancelled = tools.run_ctx(call("u2", "read", &json!({})), ctx).await;
         assert_eq!(cancelled.status, Status::Cancelled);
         assert!(dispatched.lock().unwrap().is_empty());
     }

@@ -751,7 +751,7 @@ fn an_endpoint_is_asked_to_drop_thinking_only_as_the_file_says() {
             json!({"headers": {"Anthropic-Beta": "other-beta"}}),
             true,
             "default",
-            bound(adaptive.clone()),
+            bound(adaptive),
             Some(format!("other-beta,{BINDING_BETA}")),
             Value::Null,
         ),
