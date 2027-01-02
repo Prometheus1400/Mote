@@ -2000,6 +2000,7 @@ dependencies = [
  "mlua",
  "pulldown-cmark",
  "ratatui",
+ "regex",
  "reqwest",
  "rmcp",
  "rquickjs",
