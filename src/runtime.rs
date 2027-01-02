@@ -357,12 +357,11 @@ pub fn spawn_owner(owner: impl VmOwner) -> HostHandle {
                                     outcome = tracing::field::Empty,
                                 )
                             });
-                            let callback = callback_span.in_scope(|| owner.invoke(req));
+                            let mut callback = callback_span.in_scope(|| owner.invoke(req));
                             let trace_span = callback_span.clone();
                             futures.push(
                                 async move {
                                     let mut reply = reply;
-                                    let mut callback = Box::pin(callback);
                                     let result = tokio::select! {
                                         biased;
                                         _ = retirement.cancelled() => Err(Fault::Cancelled),
