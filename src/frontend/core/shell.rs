@@ -250,8 +250,7 @@ impl TerminalCore {
             self.width(),
             self.replay_view.expanded,
         );
-        let order = self.replay_notice_order;
-        self.replay_notice_order = self.replay_notice_order.wrapping_add(1);
+        let order = self.next_replay_order();
         let run = LocalRun {
             session: self.session.clone(),
             after: self.printed_here(),

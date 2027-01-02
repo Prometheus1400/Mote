@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 mod connect;
 mod context;
 mod mcp;
+mod notice;
 mod pick;
 mod quit;
 mod recall;
@@ -706,19 +707,13 @@ pub struct TerminalCore {
     /// changes do not alter source; commits, preview corrections and
     /// source invalidations do.
     transcript_revision: std::cell::Cell<u64>,
-    pub(super) replay_notices: Vec<ReplayNotice>,
+    notices: notice::RetainedNotices,
     /// Notices posted from paths that cannot return effects. Drained by
     /// [`TerminalCore::take_notice_effects`] on the live step.
     pending_notices: Vec<Notice>,
     /// True while a `mote.ui.register_notice` notifier is active: the loop then
     /// renders each notice through it before committing.
     notifier_active: bool,
-    /// Orders of `persist = true` notices waiting to be saved with the
-    /// session. The loop drains them through `SessionPort::save_notice`.
-    persist_queue: Vec<u64>,
-    /// Orders of recorded notices not yet drawn (a notifier is active).
-    /// Together with `persist_queue` they are never trimmed.
-    undrawn_notices: BTreeSet<u64>,
     /// Ids of the undelivered batches already restored to the composer (see
     /// `restore_batch`).
     restored_undelivered: BTreeSet<(Option<SessionId>, u64)>,
@@ -751,8 +746,7 @@ pub struct TerminalCore {
     prompt_sent: Option<Instant>,
     countdown: Option<retry::Countdown>,
     pub(super) replay_streams: Vec<ReplayStream>,
-    replay_notice_order: u64,
-    replay_notice_bytes: usize,
+    replay_order: u64,
     replay_truncated: bool,
     /// Expanded tool output and history depth for the next replay.
     pub(super) replay_view: ReplayView,
@@ -842,11 +836,9 @@ impl TerminalCore {
             masked: None,
             clock,
             transcript_revision: std::cell::Cell::new(0),
-            replay_notices: Vec::new(),
+            notices: notice::RetainedNotices::default(),
             pending_notices: Vec::new(),
             notifier_active: false,
-            persist_queue: Vec::new(),
-            undrawn_notices: BTreeSet::new(),
             restored_undelivered: BTreeSet::new(),
             shown: None,
             turning: false,
@@ -862,8 +854,7 @@ impl TerminalCore {
             composer_hold_startup: false,
             last_composer_rows: std::cell::Cell::new(0),
             replay_streams: Vec::new(),
-            replay_notice_order: 0,
-            replay_notice_bytes: 0,
+            replay_order: 0,
             replay_truncated: false,
             replay_view: ReplayView::default(),
             quit_armed: None,
@@ -978,66 +969,11 @@ impl TerminalCore {
             .set(self.transcript_revision.get().saturating_add(1));
     }
 
-    /// Append a notice record and return its order. The caller trims with
-    /// [`TerminalCore::trim_replay_notices`] once it has marked what the
-    /// record still waits for.
-    fn push_replay_notice(
-        &mut self,
-        session: Option<SessionId>,
-        after: Pos,
-        mut text: String,
-        level: NoticeLevel,
-        owner: Option<String>,
-        persist: bool,
-    ) -> u64 {
-        if text.len() > REPLAY_NOTICE_BYTE_BUDGET {
-            text = bounded_suffix(&text, REPLAY_NOTICE_BYTE_BUDGET);
-            self.replay_truncated = true;
-        }
-        let order = self.replay_notice_order;
-        self.replay_notice_order = self.replay_notice_order.wrapping_add(1);
-        self.replay_notice_bytes += text.len();
-        self.replay_notices.push(ReplayNotice {
-            session,
-            after,
-            order,
-            text,
-            level,
-            owner,
-            persist,
-            above_group: self.group_open,
-            saved: false,
-        });
-        self.bump_transcript_revision();
+    // Notices and retained streams share an order at each history position.
+    fn next_replay_order(&mut self) -> u64 {
+        let order = self.replay_order;
+        self.replay_order = self.replay_order.wrapping_add(1);
         order
-    }
-
-    /// Lifecycle markers are small; bound pathological retry loops by both
-    /// count and UTF-8 bytes, keeping the newest. A notice still waiting to
-    /// be drawn or saved is skipped, so a burst larger than the bound loses
-    /// none; it is trimmed by a later call. A saved notice comes back from
-    /// the session, so dropping it hides nothing.
-    fn trim_replay_notices(&mut self) {
-        let mut waiting: Option<BTreeSet<u64>> = None;
-        let mut index = 0;
-        while index < self.replay_notices.len()
-            && (self.replay_notices.len() > REPLAY_NOTICE_LIMIT
-                || self.replay_notice_bytes > REPLAY_NOTICE_BYTE_BUDGET)
-        {
-            let order = self.replay_notices[index].order;
-            let waiting = waiting.get_or_insert_with(|| {
-                let mut waiting = self.undrawn_notices.clone();
-                waiting.extend(self.persist_queue.iter().copied());
-                waiting
-            });
-            if waiting.contains(&order) {
-                index += 1;
-                continue;
-            }
-            let removed = self.replay_notices.remove(index);
-            self.replay_truncated |= !removed.saved;
-            self.replay_notice_bytes = self.replay_notice_bytes.saturating_sub(removed.text.len());
-        }
     }
 
     fn push_replay_stream(&mut self, session: Option<SessionId>, after: Pos, mut source: String) {
@@ -1048,8 +984,7 @@ impl TerminalCore {
             source = bounded_suffix(&source, TRANSCRIPT_STREAM_BYTE_BUDGET);
             self.replay_truncated = true;
         }
-        let order = self.replay_notice_order;
-        self.replay_notice_order = self.replay_notice_order.wrapping_add(1);
+        let order = self.next_replay_order();
         self.replay_streams.push(ReplayStream {
             session,
             after,
@@ -1278,33 +1213,32 @@ impl TerminalCore {
         if text.is_empty() {
             return None;
         }
-        let after = self.printed_here();
-        let session = self.session.clone();
-        let persist = notice.persist;
-        let order =
-            self.push_replay_notice(session, after, text, notice.level, notice.owner, persist);
-        if persist {
-            self.persist_queue.push(order);
-        }
-        if self.notifier_active {
-            self.undrawn_notices.insert(order);
-        }
-        self.trim_replay_notices();
+        let order = self.next_replay_order();
+        let record = ReplayNotice {
+            session: self.session.clone(),
+            after: self.printed_here(),
+            order,
+            text,
+            level: notice.level,
+            owner: notice.owner,
+            persist: notice.persist,
+            above_group: self.group_open,
+            saved: false,
+        };
+        self.replay_truncated |= self.notices.record(record, self.notifier_active);
+        self.bump_transcript_revision();
         Some(order)
     }
 
     /// Orders of persisted notices to save now.
     pub fn take_persist_queue(&mut self) -> Vec<u64> {
-        std::mem::take(&mut self.persist_queue)
+        self.notices.take_persist_queue()
     }
 
     /// The payload that saves the notice with this order, if it is still
     /// recorded.
     pub fn saved_notice_payload(&self, order: u64) -> Option<serde_json::Value> {
-        let record = self
-            .replay_notices
-            .iter()
-            .find(|record| record.order == order)?;
+        let record = self.notices.get(order)?;
         let level = record.level.as_str();
         Some(serde_json::json!({
             "text": record.text,
@@ -1317,37 +1251,22 @@ impl TerminalCore {
     /// The save succeeded: replay reads the notice from the session now, so
     /// the in-memory copy goes.
     pub fn notice_saved(&mut self, order: u64) {
-        if let Some(record) = self
-            .replay_notices
-            .iter_mut()
-            .find(|record| record.order == order)
-        {
-            record.saved = true;
-        }
+        self.notices.saved(order);
     }
 
     /// The notice was saved with the open session while another one is shown,
     /// so it is not drawn here. The open session's transcript has it.
     pub fn notice_saved_elsewhere(&mut self, order: u64) {
-        self.undrawn_notices.remove(&order);
-        if let Some(index) = self
-            .replay_notices
-            .iter()
-            .position(|record| record.order == order)
-        {
-            let record = self.replay_notices.remove(index);
-            self.replay_notice_bytes = self.replay_notice_bytes.saturating_sub(record.text.len());
-        }
+        self.notices.saved_elsewhere(order);
     }
 
     /// The save failed. The notice stays for this run only, and its owner
     /// gets a diagnostic saying so.
     pub fn notice_not_saved(&mut self, order: u64, reason: &str) {
         let owner = self
-            .replay_notices
-            .iter()
-            .find(|record| record.order == order)
-            .and_then(|record| record.owner.clone());
+            .notices
+            .get(order)
+            .and_then(|record| record.owner.as_deref());
         let text = match owner {
             Some(owner) => format!("{owner}: notice not saved, shown for this run only: {reason}"),
             None => format!("notice not saved, shown for this run only: {reason}"),
@@ -1358,23 +1277,13 @@ impl TerminalCore {
     /// Commit a recorded notice. `rows` are the notifier's rows; `None`
     /// draws the native look.
     pub fn commit_notice(&mut self, order: u64, rows: Option<Vec<StyledLine>>) -> Vec<Effect> {
-        let Some(record) = self
-            .replay_notices
-            .iter()
-            .find(|record| record.order == order)
-            .cloned()
-        else {
+        let Some(record) = self.notices.get(order) else {
             return Vec::new();
         };
         let rows = rows.unwrap_or_else(|| {
-            reflow::replay_notice_rows(&record, self.width(), self.transcript_style.gutter)
+            reflow::replay_notice_rows(record, self.width(), self.transcript_style.gutter)
         });
-        self.undrawn_notices.remove(&order);
-        if record.saved {
-            self.replay_notices.retain(|kept| kept.order != order);
-            self.replay_notice_bytes = self.replay_notice_bytes.saturating_sub(record.text.len());
-        }
-        self.trim_replay_notices();
+        self.replay_truncated |= self.notices.drawn(order);
         if rows.is_empty() {
             return Vec::new();
         }
@@ -1383,10 +1292,7 @@ impl TerminalCore {
 
     /// The recorded notice with this order, for a notifier to render.
     pub(super) fn recorded_notice(&self, order: u64) -> Option<ReplayNotice> {
-        self.replay_notices
-            .iter()
-            .find(|record| record.order == order)
-            .cloned()
+        self.notices.get(order).cloned()
     }
 
     pub fn set_markdown_style(&mut self, style: MarkdownStyle) -> bool {
@@ -1922,13 +1828,7 @@ impl TerminalCore {
             self.replay_view.history = HistoryDepth::Newest;
         }
         if switched && !turning {
-            self.replay_notices
-                .retain(|notice| notice.session == self.session);
-            self.replay_notice_bytes = self
-                .replay_notices
-                .iter()
-                .map(|notice| notice.text.len())
-                .sum();
+            self.notices.retain_session(self.session.as_ref());
             self.replay_streams
                 .retain(|stream| stream.session == self.session);
             self.replay_truncated = false;
@@ -2161,7 +2061,8 @@ impl TerminalCore {
             },
             notices: if replaces {
                 // Saved notices come back from the session, not from here.
-                self.replay_notices
+                self.notices
+                    .records()
                     .iter()
                     .filter(|record| !record.saved)
                     .cloned()
@@ -4835,7 +4736,8 @@ mod tests {
         let _ = core.notify_text(NoticeLevel::Info, "theme saved: no name");
         let _ = core.notify_text(NoticeLevel::Error, "saved as default");
         let levels: Vec<NoticeLevel> = core
-            .replay_notices
+            .notices
+            .records()
             .iter()
             .map(|notice| notice.level)
             .collect();
@@ -4893,7 +4795,7 @@ mod tests {
             for order in drawn {
                 assert!(!core.commit_notice(order, None).is_empty(), "{order} lost");
             }
-            assert!(core.replay_notices.len() <= REPLAY_NOTICE_LIMIT);
+            assert!(core.notices.records().len() <= REPLAY_NOTICE_LIMIT);
             assert!(!core.replay_truncated, "the session still has all of them");
         }
     }
@@ -4986,7 +4888,7 @@ mod tests {
         };
         let of = |core: &TerminalCore, session: &Option<SessionId>| {
             let mine = |notice: &&ReplayNotice| &notice.session == session;
-            core.replay_notices.iter().filter(mine).count()
+            core.notices.records().iter().filter(mine).count()
         };
         let mut core = TerminalCore::new(60, 12);
         let _ = core.on_attached(idle_snapshot(0));

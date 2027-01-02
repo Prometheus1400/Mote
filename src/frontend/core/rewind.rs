@@ -98,9 +98,7 @@ impl TerminalCore {
             return Vec::new();
         };
         let effects = self.notice(Notice::mote(text, NoticeLevel::Info));
-        if let Some(notice) = self.replay_notices.last_mut() {
-            notice.after = through;
-        }
+        self.notices.anchor_last(through);
         effects
     }
 }
