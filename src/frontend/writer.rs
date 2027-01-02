@@ -1316,7 +1316,7 @@ impl<W: Write> RatatuiSink<W> {
         self.history_rows = history.min(u16::MAX as usize) as u16;
     }
 
-    fn reconcile_main_resize(&mut self, old_screen: Size, new_size: Size) -> io::Result<()> {
+    fn reconcile_main_resize(&mut self, old_screen: Size, new_size: Size) {
         let new_width = new_size.width.max(1);
         let old_live = self
             .prev_live
@@ -1328,7 +1328,6 @@ impl<W: Write> RatatuiSink<W> {
             })
             .unwrap_or(0);
         self.apply_resize_model(old_screen, new_size, old_live);
-        Ok(())
     }
 
     /// Replace the inline terminal with complete rows laid out at the
@@ -1641,7 +1640,7 @@ impl<W: Write + Send> OutputSink for RatatuiSink<W> {
         }
         self.synchronized(|sink| {
             let old_screen = sink.screen;
-            sink.reconcile_main_resize(old_screen, new_size)?;
+            sink.reconcile_main_resize(old_screen, new_size);
             sink.screen = new_size;
             sink.backend.size_override = Some(new_size);
             let had_live = sink.clear_old_live()?;

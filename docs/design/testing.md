@@ -155,6 +155,8 @@ MOTE_TEST_STORE=jsonl cargo test --locked --test plugins
 
 [`Cargo.toml`](../../Cargo.toml) records the lint policy. Clippy checks for complex types, nested options, functions with more than seven arguments, and wildcards that match a single known variant. It also flags redundant clones, unnecessary mutable borrows or owned parameters, and references to options. Keep ownership where work outlives the call, such as in a spawned task. Keep an exception on the item that needs it, with a reason. Clippy comes with the newest stable Rust there, so a new release can bring a new warning.
 
+Return the value directly when a helper cannot fail or return nothing. Before removing `async` from a function that never awaits, check whether callers rely on the work starting only when polled. [`clippy.toml`](../../clippy.toml) sets a 32 KiB threshold for awaited futures. When one exceeds it, measure both the awaited future and its enclosing future before choosing a fix. Prefer keeping less state across the await to boxing it or spawning a task; preserve what happens when the future is dropped.
+
 A [hook](../../.githooks/pre-commit) refuses a commit with files that are not formatted. Turn it on once per clone with `git config core.hooksPath .githooks`. It needs [StyLua](https://github.com/JohnnyMorganz/StyLua) for the Lua files.
 
 ## Benchmarks

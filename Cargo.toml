@@ -85,6 +85,10 @@ redundant_clone = "warn"
 needless_pass_by_ref_mut = "warn"
 ref_option = "warn"
 needless_pass_by_value = "warn"
+# Keep return types honest and check the size of state held across an await.
+unnecessary_wraps = "warn"
+unused_async = "warn"
+large_futures = "warn"
 
 [[test]]
 name = "agent"

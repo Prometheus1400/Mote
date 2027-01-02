@@ -45,12 +45,12 @@ async fn events(session: &Session, name: &str) -> Vec<Value> {
         .collect()
 }
 
-fn usage(input: u64, output: u64) -> Option<Usage> {
-    Some(Usage {
+fn usage(input: u64, output: u64) -> Usage {
+    Usage {
         input_tokens: Some(input),
         output_tokens: Some(output),
         ..Usage::default()
-    })
+    }
 }
 
 #[tokio::test]
@@ -63,11 +63,11 @@ async fn a_turn_says_what_was_asked_what_each_reply_called_and_used_and_how_it_e
         args: json!({ "path": "a.txt" }).to_string(),
     };
     session.model.attempt_with(Attempt::reply(Reply {
-        usage: usage(10_000, 200),
+        usage: Some(usage(10_000, 200)),
         ..reply("", vec![read])
     }));
     session.model.attempt_with(Attempt::reply(Reply {
-        usage: usage(12_000, 1_060),
+        usage: Some(usage(12_000, 1_060)),
         ..reply("done", vec![])
     }));
     session.drive("go").await.unwrap();
@@ -104,7 +104,7 @@ async fn reply_events_use_the_registered_display_kind_for_call_arguments() {
     "#;
     let session = Session::open_with(plugin, "", |_, headless| headless).await;
     session.model.attempt_with(Attempt::reply(Reply {
-        usage: usage(10, 1),
+        usage: Some(usage(10, 1)),
         ..reply(
             "",
             vec![Call {
@@ -183,14 +183,14 @@ fn reads() -> Attempt {
         args: json!({ "path": "a.txt" }).to_string(),
     };
     Attempt::reply(Reply {
-        usage: usage(100, 10),
+        usage: Some(usage(100, 10)),
         ..reply("", vec![read])
     })
 }
 
 fn answers(text: &str) -> Attempt {
     Attempt::reply(Reply {
-        usage: usage(200, 20),
+        usage: Some(usage(200, 20)),
         ..reply(text, vec![])
     })
 }

@@ -237,8 +237,8 @@ mod tests {
     }
 
     /// A format probe that fails the test if it is ever awaited.
-    async fn never_probed() -> Option<String> {
-        panic!("the tmux probe should not run here")
+    fn never_probed() -> impl Future<Output = Option<String>> {
+        std::future::poll_fn(|_| panic!("the tmux probe should not run here"))
     }
 
     fn sh(script: &str) -> tokio::process::Command {
