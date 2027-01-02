@@ -147,6 +147,9 @@ pub struct McpToolRef {
 }
 
 impl McpToolRef {
+    /// Every MCP tool is advertised everywhere; the registry narrows it.
+    pub const AVAILABILITY: Availability = Availability::Everywhere;
+
     pub fn new(server: impl Into<String>, original_name: impl Into<String>) -> McpToolRef {
         McpToolRef {
             server: server.into(),
@@ -182,7 +185,7 @@ impl McpToolRef {
         Definition::with_availability(
             self.qualified_name(),
             input_schema.to_string(),
-            Availability::Everywhere,
+            Self::AVAILABILITY,
         )
     }
 }
