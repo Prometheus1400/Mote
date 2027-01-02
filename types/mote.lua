@@ -1895,7 +1895,7 @@ function MoteSqliteDb:close() end
 ---@field cwd? string  default the session's folder, which a relative path starts from
 ---@field env? table<string, string>  added to Mote's environment
 ---@field input? boolean  keep standard input open for `write`; otherwise it is empty
----@field on_lines? fun(lines: MoteProcessLine[], dropped: integer)  new lines in order; `dropped` counts lines lost before them because the callback was too slow. An error ends the deliveries
+---@field on_lines? fun(lines: MoteProcessLine[], dropped: integer)  new lines in order, a line over 16 KiB as several; `dropped` counts lines lost before them because the callback was too slow. An error ends the deliveries
 ---@field on_exit? fun(exit: MoteProcessExit)  called once, after the last line
 
 ---@class MoteProcessLine
