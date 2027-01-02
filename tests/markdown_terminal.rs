@@ -655,7 +655,7 @@ fn styled_user_tint_does_not_box_assistant_and_clamps_hostile_metadata() {
         }),
     };
     let lines =
-        render_record_styled_with_style(&assistant, 20, &MarkdownStyle::default(), &prefixes);
+        render_record_styled_with_style(&assistant, 20, 0, &MarkdownStyle::default(), &prefixes);
     let cells = mote::clients::tui::layout_styled_lines(&lines, 20, &UserBackgroundPalette);
     for cell in cells.iter().flat_map(|row| row.cells.iter()) {
         assert_eq!(cell.style.background, Color::Default);

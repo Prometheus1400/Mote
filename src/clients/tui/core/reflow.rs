@@ -33,8 +33,8 @@ use super::{
 use crate::clients::port::SessionPort;
 use crate::clients::tui::render::markdown::{self, MarkdownStyle};
 use crate::clients::tui::render::{
-    MessagePrefixes, apply_message_prefix, message_body_width, render_record_styled_with_style,
-    render_thinking, wrap_line,
+    MessagePrefixes, apply_message_prefix, assistant_pane_width, message_body_width,
+    render_record_styled_with_style, render_thinking, wrap_line,
 };
 use crate::clients::tui::shell_view;
 use crate::clients::tui::spacing::{
@@ -758,6 +758,7 @@ async fn render_segment(
     if let Some(loaded) = host {
         let mut summary = ToolHistorySummaryState::new()
             .with_gap(snapshot.transcript.gap)
+            .with_gutter(snapshot.transcript.gutter)
             .with_expanded(snapshot.view.expanded);
         summary.set_thinking_visible(snapshot.view.thinking_visible);
         summary.preserve_header_cache();
@@ -790,6 +791,7 @@ async fn render_segment(
             render_record_styled_with_style(
                 record,
                 width,
+                snapshot.transcript.gutter,
                 &snapshot.markdown_style,
                 &snapshot.prefixes,
             )
@@ -821,6 +823,7 @@ async fn render_segment(
                 render_record_without_calls(
                     record,
                     width,
+                    snapshot.transcript.gutter,
                     &snapshot.markdown_style,
                     &snapshot.prefixes,
                 )
@@ -1035,6 +1038,14 @@ async fn assemble_replay(
     stats: &mut ReplayStats,
 ) -> (Vec<StyledLine>, Option<BlockKind>) {
     let width = snapshot.width.max(1);
+    let body_width = message_body_width(
+        assistant_pane_width(
+            width,
+            &snapshot.prefixes.assistant,
+            snapshot.transcript.gutter,
+        ),
+        &snapshot.prefixes.assistant,
+    );
     let budget_rows = snapshot.view.budget().rows;
     // Segments were rendered newest first; `rev()` puts them oldest first.
     let first_pos = completed
@@ -1114,7 +1125,6 @@ async fn assemble_replay(
                 _ => continue,
             }
         }
-        let body_width = message_body_width(width, &snapshot.prefixes.assistant);
         let body = markdown::render(source, body_width, &snapshot.markdown_style);
         let lines = apply_message_prefix(&snapshot.prefixes.assistant, body, true);
         events.push((stream.after, 1, stream.order, BlockKind::Prose, lines));
@@ -1139,7 +1149,6 @@ async fn assemble_replay(
         events.push((last_pos, 2, 0, BlockKind::ToolGroup, tail_rows));
     }
     if !committed_source.is_empty() {
-        let body_width = message_body_width(width, &snapshot.prefixes.assistant);
         let body = markdown::render(&committed_source, body_width, &snapshot.markdown_style);
         let lines = apply_message_prefix(&snapshot.prefixes.assistant, body, true);
         events.push((Pos::MAX, 3, 0, BlockKind::Prose, lines));

@@ -2174,15 +2174,18 @@ fn assistant_text_record(record: &Record, reply: &Reply) -> Option<Record> {
 pub(crate) fn render_record_without_calls(
     record: &Record,
     width: usize,
+    gutter: usize,
     style: &MarkdownStyle,
     prefixes: &MessagePrefixes,
 ) -> Vec<StyledLine> {
     match &record.entry {
         Entry::Assistant(reply) => match assistant_text_record(record, reply) {
-            Some(text_only) => render_record_styled_with_style(&text_only, width, style, prefixes),
-            None => render_record_styled_with_style(record, width, style, prefixes),
+            Some(text_only) => {
+                render_record_styled_with_style(&text_only, width, gutter, style, prefixes)
+            }
+            None => render_record_styled_with_style(record, width, gutter, style, prefixes),
         },
-        _ => render_record_styled_with_style(record, width, style, prefixes),
+        _ => render_record_styled_with_style(record, width, gutter, style, prefixes),
     }
 }
 
@@ -2266,6 +2269,7 @@ async fn render_tool_history_page(
     loaded: &Loaded,
     records: &[Record],
     width: usize,
+    gutter: usize,
     markdown_style: &MarkdownStyle,
     prefixes: &MessagePrefixes,
 ) -> Vec<ToolHistoryRecordRows> {
@@ -2280,6 +2284,7 @@ async fn render_tool_history_page(
                 rows.extend(render_record_without_calls(
                     record,
                     width,
+                    gutter,
                     markdown_style,
                     prefixes,
                 ));
@@ -2320,6 +2325,7 @@ async fn render_tool_history_page(
                 rows.extend(render_record_without_calls(
                     record,
                     width,
+                    gutter,
                     markdown_style,
                     prefixes,
                 ));
@@ -2348,6 +2354,7 @@ pub async fn render_tool_history_styled(
         loaded,
         records,
         width,
+        0,
         markdown_style,
         prefixes,
     )
@@ -2365,6 +2372,8 @@ pub struct ToolHistorySummaryState {
     preserve_headers: bool,
     /// Blank rows inside a native group, from the configured transcript gap.
     gap: usize,
+    /// Transcript gutter drawn beside assistant prose.
+    gutter: usize,
     /// Full tool detail (Ctrl+O): groups render expanded and `tool_group`
     /// callbacks receive `expanded = true`.
     expanded: bool,
@@ -2391,6 +2400,7 @@ impl ToolHistorySummaryState {
             style: ToolStyleCache::default(),
             preserve_headers: false,
             gap: DEFAULT_GAP,
+            gutter: 0,
             expanded: false,
             thinking_visible: false,
         }
@@ -2414,6 +2424,26 @@ impl ToolHistorySummaryState {
 
     pub fn set_gap(&mut self, gap: usize) {
         self.gap = gap;
+    }
+
+    /// Transcript gutter drawn beside assistant prose.
+    pub fn with_gutter(mut self, gutter: usize) -> ToolHistorySummaryState {
+        self.gutter = gutter;
+        self
+    }
+
+    pub fn set_gutter(&mut self, gutter: usize) {
+        self.gutter = gutter;
+    }
+
+    fn record_without_calls(
+        &self,
+        record: &Record,
+        width: usize,
+        style: &MarkdownStyle,
+        prefixes: &MessagePrefixes,
+    ) -> Vec<StyledLine> {
+        render_record_without_calls(record, width, self.gutter, style, prefixes)
     }
 
     /// Keep rendered header rows cached across redraws of the same bounded
@@ -2683,7 +2713,7 @@ impl ToolHistorySummaryState {
                         .await;
                         floor = index;
                     }
-                    page.rows[index].rows.extend(render_record_without_calls(
+                    page.rows[index].rows.extend(self.record_without_calls(
                         record,
                         width,
                         markdown_style,
@@ -2756,7 +2786,7 @@ impl ToolHistorySummaryState {
                             render_agent_message(loaded, message, width, self.expanded, prefixes)
                                 .await
                         }
-                        _ => render_record_without_calls(record, width, markdown_style, prefixes),
+                        _ => self.record_without_calls(record, width, markdown_style, prefixes),
                     };
                     page.rows[index].rows.extend(rows);
                     floor = index.saturating_add(1);
