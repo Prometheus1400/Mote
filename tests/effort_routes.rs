@@ -19,13 +19,14 @@ const CHATGPT_CONNECTION_ID: &str = "chatgpt";
 const ANTHROPIC_CONNECTION_ID: &str = "anthropic";
 
 /// Models checked on every route they could appear.
-const MODELS: [&str; 14] = [
+const MODELS: [&str; 15] = [
     "gpt-5.1",
     "gpt-5.2",
     "gpt-5.4",
     "gpt-6-luna",
     "gpt-6-sol",
     "gpt-6.1-sol",
+    "gpt-6.2-sol",
     "gpt-6.3-astra",
     DEEPSEEK_V4_1_FLASH_MODEL_ID,
     "claude-opus-4-5",
