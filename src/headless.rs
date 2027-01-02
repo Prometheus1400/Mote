@@ -814,7 +814,7 @@ impl HeadlessCore {
             };
             let mut services = HostServices::new(generation, cancel, Arc::new(CharEstimator));
             if let Some((epoch, session)) = session_info {
-                services.history = Some(session.live_view());
+                services.history = Some(session.accepted_view());
                 // Capture this invocation's tracker (if the
                 // factory is running inside one) before the
                 // callback hops to the VM; outside an invocation
@@ -1459,7 +1459,7 @@ impl HeadlessCore {
             self.warn_later(hub.sync(&descriptor.directory, false).await);
         }
         let tools = self.build_tools(&loaded, descriptor.directory.clone(), direct_model);
-        tools.set_history(Some(session.live_view()));
+        tools.set_history(Some(session.accepted_view()));
         let epoch = {
             let mut state = self.state.lock().unwrap();
             state.session_epoch += 1;
@@ -2194,7 +2194,7 @@ impl HeadlessCore {
         let session = Arc::clone(session);
         let tools = tools.clone();
         let direct_model = self.state.lock().unwrap().direct_model.clone();
-        tools.set_history(Some(session.live_view()));
+        tools.set_history(Some(session.accepted_view()));
         let turn_appender_arc = turn_appender(Arc::clone(&turn));
         tools.set_appender(Some(Arc::clone(&turn_appender_arc)));
 
@@ -2220,7 +2220,7 @@ impl HeadlessCore {
             let assistant_session = Arc::clone(&assistant_session);
             let assistant_loaded = Arc::clone(&assistant_loaded);
             Box::pin(async move {
-                assistant_tools.set_history(Some(assistant_session.live_view()));
+                assistant_tools.set_history(Some(assistant_session.accepted_view()));
                 // Plugins hear of the turn and the reply before its calls run.
                 assistant_loaded.events_heard().await;
                 Ok(())
@@ -2241,7 +2241,7 @@ impl HeadlessCore {
             let listener_report = Arc::clone(&listener_report);
             let session = Arc::clone(&listener_session);
             Box::pin(async move {
-                let view = session.live_view();
+                let view = session.accepted_view();
                 listener_tools.set_history(Some(Arc::clone(&view)));
                 let listeners: Vec<_> = listener_loaded
                     .listeners()

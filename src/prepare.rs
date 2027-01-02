@@ -4,9 +4,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::context::{LuaContextManager, ModelInfo, compact_and_append};
 use crate::contracts::{
-    Appender, Call, CancelToken, CharEstimator, CompactContext, ContextManager, Definition,
-    DirectModel, Entry, Fault, Generation, HistoryView, Item, JsonValue, Limits, Message, Page,
-    PrepareContext, Record, SessionId, TokenEstimator, is_host_control,
+    AgentMessage, Appender, Call, CancelToken, CharEstimator, ChildCallRecord, Chip,
+    CompactContext, ContextManager, Definition, DirectModel, Entry, ExtensionEntry, Fault,
+    Generation, HistoryView, Image, Item, JsonValue, Limits, Message, MessageDisplay, Outcome,
+    Page, PrepareContext, ProviderMetadata, ProviderReplay, Record, SessionId, Source,
+    TokenEstimator, UserText, is_host_control,
 };
 use crate::runtime::{CallbackKind, HostHandle, HostServices, InvokeRequest};
 use serde_json::json;
@@ -185,20 +187,167 @@ fn all_answered(calls: &[Call], answers: &HashMap<&str, bool>) -> Result<(), Spl
     }
 }
 
-/// Estimated tokens of records one adapter keeps for later steps.
-const RECORD_CACHE_TOKENS: usize = 2_000_000;
+/// About how much memory the records one adapter keeps for later steps may
+/// take. It is counted in bytes, not in the model's tokens: those leave out
+/// thinking and provider replay, which can be far larger than the reply.
+const RECORD_CACHE_BYTES: usize = 16 * 1024 * 1024;
+
+/// About how much memory a record takes. Every field is named, so that a new
+/// one has to be counted here too.
+fn retained_bytes(record: &Record) -> usize {
+    let Record { pos: _, entry } = record;
+    size_of::<Record>()
+        + match entry {
+            Entry::User(UserText { text, chips }) => {
+                text.len()
+                    + items_bytes(
+                        chips,
+                        |Chip {
+                             at: _,
+                             len: _,
+                             label,
+                         }| label.len(),
+                    )
+            }
+            Entry::Message(AgentMessage {
+                from,
+                text,
+                display,
+            }) => {
+                let display = display.as_ref().map_or(0, |display| {
+                    let MessageDisplay {
+                        title,
+                        status: _,
+                        body,
+                        tail: _,
+                    } = display;
+                    title.as_ref().map_or(0, String::len) + body.as_ref().map_or(0, String::len)
+                });
+                from.len() + text.len() + display
+            }
+            Entry::Assistant(reply) => reply_bytes(reply),
+            Entry::Tool(Outcome {
+                id,
+                status: _,
+                content,
+                images,
+                children,
+            }) => {
+                let images = items_bytes(images, |image| {
+                    let Image {
+                        sha256,
+                        media_type,
+                        width: _,
+                        height: _,
+                        bytes: _,
+                        data,
+                    } = image;
+                    sha256.len() + media_type.len() + data.as_ref().map_or(0, |data| data.len())
+                });
+                let children = items_bytes(children, |child| {
+                    let ChildCallRecord {
+                        id,
+                        name,
+                        parent,
+                        status: _,
+                    } = child;
+                    id.len() + name.len() + parent.len()
+                });
+                id.len() + content.len() + images + children
+            }
+            Entry::Extension(ExtensionEntry {
+                owner,
+                kind,
+                payload,
+            }) => owner.len() + kind.len() + json_bytes(payload),
+        }
+}
+
+fn reply_bytes(reply: &Reply) -> usize {
+    let Reply {
+        text,
+        thinking,
+        sources,
+        effort,
+        replay,
+        calls,
+        usage: _,
+        metadata,
+    } = reply;
+    let sources = items_bytes(sources, |Source { url, title }| url.len() + title.len());
+    let effort = effort.as_ref().map_or(0, |effort| {
+        let ResolvedEffort {
+            requested: _,
+            effective: _,
+            native: _,
+            output_reserve: _,
+            adjustment,
+        } = &**effort;
+        size_of::<ResolvedEffort>() + adjustment.as_ref().map_or(0, String::len)
+    });
+    let replay = replay.as_ref().map_or(0, |replay| {
+        let ProviderReplay {
+            version: _,
+            provider,
+            connection,
+            model,
+            payload,
+        } = &**replay;
+        size_of::<ProviderReplay>()
+            + provider.len()
+            + connection.len()
+            + model.len()
+            + items_bytes(payload, json_bytes)
+    });
+    let calls = items_bytes(calls, |Call { id, name, args }| {
+        id.len() + name.len() + args.len()
+    });
+    let metadata = metadata.as_ref().map_or(0, |metadata| {
+        let ProviderMetadata {
+            provider,
+            model,
+            connection,
+            response_id,
+        } = &**metadata;
+        size_of::<ProviderMetadata>()
+            + provider.len()
+            + model.len()
+            + connection.len()
+            + response_id.as_ref().map_or(0, String::len)
+    });
+    text.len() + thinking.len() + sources + effort + replay + calls + metadata
+}
+
+/// A list's items and what each of them holds elsewhere.
+fn items_bytes<T>(items: &[T], held: impl Fn(&T) -> usize) -> usize {
+    items.iter().map(|item| size_of::<T>() + held(item)).sum()
+}
+
+/// What a JSON value holds besides itself.
+fn json_bytes(value: &JsonValue) -> usize {
+    match value {
+        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => 0,
+        JsonValue::String(text) => text.len(),
+        JsonValue::Array(items) => items_bytes(items, json_bytes),
+        JsonValue::Object(fields) => fields
+            .iter()
+            .map(|(key, value)| {
+                size_of::<String>() + key.len() + size_of::<JsonValue>() + json_bytes(value)
+            })
+            .sum(),
+    }
+}
 
 /// Records already read during this turn. Accepted records never change, so
 /// a later step can resolve the same references without the store.
 #[derive(Default)]
 struct RecordCache {
     records: BTreeMap<Pos, Record>,
-    tokens: usize,
+    bytes: usize,
 }
 
 struct CachedView {
     inner: Arc<dyn HistoryView>,
-    estimator: Arc<dyn TokenEstimator>,
     cache: Arc<Mutex<RecordCache>>,
 }
 
@@ -227,13 +376,15 @@ impl HistoryView for CachedView {
             let read = self.inner.read(next, last).await?;
             let mut cache = self.cache.lock().unwrap();
             for record in &read {
-                let tokens = self.estimator.entry(&record.entry);
-                if cache.tokens + tokens > RECORD_CACHE_TOKENS {
+                if cache.records.contains_key(&record.pos) {
+                    continue;
+                }
+                let bytes = retained_bytes(record);
+                if cache.bytes + bytes > RECORD_CACHE_BYTES {
                     break;
                 }
-                if cache.records.insert(record.pos, record.clone()).is_none() {
-                    cache.tokens += tokens;
-                }
+                cache.records.insert(record.pos, record.clone());
+                cache.bytes += bytes;
             }
             held.extend(read);
             Ok(held)
@@ -736,7 +887,6 @@ impl ContextAdapter {
         let _guard = GateGuard::acquire(&self.gate)?;
         let view: Arc<dyn HistoryView> = Arc::new(CachedView {
             inner: view,
-            estimator: self.estimator.clone(),
             cache: Arc::clone(&self.records),
         });
         self.preparations.fetch_add(1, Ordering::Relaxed);
@@ -2045,6 +2195,198 @@ return {
         assert_eq!(view.records[0].entry, Entry::User("one".into()));
     }
 
+    /// The model's token budget does not count replay, which can be far
+    /// larger than the reply.
+    #[tokio::test]
+    async fn a_reply_with_a_large_replay_is_not_kept() {
+        let reply = Reply {
+            replay: Some(Box::new(crate::contracts::ProviderReplay {
+                version: 1,
+                provider: "p".into(),
+                connection: "c".into(),
+                model: "m".into(),
+                payload: vec![serde_json::Value::String("r".repeat(17 * 1024 * 1024))],
+            })),
+            text: "short".into(),
+            thinking: String::new(),
+            sources: Vec::new(),
+            effort: None,
+            calls: Vec::new(),
+            usage: None,
+            metadata: None,
+        };
+        let inner = RangeView::new(vec![
+            record(1, Entry::User("one".into())),
+            record(2, Entry::Assistant(reply)),
+            record(3, Entry::User("three".into())),
+        ]);
+        let cache = Arc::new(Mutex::new(RecordCache::default()));
+        let view = CachedView {
+            inner: inner.clone() as Arc<dyn HistoryView>,
+            cache,
+        };
+
+        assert_eq!(view.read(1, 3).await.unwrap(), inner.records);
+        assert_eq!(view.read(1, 3).await.unwrap(), inner.records);
+
+        assert_eq!(inner.reads(), [(1, 3), (2, 3)]);
+    }
+
+    #[test]
+    fn every_large_field_counts_against_the_cache() {
+        use crate::contracts::{
+            AgentMessage, ChildCallRecord, Chip, ExtensionEntry, Image, MessageDisplay,
+            ProviderMetadata, ProviderReplay, Source, UserText,
+        };
+        let big = || "x".repeat(10_000);
+        let user = |change: &dyn Fn(&mut UserText)| {
+            let mut text = UserText {
+                text: String::new(),
+                chips: Vec::new(),
+            };
+            change(&mut text);
+            Entry::User(text)
+        };
+        let message = |change: &dyn Fn(&mut AgentMessage)| {
+            let mut message = AgentMessage {
+                from: String::new(),
+                text: String::new(),
+                display: Some(MessageDisplay::default()),
+            };
+            change(&mut message);
+            Entry::Message(message)
+        };
+        let reply = |change: &dyn Fn(&mut Reply)| {
+            let mut reply = Reply {
+                text: String::new(),
+                thinking: String::new(),
+                sources: Vec::new(),
+                effort: Some(Box::default()),
+                replay: Some(Box::new(ProviderReplay {
+                    version: 1,
+                    provider: String::new(),
+                    connection: String::new(),
+                    model: String::new(),
+                    payload: Vec::new(),
+                })),
+                calls: vec![Call {
+                    id: String::new(),
+                    name: String::new(),
+                    args: String::new(),
+                }],
+                usage: None,
+                metadata: Some(Box::new(ProviderMetadata {
+                    provider: String::new(),
+                    model: String::new(),
+                    connection: String::new(),
+                    response_id: None,
+                })),
+            };
+            change(&mut reply);
+            Entry::Assistant(reply)
+        };
+        let tool = |change: &dyn Fn(&mut Outcome)| {
+            let mut outcome = Outcome::new("", Status::Succeeded, "");
+            outcome.images = vec![Image {
+                sha256: String::new(),
+                media_type: String::new(),
+                width: 1,
+                height: 1,
+                bytes: 1,
+                data: None,
+            }];
+            outcome.children = vec![ChildCallRecord::new("", "", "", Status::Succeeded)];
+            change(&mut outcome);
+            Entry::Tool(outcome)
+        };
+        let extension = |change: &dyn Fn(&mut ExtensionEntry)| {
+            let mut entry = ExtensionEntry {
+                owner: String::new(),
+                kind: String::new(),
+                payload: serde_json::Value::Null,
+            };
+            change(&mut entry);
+            Entry::Extension(entry)
+        };
+        let entries = [
+            user(&|user| user.text = big()),
+            user(&|user| {
+                user.chips = vec![Chip {
+                    at: 0,
+                    len: 0,
+                    label: big(),
+                }]
+            }),
+            message(&|message| message.from = big()),
+            message(&|message| message.text = big()),
+            message(&|message| message.display.as_mut().unwrap().title = Some(big())),
+            message(&|message| message.display.as_mut().unwrap().body = Some(big())),
+            reply(&|reply| reply.text = big()),
+            reply(&|reply| reply.thinking = big()),
+            reply(&|reply| {
+                reply.sources = vec![Source {
+                    url: big(),
+                    title: String::new(),
+                }]
+            }),
+            reply(&|reply| {
+                reply.sources = vec![Source {
+                    url: String::new(),
+                    title: big(),
+                }]
+            }),
+            reply(&|reply| reply.effort.as_mut().unwrap().adjustment = Some(big())),
+            reply(&|reply| reply.replay.as_mut().unwrap().provider = big()),
+            reply(&|reply| reply.replay.as_mut().unwrap().connection = big()),
+            reply(&|reply| reply.replay.as_mut().unwrap().model = big()),
+            reply(&|reply| reply.replay.as_mut().unwrap().payload = vec![big().into()]),
+            reply(&|reply| reply.calls[0].id = big()),
+            reply(&|reply| reply.calls[0].name = big()),
+            reply(&|reply| reply.calls[0].args = big()),
+            reply(&|reply| reply.metadata.as_mut().unwrap().provider = big()),
+            reply(&|reply| reply.metadata.as_mut().unwrap().model = big()),
+            reply(&|reply| reply.metadata.as_mut().unwrap().connection = big()),
+            reply(&|reply| reply.metadata.as_mut().unwrap().response_id = Some(big())),
+            tool(&|outcome| outcome.id = big()),
+            tool(&|outcome| outcome.content = big()),
+            tool(&|outcome| outcome.images[0].sha256 = big()),
+            tool(&|outcome| outcome.images[0].media_type = big()),
+            tool(&|outcome| outcome.images[0].data = Some(big().into_bytes().into())),
+            tool(&|outcome| outcome.children[0].id = big()),
+            tool(&|outcome| outcome.children[0].name = big()),
+            tool(&|outcome| outcome.children[0].parent = big()),
+            extension(&|entry| entry.owner = big()),
+            extension(&|entry| entry.kind = big()),
+            extension(&|entry| entry.payload = serde_json::json!({ "nested": [{ big(): null }] })),
+            extension(&|entry| entry.payload = serde_json::json!({ "nested": [big()] })),
+        ];
+        for (index, entry) in entries.into_iter().enumerate() {
+            let bytes = retained_bytes(&record(1, entry));
+            assert!((10_000..12_000).contains(&bytes), "entry {index}: {bytes}");
+        }
+    }
+
+    /// A read that starts before the cached records returns them again.
+    #[tokio::test]
+    async fn a_record_already_kept_is_not_charged_again() {
+        let large = "x".repeat(10 * 1024 * 1024);
+        let inner = RangeView::new(vec![
+            record(1, Entry::User("one".into())),
+            record(2, Entry::User(large.into())),
+            record(3, Entry::User("three".into())),
+        ]);
+        let view = CachedView {
+            inner: inner.clone() as Arc<dyn HistoryView>,
+            cache: Arc::default(),
+        };
+
+        view.read(2, 2).await.unwrap();
+        view.read(1, 3).await.unwrap();
+        view.read(3, 3).await.unwrap();
+
+        assert_eq!(inner.reads(), [(2, 2), (1, 3)]);
+    }
+
     #[tokio::test]
     async fn later_steps_read_only_new_records() {
         let inner = RangeView::new(
@@ -2055,7 +2397,6 @@ return {
         let cache = Arc::new(Mutex::new(RecordCache::default()));
         let view = |inner: &Arc<RangeView>| CachedView {
             inner: inner.clone() as Arc<dyn HistoryView>,
-            estimator: Arc::new(CharEstimator),
             cache: Arc::clone(&cache),
         };
         view(&inner).read(1, 3).await.unwrap();

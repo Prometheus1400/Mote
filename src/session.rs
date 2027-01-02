@@ -652,11 +652,11 @@ impl Session {
         self.active.load(Ordering::SeqCst)
     }
 
-    /// A view bounded by the current accepted maximum, which grows as
-    /// entries are accepted. For trusted callback paths (tool checks,
-    /// listeners) that must see in-turn entries; ordinary preparation
-    /// uses fixed [`Session::view`] bounds instead.
-    pub fn live_view(&self) -> Arc<dyn HistoryView> {
+    /// A view of the history up to the newest record accepted now. Later
+    /// records do not appear in it, so take a new one to see them. For trusted
+    /// callback paths (tool checks, listeners) that must see in-turn entries;
+    /// ordinary preparation uses [`Session::view`] bounds instead.
+    pub fn accepted_view(&self) -> Arc<dyn HistoryView> {
         bound_view(
             Arc::clone(&self.history),
             Arc::clone(&self.confirmed),
@@ -677,7 +677,7 @@ impl Session {
     /// Read [`Self::context_use`] from saved history. Call this on opening,
     /// before anything can start a turn.
     pub async fn restore_context_use(&self) -> ResultOf<()> {
-        let found = ContextUse::read(&self.live_view()).await?;
+        let found = ContextUse::read(&self.accepted_view()).await?;
         *self.context_use.lock().expect("context use lock poisoned") = found;
         Ok(())
     }
@@ -685,7 +685,7 @@ impl Session {
     /// Token totals of this session's replies, and whether it is a fork, in
     /// which case they start at the fork: the parent counts the rest.
     pub async fn usage_totals(&self) -> ResultOf<(UsageTotals, bool)> {
-        let totals = UsageTotals::read(&self.live_view(), self.inherited).await?;
+        let totals = UsageTotals::read(&self.accepted_view(), self.inherited).await?;
         Ok((totals, self.inherited > 0))
     }
 
@@ -3473,6 +3473,7 @@ pub(crate) mod tests {
         assert!(matches!(view1.read(0, 1).await, Err(Fault::Read(_))));
         assert!(matches!(view1.read(2, 1).await, Err(Fault::Read(_))));
         assert!(matches!(view1.read(1, 2).await, Err(Fault::Read(_))));
+        let accepted = session.accepted_view();
 
         record_confirmed(
             &turn,
@@ -3484,6 +3485,9 @@ pub(crate) mod tests {
         )
         .await;
         assert!(matches!(view1.read(1, 2).await, Err(Fault::Read(_))));
+        assert_eq!(accepted.bound(), 1);
+        assert!(matches!(accepted.read(1, 2).await, Err(Fault::Read(_))));
+        assert_eq!(session.accepted_view().bound(), 2);
         assert_eq!(future_view.read(1, 1).await.unwrap().len(), 1);
         assert!(matches!(future_view.read(1, 2).await, Err(Fault::Read(_))));
         assert_eq!(turn.view(2).read(2, 2).await.unwrap()[0].pos, 2);
