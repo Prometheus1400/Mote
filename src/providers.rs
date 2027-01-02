@@ -44,9 +44,7 @@ use serde::{Deserialize, Serialize};
 use tracing::Instrument;
 use tracing::field::Empty;
 
-use crate::effort::{
-    self, EffortChoice, EffortResolveError, EffortSupport, ResolveMode, ResolvedEffort,
-};
+use crate::effort::{self, EffortChoice, EffortResolveError, EffortSupport, ResolvedEffort};
 
 use crate::contracts::{
     CancelToken, DirectModel, DirectRequest, Fault, Limits, Model, ModelError, Pending, Preview,
@@ -71,91 +69,87 @@ pub enum ConnectionKind {
     ChatGptSubscription,
 }
 
-/// Effort capability identity of a route: provider tag plus wire protocol, or
-/// a configured endpoint. An empty provider is an unknown route, which keeps
-/// provider defaults.
+/// Which effort levels a connection's models take, and how one is sent: a
+/// built-in provider and protocol, or a configured endpoint. An unknown route
+/// keeps provider defaults.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct EffortRoute {
-    pub provider: String,
-    pub protocol: &'static str,
+pub enum EffortRoute {
+    #[default]
+    Unknown,
+    OpenAiApiKey,
+    OpenAiChatGpt,
+    Anthropic,
     /// A configured endpoint, whose entry says what its models take.
-    endpoint: Option<Arc<endpoints::Endpoint>>,
+    Configured(Arc<endpoints::Endpoint>),
     /// OpenCode Go's per-model catalog (protocols and effort lists differ by model).
-    go: Option<opencode_go::GoCatalog>,
+    OpenCodeGo(opencode_go::GoCatalog),
 }
 
 impl EffortRoute {
-    pub fn unknown() -> EffortRoute {
-        EffortRoute::default()
-    }
-
     /// Route identity for a configured connection of the given provider and kind.
     pub fn new(provider: &str, kind: &ConnectionKind) -> EffortRoute {
-        let protocol = match (provider, kind) {
-            ("openai", ConnectionKind::ChatGptSubscription) => {
-                crate::effort::OPENAI_RESPONSES_CHATGPT
-            }
-            ("openai", ConnectionKind::ApiKey) => crate::effort::OPENAI_RESPONSES_API_KEY,
-            ("opencode-go", _) => return Self::opencode_go(opencode_go::GoCatalog::bundled()),
-            ("anthropic", _) => crate::effort::ANTHROPIC_GENAI_MESSAGES,
-            _ => return EffortRoute::unknown(),
-        };
-        EffortRoute {
-            provider: provider.to_string(),
-            protocol,
-            endpoint: None,
-            go: None,
+        match (provider, kind) {
+            ("openai", ConnectionKind::ChatGptSubscription) => EffortRoute::OpenAiChatGpt,
+            ("openai", ConnectionKind::ApiKey) => EffortRoute::OpenAiApiKey,
+            ("opencode-go", _) => EffortRoute::OpenCodeGo(opencode_go::GoCatalog::bundled()),
+            ("anthropic", _) => EffortRoute::Anthropic,
+            _ => EffortRoute::Unknown,
         }
     }
 
-    /// Route identity for a configured endpoint.
-    pub fn configured(endpoint: Arc<endpoints::Endpoint>) -> EffortRoute {
-        EffortRoute {
-            provider: endpoint.name().to_string(),
-            protocol: "",
-            endpoint: Some(endpoint),
-            go: None,
+    /// The provider and protocol Mote's own capability table knows this route
+    /// by. Other routes bring their own catalog, if any.
+    fn built_in(&self) -> Option<(&'static str, &'static str)> {
+        match self {
+            EffortRoute::OpenAiApiKey => Some(("openai", effort::OPENAI_RESPONSES_API_KEY)),
+            EffortRoute::OpenAiChatGpt => Some(("openai", effort::OPENAI_RESPONSES_CHATGPT)),
+            EffortRoute::Anthropic => Some(("anthropic", effort::ANTHROPIC_GENAI_MESSAGES)),
+            EffortRoute::Unknown | EffortRoute::Configured(_) | EffortRoute::OpenCodeGo(_) => None,
         }
     }
 
-    /// Route identity for OpenCode Go, whose models carry per-model effort lists.
-    pub fn opencode_go(go: opencode_go::GoCatalog) -> EffortRoute {
-        EffortRoute {
-            provider: opencode_go::PROVIDER.to_string(),
-            protocol: "",
-            endpoint: None,
-            go: Some(go),
-        }
+    /// What Mote's own table says `model` takes on this route.
+    pub(crate) fn built_in_support(&self, model: &str) -> EffortSupport {
+        self.built_in()
+            .map_or(EffortSupport::Unknown, |(provider, protocol)| {
+                effort::capability(provider, protocol, model)
+            })
     }
 
     /// The effort levels `model` has on this route.
     pub fn support(&self, model: &str) -> EffortSupport {
-        if let Some(go) = &self.go {
-            return go
+        match self {
+            EffortRoute::OpenCodeGo(go) => go
                 .lookup(model)
-                .map_or(EffortSupport::Unknown, |spec| spec.effort.support);
-        }
-        match &self.endpoint {
-            Some(endpoint) => endpoint.effort_support(model),
-            None => effort::capability(&self.provider, self.protocol, model),
+                .map_or(EffortSupport::Unknown, |spec| spec.effort.support),
+            EffortRoute::Configured(endpoint) => endpoint.effort_support(model),
+            _ => self.built_in_support(model),
         }
     }
 
-    /// What `choice` comes to for `model`, in the route's own terms.
-    pub fn resolve(
+    /// A choice being made now, in the route's own terms.
+    pub fn resolve_explicit(
         &self,
         model: &str,
         choice: EffortChoice,
-        mode: ResolveMode,
     ) -> Result<ResolvedEffort, EffortResolveError> {
-        if self.endpoint.is_none() && self.go.is_none() {
-            return effort::resolve_for_route(&self.provider, self.protocol, model, choice, mode);
-        }
-        // An endpoint's adapter sends the level itself.
-        let support = self.support(model);
-        match mode {
-            ResolveMode::Explicit => effort::resolve_explicit(choice, &support),
-            ResolveMode::Restored => effort::resolve_restored(choice, &support),
+        effort::resolve_explicit(choice, &self.support(model))
+            .map(|resolved| self.on_wire(model, resolved))
+    }
+
+    /// A choice made earlier, adjusted to what `model` has here.
+    pub fn resolve_restored(&self, model: &str, choice: EffortChoice) -> ResolvedEffort {
+        self.on_wire(
+            model,
+            effort::resolve_restored(choice, &self.support(model)),
+        )
+    }
+
+    fn on_wire(&self, model: &str, resolved: ResolvedEffort) -> ResolvedEffort {
+        match self.built_in() {
+            Some((_, protocol)) => effort::on_protocol(protocol, model, resolved),
+            // A catalog's adapter sends the level itself.
+            None => resolved,
         }
     }
 
@@ -174,7 +168,7 @@ impl EffortRoute {
                 EffortRoute::new(catalog::OPENCODE_GO_PROVIDER, &ConnectionKind::ApiKey)
             }
             ANTHROPIC_CONNECTION_ID => EffortRoute::new("anthropic", &ConnectionKind::ApiKey),
-            _ => EffortRoute::unknown(),
+            _ => EffortRoute::Unknown,
         }
     }
 }

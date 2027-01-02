@@ -51,23 +51,18 @@ fn explicit_resolution_is_strict_and_restoration_falls_up_then_down() {
         Err(EffortResolveError::UnsupportedLevel(EffortLevel::Medium))
     );
     assert_eq!(
-        resolve_restored(EffortChoice::Level(EffortLevel::Medium), &support)
-            .unwrap()
-            .effective,
+        resolve_restored(EffortChoice::Level(EffortLevel::Medium), &support).effective,
         Some(EffortLevel::High)
     );
     assert_eq!(
-        resolve_restored(EffortChoice::Level(EffortLevel::Max), &support)
-            .unwrap()
-            .effective,
+        resolve_restored(EffortChoice::Level(EffortLevel::Max), &support).effective,
         Some(EffortLevel::High)
     );
     // A route with unknown support keeps the saved choice but sends nothing for it.
     let unknown = resolve_restored(
         EffortChoice::Level(EffortLevel::High),
         &EffortSupport::Unknown,
-    )
-    .unwrap();
+    );
     assert_eq!(unknown.requested, EffortChoice::Level(EffortLevel::High));
     assert_eq!(unknown.native, NativeEffort::Omitted);
     assert!(unknown.adjustment.is_some());

@@ -484,9 +484,7 @@ impl DirectModel for InjectedDirectModel {
                 let route = effort_route
                     .unwrap_or_else(|| crate::providers::EffortRoute::for_connection(&connection));
                 let choice = req.effort.unwrap_or_default();
-                let resolved = route
-                    .resolve(&model_name, choice, crate::effort::ResolveMode::Restored)
-                    .map_err(|_| Fault::Invalid("effort resolution failed".into()))?;
+                let resolved = route.resolve_restored(&model_name, choice);
                 record_span.record(
                     "effort",
                     resolved

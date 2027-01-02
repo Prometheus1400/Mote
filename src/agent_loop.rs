@@ -577,14 +577,7 @@ async fn run_inner(
             }
             Raced::Done(definitions) => definitions,
         };
-        let resolved = match prepare_span.in_scope(|| prepare.resolve_effort(boundary.requested)) {
-            Ok(resolved) => resolved,
-            Err(fault) => {
-                prepare_trace.finish("failed");
-                step_trace.finish(fault_outcome(&fault, cancel));
-                return fail_or_interrupt(turn, cancel, Vec::new(), fault).await;
-            }
-        };
+        let resolved = prepare_span.in_scope(|| prepare.resolve_effort(boundary.requested));
         let effort = EffortBoundary {
             through: boundary.through,
             requested: boundary.requested,

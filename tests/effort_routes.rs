@@ -8,10 +8,7 @@
 //! model service is involved.
 
 use mote::contracts::{Entry, Limits, Message, Request};
-use mote::effort::{
-    EffortChoice, EffortLevel, EffortSupport, OPENAI_RESPONSES_API_KEY, ResolveMode,
-    ResolvedEffort, resolve_for_route,
-};
+use mote::effort::{EffortChoice, EffortLevel, EffortSupport, ResolvedEffort};
 use mote::providers::catalog::{API_KEY_CONNECTION_ID, OPENCODE_GO_CONNECTION_ID};
 use mote::providers::openai::OpenAiDecoder;
 use mote::providers::opencode_go::{DEEPSEEK_V4_1_FLASH_MODEL_ID, GoCatalog, OpenCodeGoDecoder};
@@ -124,14 +121,13 @@ fn every_advertised_route_model_and_level_encodes_without_error() {
                 advertised += 1;
                 models_seen.insert(model);
                 let label = format!("{provider}/{connection}/{model}/{level:?}");
-                let effort =
-                    match route.resolve(model, EffortChoice::Level(level), ResolveMode::Explicit) {
-                        Ok(effort) => effort,
-                        Err(error) => {
-                            failures.push(format!("{label}: resolution {error:?}"));
-                            continue;
-                        }
-                    };
+                let effort = match route.resolve_explicit(model, EffortChoice::Level(level)) {
+                    Ok(effort) => effort,
+                    Err(error) => {
+                        failures.push(format!("{label}: resolution {error:?}"));
+                        continue;
+                    }
+                };
                 let resolved = resolved_model(provider, connection, kind.clone(), model);
                 let req = request(model, connection, effort);
                 if let Err(error) = encode(provider, &resolved, &req) {
@@ -163,14 +159,9 @@ fn every_advertised_route_model_and_level_encodes_without_error() {
 #[test]
 fn explicit_levels_reach_each_wire_shape() {
     // Spot checks that the native form on each encoder matches its table row.
-    let openai = resolve_for_route(
-        "openai",
-        OPENAI_RESPONSES_API_KEY,
-        "gpt-5.2",
-        EffortChoice::Level(EffortLevel::Off),
-        ResolveMode::Explicit,
-    )
-    .unwrap();
+    let openai = EffortRoute::OpenAiApiKey
+        .resolve_explicit("gpt-5.2", EffortChoice::Level(EffortLevel::Off))
+        .unwrap();
     let body = OpenAiDecoder::new()
         .encode(
             &resolved_model(
@@ -186,10 +177,9 @@ fn explicit_levels_reach_each_wire_shape() {
     assert_eq!(body["reasoning"]["effort"], "none");
 
     let go = EffortRoute::for_connection(OPENCODE_GO_CONNECTION_ID)
-        .resolve(
+        .resolve_explicit(
             DEEPSEEK_V4_1_FLASH_MODEL_ID,
             EffortChoice::Level(EffortLevel::Max),
-            ResolveMode::Explicit,
         )
         .unwrap();
     assert!(

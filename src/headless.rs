@@ -398,9 +398,7 @@ impl DirectModel for RoutedDirectModel {
                 None => default_effort_for(&support),
             };
             req.effort = Some(choice);
-            let resolved = identity
-                .resolve(&target_model, choice, crate::effort::ResolveMode::Restored)
-                .map_err(|_| Fault::Invalid("effort resolution failed".into()))?;
+            let resolved = identity.resolve_restored(&target_model, choice);
             // A catalog key pins direct requests to that exact address
             // (including the account behind the prepared model) instead
             // of asking the resolver to re-pick it.
@@ -3294,7 +3292,7 @@ impl HeadlessCore {
                 (route.effort, route.address.model, support)
             }
             None => (
-                EffortRoute::unknown(),
+                EffortRoute::Unknown,
                 String::new(),
                 crate::effort::EffortSupport::Unknown,
             ),
@@ -3312,9 +3310,7 @@ impl HeadlessCore {
         let session = self.effort_session()?;
         let state = session.effort_state().await?;
         let (route, model, support) = self.effort_route_identity();
-        let next = route
-            .resolve(&model, state.selected, crate::effort::ResolveMode::Restored)
-            .map_err(|_| Fault::Invalid("effort resolution failed".into()))?;
+        let next = route.resolve_restored(&model, state.selected);
         Ok(crate::contracts::EffortStatus {
             state,
             support,
@@ -3356,13 +3352,11 @@ impl HeadlessCore {
     ) -> ResultOf<(Arc<Session>, crate::contracts::EffortChange)> {
         let session = self.effort_session()?;
         let (route, model, support) = self.effort_route_identity();
-        let resolved = route
-            .resolve(&model, choice, crate::effort::ResolveMode::Explicit)
-            .map_err(|error| {
-                Fault::Invalid(format!(
-                    "effort {choice} rejected: {error:?} (support {support:?})"
-                ))
-            })?;
+        let resolved = route.resolve_explicit(&model, choice).map_err(|error| {
+            Fault::Invalid(format!(
+                "effort {choice} rejected: {error:?} (support {support:?})"
+            ))
+        })?;
         let diagnostic = serde_json::json!({
             "model": model,
             "effective": resolved.effective,
@@ -4283,7 +4277,7 @@ mod tests {
                     reserve: 1_000,
                     framing: 100,
                 },
-                effort: EffortRoute::unknown(),
+                effort: EffortRoute::Unknown,
             }),
             model_alias: None,
             observe: Arc::new(|_, _| {}),

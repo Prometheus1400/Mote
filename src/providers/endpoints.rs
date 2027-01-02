@@ -628,10 +628,10 @@ impl Endpoints {
     /// Where the effort levels of `connection`'s models come from.
     pub fn effort_route(&self, connection: &str) -> EffortRoute {
         if connection == OPENCODE_GO_CONNECTION_ID {
-            return EffortRoute::opencode_go(self.go.clone());
+            return EffortRoute::OpenCodeGo(self.go.clone());
         }
         match self.get(connection) {
-            Some(endpoint) => EffortRoute::configured(Arc::clone(endpoint)),
+            Some(endpoint) => EffortRoute::Configured(Arc::clone(endpoint)),
             None => EffortRoute::for_connection(connection),
         }
     }

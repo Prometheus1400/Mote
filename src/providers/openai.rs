@@ -66,7 +66,7 @@ use crate::contracts::{
     Call, Definition, Entry, Message, ModelError, Preview, ProviderMetadata, ProviderReplay, Reply,
     Request, Source, Stop, ToolPreview, Usage,
 };
-use crate::effort::{EffortLevel, NativeEffort, capability};
+use crate::effort::{EffortLevel, NativeEffort};
 use crate::images;
 use crate::providers::{
     ConnectionKind, DecodeSession, EffortRoute, EncodedRequest, ProviderDecoder, RequestAuth,
@@ -170,8 +170,8 @@ pub(super) fn encode_body(
             json!(["reasoning.encrypted_content"]),
         );
     }
-    let route = EffortRoute::new(&resolved.provider, &resolved.kind);
-    let reasoning_supported = capability(&route.provider, route.protocol, &model)
+    let reasoning_supported = EffortRoute::new(&resolved.provider, &resolved.kind)
+        .built_in_support(&model)
         .levels()
         .is_some();
     if reasoning_effort.is_some_and(|effort| effort != "none")
