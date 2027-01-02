@@ -346,6 +346,10 @@ fn fresh_snapshot() -> Snapshot {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one terminal trace shows fresh geometry, draft typing, exactly one dashboard commit on submission and its placement on replay"
+)]
 async fn a_fresh_startup_adapts_and_moves_into_scrollback_with_the_first_prompt() {
     let fx = Fixture::new();
     let model = QueueModel::new();
@@ -701,6 +705,10 @@ async fn resumed_empty_session_never_shows_startup_and_keeps_normal_empty_compos
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "dismissal must stay latched in the same session through active work, host replacement and resize; a new fixture cannot show that continuity"
+)]
 async fn custom_startup_hook_overrides_bundled_and_latches_through_active_work_reload_and_resize() {
     let fx = Fixture::new();
     fx.write(

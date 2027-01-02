@@ -161,6 +161,10 @@ async fn drive(
     outcome
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the normal and retry cases share one read-edit-answer timeline whose gates tie dispatch, retry and completion assertions to store acknowledgements"
+)]
 async fn successful_turn(drop_preview: bool) {
     let dir = tempfile::tempdir().unwrap();
     let readme = dir.path().join("README.md");

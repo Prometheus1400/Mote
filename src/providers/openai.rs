@@ -938,62 +938,13 @@ impl OpenAiSession {
                 None
             }
             "response.function_call_arguments.delta" => {
-                let item_id = value
-                    .get("item_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                let output_index = value.get("output_index").and_then(Value::as_u64);
-                let index = self.fragment_for_delta(item_id.as_deref(), output_index);
-                if let Some(fragment) = self.fragments.get_mut(index)
-                    && let Some(delta) = value.get("delta").and_then(Value::as_str)
-                {
-                    fragment.args.push_str(delta);
-                    if let Some(name) = &fragment.name {
-                        emit(Preview::Tool(ToolPreview::new(name, &fragment.args)));
-                    }
-                }
+                self.append_call_arguments_delta(value, emit);
                 None
             }
-            "response.function_call_arguments.done" => {
-                let item_id = value
-                    .get("item_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                let output_index = value.get("output_index").and_then(Value::as_u64);
-                let index = self.fragment_for_delta(item_id.as_deref(), output_index);
-                let args = value.get("arguments").and_then(Value::as_str);
-                let name = value
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                if let Some(fragment) = self.fragments.get_mut(index) {
-                    if let Some(name) = name {
-                        if let Some(known) = &fragment.name {
-                            if *known != name {
-                                return Some(self.stop(malformed(
-                                    "inconsistent_call",
-                                    "call name changed during streaming",
-                                )));
-                            }
-                        } else {
-                            fragment.name = Some(name);
-                        }
-                    }
-                    if let Some(args) = args {
-                        if !fragment.args.is_empty() && fragment.args != args {
-                            return Some(self.stop(malformed(
-                                "inconsistent_call_arguments",
-                                "completed call arguments differ from streamed arguments",
-                            )));
-                        }
-                        if fragment.args.is_empty() {
-                            fragment.args = args.to_string();
-                        }
-                        fragment.final_args = Some(args.to_string());
-                    }
-                }
-                None
-            }
+            "response.function_call_arguments.done" => self
+                .finish_call_arguments(value)
+                .err()
+                .map(|error| self.stop(error)),
             "response.output_item.done" => {
                 if let Some(item) = value.get("item") {
                     if let Some(index) = value.get("output_index").and_then(Value::as_u64) {
@@ -1031,6 +982,64 @@ impl OpenAiSession {
             // and unknown events are informational only.
             _ => None,
         }
+    }
+
+    fn append_call_arguments_delta(&mut self, value: &Value, emit: &dyn Fn(Preview)) {
+        let item_id = value
+            .get("item_id")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let output_index = value.get("output_index").and_then(Value::as_u64);
+        let index = self.fragment_for_delta(item_id.as_deref(), output_index);
+        if let Some(fragment) = self.fragments.get_mut(index)
+            && let Some(delta) = value.get("delta").and_then(Value::as_str)
+        {
+            fragment.args.push_str(delta);
+            if let Some(name) = &fragment.name {
+                emit(Preview::Tool(ToolPreview::new(name, &fragment.args)));
+            }
+        }
+    }
+
+    fn finish_call_arguments(&mut self, value: &Value) -> Result<(), ModelError> {
+        let item_id = value
+            .get("item_id")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let output_index = value.get("output_index").and_then(Value::as_u64);
+        let index = self.fragment_for_delta(item_id.as_deref(), output_index);
+        let args = value.get("arguments").and_then(Value::as_str);
+        let name = value
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if let Some(fragment) = self.fragments.get_mut(index) {
+            if let Some(name) = name {
+                if let Some(known) = &fragment.name {
+                    if *known != name {
+                        return Err(malformed(
+                            "inconsistent_call",
+                            "call name changed during streaming",
+                        ));
+                    }
+                } else {
+                    fragment.name = Some(name);
+                }
+            }
+            if let Some(args) = args {
+                if !fragment.args.is_empty() && fragment.args != args {
+                    return Err(malformed(
+                        "inconsistent_call_arguments",
+                        "completed call arguments differ from streamed arguments",
+                    ));
+                }
+                if fragment.args.is_empty() {
+                    fragment.args = args.to_string();
+                }
+                fragment.final_args = Some(args.to_string());
+            }
+        }
+        Ok(())
     }
 
     fn fragment_for_delta(&mut self, item_id: Option<&str>, output_index: Option<u64>) -> usize {
@@ -1247,127 +1256,18 @@ impl OpenAiSession {
                 }
                 Some("message") => {
                     seen_visible_output = true;
-                    // An explicitly incomplete message, a message
-                    // with no content, or a malformed content part
-                    // rejects the whole completion -- including any
-                    // call item already collected -- rather than
-                    // dispatching a partial reply.
-                    if let Some(status) = item.get("status")
-                        && status.as_str() != Some("completed")
-                    {
-                        return self.stop(malformed(
-                            "malformed_completion",
-                            "completed response carries a message item that is not completed",
-                        ));
-                    }
-                    let Some(content) = item.get("content") else {
-                        return self.stop(malformed(
-                            "malformed_completion",
-                            "completed message carries no content",
-                        ));
-                    };
-                    let Some(parts) = content.as_array() else {
-                        return self.stop(malformed(
-                            "malformed_completion",
-                            "completed message content is not an array",
-                        ));
-                    };
-                    for part in parts {
-                        if !part.is_object() {
-                            return self.stop(malformed(
-                                "malformed_completion",
-                                "completed message part is not an object",
-                            ));
-                        }
-                        match part.get("type").and_then(Value::as_str) {
-                            Some("output_text") => {
-                                let Some(part_text) = part.get("text").and_then(Value::as_str)
-                                else {
-                                    return self.stop(malformed(
-                                        "malformed_completion",
-                                        "completed text part carries no text",
-                                    ));
-                                };
-                                text.push_str(part_text);
-                                let cited = part.get("annotations").and_then(Value::as_array);
-                                for citation in cited.into_iter().flatten() {
-                                    if citation.get("type").and_then(Value::as_str)
-                                        == Some("url_citation")
-                                    {
-                                        Source::collect(&mut sources, citation);
-                                    }
-                                }
-                            }
-                            Some("refusal") => {
-                                return self.stop(malformed(
-                                    "content_refusal",
-                                    "provider refused part of the response",
-                                ));
-                            }
-                            Some(_) => {
-                                return self.stop(malformed(
-                                    "malformed_completion",
-                                    "completed message carries an unknown content part",
-                                ));
-                            }
-                            None => {
-                                return self.stop(malformed(
-                                    "malformed_completion",
-                                    "completed message part carries no type",
-                                ));
-                            }
-                        }
+                    // A malformed message rejects the whole completion, including
+                    // any call item already collected.
+                    if let Err(error) = collect_completed_message(item, &mut text, &mut sources) {
+                        return self.stop(error);
                     }
                 }
                 Some("function_call") => {
                     seen_visible_output = true;
-                    if let Some(status) = item.get("status")
-                        && status.as_str() != Some("completed")
-                    {
-                        return self.stop(malformed(
-                            "incomplete_call_item",
-                            "completed response carries a call item that is not completed",
-                        ));
+                    match parse_completed_call(item, index) {
+                        Ok(call) => final_calls.push(call),
+                        Err(error) => return self.stop(error),
                     }
-                    let Some(args) = item
-                        .get("arguments")
-                        .and_then(Value::as_str)
-                        .filter(|args| !args.is_empty())
-                    else {
-                        return self.stop(malformed(
-                            "malformed_call_arguments",
-                            "completed call arguments are missing, empty, or not a string",
-                        ));
-                    };
-                    let Some(call_id) = item
-                        .get("call_id")
-                        .and_then(Value::as_str)
-                        .filter(|id| !id.is_empty())
-                    else {
-                        return self.stop(malformed(
-                            "malformed_completion",
-                            "completed call is missing its call id",
-                        ));
-                    };
-                    let Some(name) = item
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .filter(|name| !name.is_empty())
-                    else {
-                        return self.stop(malformed(
-                            "malformed_completion",
-                            "completed call is missing its name",
-                        ));
-                    };
-                    final_calls.push(FinalCall {
-                        call: Call {
-                            id: call_id.to_string(),
-                            name: name.to_string(),
-                            args: args.to_string(),
-                        },
-                        item_id: item.get("id").and_then(Value::as_str).map(str::to_string),
-                        index,
-                    });
                 }
                 // An item with no type, or a tool-shaped item this
                 // adapter does not execute, is malformed tool output:
@@ -1457,10 +1357,131 @@ impl OpenAiSession {
     }
 }
 
+fn collect_completed_message(
+    item: &Value,
+    text: &mut String,
+    sources: &mut Vec<Source>,
+) -> Result<(), ModelError> {
+    if let Some(status) = item.get("status")
+        && status.as_str() != Some("completed")
+    {
+        return Err(malformed(
+            "malformed_completion",
+            "completed response carries a message item that is not completed",
+        ));
+    }
+    let Some(content) = item.get("content") else {
+        return Err(malformed(
+            "malformed_completion",
+            "completed message carries no content",
+        ));
+    };
+    let Some(parts) = content.as_array() else {
+        return Err(malformed(
+            "malformed_completion",
+            "completed message content is not an array",
+        ));
+    };
+    for part in parts {
+        if !part.is_object() {
+            return Err(malformed(
+                "malformed_completion",
+                "completed message part is not an object",
+            ));
+        }
+        match part.get("type").and_then(Value::as_str) {
+            Some("output_text") => {
+                let Some(part_text) = part.get("text").and_then(Value::as_str) else {
+                    return Err(malformed(
+                        "malformed_completion",
+                        "completed text part carries no text",
+                    ));
+                };
+                text.push_str(part_text);
+                let cited = part.get("annotations").and_then(Value::as_array);
+                for citation in cited.into_iter().flatten() {
+                    if citation.get("type").and_then(Value::as_str) == Some("url_citation") {
+                        Source::collect(sources, citation);
+                    }
+                }
+            }
+            Some("refusal") => {
+                return Err(malformed(
+                    "content_refusal",
+                    "provider refused part of the response",
+                ));
+            }
+            Some(_) => {
+                return Err(malformed(
+                    "malformed_completion",
+                    "completed message carries an unknown content part",
+                ));
+            }
+            None => {
+                return Err(malformed(
+                    "malformed_completion",
+                    "completed message part carries no type",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 struct FinalCall {
     call: Call,
     item_id: Option<String>,
     index: usize,
+}
+
+fn parse_completed_call(item: &Value, index: usize) -> Result<FinalCall, ModelError> {
+    if let Some(status) = item.get("status")
+        && status.as_str() != Some("completed")
+    {
+        return Err(malformed(
+            "incomplete_call_item",
+            "completed response carries a call item that is not completed",
+        ));
+    }
+    let Some(args) = item
+        .get("arguments")
+        .and_then(Value::as_str)
+        .filter(|args| !args.is_empty())
+    else {
+        return Err(malformed(
+            "malformed_call_arguments",
+            "completed call arguments are missing, empty, or not a string",
+        ));
+    };
+    let Some(call_id) = item
+        .get("call_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    else {
+        return Err(malformed(
+            "malformed_completion",
+            "completed call is missing its call id",
+        ));
+    };
+    let Some(name) = item
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+    else {
+        return Err(malformed(
+            "malformed_completion",
+            "completed call is missing its name",
+        ));
+    };
+    Ok(FinalCall {
+        call: Call {
+            id: call_id.to_string(),
+            name: name.to_string(),
+            args: args.to_string(),
+        },
+        item_id: item.get("id").and_then(Value::as_str).map(str::to_string),
+        index,
+    })
 }
 
 /// A completion must match every streamed call on identity, position, name and arguments.

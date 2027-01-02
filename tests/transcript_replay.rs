@@ -700,6 +700,10 @@ async fn replay_spaces_prose_calls_prose_and_the_composer_at_both_widths() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "both widths must show the same held group before later prose can change its spacing or the gap above the composer"
+)]
 async fn live_held_group_spacing_and_composer_gap_at_both_widths() {
     let fx = Fixture::new();
     prepare_acceptance_workspace(&fx);

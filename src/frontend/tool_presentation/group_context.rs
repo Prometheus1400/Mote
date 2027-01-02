@@ -112,16 +112,18 @@ fn group_call_context_raw(tool: &ToolPresentation, limits: &PresentationLimits) 
     .map(bounded_path)
     .unwrap_or_default();
 
-    let (command, code) = match &tool.input {
+    let (command, code, code_lines) = match &tool.input {
         ToolInput::Shell { command } => (
             truncate_field(command.as_deref().unwrap_or(""), field_limit),
             String::new(),
+            0,
         ),
         ToolInput::CodeMode { code } => (
             String::new(),
             truncate_field(code.as_deref().unwrap_or(""), field_limit),
+            code.as_deref().map_or(0, line_count),
         ),
-        _ => (String::new(), String::new()),
+        _ => (String::new(), String::new(), 0),
     };
     // Display context only: escape sequences never reach Lua or the highlighter.
     let command = strip_escape_sequences(&command).into_owned();
@@ -202,38 +204,8 @@ fn group_call_context_raw(tool: &ToolPresentation, limits: &PresentationLimits) 
         .is_some_and(|bounded| bounded.truncated)
         || recorded_omitted_bytes.is_some();
 
-    let code_lines = match &tool.input {
-        ToolInput::CodeMode { code: Some(code) } => line_count(code),
-        _ => 0,
-    };
-    let (added, removed, more, diff) = match &summary.detail {
-        ToolSummaryDetail::Edit {
-            path,
-            additions,
-            removals,
-            rows,
-            omitted_diff_rows,
-            ..
-        } => (
-            *additions,
-            *removals,
-            *omitted_diff_rows,
-            highlight_diff_rows(path.as_deref(), rows),
-        ),
-        _ => match &tool.input {
-            ToolInput::Write { path, content } => {
-                let content = content.as_deref();
-                let added = content.map(line_count).unwrap_or(0);
-                let rows = content
-                    .map(|content| write_diff_rows(path.as_deref(), content, limits.max_diff_rows))
-                    .unwrap_or_default();
-                (added, 0, added.saturating_sub(rows.len()), rows)
-            }
-            _ => (0, 0, 0, Vec::new()),
-        },
-    };
-
-    let diff_rows = diff.len() + more;
+    let (added, removed, more, diff) =
+        group_diff(&tool.input, &summary.detail, limits.max_diff_rows);
     let children_count = tool.children.len();
     let children_failed = tool
         .children
@@ -309,7 +281,7 @@ fn group_call_context_raw(tool: &ToolPresentation, limits: &PresentationLimits) 
         "added": added,
         "removed": removed,
         "more": more,
-        "diff_rows": diff_rows,
+        "diff_rows": diff.len() + more,
         "diff": diff,
         "code_lines": code_lines,
         "command_spans": command_spans,
@@ -321,6 +293,39 @@ fn group_call_context_raw(tool: &ToolPresentation, limits: &PresentationLimits) 
         object.insert("exit".to_string(), Value::String(exit));
     }
     context
+}
+
+fn group_diff(
+    input: &ToolInput,
+    detail: &ToolSummaryDetail,
+    max_rows: usize,
+) -> (usize, usize, usize, Vec<GroupDiffRow>) {
+    match detail {
+        ToolSummaryDetail::Edit {
+            path,
+            additions,
+            removals,
+            rows,
+            omitted_diff_rows,
+            ..
+        } => (
+            *additions,
+            *removals,
+            *omitted_diff_rows,
+            highlight_diff_rows(path.as_deref(), rows),
+        ),
+        _ => match input {
+            ToolInput::Write { path, content } => {
+                let content = content.as_deref();
+                let added = content.map(line_count).unwrap_or(0);
+                let rows = content
+                    .map(|content| write_diff_rows(path.as_deref(), content, max_rows))
+                    .unwrap_or_default();
+                (added, 0, added.saturating_sub(rows.len()), rows)
+            }
+            _ => (0, 0, 0, Vec::new()),
+        },
+    }
 }
 
 fn line_count(text: &str) -> usize {

@@ -898,26 +898,8 @@ impl ModelPicker {
         for (group, header_row) in groups.iter().zip(group_rows) {
             let entries = &group.entries;
             if (scroll..end).contains(&header_row) {
-                let first = entries[0].1;
-                let mut header_spans = vec![
-                    Span::new("▸ ", Token::from(presentation.tokens.group)),
-                    Span::new(
-                        sanitize_text(&first.provider),
-                        Token::from(presentation.tokens.provider),
-                    ),
-                ];
-                if let Some(account) = &first.account_label {
-                    header_spans.push(Span::new(
-                        " · ",
-                        Token::from(presentation.tokens.connection),
-                    ));
-                    header_spans.push(Span::new(
-                        sanitize_text(account),
-                        Token::from(presentation.tokens.account),
-                    ));
-                }
                 let header_spans = highlight_spans(
-                    header_spans,
+                    model_group_spans(entries[0].1, presentation),
                     &terms,
                     presentation.tokens.highlight,
                     highlight_attrs,
@@ -930,80 +912,8 @@ impl ModelPicker {
                     continue;
                 }
                 let selected = *visible_index == self.selected_index();
-                let marker = if selected {
-                    &presentation.marker_selected
-                } else {
-                    &presentation.marker_unselected
-                };
-                let marker_token = if selected {
-                    presentation.tokens.marker_selected
-                } else {
-                    presentation.tokens.marker_unselected
-                };
-                let mut spans = vec![
-                    Span::new(
-                        format!("{} ", sanitize_text(marker)),
-                        Token::from(marker_token),
-                    ),
-                    Span::new(
-                        sanitize_text(&entry.key.model),
-                        Token::from(presentation.tokens.name(selected, entry.available)),
-                    ),
-                    Span::new(" — ", Token::from(presentation.tokens.connection)),
-                    Span::new(
-                        sanitize_text(&entry.provider),
-                        Token::from(presentation.tokens.provider),
-                    ),
-                ];
-                if let Some(account) = &entry.account_label {
-                    spans.push(Span::new(
-                        " · ",
-                        Token::from(presentation.tokens.connection),
-                    ));
-                    spans.push(Span::new(
-                        sanitize_text(account),
-                        Token::from(presentation.tokens.account),
-                    ));
-                }
-                if entry.key.connection != entry.provider {
-                    spans.push(Span::new(
-                        " · ",
-                        Token::from(presentation.tokens.connection),
-                    ));
-                    spans.push(Span::new(
-                        sanitize_text(&entry.key.connection),
-                        Token::from(presentation.tokens.connection),
-                    ));
-                }
-                if entry.available {
-                    spans.push(Span::new(
-                        " [available]",
-                        Token::from(presentation.tokens.state),
-                    ));
-                }
-                if self.current_model.as_ref() == Some(&entry.key) {
-                    spans.push(Span::new(
-                        format!(" {} current", sanitize_text(&presentation.marker_current)),
-                        Token::from(presentation.tokens.badge_current),
-                    ));
-                }
-                if self.default_model.as_ref() == Some(&entry.key) {
-                    spans.push(Span::new(
-                        format!(" {} default", sanitize_text(&presentation.marker_default)),
-                        Token::from(presentation.tokens.badge_default),
-                    ));
-                }
-                if !entry.available {
-                    spans.push(Span::new(
-                        format!(
-                            " {} unavailable",
-                            sanitize_text(&presentation.marker_unavailable)
-                        ),
-                        Token::from(presentation.tokens.badge_unavailable),
-                    ));
-                }
                 let spans = highlight_spans(
-                    spans,
+                    self.model_entry_spans(entry, selected, presentation),
                     &terms,
                     presentation.tokens.highlight,
                     highlight_attrs,
@@ -1021,6 +931,108 @@ impl ModelPicker {
             scroll,
         }
     }
+
+    fn model_entry_spans(
+        &self,
+        entry: &ModelEntry,
+        selected: bool,
+        presentation: &PickerPresentation,
+    ) -> Vec<Span> {
+        let marker = if selected {
+            &presentation.marker_selected
+        } else {
+            &presentation.marker_unselected
+        };
+        let marker_token = if selected {
+            presentation.tokens.marker_selected
+        } else {
+            presentation.tokens.marker_unselected
+        };
+        let mut spans = vec![
+            Span::new(
+                format!("{} ", sanitize_text(marker)),
+                Token::from(marker_token),
+            ),
+            Span::new(
+                sanitize_text(&entry.key.model),
+                Token::from(presentation.tokens.name(selected, entry.available)),
+            ),
+            Span::new(" — ", Token::from(presentation.tokens.connection)),
+            Span::new(
+                sanitize_text(&entry.provider),
+                Token::from(presentation.tokens.provider),
+            ),
+        ];
+        if let Some(account) = &entry.account_label {
+            spans.push(Span::new(
+                " · ",
+                Token::from(presentation.tokens.connection),
+            ));
+            spans.push(Span::new(
+                sanitize_text(account),
+                Token::from(presentation.tokens.account),
+            ));
+        }
+        if entry.key.connection != entry.provider {
+            spans.push(Span::new(
+                " · ",
+                Token::from(presentation.tokens.connection),
+            ));
+            spans.push(Span::new(
+                sanitize_text(&entry.key.connection),
+                Token::from(presentation.tokens.connection),
+            ));
+        }
+        if entry.available {
+            spans.push(Span::new(
+                " [available]",
+                Token::from(presentation.tokens.state),
+            ));
+        }
+        if self.current_model.as_ref() == Some(&entry.key) {
+            spans.push(Span::new(
+                format!(" {} current", sanitize_text(&presentation.marker_current)),
+                Token::from(presentation.tokens.badge_current),
+            ));
+        }
+        if self.default_model.as_ref() == Some(&entry.key) {
+            spans.push(Span::new(
+                format!(" {} default", sanitize_text(&presentation.marker_default)),
+                Token::from(presentation.tokens.badge_default),
+            ));
+        }
+        if !entry.available {
+            spans.push(Span::new(
+                format!(
+                    " {} unavailable",
+                    sanitize_text(&presentation.marker_unavailable)
+                ),
+                Token::from(presentation.tokens.badge_unavailable),
+            ));
+        }
+        spans
+    }
+}
+
+fn model_group_spans(first: &ModelEntry, presentation: &PickerPresentation) -> Vec<Span> {
+    let mut spans = vec![
+        Span::new("▸ ", Token::from(presentation.tokens.group)),
+        Span::new(
+            sanitize_text(&first.provider),
+            Token::from(presentation.tokens.provider),
+        ),
+    ];
+    if let Some(account) = &first.account_label {
+        spans.push(Span::new(
+            " · ",
+            Token::from(presentation.tokens.connection),
+        ));
+        spans.push(Span::new(
+            sanitize_text(account),
+            Token::from(presentation.tokens.account),
+        ));
+    }
+    spans
 }
 
 pub(super) fn truncate_tail(text: &str, width: usize) -> String {

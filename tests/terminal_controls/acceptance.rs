@@ -737,6 +737,10 @@ fn gated_headless(fx: &Fixture, model: Arc<QueueModel>) -> Arc<PersistentHeadles
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the trace and saved records from one held turn distinguish redraw-only ticks, interrupt-time commits and recovery without replaying calls"
+)]
 async fn terminal_interrupt_resumes_without_replay_and_ticks_commit_nothing() {
     let fx = Fixture::new();
     fx.write("work/README.md", TYPO_CONTENT);

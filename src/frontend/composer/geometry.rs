@@ -39,6 +39,10 @@ pub(super) enum LayoutPurpose {
 impl ComposerLayout {
     /// Produce only the geometry projections needed by this consumer, in one
     /// grapheme walk. Painting and editor navigation retain their own widths.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one grapheme walk advances separate paint and navigation projections while accounting for the extra caret row at newlines and at the end of the draft"
+    )]
     pub(super) fn new(
         draft: &str,
         content_width: usize,

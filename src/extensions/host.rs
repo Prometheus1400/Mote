@@ -2090,6 +2090,10 @@ impl Shared {
             .insert((owner.to_string(), export.to_string()), value);
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one ordered publication pass ties callback insertion to registration precedence and revision updates before marking the owner committed"
+    )]
     fn apply_pending(&self, owner: &str, pending: PendingRegs) {
         for (name, value) in pending.exports {
             self.exports
@@ -3388,6 +3392,265 @@ enum HomeSource {
     Explicit(Option<PathBuf>),
 }
 
+fn install_history_bindings(lua: &Lua, history: &Table, ctx: &Arc<PluginCtx>) -> mlua::Result<()> {
+    prompts::install(lua, history, ctx)?;
+    {
+        let c = ctx.clone();
+        history.raw_set(
+            "bound",
+            lua.create_function(move |lua, ()| {
+                Ok(c.shared
+                    .services_for(lua)
+                    .and_then(|services| services.history.clone())
+                    .map(|view| view.bound())
+                    .unwrap_or(0))
+            })?,
+        )?;
+    }
+    history.raw_set(
+        "boundaries",
+        lua.create_function(move |lua, records: Value| {
+            let json = lua_to_json(&records).map_err(runtime_err)?;
+            let data: Vec<RecordData> = serde_json::from_value(json)
+                .map_err(|error| runtime_err(format!("invalid history records: {error}")))?;
+            let records: Vec<crate::contracts::Record> = data.into_iter().map(Into::into).collect();
+            let bounds = crate::store::history_boundaries(&records);
+            json_to_lua(
+                lua,
+                &serde_json::to_value(bounds).unwrap_or(JsonValue::Array(vec![])),
+            )
+        })?,
+    )?;
+    {
+        let c = ctx.clone();
+        history.raw_set(
+            "read",
+            lua.create_async_function(move |lua: Lua, (first, last): (u64, u64)| {
+                let c = c.clone();
+                async move {
+                    let services = services_or_err(&c.shared, &lua)?;
+                    services.cancel.check().map_err(fault_err)?;
+                    let view = services
+                        .history
+                        .clone()
+                        .ok_or_else(|| runtime_err("no history view in this callback"))?;
+                    let records = view
+                        .read(first, last)
+                        .await
+                        .map_err(fault_in("history.read"))?;
+                    let data: Vec<RecordData> = records.iter().map(RecordData::from).collect();
+                    json_to_lua(
+                        &lua,
+                        &serde_json::to_value(&data).unwrap_or(JsonValue::Array(vec![])),
+                    )
+                }
+            })?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        history.raw_set(
+            "latest",
+            lua.create_async_function(move |lua: Lua, (owner, key): (String, String)| {
+                let c = c.clone();
+                async move {
+                    let services = services_or_err(&c.shared, &lua)?;
+                    services.cancel.check().map_err(fault_err)?;
+                    let view = services
+                        .history
+                        .clone()
+                        .ok_or_else(|| runtime_err("no history view in this callback"))?;
+                    let latest = view
+                        .latest(&owner, &key)
+                        .await
+                        .map_err(fault_in("history.latest"))?;
+                    match latest {
+                        Some(record) => {
+                            let data = RecordData::from(&record);
+                            json_to_lua(
+                                &lua,
+                                &serde_json::to_value(&data).unwrap_or(JsonValue::Null),
+                            )
+                        }
+                        None => Ok(Value::Nil),
+                    }
+                }
+            })?,
+        )?;
+    }
+    {
+        let c = ctx.clone();
+        history.raw_set(
+            "record_extension",
+            lua.create_async_function(move |lua: Lua, (kind, payload): (String, Value)| {
+                let c = c.clone();
+                async move {
+                    let services = services_or_err(&c.shared, &lua)?;
+                    services.cancel.check().map_err(fault_err)?;
+                    let appender = services
+                        .appender
+                        .clone()
+                        .ok_or_else(|| runtime_err("no appender in this callback"))?;
+                    let payload = lua_to_json(&payload).map_err(runtime_err)?;
+                    let pos = appender
+                        .append(Entry::Extension(ExtensionEntry {
+                            owner: c.owner.clone(),
+                            kind,
+                            payload,
+                        }))
+                        .await
+                        .map_err(fault_in("record_extension"))?;
+                    Ok(Value::Integer(pos as i64))
+                }
+            })?,
+        )?;
+    }
+
+    Ok(())
+}
+
+fn install_model_bindings(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Result<()> {
+    let model_table = lua.create_table()?;
+    let c = ctx.clone();
+    model_table.raw_set(
+        "request",
+        lua.create_async_function(move |lua: Lua, value: Value| {
+            let c = c.clone();
+            async move {
+                let services = services_or_err(&c.shared, &lua)?;
+                services.cancel.check().map_err(fault_err)?;
+                let direct = services
+                    .direct_model
+                    .clone()
+                    .ok_or_else(|| runtime_err("no direct model in this callback"))?;
+                let object = lua_to_json(&value).map_err(runtime_err)?;
+                let model = object
+                    .get("model")
+                    .and_then(JsonValue::as_str)
+                    .map(str::to_string);
+                let input_json = object.get("input").cloned().unwrap_or(json!([]));
+                let input: Vec<MessageData> = serde_json::from_value(json_as_array(input_json))
+                    .map_err(|err| {
+                        runtime_err(format!("model.request input is not MessageData: {err}"))
+                    })?;
+                let tools: Vec<Definition> = match object.get("tools") {
+                    Some(raw) => {
+                        serde_json::from_value(json_as_array(raw.clone())).map_err(|err| {
+                            runtime_err(format!("model.request tools invalid: {err}"))
+                        })?
+                    }
+                    None => Vec::new(),
+                };
+                // Optional explicit effort. Omitted inherits the session
+                // choice for the active target; it never changes the session.
+                let effort = match object.get("effort") {
+                    None | Some(JsonValue::Null) => None,
+                    Some(JsonValue::String(text)) => {
+                        Some(parse_effort_choice(text).map_err(runtime_err)?)
+                    }
+                    Some(_) => {
+                        return Err(runtime_err("model.request effort must be a string"));
+                    }
+                };
+                let web_search = match object.get("web_search") {
+                    None | Some(JsonValue::Null) => false,
+                    Some(JsonValue::Bool(on)) => *on,
+                    Some(_) => {
+                        return Err(runtime_err("model.request web_search must be a boolean"));
+                    }
+                };
+                let reply = direct
+                    .request(
+                        DirectRequest {
+                            web_search,
+                            model,
+                            effort,
+                            input: input
+                                .into_iter()
+                                .map(crate::contracts::Message::from)
+                                .collect(),
+                            tools,
+                        },
+                        services.cancel.clone(),
+                    )
+                    .await
+                    .map_err(fault_in("model.request"))?;
+                let data = ReplyData::from(&reply);
+                json_to_lua(
+                    &lua,
+                    &serde_json::to_value(&data).unwrap_or(JsonValue::Null),
+                )
+            }
+        })?,
+    )?;
+    models::install(lua, &model_table, ctx)?;
+    mote.raw_set("model", model_table)
+}
+
+// Effort is session-scoped; none of these bindings saves a default.
+fn install_effort_bindings(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Result<()> {
+    let effort_table = lua.create_table()?;
+    let c = ctx.clone();
+    effort_table.raw_set(
+        "get",
+        lua.create_async_function(move |lua: Lua, ()| {
+            let c = c.clone();
+            async move {
+                let services = services_or_err(&c.shared, &lua)?;
+                services.cancel.check().map_err(fault_err)?;
+                let control = services
+                    .effort
+                    .clone()
+                    .ok_or_else(|| runtime_err("no effort control in this callback"))?;
+                let status = control.status().await.map_err(fault_err)?;
+                json_to_lua(&lua, &effort_status_json(&status))
+            }
+        })?,
+    )?;
+    let c = ctx.clone();
+    effort_table.raw_set(
+        "set",
+        lua.create_async_function(move |lua: Lua, choice: String| {
+            let c = c.clone();
+            async move {
+                let services = services_or_err(&c.shared, &lua)?;
+                services.cancel.check().map_err(fault_err)?;
+                let control = services
+                    .effort
+                    .clone()
+                    .ok_or_else(|| runtime_err("no effort control in this callback"))?;
+                let choice = parse_effort_choice(&choice).map_err(runtime_err)?;
+                let change = control.set(choice).await.map_err(fault_err)?;
+                Ok(Value::Boolean(matches!(
+                    change,
+                    crate::contracts::EffortChange::Recorded(_)
+                )))
+            }
+        })?,
+    )?;
+    let c = ctx.clone();
+    effort_table.raw_set(
+        "cycle",
+        lua.create_async_function(move |lua: Lua, ()| {
+            let c = c.clone();
+            async move {
+                let services = services_or_err(&c.shared, &lua)?;
+                services.cancel.check().map_err(fault_err)?;
+                let control = services
+                    .effort
+                    .clone()
+                    .ok_or_else(|| runtime_err("no effort control in this callback"))?;
+                let change = control.cycle().await.map_err(fault_err)?;
+                Ok(Value::Boolean(matches!(
+                    change,
+                    crate::contracts::EffortChange::Recorded(_)
+                )))
+            }
+        })?,
+    )?;
+    mote.raw_set("effort", effort_table)
+}
+
 fn make_mote_table(
     lua: &Lua,
     ctx: &Arc<PluginCtx>,
@@ -3497,263 +3760,10 @@ fn make_mote_table(
                 Ok(estimator.message(&message))
             })?,
         )?;
-        prompts::install(lua, &history, ctx)?;
-        {
-            let c = ctx.clone();
-            history.raw_set(
-                "bound",
-                lua.create_function(move |lua, ()| {
-                    Ok(c.shared
-                        .services_for(lua)
-                        .and_then(|services| services.history.clone())
-                        .map(|view| view.bound())
-                        .unwrap_or(0))
-                })?,
-            )?;
-        }
-        history.raw_set(
-            "boundaries",
-            lua.create_function(move |lua, records: Value| {
-                let json = lua_to_json(&records).map_err(runtime_err)?;
-                let data: Vec<RecordData> = serde_json::from_value(json)
-                    .map_err(|error| runtime_err(format!("invalid history records: {error}")))?;
-                let records: Vec<crate::contracts::Record> =
-                    data.into_iter().map(Into::into).collect();
-                let bounds = crate::store::history_boundaries(&records);
-                json_to_lua(
-                    lua,
-                    &serde_json::to_value(bounds).unwrap_or(JsonValue::Array(vec![])),
-                )
-            })?,
-        )?;
-        {
-            let c = ctx.clone();
-            history.raw_set(
-                "read",
-                lua.create_async_function(move |lua: Lua, (first, last): (u64, u64)| {
-                    let c = c.clone();
-                    async move {
-                        let services = services_or_err(&c.shared, &lua)?;
-                        services.cancel.check().map_err(fault_err)?;
-                        let view = services
-                            .history
-                            .clone()
-                            .ok_or_else(|| runtime_err("no history view in this callback"))?;
-                        let records = view
-                            .read(first, last)
-                            .await
-                            .map_err(fault_in("history.read"))?;
-                        let data: Vec<RecordData> = records.iter().map(RecordData::from).collect();
-                        json_to_lua(
-                            &lua,
-                            &serde_json::to_value(&data).unwrap_or(JsonValue::Array(vec![])),
-                        )
-                    }
-                })?,
-            )?;
-        }
-        {
-            let c = ctx.clone();
-            history.raw_set(
-                "latest",
-                lua.create_async_function(move |lua: Lua, (owner, key): (String, String)| {
-                    let c = c.clone();
-                    async move {
-                        let services = services_or_err(&c.shared, &lua)?;
-                        services.cancel.check().map_err(fault_err)?;
-                        let view = services
-                            .history
-                            .clone()
-                            .ok_or_else(|| runtime_err("no history view in this callback"))?;
-                        let latest = view
-                            .latest(&owner, &key)
-                            .await
-                            .map_err(fault_in("history.latest"))?;
-                        match latest {
-                            Some(record) => {
-                                let data = RecordData::from(&record);
-                                json_to_lua(
-                                    &lua,
-                                    &serde_json::to_value(&data).unwrap_or(JsonValue::Null),
-                                )
-                            }
-                            None => Ok(Value::Nil),
-                        }
-                    }
-                })?,
-            )?;
-        }
     }
-    {
-        let c = ctx.clone();
-        history.raw_set(
-            "record_extension",
-            lua.create_async_function(move |lua: Lua, (kind, payload): (String, Value)| {
-                let c = c.clone();
-                async move {
-                    let services = services_or_err(&c.shared, &lua)?;
-                    services.cancel.check().map_err(fault_err)?;
-                    let appender = services
-                        .appender
-                        .clone()
-                        .ok_or_else(|| runtime_err("no appender in this callback"))?;
-                    let payload = lua_to_json(&payload).map_err(runtime_err)?;
-                    let pos = appender
-                        .append(Entry::Extension(ExtensionEntry {
-                            owner: c.owner.clone(),
-                            kind,
-                            payload,
-                        }))
-                        .await
-                        .map_err(fault_in("record_extension"))?;
-                    Ok(Value::Integer(pos as i64))
-                }
-            })?,
-        )?;
-    }
-
-    // --- direct model ---
-    {
-        let model_table = lua.create_table()?;
-        let c = ctx.clone();
-        model_table.raw_set(
-            "request",
-            lua.create_async_function(move |lua: Lua, value: Value| {
-                let c = c.clone();
-                async move {
-                    let services = services_or_err(&c.shared, &lua)?;
-                    services.cancel.check().map_err(fault_err)?;
-                    let direct = services
-                        .direct_model
-                        .clone()
-                        .ok_or_else(|| runtime_err("no direct model in this callback"))?;
-                    let object = lua_to_json(&value).map_err(runtime_err)?;
-                    let model = object
-                        .get("model")
-                        .and_then(JsonValue::as_str)
-                        .map(str::to_string);
-                    let input_json = object.get("input").cloned().unwrap_or(json!([]));
-                    let input: Vec<MessageData> = serde_json::from_value(json_as_array(input_json))
-                        .map_err(|err| {
-                            runtime_err(format!("model.request input is not MessageData: {err}"))
-                        })?;
-                    let tools: Vec<Definition> = match object.get("tools") {
-                        Some(raw) => {
-                            serde_json::from_value(json_as_array(raw.clone())).map_err(|err| {
-                                runtime_err(format!("model.request tools invalid: {err}"))
-                            })?
-                        }
-                        None => Vec::new(),
-                    };
-                    // Optional explicit effort. Omitted inherits the session
-                    // choice for the active target; it never changes the session.
-                    let effort = match object.get("effort") {
-                        None | Some(JsonValue::Null) => None,
-                        Some(JsonValue::String(text)) => {
-                            Some(parse_effort_choice(text).map_err(runtime_err)?)
-                        }
-                        Some(_) => {
-                            return Err(runtime_err("model.request effort must be a string"));
-                        }
-                    };
-                    let web_search = match object.get("web_search") {
-                        None | Some(JsonValue::Null) => false,
-                        Some(JsonValue::Bool(on)) => *on,
-                        Some(_) => {
-                            return Err(runtime_err("model.request web_search must be a boolean"));
-                        }
-                    };
-                    let reply = direct
-                        .request(
-                            DirectRequest {
-                                web_search,
-                                model,
-                                effort,
-                                input: input
-                                    .into_iter()
-                                    .map(crate::contracts::Message::from)
-                                    .collect(),
-                                tools,
-                            },
-                            services.cancel.clone(),
-                        )
-                        .await
-                        .map_err(fault_in("model.request"))?;
-                    let data = ReplyData::from(&reply);
-                    json_to_lua(
-                        &lua,
-                        &serde_json::to_value(&data).unwrap_or(JsonValue::Null),
-                    )
-                }
-            })?,
-        )?;
-        models::install(lua, &model_table, ctx)?;
-        mote.raw_set("model", model_table)?;
-    }
-
-    // --- effort: session-scoped, never saves a default ---
-    {
-        let effort_table = lua.create_table()?;
-        let c = ctx.clone();
-        effort_table.raw_set(
-            "get",
-            lua.create_async_function(move |lua: Lua, ()| {
-                let c = c.clone();
-                async move {
-                    let services = services_or_err(&c.shared, &lua)?;
-                    services.cancel.check().map_err(fault_err)?;
-                    let control = services
-                        .effort
-                        .clone()
-                        .ok_or_else(|| runtime_err("no effort control in this callback"))?;
-                    let status = control.status().await.map_err(fault_err)?;
-                    json_to_lua(&lua, &effort_status_json(&status))
-                }
-            })?,
-        )?;
-        let c = ctx.clone();
-        effort_table.raw_set(
-            "set",
-            lua.create_async_function(move |lua: Lua, choice: String| {
-                let c = c.clone();
-                async move {
-                    let services = services_or_err(&c.shared, &lua)?;
-                    services.cancel.check().map_err(fault_err)?;
-                    let control = services
-                        .effort
-                        .clone()
-                        .ok_or_else(|| runtime_err("no effort control in this callback"))?;
-                    let choice = parse_effort_choice(&choice).map_err(runtime_err)?;
-                    let change = control.set(choice).await.map_err(fault_err)?;
-                    Ok(Value::Boolean(matches!(
-                        change,
-                        crate::contracts::EffortChange::Recorded(_)
-                    )))
-                }
-            })?,
-        )?;
-        let c = ctx.clone();
-        effort_table.raw_set(
-            "cycle",
-            lua.create_async_function(move |lua: Lua, ()| {
-                let c = c.clone();
-                async move {
-                    let services = services_or_err(&c.shared, &lua)?;
-                    services.cancel.check().map_err(fault_err)?;
-                    let control = services
-                        .effort
-                        .clone()
-                        .ok_or_else(|| runtime_err("no effort control in this callback"))?;
-                    let change = control.cycle().await.map_err(fault_err)?;
-                    Ok(Value::Boolean(matches!(
-                        change,
-                        crate::contracts::EffortChange::Recorded(_)
-                    )))
-                }
-            })?,
-        )?;
-        mote.raw_set("effort", effort_table)?;
-    }
+    install_history_bindings(lua, &history, ctx)?;
+    install_model_bindings(lua, &mote, ctx)?;
+    install_effort_bindings(lua, &mote, ctx)?;
 
     // --- byte store IO ---
     let array_fn = lua.create_function(move |lua, ()| {
@@ -3830,6 +3840,11 @@ fn make_mote_table(
     extensions::install(lua, &mote, ctx)?;
 
     install_settings(lua, &mote, ctx)?;
+    guard_registrations(lua, &mote, ctx)?;
+    Ok(mote)
+}
+
+fn guard_registrations(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Result<()> {
     for (table, name, when) in REGISTRATIONS {
         let target = match table {
             "" => mote.clone(),
@@ -3858,7 +3873,7 @@ fn make_mote_table(
             })?,
         )?;
     }
-    Ok(mote)
+    Ok(())
 }
 
 /// Longest text of one `mote.agent.send`. It goes into the model's context.
@@ -4612,8 +4627,57 @@ async fn load_inner(
     shared.services.lock().unwrap().remove(&main_key);
     shared.waits.loaded();
 
-    // --- resolve exclusive roles (checks/listeners already committed) ---
-    let mut selected_roles: BTreeMap<String, String> = BTreeMap::new();
+    // Checks and listeners are already committed; resolve only the exclusive roles.
+    let selected_roles = select_registered_roles(&shared, &bundled_names);
+
+    let diagnostics = shared.diagnostics.lock().unwrap().clone();
+    let checks = shared.checks.lock().unwrap().clone();
+    let contributors = shared.contributors.lock().unwrap().clone();
+    let owners: Vec<String> = shared
+        .committed_owners
+        .lock()
+        .unwrap()
+        .iter()
+        .cloned()
+        .collect();
+
+    let tool_checks = shared.tool_checks.lock().unwrap().clone();
+    let tool_filters = shared.tool_filters.lock().unwrap().clone();
+    let reply_filters = shared.reply_filters.lock().unwrap().clone();
+    let tool_defs = shared.tool_defs.lock().unwrap().clone();
+
+    let owner = LuaHostOwner::with_shared(lua, shared.clone());
+    let handle = spawn_owner(owner);
+    // `Shared` (reachable from the VM closures) holds only a Weak to
+    // the handle; `Loaded` keeps the strong guard. Dropping `Loaded`
+    // therefore drops the last strong sender owned here and the owner
+    // task can exit — no permanent self-cycle.
+    let handle_guard = Arc::new(handle.clone());
+    *shared.handle.lock().unwrap() = Some(Arc::downgrade(&handle_guard));
+    maybe_spawn_drain(&shared);
+    start_timers(&shared);
+
+    Ok(Loaded {
+        host: handle,
+        diagnostics,
+        selected_roles,
+        checks,
+        contributors,
+        owners,
+        tool_checks,
+        tool_filters,
+        reply_filters,
+        tool_defs,
+        shared,
+        _handle_guard: handle_guard,
+    })
+}
+
+fn select_registered_roles(
+    shared: &Shared,
+    bundled_names: &BTreeSet<String>,
+) -> BTreeMap<String, String> {
+    let mut selected_roles = BTreeMap::new();
     {
         let candidates = shared.candidates.lock().unwrap().clone();
         let explicit = shared.explicit.lock().unwrap().clone();
@@ -4722,47 +4786,7 @@ async fn load_inner(
         }
     }
 
-    let diagnostics = shared.diagnostics.lock().unwrap().clone();
-    let checks = shared.checks.lock().unwrap().clone();
-    let contributors = shared.contributors.lock().unwrap().clone();
-    let owners: Vec<String> = shared
-        .committed_owners
-        .lock()
-        .unwrap()
-        .iter()
-        .cloned()
-        .collect();
-
-    let tool_checks = shared.tool_checks.lock().unwrap().clone();
-    let tool_filters = shared.tool_filters.lock().unwrap().clone();
-    let reply_filters = shared.reply_filters.lock().unwrap().clone();
-    let tool_defs = shared.tool_defs.lock().unwrap().clone();
-
-    let owner = LuaHostOwner::with_shared(lua, shared.clone());
-    let handle = spawn_owner(owner);
-    // `Shared` (reachable from the VM closures) holds only a Weak to
-    // the handle; `Loaded` keeps the strong guard. Dropping `Loaded`
-    // therefore drops the last strong sender owned here and the owner
-    // task can exit — no permanent self-cycle.
-    let handle_guard = Arc::new(handle.clone());
-    *shared.handle.lock().unwrap() = Some(Arc::downgrade(&handle_guard));
-    maybe_spawn_drain(&shared);
-    start_timers(&shared);
-
-    Ok(Loaded {
-        host: handle,
-        diagnostics,
-        selected_roles,
-        checks,
-        contributors,
-        owners,
-        tool_checks,
-        tool_filters,
-        reply_filters,
-        tool_defs,
-        shared,
-        _handle_guard: handle_guard,
-    })
+    selected_roles
 }
 
 #[cfg(test)]

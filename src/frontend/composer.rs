@@ -47,7 +47,7 @@ use std::cell::Cell;
 use serde_json::{Value, json};
 use unicode_segmentation::UnicodeSegmentation;
 
-use self::geometry::{ComposerLayout, LayoutPurpose};
+use self::geometry::{ComposerLayout, LayoutPurpose, Viewport};
 #[cfg(test)]
 use super::composer_elements::Labels;
 use super::composer_elements::{Elements, Pasted, is_element_char};
@@ -2620,6 +2620,93 @@ impl Composer {
         let draft = &self.draft;
         let char_len = draft.chars().count();
         let cursor_scalar = self.cursor.min(char_len);
+        let layout = ComposerLayout::new(
+            draft,
+            content_width,
+            cursor_scalar,
+            &self.elements.labels(draft),
+            LayoutPurpose::Paint,
+        );
+        self.layout_width.set(content_width);
+        let (cursor_row, cursor_column) = layout.cursor_position();
+        let total_rows = layout.rows.len().max(1);
+        let viewport = ComposerLayout::viewport_for(total_rows, cursor_row, content_budget);
+        let scroll = viewport.scroll;
+        let content_rows = self.paint_draft_rows(
+            &layout,
+            viewport,
+            (&prefix_text, &continuation),
+            inner_width,
+            presentation,
+            &band_line,
+        );
+        let cursor = ComposerCursor {
+            row: cursor_row
+                .saturating_sub(scroll)
+                .saturating_add(usize::from(viewport.show_above)),
+            column: left
+                .saturating_add(prefix_width)
+                .saturating_add(cursor_column)
+                .min(width.saturating_sub(1)),
+            absolute_row: cursor_row,
+        };
+        let menu_rows = if menu_open && menu_budget > 0 {
+            self.paint_menu_rows(inner_width, menu_budget, presentation, &band_line)
+        } else {
+            Vec::new()
+        };
+        let border_glyph = sanitize_text(&presentation.border_glyph);
+        let border_glyph = if border_glyph.is_empty() {
+            "─".to_string()
+        } else {
+            border_glyph
+        };
+        let border_line = || {
+            let mut line = StyledLine::new(vec![Span::new(
+                border_glyph.repeat(width),
+                Token::from(presentation.tokens.border),
+            )]);
+            if let Some(background) = &background {
+                line.background = Some(background.clone());
+            }
+            line
+        };
+        let (border_top, border_bottom) = if show_borders {
+            (Some(border_line()), Some(border_line()))
+        } else {
+            (None, None)
+        };
+        let blank_padding_line = band_line(StyledLine::default());
+        let padding_top = vec![blank_padding_line.clone(); top_pad];
+        let padding_bottom = vec![blank_padding_line; bottom_pad];
+        let mut frame = ComposerFrame {
+            border_top,
+            padding_top,
+            content_rows,
+            menu_rows,
+            menu_below: presentation.menu_below,
+            padding_bottom,
+            border_bottom,
+            cursor: Some(cursor),
+            scroll,
+            total_rows,
+        };
+        self.place_editor_label(&mut frame, width, inner_width, &border_glyph, presentation);
+        frame
+    }
+
+    fn paint_draft_rows(
+        &self,
+        layout: &ComposerLayout,
+        viewport: Viewport,
+        (prefix_text, continuation): (&str, &str),
+        inner_width: usize,
+        presentation: &ComposerPresentation,
+        band_line: &impl Fn(StyledLine) -> StyledLine,
+    ) -> Vec<StyledLine> {
+        let rows = &layout.rows;
+        let total_rows = rows.len().max(1);
+        let cursor_row = layout.cursor_position().0;
         let selected_range = self.selected_range();
         // What the writer puts the terminal cursor on.
         let caret = presentation
@@ -2630,25 +2717,9 @@ impl Composer {
             span.attributes.caret = caret;
             span
         };
-
-        let layout = ComposerLayout::new(
-            draft,
-            content_width,
-            cursor_scalar,
-            &self.elements.labels(draft),
-            LayoutPurpose::Paint,
-        );
-        self.layout_width.set(content_width);
-        let rows = &layout.rows;
-        let (cursor_row, cursor_column) = layout.cursor_position();
-
-        let total_rows = rows.len().max(1);
-        let viewport = ComposerLayout::viewport_for(total_rows, cursor_row, content_budget);
-        let scroll = viewport.scroll;
-
         let placeholder = sanitize_text(&presentation.placeholder);
         let mut content_rows: Vec<StyledLine> = Vec::new();
-        let is_empty = draft.is_empty();
+        let is_empty = self.draft.is_empty();
         if viewport.show_above {
             let hidden = viewport.scroll;
             let suffix = if hidden == 1 { "" } else { "s" };
@@ -2661,9 +2732,9 @@ impl Composer {
         let visible_end = (viewport.scroll + viewport.capacity).min(total_rows);
         for row_index in viewport.scroll..visible_end {
             let prefix = if row_index == 0 {
-                &prefix_text
+                prefix_text
             } else {
-                &continuation
+                continuation
             };
             let prefix_token = if row_index == 0 {
                 presentation.tokens.prompt
@@ -2672,7 +2743,7 @@ impl Composer {
             };
             let mut spans: Vec<Span> = Vec::new();
             if !prefix.is_empty() {
-                spans.push(Span::new(prefix.clone(), Token::from(prefix_token)));
+                spans.push(Span::new(prefix, Token::from(prefix_token)));
             }
             let row = rows
                 .get(row_index)
@@ -2765,9 +2836,9 @@ impl Composer {
         }
         if content_rows.is_empty() {
             let prefix = if cursor_row == 0 {
-                &prefix_text
+                prefix_text
             } else {
-                &continuation
+                continuation
             };
             let token = if cursor_row == 0 {
                 presentation.tokens.prompt
@@ -2776,164 +2847,135 @@ impl Composer {
             };
             let mut spans = Vec::new();
             if !prefix.is_empty() {
-                spans.push(Span::new(prefix.clone(), Token::from(token)));
+                spans.push(Span::new(prefix, Token::from(token)));
             }
             spans.push(marked(" ", presentation.tokens.text));
             let line = StyledLine::new(spans);
             content_rows.push(band_line(clip_styled_line(&line, inner_width)));
         }
 
-        let cursor = ComposerCursor {
-            row: cursor_row
-                .saturating_sub(scroll)
-                .saturating_add(usize::from(viewport.show_above)),
-            column: left
-                .saturating_add(prefix_width)
-                .saturating_add(cursor_column)
-                .min(width.saturating_sub(1)),
-            absolute_row: cursor_row,
-        };
+        content_rows
+    }
 
+    fn paint_menu_rows(
+        &self,
+        inner_width: usize,
+        menu_budget: usize,
+        presentation: &ComposerPresentation,
+        band_line: &impl Fn(StyledLine) -> StyledLine,
+    ) -> Vec<StyledLine> {
         let mut menu_rows = Vec::new();
-        if menu_open && menu_budget > 0 {
-            let menu_total = self.menu.suggestions.len();
-            let selected = self
-                .menu
-                .selected
-                .unwrap_or(0)
-                .min(menu_total.saturating_sub(1));
-            let menu_view = ComposerLayout::viewport_for(menu_total, selected, menu_budget);
-            let tokens = &presentation.tokens;
-            let menu_line = |line: StyledLine| {
-                let mut line = band_line(line);
-                if presentation.menu_below {
-                    line.background = None;
-                }
-                line
-            };
-            // An empty marker takes no column.
-            let marker = |selected: bool| {
-                let marker = sanitize_text(if selected {
-                    &presentation.menu_selected
-                } else {
-                    &presentation.menu_unselected
-                });
-                match marker.as_str() {
-                    "" => marker,
-                    _ => format!("{marker} "),
-                }
-            };
-            let lead = " ".repeat(super::styled::display_width(&marker(false)));
-            let more = |arrow: &str, hidden: usize| {
-                let suffix = if hidden == 1 { "" } else { "s" };
-                menu_line(indicator_line(
-                    format!("{lead}{arrow} {hidden} more suggestion{suffix}"),
-                    tokens.menu_detail,
-                    inner_width,
-                ))
-            };
-            // Details line up over the whole list, so scrolling moves no
-            // column. A label wider than most of the row pushes its own.
-            let label_column = self
-                .menu
-                .suggestions
-                .iter()
-                .filter(|suggestion| suggestion.detail.is_some())
-                .map(|suggestion| super::styled::display_width(&sanitize_text(&suggestion.label)))
-                .max()
-                .unwrap_or(0)
-                .min(inner_width / 2);
-            if menu_view.show_above {
-                menu_rows.push(more("↑", menu_view.scroll));
+        let menu_total = self.menu.suggestions.len();
+        let selected = self
+            .menu
+            .selected
+            .unwrap_or(0)
+            .min(menu_total.saturating_sub(1));
+        let menu_view = ComposerLayout::viewport_for(menu_total, selected, menu_budget);
+        let tokens = &presentation.tokens;
+        let menu_line = |line: StyledLine| {
+            let mut line = band_line(line);
+            if presentation.menu_below {
+                line.background = None;
             }
-            let menu_end = (menu_view.scroll + menu_view.capacity).min(menu_total);
-            for (row_index, suggestion) in self
-                .menu
-                .suggestions
-                .iter()
-                .enumerate()
-                .skip(menu_view.scroll)
-                .take(menu_end.saturating_sub(menu_view.scroll))
-            {
-                let selected_row = row_index == selected;
-                let pick = |chosen: Option<SemanticToken>, other: SemanticToken| {
-                    chosen.filter(|_| selected_row).unwrap_or(other)
-                };
-                let detail_token = pick(tokens.menu_selected_detail, tokens.menu_detail);
-                let marker_token = if selected_row {
-                    tokens.menu_marker
-                } else {
-                    detail_token
-                };
-                let label = sanitize_text(&suggestion.label);
-                let label_width = super::styled::display_width(&label);
-                let mut spans = vec![
-                    Span::new(marker(selected_row), Token::from(marker_token)),
-                    Span::new(
-                        label,
-                        Token::from(pick(tokens.menu_selected_label, tokens.menu_label)),
-                    ),
-                ];
-                if let Some(detail) = &suggestion.detail {
-                    let gap = " ".repeat(label_column.saturating_sub(label_width) + 2);
-                    let detail = sanitize_text(detail);
-                    spans.push(Span::new(
-                        format!("{gap}{detail}"),
-                        Token::from(detail_token),
-                    ));
-                }
-                if presentation.menu_sources && !suggestion.source.is_empty() {
-                    spans.push(Span::new(
-                        format!("  {}", sanitize_text(&suggestion.source)),
-                        Token::from(tokens.menu_source),
-                    ));
-                }
-                spans.retain(|span| !span.text.is_empty());
-                let line = StyledLine::new(spans).with_alignment(Alignment::Left);
-                menu_rows.push(menu_line(clip_styled_line(&line, inner_width)));
+            line
+        };
+        // An empty marker takes no column.
+        let marker = |selected: bool| {
+            let marker = sanitize_text(if selected {
+                &presentation.menu_selected
+            } else {
+                &presentation.menu_unselected
+            });
+            match marker.as_str() {
+                "" => marker,
+                _ => format!("{marker} "),
             }
-            if menu_view.show_below {
-                let shown = menu_view.scroll + menu_view.capacity;
-                menu_rows.push(more("↓", menu_total.saturating_sub(shown)));
-            }
+        };
+        let lead = " ".repeat(super::styled::display_width(&marker(false)));
+        let more = |arrow: &str, hidden: usize| {
+            let suffix = if hidden == 1 { "" } else { "s" };
+            menu_line(indicator_line(
+                format!("{lead}{arrow} {hidden} more suggestion{suffix}"),
+                tokens.menu_detail,
+                inner_width,
+            ))
+        };
+        // Details line up over the whole list, so scrolling moves no
+        // column. A label wider than most of the row pushes its own.
+        let label_column = self
+            .menu
+            .suggestions
+            .iter()
+            .filter(|suggestion| suggestion.detail.is_some())
+            .map(|suggestion| super::styled::display_width(&sanitize_text(&suggestion.label)))
+            .max()
+            .unwrap_or(0)
+            .min(inner_width / 2);
+        if menu_view.show_above {
+            menu_rows.push(more("↑", menu_view.scroll));
         }
-
-        let border_glyph = sanitize_text(&presentation.border_glyph);
-        let border_glyph = if border_glyph.is_empty() {
-            "─".to_string()
-        } else {
-            border_glyph
-        };
-        let border_line = || {
-            let mut line = StyledLine::new(vec![Span::new(
-                border_glyph.repeat(width),
-                Token::from(presentation.tokens.border),
-            )]);
-            if let Some(background) = &background {
-                line.background = Some(background.clone());
-            }
-            line
-        };
-        let (border_top, mut border_bottom) = if show_borders {
-            (Some(border_line()), Some(border_line()))
-        } else {
-            (None, None)
-        };
-        let blank_padding_line = {
-            let mut line = StyledLine::default();
-            line.padding = Padding {
-                top: 0,
-                right,
-                bottom: 0,
-                left,
+        let menu_end = (menu_view.scroll + menu_view.capacity).min(menu_total);
+        for (row_index, suggestion) in self
+            .menu
+            .suggestions
+            .iter()
+            .enumerate()
+            .skip(menu_view.scroll)
+            .take(menu_end.saturating_sub(menu_view.scroll))
+        {
+            let selected_row = row_index == selected;
+            let pick = |chosen: Option<SemanticToken>, other: SemanticToken| {
+                chosen.filter(|_| selected_row).unwrap_or(other)
             };
-            if let Some(background) = &background {
-                line.background = Some(background.clone());
+            let detail_token = pick(tokens.menu_selected_detail, tokens.menu_detail);
+            let marker_token = if selected_row {
+                tokens.menu_marker
+            } else {
+                detail_token
+            };
+            let label = sanitize_text(&suggestion.label);
+            let label_width = super::styled::display_width(&label);
+            let mut spans = vec![
+                Span::new(marker(selected_row), Token::from(marker_token)),
+                Span::new(
+                    label,
+                    Token::from(pick(tokens.menu_selected_label, tokens.menu_label)),
+                ),
+            ];
+            if let Some(detail) = &suggestion.detail {
+                let gap = " ".repeat(label_column.saturating_sub(label_width) + 2);
+                let detail = sanitize_text(detail);
+                spans.push(Span::new(
+                    format!("{gap}{detail}"),
+                    Token::from(detail_token),
+                ));
             }
-            line
-        };
-        let padding_top = vec![blank_padding_line.clone(); top_pad];
-        let mut padding_bottom = vec![blank_padding_line; bottom_pad];
+            if presentation.menu_sources && !suggestion.source.is_empty() {
+                spans.push(Span::new(
+                    format!("  {}", sanitize_text(&suggestion.source)),
+                    Token::from(tokens.menu_source),
+                ));
+            }
+            spans.retain(|span| !span.text.is_empty());
+            let line = StyledLine::new(spans).with_alignment(Alignment::Left);
+            menu_rows.push(menu_line(clip_styled_line(&line, inner_width)));
+        }
+        if menu_view.show_below {
+            let shown = menu_view.scroll + menu_view.capacity;
+            menu_rows.push(more("↓", menu_total.saturating_sub(shown)));
+        }
+        menu_rows
+    }
+
+    fn place_editor_label(
+        &self,
+        frame: &mut ComposerFrame,
+        width: usize,
+        inner_width: usize,
+        border_glyph: &str,
+        presentation: &ComposerPresentation,
+    ) {
         if let Some(label) = &self.editor_presentation.label {
             // The label goes at the right of a row that is there anyway:
             // the bottom border, the bottom padding or the last draft row.
@@ -2942,8 +2984,8 @@ impl Composer {
             let label = Span::new(label.clone(), Token::from(presentation.tokens.continuation));
             let gap =
                 |cells: usize| Span::new(" ".repeat(cells), Token::from(presentation.tokens.text));
-            if let Some(border) = &mut border_bottom {
-                let glyph_width = crate::terminal::frontend::styled::display_width(&border_glyph);
+            if let Some(border) = &mut frame.border_bottom {
+                let glyph_width = crate::terminal::frontend::styled::display_width(border_glyph);
                 if glyph_width == 1 && width >= label_width + 4 {
                     let edge = |cells: usize| {
                         Span::new(
@@ -2959,29 +3001,17 @@ impl Composer {
                         edge(1),
                     ];
                 }
-            } else if let Some(row) = padding_bottom.last_mut() {
+            } else if let Some(row) = frame.padding_bottom.last_mut() {
                 if label_width <= inner_width {
                     row.spans = vec![gap(inner_width - label_width), label];
                 }
-            } else if let Some(row) = content_rows.last_mut() {
+            } else if let Some(row) = frame.content_rows.last_mut() {
                 let used = crate::terminal::frontend::styled::display_width(&row.plain_text());
                 if used + 1 + label_width <= inner_width {
                     row.spans.push(gap(inner_width - used - label_width));
                     row.spans.push(label);
                 }
             }
-        }
-        ComposerFrame {
-            border_top,
-            padding_top,
-            content_rows,
-            menu_rows,
-            menu_below: presentation.menu_below,
-            padding_bottom,
-            border_bottom,
-            cursor: Some(cursor),
-            scroll,
-            total_rows,
         }
     }
 }

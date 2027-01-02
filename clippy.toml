@@ -1,1 +1,2 @@
 future-size-threshold = 32768
+too-many-lines-threshold = 180

@@ -1883,29 +1883,7 @@ impl ViewManager {
             ..ViewFrame::default()
         };
         let mut new_displayed: BTreeMap<ViewKey, DisplayedView> = BTreeMap::new();
-        let mut placements = match &input.placements {
-            Some(placements) => placements.clone(),
-            None => {
-                let shown = |key: &&ViewKey| !input.hidden.contains(&key.to_string());
-                let place = |key: &ViewKey| ViewPlacement {
-                    // Mote's own rows keep the distance of any other block.
-                    top: if key.owner == NATIVE_OWNER {
-                        input.gap
-                    } else {
-                        0
-                    },
-                    ..ViewPlacement::plain(key.clone())
-                };
-                self.order.iter().filter(shown).map(place).collect()
-            }
-        };
-        let mut placed = BTreeSet::new();
-        let another = input.shown.is_some();
-        placements.retain(|placement| {
-            let registered = self.registrations.get(&placement.key);
-            registered.is_some_and(|view| view.when.holds(another))
-                && placed.insert(placement.key.clone())
-        });
+        let (placements, placed) = self.active_placements(input);
         // The refresh requests of a hidden view are gone, so what it drew
         // before would never change again. It starts over when it is back.
         self.cache.retain(|key, _| placed.contains(key));
@@ -1940,146 +1918,108 @@ impl ViewManager {
             let own = (key.owner == NATIVE_OWNER)
                 .then(|| input.native.iter().find(|(id, _)| *id == key.view_id))
                 .flatten();
-            let (mut rows, mut styled_rows, targets, selected, revision) =
-                if let Some((_, own)) = own {
-                    let own = own.iter().take(max_height.unwrap_or(usize::MAX));
-                    let own: Vec<StyledLine> = own.cloned().collect();
-                    let plain = own.iter().map(StyledLine::plain_text).collect();
-                    (plain, own, Vec::new(), None, None)
-                } else if reuse {
-                    let entry = self.cache.get(&key).unwrap();
-                    frame.reused.push(key.clone());
-                    (
-                        entry.rows.clone(),
-                        entry.styled_rows.clone(),
-                        entry.targets.clone(),
-                        entry.selected.clone(),
-                        Some(entry.snapshot.revision),
-                    )
-                } else {
-                    let mut arg = json!({
-                        "width": input.width.max(1),
-                        "height": max_height.unwrap_or(0),
-                        "theme": input.theme,
-                        "now_ms": input.now_ms,
-                        "focused": focused,
-                        "owner": key.owner,
-                        "view": key.view_id,
-                        "data": data,
-                    });
-                    if let Some(shown) = &input.shown {
-                        arg["shown"] = shown.clone();
-                    }
-                    let drawn = loaded
-                        .refresh_view(&key.owner, &key.view_id, vec![arg], None)
-                        .await
-                        .and_then(|snapshot| {
-                            let interpreted =
-                                interpret(&snapshot.tree, &key, input.width.max(1), max_height)
-                                    .map_err(|error| {
-                                        Fault::extension(&key.owner, format!("{error:#}"))
-                                    })?;
-                            Ok((snapshot, interpreted))
-                        });
-                    match drawn {
-                        Ok((snapshot, interpreted)) => {
-                            frame.rendered.push(key.clone());
-                            let Interpreted {
-                                rows,
-                                styled_rows,
-                                targets,
-                                selected,
-                                ..
-                            } = interpreted;
-                            self.cache.insert(
-                                key.clone(),
-                                CacheEntry {
-                                    key: cache_key,
-                                    snapshot: snapshot.clone(),
-                                    rows: rows.clone(),
-                                    styled_rows: styled_rows.clone(),
-                                    targets: targets.clone(),
-                                    selected: selected.clone(),
-                                },
-                            );
-                            (
-                                rows,
-                                styled_rows,
-                                targets,
-                                selected,
-                                Some(snapshot.revision),
-                            )
-                        }
-                        Err(fault) => {
-                            if !matches!(fault, Fault::Cancelled) {
-                                frame
-                                    .warnings
-                                    .push(format!("view {key} failed to render: {fault:?}"));
-                            }
-                            match self.cache.get(&key) {
-                                // It was stopped, by a reload for example.
-                                Some(entry) if matches!(fault, Fault::Cancelled) => {
-                                    frame.reused.push(key.clone());
-                                    (
-                                        entry.rows.clone(),
-                                        entry.styled_rows.clone(),
-                                        entry.targets.clone(),
-                                        entry.selected.clone(),
-                                        Some(entry.snapshot.revision),
-                                    )
-                                }
-                                _ => {
-                                    self.cache.remove(&key);
-                                    // A row in its place says so until it draws
-                                    // again. The composer stays usable.
-                                    let failed = match Place::of(&registration.area) {
-                                        Place::InPlace => Vec::new(),
-                                        _ => vec![failure_row(&key, &fault, input.width)],
-                                    };
-                                    let plain = failed.iter().map(StyledLine::plain_text).collect();
-                                    (plain, failed, Vec::new(), None, None)
-                                }
-                            }
-                        }
-                    }
-                };
-            let place = Place::of(&registration.area);
-            let first = frame
-                .views
-                .iter()
-                .all(|view| view.rows.is_empty() || view.place() != place);
-            let mut targets = targets;
-            let mut input_field = None;
-            if place == Place::InPlace && !first {
-                rows.clear();
-                styled_rows.clear();
-                targets.clear();
-            } else if place == Place::InPlace && !rows.is_empty() {
-                let tree = self.cache.get(&key).map(|entry| &entry.snapshot.tree);
-                match tree.map_or(Ok(None), ViewInput::parse) {
-                    Ok(found) => input_field = found,
-                    Err(problem) => frame.warnings.push(format!("view {key}: {problem:#}")),
-                }
-            }
-            let gap = if rows.is_empty() || (first && place != Place::Above) {
-                0
-            } else if first {
-                let blank = rows.iter().take_while(|row| row.is_empty()).count();
-                top.saturating_sub(blank)
+            let (rows, styled_rows, targets, selected, revision) = if let Some((_, own)) = own {
+                let own = own.iter().take(max_height.unwrap_or(usize::MAX));
+                let own: Vec<StyledLine> = own.cloned().collect();
+                let plain = own.iter().map(StyledLine::plain_text).collect();
+                (plain, own, Vec::new(), None, None)
+            } else if reuse {
+                let entry = self.cache.get(&key).unwrap();
+                frame.reused.push(key.clone());
+                (
+                    entry.rows.clone(),
+                    entry.styled_rows.clone(),
+                    entry.targets.clone(),
+                    entry.selected.clone(),
+                    Some(entry.snapshot.revision),
+                )
             } else {
-                gap
+                let mut arg = json!({
+                    "width": input.width.max(1),
+                    "height": max_height.unwrap_or(0),
+                    "theme": input.theme,
+                    "now_ms": input.now_ms,
+                    "focused": focused,
+                    "owner": key.owner,
+                    "view": key.view_id,
+                    "data": data,
+                });
+                if let Some(shown) = &input.shown {
+                    arg["shown"] = shown.clone();
+                }
+                let drawn = loaded
+                    .refresh_view(&key.owner, &key.view_id, vec![arg], None)
+                    .await
+                    .and_then(|snapshot| {
+                        let interpreted =
+                            interpret(&snapshot.tree, &key, input.width.max(1), max_height)
+                                .map_err(|error| {
+                                    Fault::extension(&key.owner, format!("{error:#}"))
+                                })?;
+                        Ok((snapshot, interpreted))
+                    });
+                match drawn {
+                    Ok((snapshot, interpreted)) => {
+                        frame.rendered.push(key.clone());
+                        let Interpreted {
+                            rows,
+                            styled_rows,
+                            targets,
+                            selected,
+                            ..
+                        } = interpreted;
+                        self.cache.insert(
+                            key.clone(),
+                            CacheEntry {
+                                key: cache_key,
+                                snapshot: snapshot.clone(),
+                                rows: rows.clone(),
+                                styled_rows: styled_rows.clone(),
+                                targets: targets.clone(),
+                                selected: selected.clone(),
+                            },
+                        );
+                        (
+                            rows,
+                            styled_rows,
+                            targets,
+                            selected,
+                            Some(snapshot.revision),
+                        )
+                    }
+                    Err(fault) => {
+                        if !matches!(fault, Fault::Cancelled) {
+                            frame
+                                .warnings
+                                .push(format!("view {key} failed to render: {fault:?}"));
+                        }
+                        match self.cache.get(&key) {
+                            // It was stopped, by a reload for example.
+                            Some(entry) if matches!(fault, Fault::Cancelled) => {
+                                frame.reused.push(key.clone());
+                                (
+                                    entry.rows.clone(),
+                                    entry.styled_rows.clone(),
+                                    entry.targets.clone(),
+                                    entry.selected.clone(),
+                                    Some(entry.snapshot.revision),
+                                )
+                            }
+                            _ => {
+                                self.cache.remove(&key);
+                                // A row in its place says so until it draws
+                                // again. The composer stays usable.
+                                let failed = match Place::of(&registration.area) {
+                                    Place::InPlace => Vec::new(),
+                                    _ => vec![failure_row(&key, &fault, input.width)],
+                                };
+                                let plain = failed.iter().map(StyledLine::plain_text).collect();
+                                (plain, failed, Vec::new(), None, None)
+                            }
+                        }
+                    }
+                }
             };
-            rows.splice(0..0, vec![String::new(); gap]);
-            styled_rows.splice(0..0, vec![StyledLine::default(); gap]);
-            // Pointers carry their view; cached targets already do.
-            let targets: Vec<PointerTarget> = targets
-                .into_iter()
-                .map(|mut target| {
-                    target.view = key.clone();
-                    target.row += gap;
-                    target
-                })
-                .collect();
             let displayed = DisplayedView {
                 key: key.clone(),
                 area: registration.area.clone(),
@@ -2089,20 +2029,96 @@ impl ViewManager {
                 selected_target: selected,
                 pointer_targets: targets,
                 focused,
-                input: input_field,
+                input: None,
             };
-            if displayed.place() == Place::Above {
-                frame.rows.extend(displayed.rows.iter().cloned());
-                frame
-                    .styled_rows
-                    .extend(displayed.styled_rows.iter().cloned());
-            }
-            frame.views.push(displayed.clone());
+            let displayed = self.place_view(&mut frame, displayed, gap, top);
             new_displayed.insert(key, displayed);
         }
         self.displayed = new_displayed;
         self.repair_focus_after_render();
         frame
+    }
+
+    fn active_placements(&self, input: &ViewFrameInput) -> (Vec<ViewPlacement>, BTreeSet<ViewKey>) {
+        let mut placements = match &input.placements {
+            Some(placements) => placements.clone(),
+            None => {
+                let shown = |key: &&ViewKey| !input.hidden.contains(&key.to_string());
+                let place = |key: &ViewKey| ViewPlacement {
+                    // Mote's own rows keep the distance of any other block.
+                    top: if key.owner == NATIVE_OWNER {
+                        input.gap
+                    } else {
+                        0
+                    },
+                    ..ViewPlacement::plain(key.clone())
+                };
+                self.order.iter().filter(shown).map(place).collect()
+            }
+        };
+        let mut placed = BTreeSet::new();
+        let another = input.shown.is_some();
+        placements.retain(|placement| {
+            let registered = self.registrations.get(&placement.key);
+            registered.is_some_and(|view| view.when.holds(another))
+                && placed.insert(placement.key.clone())
+        });
+        (placements, placed)
+    }
+
+    fn place_view(
+        &self,
+        frame: &mut ViewFrame,
+        mut displayed: DisplayedView,
+        gap: usize,
+        top: usize,
+    ) -> DisplayedView {
+        let place = displayed.place();
+        let first = frame
+            .views
+            .iter()
+            .all(|view| view.rows.is_empty() || view.place() != place);
+        let key = &displayed.key;
+        if place == Place::InPlace && !first {
+            displayed.rows.clear();
+            displayed.styled_rows.clear();
+            displayed.pointer_targets.clear();
+        } else if place == Place::InPlace && !displayed.rows.is_empty() {
+            let tree = self.cache.get(key).map(|entry| &entry.snapshot.tree);
+            match tree.map_or(Ok(None), ViewInput::parse) {
+                Ok(found) => displayed.input = found,
+                Err(problem) => frame.warnings.push(format!("view {key}: {problem:#}")),
+            }
+        }
+        let gap = if displayed.rows.is_empty() || (first && place != Place::Above) {
+            0
+        } else if first {
+            let blank = displayed
+                .rows
+                .iter()
+                .take_while(|row| row.is_empty())
+                .count();
+            top.saturating_sub(blank)
+        } else {
+            gap
+        };
+        displayed.rows.splice(0..0, vec![String::new(); gap]);
+        displayed
+            .styled_rows
+            .splice(0..0, vec![StyledLine::default(); gap]);
+        // Cached targets are in content coordinates. Offset only this frame.
+        for target in &mut displayed.pointer_targets {
+            target.view = key.clone();
+            target.row += gap;
+        }
+        if place == Place::Above {
+            frame.rows.extend(displayed.rows.iter().cloned());
+            frame
+                .styled_rows
+                .extend(displayed.styled_rows.iter().cloned());
+        }
+        frame.views.push(displayed.clone());
+        displayed
     }
 
     // -- actions ----------------------------------------------------------

@@ -2999,35 +2999,37 @@ impl TerminalCore {
             // The loop's UI bridge offers rich keys to editors and
             // shortcuts first when a host is present. What it leaves
             // gets the same defaults here as without a host.
-            InputEvent::Key(stroke) => match self.composer.apply_default_key(&stroke) {
-                DefaultAction::Edited => vec![self.live()],
-                DefaultAction::Submit => self.submit_draft(false),
-                DefaultAction::Unhandled if stroke.key == PROMPT_SEARCH_KEY => {
-                    self.open_prompt_search()
-                }
-                DefaultAction::Unhandled if stroke.key == EXTERNAL_EDITOR_KEY => {
-                    self.open_external_editor()
-                }
-                // The composer leaves Ctrl+D alone only when it is empty.
-                DefaultAction::Unhandled
-                    if stroke.key == "ctrl+d"
-                        && self.active_turn.is_none()
-                        && !self.shell_running() =>
-                {
-                    if self.shown.is_some() {
-                        return vec![Effect::ShowMain];
-                    }
-                    self.request_quit(quit::QuitGesture::CtrlD)
-                }
-                DefaultAction::Unhandled if TOGGLE_EXPANDED_KEYS.contains(&stroke.key.as_str()) => {
-                    self.toggle_expanded()
-                }
-                DefaultAction::Unhandled if stroke.key == TOGGLE_THINKING_KEY => {
-                    self.toggle_thinking()
-                }
-                DefaultAction::Unhandled => Vec::new(),
-            },
+            InputEvent::Key(stroke) => self.on_default_key(&stroke),
             InputEvent::Pointer(_) => Vec::new(),
+        }
+    }
+
+    fn on_default_key(&mut self, stroke: &KeyStroke) -> Vec<Effect> {
+        match self.composer.apply_default_key(stroke) {
+            DefaultAction::Edited => vec![self.live()],
+            DefaultAction::Submit => self.submit_draft(false),
+            DefaultAction::Unhandled if stroke.key == PROMPT_SEARCH_KEY => {
+                self.open_prompt_search()
+            }
+            DefaultAction::Unhandled if stroke.key == EXTERNAL_EDITOR_KEY => {
+                self.open_external_editor()
+            }
+            // The composer leaves Ctrl+D alone only when it is empty.
+            DefaultAction::Unhandled
+                if stroke.key == "ctrl+d"
+                    && self.active_turn.is_none()
+                    && !self.shell_running() =>
+            {
+                if self.shown.is_some() {
+                    return vec![Effect::ShowMain];
+                }
+                self.request_quit(quit::QuitGesture::CtrlD)
+            }
+            DefaultAction::Unhandled if TOGGLE_EXPANDED_KEYS.contains(&stroke.key.as_str()) => {
+                self.toggle_expanded()
+            }
+            DefaultAction::Unhandled if stroke.key == TOGGLE_THINKING_KEY => self.toggle_thinking(),
+            DefaultAction::Unhandled => Vec::new(),
         }
     }
 
@@ -3706,6 +3708,15 @@ impl TerminalCore {
         if let Some(command) = provider_command {
             return self.submit_provider_command(command, args, original);
         }
+        self.submit_command_fallback(name, args, original)
+    }
+
+    fn submit_command_fallback(
+        &mut self,
+        name: String,
+        args: Vec<String>,
+        original: &str,
+    ) -> Vec<Effect> {
         match name.as_str() {
             "retry" => self.submit_retry(),
             "history" => {
@@ -4229,10 +4240,11 @@ impl TerminalCore {
             .collect()
     }
 
-    /// The live frame built once as semantic styled rows; the plain
-    /// compatibility API is its projection.
-    fn styled_live_frame(&self) -> Vec<StyledLine> {
-        let width = self.width();
+    fn styled_live_blocks(
+        &self,
+        width: usize,
+        host_tools: &[StyledLine],
+    ) -> (Vec<StyledLine>, Option<BlockKind>) {
         // Live blocks take the gap and gutter they will have in scrollback, so
         // committing them moves nothing on screen.
         let gap = self.transcript_style.gap;
@@ -4268,10 +4280,6 @@ impl TerminalCore {
             self.message_prefixes.assistant.is_empty(),
             false,
         );
-        let above_tools = self
-            .above_composer_tool_rows
-            .min(self.above_composer_styled.len());
-        let (host_tools, views) = self.above_composer_styled.split_at(above_tools);
         let mut tools: Vec<StyledLine> = Vec::new();
         if !self.external_tools {
             for call in &self.calls {
@@ -4315,12 +4323,38 @@ impl TerminalCore {
             }
             live_blocks.extend(own);
         }
-        let height = (self.height as usize)
-            .saturating_sub(self.footer_height)
-            .max(1);
-        // Focused input owns the height budget; upper live rows are the
-        // first to be dropped when the terminal is crowded.
-        let input_budget = height.max(1);
+        (live_blocks, newest)
+    }
+
+    fn legacy_menu(lines: Vec<String>, theme_picker: bool) -> Vec<StyledLine> {
+        lines
+            .into_iter()
+            .map(|line| {
+                if theme_picker {
+                    if let Some(name) = line.strip_prefix("› ") {
+                        StyledLine::new(vec![
+                            Span::new("› ", Token::new(tokens::ACCENT)),
+                            Span::new(name, Token::new(tokens::TEXT_PRIMARY)),
+                        ])
+                    } else if line.starts_with("  ") || line.starts_with(" (no ") {
+                        StyledLine::new(vec![Span::new(line, Token::new(tokens::TEXT_SECONDARY))])
+                    } else {
+                        StyledLine::new(vec![Span::new(
+                            line,
+                            Token::new(tokens::COMPOSER_PLACEHOLDER),
+                        )])
+                    }
+                } else {
+                    StyledLine::new(vec![Span::new(
+                        line,
+                        Token::new(tokens::COMPOSER_PLACEHOLDER),
+                    )])
+                }
+            })
+            .collect()
+    }
+
+    fn styled_modal_input(&self, width: usize, input_budget: usize) -> Option<Vec<StyledLine>> {
         let legacy_prompt = |lines: Vec<String>| -> Vec<StyledLine> {
             lines
                 .into_iter()
@@ -4329,39 +4363,7 @@ impl TerminalCore {
                 })
                 .collect()
         };
-        let legacy_menu = |lines: Vec<String>, theme_picker: bool| -> Vec<StyledLine> {
-            lines
-                .into_iter()
-                .map(|line| {
-                    if theme_picker {
-                        if let Some(name) = line.strip_prefix("› ") {
-                            StyledLine::new(vec![
-                                Span::new("› ", Token::new(tokens::ACCENT)),
-                                Span::new(name, Token::new(tokens::TEXT_PRIMARY)),
-                            ])
-                        } else if line.starts_with("  ") || line.starts_with(" (no ") {
-                            StyledLine::new(vec![Span::new(
-                                line,
-                                Token::new(tokens::TEXT_SECONDARY),
-                            )])
-                        } else {
-                            StyledLine::new(vec![Span::new(
-                                line,
-                                Token::new(tokens::COMPOSER_PLACEHOLDER),
-                            )])
-                        }
-                    } else {
-                        StyledLine::new(vec![Span::new(
-                            line,
-                            Token::new(tokens::COMPOSER_PLACEHOLDER),
-                        )])
-                    }
-                })
-                .collect()
-        };
-        let mut running_gap = 0usize;
-        let mut composer_gap = 0usize;
-        let mut input_styled: Vec<StyledLine> = if let Some(masked) = &self.masked {
+        let lines = if let Some(masked) = &self.masked {
             match &self.picker_style {
                 Some(PickerStyle::Structured(_)) => {
                     masked_prompt_frame(masked, width, input_budget).lines
@@ -4372,7 +4374,10 @@ impl TerminalCore {
                     let hint = wrap_line("input hidden — Enter submit · Esc cancel", width);
                     let mut lines = legacy_prompt(prompt_lines);
                     styled::mark_trailing_caret(&mut lines);
-                    lines.extend(legacy_menu(hint.into_iter().take(budget).collect(), false));
+                    lines.extend(Self::legacy_menu(
+                        hint.into_iter().take(budget).collect(),
+                        false,
+                    ));
                     lines
                 }
             }
@@ -4394,7 +4399,7 @@ impl TerminalCore {
             menu_lines.extend(hint);
             let mut lines = legacy_prompt(prompt_lines);
             styled::mark_trailing_caret(&mut lines);
-            lines.extend(legacy_menu(menu_lines, true));
+            lines.extend(Self::legacy_menu(menu_lines, true));
             lines
         } else if let Some(list) = (self.session_picker.as_ref().map(|picker| &picker.list))
             .or(self.prompt_search())
@@ -4432,10 +4437,35 @@ impl TerminalCore {
                     menu_lines.extend(hint);
                     let mut lines = legacy_prompt(prompt_lines);
                     styled::mark_trailing_caret(&mut lines);
-                    lines.extend(legacy_menu(menu_lines, false));
+                    lines.extend(Self::legacy_menu(menu_lines, false));
                     lines
                 }
             }
+        } else {
+            return None;
+        };
+        Some(lines)
+    }
+
+    /// The live frame built once as semantic styled rows; the plain
+    /// compatibility API is its projection.
+    fn styled_live_frame(&self) -> Vec<StyledLine> {
+        let width = self.width();
+        let above_tools = self
+            .above_composer_tool_rows
+            .min(self.above_composer_styled.len());
+        let (host_tools, views) = self.above_composer_styled.split_at(above_tools);
+        let (live_blocks, newest) = self.styled_live_blocks(width, host_tools);
+        let height = (self.height as usize)
+            .saturating_sub(self.footer_height)
+            .max(1);
+        // Focused input owns the height budget; upper live rows are the
+        // first to be dropped when the terminal is crowded.
+        let input_budget = height.max(1);
+        let mut running_gap = 0usize;
+        let mut composer_gap = 0usize;
+        let mut input_styled = if let Some(lines) = self.styled_modal_input(width, input_budget) {
+            lines
         } else {
             // The default composer is structured too, so it takes the same gap
             // above the transcript as a plugin composer.
@@ -4539,7 +4569,7 @@ impl TerminalCore {
                         let mut lines = frame.lines();
                         let menu_budget = input_budget.saturating_sub(lines.len());
                         let menu_lines = self.menu_lines(width, menu_budget);
-                        lines.extend(legacy_menu(menu_lines, false));
+                        lines.extend(Self::legacy_menu(menu_lines, false));
                         lines
                     }
                 },

@@ -21,6 +21,10 @@ fn store_io(services: &Arc<HostServices>) -> mlua::Result<Arc<dyn ByteStore>> {
         .ok_or_else(|| runtime_err("no byte store in this callback"))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the store registration fallback, record helpers and byte I/O are one Lua capability; keeping them together shows which helpers registration relies on"
+)]
 pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Result<()> {
     let table = domain(lua, mote, "store")?;
     {

@@ -72,43 +72,7 @@ struct TestEnv {
     provider: FixtureProvider,
 }
 
-impl TestEnv {
-    fn new() -> Self {
-        let root = TempDir::new().unwrap();
-        let work = root.path().join("work");
-        let override_dir = root.path().join("override");
-        let store_root = root.path().join("unused-jsonl-root");
-        let home = root.path().join("home");
-        let config_home = root.path().join("config-home");
-        let data_home = root.path().join("data-home");
-        let cache_home = root.path().join("cache-home");
-        let module_dir = root.path().join("modules");
-        for dir in [
-            &work,
-            &override_dir,
-            &store_root,
-            &home,
-            &config_home,
-            &data_home,
-            &cache_home,
-            &module_dir,
-        ] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        let work = std::fs::canonicalize(work).unwrap();
-        let override_dir = std::fs::canonicalize(override_dir).unwrap();
-        compile_native_module(&module_dir);
-
-        let db = root.path().join("sessions.sqlite3");
-        let marker = root.path().join("marker.json");
-        let init = root.path().join("init.lua");
-        let example_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("examples")
-            .join("sqlite-store");
-        let example_path = format!("{}/?.lua", example_dir.display());
-        let module_path = format!("{}/?.so", module_dir.display());
-
-        let template = r#"
+const SQLITE_INIT_TEMPLATE: &str = r#"
 package.path = __EXAMPLE_PATH__
 package.cpath = __MODULE_PATH__
 
@@ -418,7 +382,44 @@ return {
 	},
 }
 "#;
-        let source = template
+
+impl TestEnv {
+    fn new() -> Self {
+        let root = TempDir::new().unwrap();
+        let work = root.path().join("work");
+        let override_dir = root.path().join("override");
+        let store_root = root.path().join("unused-jsonl-root");
+        let home = root.path().join("home");
+        let config_home = root.path().join("config-home");
+        let data_home = root.path().join("data-home");
+        let cache_home = root.path().join("cache-home");
+        let module_dir = root.path().join("modules");
+        for dir in [
+            &work,
+            &override_dir,
+            &store_root,
+            &home,
+            &config_home,
+            &data_home,
+            &cache_home,
+            &module_dir,
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let work = std::fs::canonicalize(work).unwrap();
+        let override_dir = std::fs::canonicalize(override_dir).unwrap();
+        compile_native_module(&module_dir);
+
+        let db = root.path().join("sessions.sqlite3");
+        let marker = root.path().join("marker.json");
+        let init = root.path().join("init.lua");
+        let example_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("examples")
+            .join("sqlite-store");
+        let example_path = format!("{}/?.lua", example_dir.display());
+        let module_path = format!("{}/?.so", module_dir.display());
+
+        let source = SQLITE_INIT_TEMPLATE
             .replace("__EXAMPLE_PATH__", &lua_quote(&example_path))
             .replace("__MODULE_PATH__", &lua_quote(&module_path))
             .replace("__DB__", &lua_quote(db.to_str().unwrap()))
@@ -485,6 +486,19 @@ return {
     fn run_turn(&self, reply: &str, args: &[&str]) -> String {
         self.provider.reply(reply);
         self.run_ok(&[args, &SELECT].concat())
+    }
+
+    fn run_history(&self, session: &str, through: &str) -> String {
+        self.run_ok(&[
+            "--session",
+            session,
+            "--invoke",
+            "history",
+            "--arg",
+            "1",
+            "--arg",
+            through,
+        ])
     }
 
     fn read_marker(&self) -> Value {
@@ -573,16 +587,7 @@ fn production_cli_persists_and_forks_public_sqlite_store_offline() {
     assert!(note_out.contains("/note: handled"), "{note_out}");
     assert_eq!(env.read_marker()["pos"], json!(3));
 
-    let history_out = env.run_ok(&[
-        "--session",
-        "s1",
-        "--invoke",
-        "history",
-        "--arg",
-        "1",
-        "--arg",
-        "3",
-    ]);
+    let history_out = env.run_history("s1", "3");
     assert!(history_out.contains("/history: handled"), "{history_out}");
     let marker = env.read_marker();
     let parent_records = marker["records"].as_array().expect("records array");
@@ -609,16 +614,7 @@ fn production_cli_persists_and_forks_public_sqlite_store_offline() {
     // overwrite the parent.
     let fork_out = env.run_ok(&["--session", "s1", "--invoke", "fork", "--arg", "3"]);
     assert!(fork_out.contains("/fork: handled"), "{fork_out}");
-    env.run_ok(&[
-        "--session",
-        "s1-f3",
-        "--invoke",
-        "history",
-        "--arg",
-        "1",
-        "--arg",
-        "3",
-    ]);
+    env.run_history("s1-f3", "3");
     assert_eq!(
         env.read_marker()["records"],
         parent_records_value,
@@ -639,16 +635,7 @@ fn production_cli_persists_and_forks_public_sqlite_store_offline() {
         override_arg,
     ]);
     assert!(fork_again.contains("/fork: handled"), "{fork_again}");
-    env.run_ok(&[
-        "--session",
-        "s1-f3-2",
-        "--invoke",
-        "history",
-        "--arg",
-        "1",
-        "--arg",
-        "3",
-    ]);
+    env.run_history("s1-f3-2", "3");
     assert_eq!(
         env.read_marker()["records"],
         parent_records_value,
@@ -670,16 +657,7 @@ fn production_cli_persists_and_forks_public_sqlite_store_offline() {
         &["--session", "s1-f3", "--invoke", "compact"],
     );
     assert!(compact_out.contains("/compact: handled"), "{compact_out}");
-    env.run_ok(&[
-        "--session",
-        "s1-f3",
-        "--invoke",
-        "history",
-        "--arg",
-        "1",
-        "--arg",
-        "6",
-    ]);
+    env.run_history("s1-f3", "6");
     let child_marker = env.read_marker();
     let child_records = child_marker["records"].as_array().expect("child records");
     assert_eq!(child_records.len(), 6, "{child_marker:#}");
@@ -708,22 +686,40 @@ fn production_cli_persists_and_forks_public_sqlite_store_offline() {
         grandchild_fork.contains("/fork: handled"),
         "{grandchild_fork}"
     );
-    env.run_ok(&[
-        "--session",
-        "s1-f3-f6",
-        "--invoke",
-        "history",
-        "--arg",
-        "1",
-        "--arg",
-        "6",
-    ]);
+    env.run_history("s1-f3-f6", "6");
     assert_eq!(
         env.read_marker()["records"],
         child_records_value,
         "fork did not preserve the context summary extension unchanged"
     );
 
+    assert_backend_fork_boundaries(&env);
+
+    // The parent remains intact after child and grandchild forks and can still
+    // be resumed and appended.
+    let parent_turn = env.run_turn(
+        "parent answer",
+        &["--session", "s1", "--prompt", "parent again"],
+    );
+    assert!(parent_turn.contains("parent answer"), "{parent_turn}");
+    env.provider.check_exhausted();
+    env.run_history("s1", "5");
+    let parent_after = env.read_marker();
+    let parent_after_records = parent_after["records"].as_array().expect("parent records");
+    assert_eq!(parent_after_records.len(), 5, "{parent_after:#}");
+    assert_eq!(
+        Value::Array(parent_after_records[..3].to_vec()),
+        parent_records_value
+    );
+    assert_eq!(
+        parent_after_records[3]["entry"]["text"],
+        json!("parent again")
+    );
+
+    assert_lua_store_contract(&env, override_arg);
+}
+
+fn assert_backend_fork_boundaries(env: &TestEnv) {
     // Rust backend fork validation applies to SQLite too: incomplete turn,
     // split call group, and unconfirmed positions fail; complete boundaries
     // pass and empty assistant calls stay canonical arrays on read.
@@ -775,53 +771,16 @@ fn production_cli_persists_and_forks_public_sqlite_store_offline() {
         boundary_answer.contains("/fork: handled"),
         "{boundary_answer}"
     );
-    env.run_ok(&[
-        "--session",
-        "boundary-src",
-        "--invoke",
-        "history",
-        "--arg",
-        "1",
-        "--arg",
-        "4",
-    ]);
+    env.run_history("boundary-src", "4");
     let boundary_records = env.read_marker();
     assert_eq!(
         boundary_records["records"][3]["entry"]["reply"]["calls"],
         json!([]),
         "{boundary_records:#}"
     );
+}
 
-    // The parent remains intact after child and grandchild forks and can still
-    // be resumed and appended.
-    let parent_turn = env.run_turn(
-        "parent answer",
-        &["--session", "s1", "--prompt", "parent again"],
-    );
-    assert!(parent_turn.contains("parent answer"), "{parent_turn}");
-    env.provider.check_exhausted();
-    env.run_ok(&[
-        "--session",
-        "s1",
-        "--invoke",
-        "history",
-        "--arg",
-        "1",
-        "--arg",
-        "5",
-    ]);
-    let parent_after = env.read_marker();
-    let parent_after_records = parent_after["records"].as_array().expect("parent records");
-    assert_eq!(parent_after_records.len(), 5, "{parent_after:#}");
-    assert_eq!(
-        Value::Array(parent_after_records[..3].to_vec()),
-        parent_records_value
-    );
-    assert_eq!(
-        parent_after_records[3]["entry"]["text"],
-        json!("parent again")
-    );
-
+fn assert_lua_store_contract(env: &TestEnv, override_arg: &str) {
     // Directly exercise the public Lua store contract in a fresh session, using
     // the same production CLI process. This covers list/create/open/read/append/
     // fork validation, transaction rollback paths, deterministic fork ids and

@@ -828,6 +828,10 @@ fn shows_visible_words_without_residue(line: &str) -> bool {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the shared inputs let the test compare capture and real terminal output for both retained visible text and absent controls"
+)]
 async fn every_output_path_sanitizes_terminal_controls() {
     let malicious = "safe\u{1b}[31mRED\u{1b}[2J\u{7}\u{9b}31mDONE";
     let records = vec![

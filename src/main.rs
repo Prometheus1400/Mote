@@ -1210,6 +1210,42 @@ fn user_home() -> Option<PathBuf> {
     home.map(PathBuf::from)
 }
 
+async fn run_list_models(paths: &AppPaths) -> anyhow::Result<()> {
+    let runtime = open_production_runtime(paths, "mote-list-models".to_string(), true)?;
+    let entries = match runtime.list_models(true).await {
+        Ok(entries) => entries,
+        Err(fault) => {
+            runtime.close().await;
+            return Err(fault_error(fault));
+        }
+    };
+    if entries.is_empty() {
+        println!(
+            "no models listed yet — use /login for ChatGPT, or launch with \
+             `mote --connection api-key --model ID` (or anthropic) and refresh \
+             choices with /models (Enter)"
+        );
+    } else {
+        for entry in entries {
+            let status = if entry.available {
+                "available"
+            } else {
+                "unavailable"
+            };
+            let account = match &entry.key.account {
+                Some(account) => format!(" account {account}"),
+                None => String::new(),
+            };
+            println!(
+                "{} {}{} {} ({status})",
+                entry.provider, entry.key.connection, account, entry.key.model
+            );
+        }
+    }
+    runtime.close().await;
+    Ok(())
+}
+
 async fn run() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
@@ -1235,39 +1271,7 @@ async fn run() -> anyhow::Result<()> {
         None
     };
     if cli.list_models {
-        let runtime = open_production_runtime(&paths, "mote-list-models".to_string(), true)?;
-        let entries = match runtime.list_models(true).await {
-            Ok(entries) => entries,
-            Err(fault) => {
-                runtime.close().await;
-                return Err(fault_error(fault));
-            }
-        };
-        if entries.is_empty() {
-            println!(
-                "no models listed yet — use /login for ChatGPT, or launch with \
-                 `mote --connection api-key --model ID` (or anthropic) and refresh \
-                 choices with /models (Enter)"
-            );
-        } else {
-            for entry in entries {
-                let status = if entry.available {
-                    "available"
-                } else {
-                    "unavailable"
-                };
-                let account = match &entry.key.account {
-                    Some(account) => format!(" account {account}"),
-                    None => String::new(),
-                };
-                println!(
-                    "{} {}{} {} ({status})",
-                    entry.provider, entry.key.connection, account, entry.key.model
-                );
-            }
-        }
-        runtime.close().await;
-        return Ok(());
+        return run_list_models(&paths).await;
     }
     let store_root = cli
         .store

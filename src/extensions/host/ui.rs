@@ -201,6 +201,10 @@ fn install_text_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
             },
         )?,
     )?;
+    install_row_bindings(lua, table)
+}
+
+fn install_row_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
     table.raw_set(
         "fit_spans_right",
         lua.create_function(
@@ -361,9 +365,7 @@ fn install_text_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
     Ok(())
 }
 
-pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Result<()> {
-    let table = domain(lua, mote, "ui")?;
-    waits::install(lua, &table, ctx)?;
+fn install_view_bindings(lua: &Lua, table: &Table, ctx: &Arc<PluginCtx>) -> mlua::Result<()> {
     {
         let c = ctx.clone();
         table.raw_set(
@@ -453,50 +455,10 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
             })?,
         )?;
     }
-    {
-        let c = ctx.clone();
-        table.raw_set(
-            "register_theme",
-            lua.create_function(move |_lua, args: MultiValue| {
-                let values: Vec<Value> = args.into_iter().collect();
-                let (name, definition) = match values.as_slice() {
-                    [Value::String(name), Value::Table(definition)] => {
-                        (name.to_str()?.to_string(), definition)
-                    }
-                    _ => {
-                        return Err(runtime_err(
-                            "mote.ui.register_theme expects (name, definition table)",
-                        ));
-                    }
-                };
-                if name.is_empty() {
-                    return Err(runtime_err(
-                        "mote.ui.register_theme: theme name must not be empty",
-                    ));
-                }
-                let json = lua_to_json(&Value::Table(definition.clone())).map_err(runtime_err)?;
-                let object = json.as_object().ok_or_else(|| {
-                    runtime_err("mote.ui.register_theme: definition must be a table")
-                })?;
-                if let Some(extends) = object.get("extends")
-                    && !extends.is_string()
-                {
-                    return Err(runtime_err(
-                        "mote.ui.register_theme: extends must be a string",
-                    ));
-                }
-                if let Some(colors) = object.get("colors")
-                    && !colors.is_object()
-                {
-                    return Err(runtime_err(
-                        "mote.ui.register_theme: colors must be a table",
-                    ));
-                }
-                c.register(|regs| regs.themes.push((name, json)));
-                Ok(())
-            })?,
-        )?;
-    }
+    Ok(())
+}
+
+fn install_input_bindings(lua: &Lua, table: &Table, ctx: &Arc<PluginCtx>) -> mlua::Result<()> {
     {
         let c = ctx.clone();
         table.raw_set(
@@ -601,6 +563,10 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
             })?,
         )?;
     }
+    Ok(())
+}
+
+fn install_render_bindings(lua: &Lua, table: &Table, ctx: &Arc<PluginCtx>) -> mlua::Result<()> {
     {
         let c = ctx.clone();
         table.raw_set(
@@ -701,8 +667,61 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                 })?,
             )?;
         }
-        install_text_bindings(lua, &table)?;
     }
+    Ok(())
+}
+
+pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Result<()> {
+    let table = domain(lua, mote, "ui")?;
+    waits::install(lua, &table, ctx)?;
+    install_view_bindings(lua, &table, ctx)?;
+    {
+        let c = ctx.clone();
+        table.raw_set(
+            "register_theme",
+            lua.create_function(move |_lua, args: MultiValue| {
+                let values: Vec<Value> = args.into_iter().collect();
+                let (name, definition) = match values.as_slice() {
+                    [Value::String(name), Value::Table(definition)] => {
+                        (name.to_str()?.to_string(), definition)
+                    }
+                    _ => {
+                        return Err(runtime_err(
+                            "mote.ui.register_theme expects (name, definition table)",
+                        ));
+                    }
+                };
+                if name.is_empty() {
+                    return Err(runtime_err(
+                        "mote.ui.register_theme: theme name must not be empty",
+                    ));
+                }
+                let json = lua_to_json(&Value::Table(definition.clone())).map_err(runtime_err)?;
+                let object = json.as_object().ok_or_else(|| {
+                    runtime_err("mote.ui.register_theme: definition must be a table")
+                })?;
+                if let Some(extends) = object.get("extends")
+                    && !extends.is_string()
+                {
+                    return Err(runtime_err(
+                        "mote.ui.register_theme: extends must be a string",
+                    ));
+                }
+                if let Some(colors) = object.get("colors")
+                    && !colors.is_object()
+                {
+                    return Err(runtime_err(
+                        "mote.ui.register_theme: colors must be a table",
+                    ));
+                }
+                c.register(|regs| regs.themes.push((name, json)));
+                Ok(())
+            })?,
+        )?;
+    }
+    install_input_bindings(lua, &table, ctx)?;
+    install_render_bindings(lua, &table, ctx)?;
+    install_text_bindings(lua, &table)?;
     {
         let c = ctx.clone();
         table.raw_set(

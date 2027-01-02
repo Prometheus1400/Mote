@@ -636,6 +636,10 @@ async fn wait_accepted(rx: &mut mpsc::UnboundedReceiver<Event>, pos: u64) {
 // ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "current_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one gated writer and subscriber capture show both span ancestry and whether the final acknowledgement precedes persisted completion"
+)]
 async fn turn_model_tool_save_ancestry_and_persisted_completion_order() {
     let (capture, _guard) = CaptureSubscriber::install();
     let (target_tx, target_rx) = tokio::sync::watch::channel(0u64);

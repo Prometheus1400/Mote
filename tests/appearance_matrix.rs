@@ -131,6 +131,10 @@ fn base_history() -> Vec<Record> {
     ]
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture catalog keeps each input sequence next to its expected screen and tokens for the matrix, goldens and preview"
+)]
 fn all_scenarios() -> Vec<Scenario> {
     let mut scenarios = vec![
         Scenario {
@@ -1000,6 +1004,149 @@ fn assert_snapshot_cells(
     }
 }
 
+fn assert_captured_scenario(scenario: &Scenario, run: &ScenarioRun, width: u16, height: u16) {
+    if !scenario.records.is_empty() {
+        assert!(
+            !run.committed_sample.is_empty(),
+            "{}/{}x{}: committed rows sampled",
+            scenario.name,
+            width,
+            height
+        );
+    }
+    assert!(
+        run.committed_sample.len() <= COMMITTED_SAMPLE_ROWS,
+        "{}/{}x{}: committed sample is bounded",
+        scenario.name,
+        width,
+        height
+    );
+    for line in &run.committed_sample {
+        for span in &line.spans {
+            assert!(
+                !span.text.chars().any(char::is_control),
+                "{}/{}x{}: raw control in committed span {:?}",
+                scenario.name,
+                width,
+                height,
+                span.text
+            );
+        }
+    }
+
+    assert!(
+        !run.frame.is_empty(),
+        "{}/{}x{}: frame is non-empty",
+        scenario.name,
+        width,
+        height
+    );
+    // An expanded replay is scrollback: the whole transcript is
+    // redrawn, so only live frames are bounded by the screen height.
+    assert!(
+        scenario.kind == FrameKind::Expanded || run.frame.len() <= height as usize,
+        "{}/{}x{}: frame rows {} fit height {}",
+        scenario.name,
+        width,
+        height,
+        run.frame.len(),
+        height
+    );
+    let leading_blanks = leading_unpainted_blank_rows(&run.frame);
+    match scenario.name {
+        "empty_startup" => assert_eq!(
+            leading_blanks, 0,
+            "{}/{}x{}: empty transcript has no leading gap",
+            scenario.name, width, height
+        ),
+        "idle" => assert_eq!(
+            leading_blanks, 1,
+            "{}/{}x{}: committed history keeps exactly one gap before the composer",
+            scenario.name, width, height
+        ),
+        _ => {}
+    }
+    for line in &run.frame {
+        for span in &line.spans {
+            assert!(
+                !span.text.chars().any(char::is_control),
+                "{}/{}x{}: raw control in span {:?}",
+                scenario.name,
+                width,
+                height,
+                span.text
+            );
+        }
+    }
+    let frame_text = caret::with_caret(&run.frame).join("\n");
+    for expected in scenario.expected {
+        assert!(
+            frame_text.contains(expected),
+            "{}/{}x{}: final frame missing {expected:?}: {frame_text:?}",
+            scenario.name,
+            width,
+            height
+        );
+    }
+    for absent in scenario.absent {
+        assert!(
+            !frame_text.contains(absent),
+            "{}/{}x{}: final frame unexpectedly contains {absent:?}: {frame_text:?}",
+            scenario.name,
+            width,
+            height
+        );
+    }
+    let all_text = typed_text(&run.typed);
+    for token in scenario.expected_tokens {
+        assert!(
+            trace_has_token(&run.typed, token),
+            "{}/{}x{}: typed trace missing semantic token {token:?}",
+            scenario.name,
+            width,
+            height
+        );
+    }
+    for background in expected_backgrounds(scenario.name) {
+        assert!(
+            trace_has_background(&run.typed, background),
+            "{}/{}x{}: typed trace missing semantic background {background:?}",
+            scenario.name,
+            width,
+            height
+        );
+    }
+    if scenario.name == "theme_picker" {
+        let listed: Vec<&str> = run
+            .frame
+            .iter()
+            .map(|line| line.plain_text())
+            .filter_map(|line| {
+                let row = line
+                    .strip_prefix("› ")
+                    .or_else(|| line.strip_prefix("  "))?
+                    .trim();
+                BUNDLED_THEME_NAMES
+                    .iter()
+                    .copied()
+                    .find(|name| *name == row)
+            })
+            .collect();
+        let mut expected_order = BUNDLED_THEME_NAMES.to_vec();
+        expected_order.sort_unstable();
+        assert_eq!(
+            listed, expected_order,
+            "all bundled themes appear once in sorted picker order"
+        );
+    }
+    if scenario.name == "interruption" {
+        assert!(
+            all_text.contains("interrupted"),
+            "interrupted state is visible in trace: {all_text:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn invariants_across_sizes_all_bundled_themes_and_no_color() {
     let loaded = load_appearance_host().await;
@@ -1075,147 +1222,8 @@ async fn invariants_across_sizes_all_bundled_themes_and_no_color() {
         for scenario in &scenarios {
             let run = run_scenario(&loaded, scenario, width, height).await;
             captured += 1;
-            if !scenario.records.is_empty() {
-                assert!(
-                    !run.committed_sample.is_empty(),
-                    "{}/{}x{}: committed rows sampled",
-                    scenario.name,
-                    width,
-                    height
-                );
-            }
-            assert!(
-                run.committed_sample.len() <= COMMITTED_SAMPLE_ROWS,
-                "{}/{}x{}: committed sample is bounded",
-                scenario.name,
-                width,
-                height
-            );
-            for line in &run.committed_sample {
-                for span in &line.spans {
-                    assert!(
-                        !span.text.chars().any(char::is_control),
-                        "{}/{}x{}: raw control in committed span {:?}",
-                        scenario.name,
-                        width,
-                        height,
-                        span.text
-                    );
-                }
-            }
+            assert_captured_scenario(scenario, &run, width, height);
             committed_rows_checked += run.committed_sample.len();
-
-            assert!(
-                !run.frame.is_empty(),
-                "{}/{}x{}: frame is non-empty",
-                scenario.name,
-                width,
-                height
-            );
-            // An expanded replay is scrollback: the whole transcript is
-            // redrawn, so only live frames are bounded by the screen height.
-            assert!(
-                scenario.kind == FrameKind::Expanded || run.frame.len() <= height as usize,
-                "{}/{}x{}: frame rows {} fit height {}",
-                scenario.name,
-                width,
-                height,
-                run.frame.len(),
-                height
-            );
-            let leading_blanks = leading_unpainted_blank_rows(&run.frame);
-            match scenario.name {
-                "empty_startup" => assert_eq!(
-                    leading_blanks, 0,
-                    "{}/{}x{}: empty transcript has no leading gap",
-                    scenario.name, width, height
-                ),
-                "idle" => assert_eq!(
-                    leading_blanks, 1,
-                    "{}/{}x{}: committed history keeps exactly one gap before the composer",
-                    scenario.name, width, height
-                ),
-                _ => {}
-            }
-            for line in &run.frame {
-                for span in &line.spans {
-                    assert!(
-                        !span.text.chars().any(char::is_control),
-                        "{}/{}x{}: raw control in span {:?}",
-                        scenario.name,
-                        width,
-                        height,
-                        span.text
-                    );
-                }
-            }
-            let frame_text = caret::with_caret(&run.frame).join("\n");
-            for expected in scenario.expected {
-                assert!(
-                    frame_text.contains(expected),
-                    "{}/{}x{}: final frame missing {expected:?}: {frame_text:?}",
-                    scenario.name,
-                    width,
-                    height
-                );
-            }
-            for absent in scenario.absent {
-                assert!(
-                    !frame_text.contains(absent),
-                    "{}/{}x{}: final frame unexpectedly contains {absent:?}: {frame_text:?}",
-                    scenario.name,
-                    width,
-                    height
-                );
-            }
-            let all_text = typed_text(&run.typed);
-            for token in scenario.expected_tokens {
-                assert!(
-                    trace_has_token(&run.typed, token),
-                    "{}/{}x{}: typed trace missing semantic token {token:?}",
-                    scenario.name,
-                    width,
-                    height
-                );
-            }
-            for background in expected_backgrounds(scenario.name) {
-                assert!(
-                    trace_has_background(&run.typed, background),
-                    "{}/{}x{}: typed trace missing semantic background {background:?}",
-                    scenario.name,
-                    width,
-                    height
-                );
-            }
-            if scenario.name == "theme_picker" {
-                let listed: Vec<&str> = run
-                    .frame
-                    .iter()
-                    .map(|line| line.plain_text())
-                    .filter_map(|line| {
-                        let row = line
-                            .strip_prefix("› ")
-                            .or_else(|| line.strip_prefix("  "))?
-                            .trim();
-                        BUNDLED_THEME_NAMES
-                            .iter()
-                            .copied()
-                            .find(|name| *name == row)
-                    })
-                    .collect();
-                let mut expected_order = BUNDLED_THEME_NAMES.to_vec();
-                expected_order.sort_unstable();
-                assert_eq!(
-                    listed, expected_order,
-                    "all bundled themes appear once in sorted picker order"
-                );
-            }
-            if scenario.name == "interruption" {
-                assert!(
-                    all_text.contains("interrupted"),
-                    "interrupted state is visible in trace: {all_text:?}"
-                );
-            }
 
             for (theme, capability, session) in &palettes {
                 let capability = *capability;

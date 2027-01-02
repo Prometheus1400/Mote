@@ -391,7 +391,16 @@ impl LuaSession {
 
 impl UserData for LuaSession {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        // The model. Every request needs a reply queued before it comes.
+        Self::add_model_methods(methods);
+        Self::add_turn_methods(methods);
+        Self::add_session_methods(methods);
+        Self::add_drawing_methods(methods);
+    }
+}
+
+impl LuaSession {
+    fn add_model_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        // Every model request needs a reply queued before it comes.
         methods.add_method("asked_loopback", |lua, this, part: String| {
             lua.to_value(&this.asked(&part)?)
         });
@@ -542,6 +551,9 @@ impl UserData for LuaSession {
             this.session.model.reply("", calls);
             Ok(())
         });
+    }
+
+    fn add_turn_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         // `text, status` of one call in a turn of its own.
         methods.add_async_method(
             "call",
@@ -706,8 +718,9 @@ impl UserData for LuaSession {
                 .map(|request| format!("{request:?}"))
                 .collect::<Vec<_>>())
         });
+    }
 
-        // The session.
+    fn add_session_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_async_method(
             "command",
             |_, this, (name, args): (String, Variadic<String>)| async move {
@@ -811,8 +824,9 @@ impl UserData for LuaSession {
             this.expected.push(part);
             Ok(())
         });
+    }
 
-        // What is drawn.
+    fn add_drawing_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         // 90 by 40, or `{ width, height }`.
         methods.add_method("terminal", |_, this, size: Option<Table>| {
             let clock = Arc::new(SystemClock);
