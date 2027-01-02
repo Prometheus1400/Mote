@@ -114,6 +114,8 @@ A route is used only while its connection has the key or sign-in it needs. Other
 
 `/models` works only between turns. The [session records the choice](../decisions/0084-host-owned-model-selection.md) as a `mote.model` entry and waits for the save before switching. If that fails, the old route stays. Command-line and default choices are not recorded. Extensions can use models but cannot change the conversation's model.
 
+The model picker filters and groups the list by connection and account to find the selection and scroll position, then styles only the rows in the visible window.
+
 The terminal accepts typing before the provider is ready. Discovery runs in the background, and a prompt sent early waits for it. A cached model list is only for display: it does not prove access.
 
 ## Credentials

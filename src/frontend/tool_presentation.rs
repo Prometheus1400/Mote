@@ -41,7 +41,7 @@ use crate::terminal::frontend::styled::{
     Span, StyledLine, Token, pad_spans, tokens, wrap_styled_line,
 };
 use crate::terminal::frontend::ui_helpers::strip_ansi;
-use crate::terminal::frontend::views::parse_ui_lines;
+use crate::terminal::frontend::views::{parse_ui_lines, parse_ui_lines_bounded};
 
 /// Tab replacement used when presenting code rows, matching the visible
 /// tab width used by Codex's diff renderer.
@@ -1880,8 +1880,8 @@ async fn drawn_rows(
     if value.is_null() {
         return GroupRows::Native;
     }
-    let lines = match parse_ui_lines(&value) {
-        Ok(lines) => lines,
+    let parsed = match parse_ui_lines_bounded(&value, max_lines, max_bytes) {
+        Ok(parsed) => parsed,
         Err(error) => {
             loaded.report_diagnostic(
                 component.owner(),
@@ -1890,22 +1890,19 @@ async fn drawn_rows(
             return GroupRows::Failed;
         }
     };
-    let text_bytes: usize = lines
-        .iter()
-        .map(|line| line.spans.iter().map(|span| span.text.len()).sum::<usize>())
-        .sum();
-    if lines.len() > max_lines || text_bytes > max_bytes {
+    if parsed.total_lines > max_lines || parsed.text_bytes > max_bytes {
         loaded.report_diagnostic(
             component.owner(),
             format!(
-                "ui.{name} callback returned oversized output: {} lines, {text_bytes} bytes",
-                lines.len()
+                "ui.{name} callback returned oversized output: {} lines, {} bytes",
+                parsed.total_lines, parsed.text_bytes
             ),
         );
         return GroupRows::Failed;
     }
     GroupRows::Drawn(
-        lines
+        parsed
+            .lines
             .iter()
             .flat_map(|line| wrap_styled_line(line, width))
             .collect(),
@@ -2220,31 +2217,31 @@ async fn custom_detail(
         if value.is_null() {
             continue;
         }
-        let lines = match parse_ui_lines(&value) {
-            Ok(lines) => lines,
-            Err(error) => {
-                loaded.report_diagnostic(
-                    component.owner(),
-                    format!("ui.tool_detail callback returned invalid data: {error:#}"),
-                );
-                continue;
-            }
-        };
-        let text_bytes = lines
-            .iter()
-            .map(|line| line.spans.iter().map(|span| span.text.len()).sum::<usize>())
-            .sum::<usize>();
-        if lines.len() > MAX_TOOL_DETAIL_LINES || text_bytes > MAX_TOOL_DETAIL_TEXT_BYTES {
+        let parsed =
+            match parse_ui_lines_bounded(&value, MAX_TOOL_DETAIL_LINES, MAX_TOOL_DETAIL_TEXT_BYTES)
+            {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    loaded.report_diagnostic(
+                        component.owner(),
+                        format!("ui.tool_detail callback returned invalid data: {error:#}"),
+                    );
+                    continue;
+                }
+            };
+        if parsed.total_lines > MAX_TOOL_DETAIL_LINES
+            || parsed.text_bytes > MAX_TOOL_DETAIL_TEXT_BYTES
+        {
             loaded.report_diagnostic(
                 component.owner(),
                 format!(
-                    "ui.tool_detail callback returned oversized output: {} lines, {text_bytes} bytes",
-                    lines.len()
+                    "ui.tool_detail callback returned oversized output: {} lines, {} bytes",
+                    parsed.total_lines, parsed.text_bytes
                 ),
             );
             continue;
         }
-        return Some((value, lines));
+        return Some((value, parsed.lines));
     }
     None
 }
@@ -3172,6 +3169,85 @@ mod tests {
         assert_eq!(all.matches(" • read after-notice.rs").count(), 1, "{all:?}");
         assert!(!all.contains("completed-call"), "orphan outcome: {all:?}");
         assert!(!all.contains("pending-call"), "orphan outcome: {all:?}");
+    }
+
+    #[tokio::test]
+    async fn tool_group_limits_report_full_counts_and_validate_after_overflow() {
+        let rows_source = format!(
+            "return {{ setup = function() mote.ui.register_tool_group(function() local rows = {{}} for i = 1, {} do rows[i] = 'x' end return rows end) end }}",
+            MAX_TOOL_GROUP_LINES + 1
+        );
+        let bytes_source = format!(
+            "return {{ setup = function() mote.ui.register_tool_group(function() return {{ spans = {{{{ text = string.rep('x', {}) }}}} }} end) end }}",
+            MAX_TOOL_GROUP_TEXT_BYTES + 1
+        );
+        let invalid_source = format!(
+            "return {{ setup = function() mote.ui.register_tool_group(function() local rows = {{}} for i = 1, {} do rows[i] = 'x' end rows[#rows + 1] = {{ spans = {{{{ token = 'accent' }}}} }} return rows end) end }}",
+            MAX_TOOL_GROUP_LINES + 1
+        );
+
+        for (source, expected) in [
+            (
+                rows_source,
+                format!(
+                    "ui.tool_group callback returned oversized output: {} lines, {} bytes",
+                    MAX_TOOL_GROUP_LINES + 1,
+                    MAX_TOOL_GROUP_LINES + 1
+                ),
+            ),
+            (
+                bytes_source,
+                format!(
+                    "ui.tool_group callback returned oversized output: 1 lines, {} bytes",
+                    MAX_TOOL_GROUP_TEXT_BYTES + 1
+                ),
+            ),
+            (
+                invalid_source,
+                "ui.tool_group callback returned invalid data: styled line span 0 needs text or a string".to_string(),
+            ),
+        ] {
+            let loaded = host::load_with_home(
+                None,
+                vec![("test.bounded-tool-rows".to_string(), source)],
+                None,
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                render_tool_group(&loaded, &[], 80, false).await,
+                GroupRows::Failed
+            ));
+            let diagnostics = loaded.live_diagnostics();
+            assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+            assert!(diagnostics[0].message.contains(&expected), "{diagnostics:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn tool_detail_validates_past_overflow_before_falling_back() {
+        let source = format!(
+            "return {{ setup = function() mote.ui.register_tool_detail('read', function() local rows = {{}} for i = 1, {} do rows[i] = 'x' end rows[#rows + 1] = {{ spans = {{{{ token = 'accent' }}}} }} return rows end) end }}",
+            MAX_TOOL_DETAIL_LINES + 1
+        );
+        let loaded = host::load_with_home(
+            None,
+            vec![("test.bounded-tool-detail".to_string(), source)],
+            None,
+        )
+        .await
+        .unwrap();
+        let tool = ToolPresentation::from_recorded(
+            &recorded_call("read", "read", json!({"path":"src/main.rs"})),
+            None,
+        );
+
+        assert!(custom_detail(&loaded, &tool, 80).await.is_none());
+        let diagnostics = loaded.live_diagnostics();
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert!(diagnostics[0].message.contains(
+            "ui.tool_detail callback returned invalid data: styled line span 0 needs text or a string"
+        ));
     }
 
     /// Hooks that return nil leave the calls to the native look, folded and

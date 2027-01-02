@@ -1063,11 +1063,12 @@ struct WrapBuffer<'a> {
     current: Vec<StyledGlyph<'a>>,
     current_width: usize,
     line_limit: usize,
+    max_rows: usize,
     has_text: bool,
 }
 
 fn flush_wrap_row(buffer: &mut WrapBuffer<'_>) {
-    if !buffer.current.is_empty() {
+    if !buffer.current.is_empty() && buffer.rows.len() < buffer.max_rows {
         buffer.rows.push(std::mem::take(&mut buffer.current));
     }
     buffer.current_width = 0;
@@ -1084,6 +1085,9 @@ fn place_wrap_segment<'a>(
     if segment_width <= buffer.line_limit {
         if !buffer.current.is_empty() && buffer.current_width + segment_width > buffer.line_limit {
             flush_wrap_row(buffer);
+            if buffer.rows.len() >= buffer.max_rows {
+                return;
+            }
         }
         buffer.current.extend_from_slice(&glyphs[start..end]);
         buffer.current_width += segment_width;
@@ -1095,10 +1099,16 @@ fn place_wrap_segment<'a>(
     // leading indentation run fill its remaining columns first.
     if !buffer.current.is_empty() && buffer.has_text {
         flush_wrap_row(buffer);
+        if buffer.rows.len() >= buffer.max_rows {
+            return;
+        }
     }
     for glyph in &glyphs[start..end] {
         if !buffer.current.is_empty() && buffer.current_width + glyph.width > buffer.line_limit {
             flush_wrap_row(buffer);
+            if buffer.rows.len() >= buffer.max_rows {
+                return;
+            }
         }
         buffer.current.push(*glyph);
         buffer.current_width += glyph.width;
@@ -1114,11 +1124,17 @@ fn place_overlong_word<'a>(
 ) {
     if !buffer.current.is_empty() && buffer.has_text {
         flush_wrap_row(buffer);
+        if buffer.rows.len() >= buffer.max_rows {
+            return;
+        }
     }
     let mut position = start;
     while position < end {
         if buffer.current_width >= buffer.line_limit {
             flush_wrap_row(buffer);
+            if buffer.rows.len() >= buffer.max_rows {
+                return;
+            }
         }
         let mut fit_end = position;
         let mut fit_width = 0usize;
@@ -1140,6 +1156,9 @@ fn place_overlong_word<'a>(
         }
         if fit_end == position {
             flush_wrap_row(buffer);
+            if buffer.rows.len() >= buffer.max_rows {
+                return;
+            }
             continue;
         }
         let at_end = fit_end == end;
@@ -1171,6 +1190,9 @@ fn place_overlong_word<'a>(
         position = break_at;
         if position < end {
             flush_wrap_row(buffer);
+            if buffer.rows.len() >= buffer.max_rows {
+                return;
+            }
         }
     }
 }
@@ -1185,6 +1207,17 @@ fn place_overlong_word<'a>(
 /// grapheme clusters and wide characters are never split. Traversal is linear
 /// in the number of spans and graphemes.
 pub fn wrap_styled_line(line: &StyledLine, width: usize) -> Vec<StyledLine> {
+    wrap_styled_line_capped(line, width, usize::MAX)
+}
+
+pub(crate) fn wrap_styled_line_capped(
+    line: &StyledLine,
+    width: usize,
+    max_rows: usize,
+) -> Vec<StyledLine> {
+    if max_rows == 0 {
+        return Vec::new();
+    }
     let width = width.max(1);
     let joined = JoinedSpans::new(&line.spans);
     let glyphs = joined.glyphs();
@@ -1209,12 +1242,13 @@ pub fn wrap_styled_line(line: &StyledLine, width: usize) -> Vec<StyledLine> {
         current: Vec::new(),
         current_width: 0,
         line_limit,
+        max_rows,
         has_text: false,
     };
     let mut index = 0usize;
     let mut word_text = String::new();
 
-    while index < glyphs.len() {
+    while index < glyphs.len() && buffer.rows.len() < max_rows {
         let glyph = &glyphs[index];
         if glyph_is_breakable_space(glyph) {
             let hanging =
@@ -1224,6 +1258,9 @@ pub fn wrap_styled_line(line: &StyledLine, width: usize) -> Vec<StyledLine> {
                 && buffer.current_width + glyph.width > line_limit
             {
                 flush_wrap_row(&mut buffer);
+                if buffer.rows.len() >= buffer.max_rows {
+                    break;
+                }
             }
             buffer.current.push(*glyph);
             buffer.current_width += glyph.width;
@@ -1249,7 +1286,7 @@ pub fn wrap_styled_line(line: &StyledLine, width: usize) -> Vec<StyledLine> {
         index = word_end;
     }
 
-    if !buffer.current.is_empty() {
+    if !buffer.current.is_empty() && buffer.rows.len() < max_rows {
         buffer.rows.push(buffer.current);
     }
     if buffer.rows.is_empty() {
@@ -1696,6 +1733,35 @@ mod tests {
         assert_eq!(plain, vec!["hello ", "world!"]);
         assert_eq!(wrapped[0].spans[0].token.as_str(), tokens::MESSAGE_USER);
         assert_eq!(wrapped[1].spans[0].token.as_str(), tokens::ACCENT);
+    }
+
+    #[test]
+    fn capped_styled_wrap_is_an_exact_uncapped_prefix() {
+        for (text, width) in [
+            ("a ", 1),
+            ("a bbbb", 2),
+            ("abcdefgh", 3),
+            ("https://example.com/a/very/long/path", 8),
+            ("abc  ", 2),
+        ] {
+            let line = StyledLine::plain(text);
+            let full = wrap_styled_line(&line, width);
+            let full_plain: Vec<_> = full.iter().map(StyledLine::plain_text).collect();
+            for cap in 0..=full.len() + 1 {
+                let capped_plain: Vec<_> = wrap_styled_line_capped(&line, width, cap)
+                    .iter()
+                    .map(StyledLine::plain_text)
+                    .collect();
+                assert_eq!(
+                    capped_plain,
+                    full_plain.iter().take(cap).cloned().collect::<Vec<_>>(),
+                    "text={text:?}, width={width}, cap={cap}"
+                );
+            }
+        }
+        let wrapped = wrap_styled_line_capped(&StyledLine::plain("a "), 1, 1);
+        assert_eq!(wrapped.len(), 1, "constructed rows");
+        assert_eq!(wrapped[0].plain_text(), "a");
     }
 
     #[test]

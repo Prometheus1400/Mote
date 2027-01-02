@@ -25,6 +25,13 @@ pub fn display_width(text: &str) -> usize {
 /// whitespace where possible and hard-breaking long words. The result
 /// always has at least one line.
 pub fn wrap_line(line: &str, width: usize) -> Vec<String> {
+    wrap_line_capped(line, width, usize::MAX)
+}
+
+pub(crate) fn wrap_line_capped(line: &str, width: usize, max_rows: usize) -> Vec<String> {
+    if max_rows == 0 {
+        return Vec::new();
+    }
     let width = width.max(1);
     if display_width(line) <= width {
         return vec![line.to_string()];
@@ -38,6 +45,9 @@ pub fn wrap_line(line: &str, width: usize) -> Vec<String> {
             // Hard-break an overlong word by grapheme.
             if !current.is_empty() {
                 lines.push(std::mem::take(&mut current));
+                if lines.len() == max_rows {
+                    return lines;
+                }
             }
             let mut chunk = String::new();
             let mut chunk_width = 0usize;
@@ -45,6 +55,9 @@ pub fn wrap_line(line: &str, width: usize) -> Vec<String> {
                 let w = display_width(grapheme);
                 if chunk_width + w > width && !chunk.is_empty() {
                     lines.push(std::mem::take(&mut chunk));
+                    if lines.len() == max_rows {
+                        return lines;
+                    }
                     chunk_width = 0;
                 }
                 chunk.push_str(grapheme);
@@ -61,6 +74,9 @@ pub fn wrap_line(line: &str, width: usize) -> Vec<String> {
         };
         if current_width + separator + display_width(trimmed) > width && !current.is_empty() {
             lines.push(std::mem::take(&mut current));
+            if lines.len() == max_rows {
+                return lines;
+            }
             current_width = 0;
         }
         if current_width > 0 && !current.ends_with(' ') {
@@ -70,7 +86,9 @@ pub fn wrap_line(line: &str, width: usize) -> Vec<String> {
         current.push_str(trimmed);
         current_width += display_width(trimmed);
     }
-    lines.push(current);
+    if lines.len() < max_rows {
+        lines.push(current);
+    }
     lines
 }
 
@@ -835,6 +853,26 @@ mod tests {
             assert!(rows.iter().all(|line| !line.plain_text().contains("**")));
         }
         assert!(render_thinking(" \n ", 40, &style, &prefix).is_empty());
+    }
+
+    #[test]
+    fn capped_wrap_is_an_exact_uncapped_prefix() {
+        for (text, width) in [
+            ("a bbbb", 2),
+            ("abcdefgh", 3),
+            ("a b c d", 2),
+            ("https://example.com/a/very/long/path", 8),
+        ] {
+            let full = wrap_line(text, width);
+            for cap in 0..=full.len() + 1 {
+                assert_eq!(
+                    wrap_line_capped(text, width, cap),
+                    full.iter().take(cap).cloned().collect::<Vec<_>>(),
+                    "text={text:?}, width={width}, cap={cap}"
+                );
+            }
+        }
+        assert_eq!(wrap_line_capped("a bbbb", 2, 1), ["a"]);
     }
 
     #[test]

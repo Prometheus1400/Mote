@@ -836,15 +836,13 @@ impl ModelPicker {
             };
         }
 
-        // Stable provider/account grouping in first-appearance order; entries
-        // inside a group keep visible order so keyboard navigation and the
-        // highlighted row always agree.
-        let mut groups: Vec<(String, Vec<(usize, &ModelEntry)>)> = Vec::new();
+        // Keep group order and membership without allocating owned group keys.
+        // Empty account labels intentionally share a group with no account.
+        let mut groups: Vec<((&str, &str), Vec<(usize, &ModelEntry)>)> = Vec::new();
         for (visible_index, entry) in self.visible_entries().into_iter().enumerate() {
-            let key = format!(
-                "{}\u{0}{}",
-                entry.provider,
-                entry.account_label.as_deref().unwrap_or("")
+            let key = (
+                entry.provider.as_str(),
+                entry.account_label.as_deref().unwrap_or(""),
             );
             if let Some((_, list)) = groups.iter_mut().find(|(existing, _)| *existing == key) {
                 list.push((visible_index, entry));
@@ -862,11 +860,32 @@ impl ModelPicker {
             underline: true,
             ..Attributes::default()
         };
-        let mut rows: Vec<StyledLine> = Vec::new();
+        let mut group_rows = Vec::with_capacity(groups.len());
+        let mut total_rows = 0;
         let mut selected_row = None;
-        let selected_entry_index = self.selected_index();
         for (_, entries) in &groups {
-            if let Some((_, first)) = entries.first() {
+            let header_row = total_rows;
+            total_rows += 1;
+            if let Some(position) = entries
+                .iter()
+                .position(|(visible_index, _)| *visible_index == self.selected_index())
+            {
+                selected_row = Some(header_row + 1 + position);
+            }
+            total_rows += entries.len();
+            group_rows.push(header_row);
+        }
+        let scroll = match selected_row {
+            Some(selected) if total_rows > budget => {
+                selected.saturating_sub(budget / 2).min(total_rows - budget)
+            }
+            _ => 0,
+        };
+        let end = scroll + budget.min(total_rows - scroll);
+        let mut rows = Vec::with_capacity(end - scroll);
+        for ((_, entries), header_row) in groups.iter().zip(group_rows) {
+            if (scroll..end).contains(&header_row) {
+                let first = entries[0].1;
                 let mut header_spans = vec![
                     Span::new("▸ ", Token::from(presentation.tokens.group)),
                     Span::new(
@@ -892,8 +911,12 @@ impl ModelPicker {
                 );
                 rows.push(clip_styled_line(&picker_line(header_spans), width));
             }
-            for (visible_index, entry) in entries {
-                let selected = *visible_index == selected_entry_index;
+            for (offset, (visible_index, entry)) in entries.iter().enumerate() {
+                let row_index = header_row + 1 + offset;
+                if !(scroll..end).contains(&row_index) {
+                    continue;
+                }
+                let selected = *visible_index == self.selected_index();
                 let marker = if selected {
                     &presentation.marker_selected
                 } else {
@@ -972,20 +995,9 @@ impl ModelPicker {
                     presentation.tokens.highlight,
                     highlight_attrs,
                 );
-                if selected {
-                    selected_row = Some(rows.len());
-                }
                 rows.push(clip_styled_line(&picker_line(spans), width));
             }
         }
-        let total_rows = rows.len();
-        let scroll = match selected_row {
-            Some(selected) if total_rows > budget => {
-                selected.saturating_sub(budget / 2).min(total_rows - budget)
-            }
-            _ => 0,
-        };
-        let rows: Vec<StyledLine> = rows.into_iter().skip(scroll).take(budget).collect();
         PickerFrame {
             title,
             query,
@@ -1172,6 +1184,59 @@ mod tests {
         picker.update(overview(reordered, None, None));
         assert_eq!(picker.selected_index(), 2);
         assert_eq!(picker.selected_key().unwrap(), first[1].key);
+    }
+
+    #[test]
+    fn styled_frame_groups_rows_and_windows_before_rendering() {
+        let mut first = entry("one", None, "first", true);
+        first.provider = "alpha".to_string();
+        let mut other = entry("two", None, "other", true);
+        other.provider = "beta".to_string();
+        let mut selected = entry("three", None, "selected", true);
+        selected.provider = "alpha".to_string();
+        let mut picker = ModelPicker::new(
+            overview(vec![first, other, selected], None, None),
+            String::new(),
+        );
+        picker.move_selection(2);
+
+        let frame = picker.styled_frame(80, 5, &PickerPresentation::default());
+        assert_eq!(frame.total_rows, 5);
+        assert_eq!(frame.scroll, 1);
+        assert_eq!(frame.selected_row, Some(1));
+        assert_eq!(
+            frame
+                .rows
+                .iter()
+                .map(StyledLine::plain_text)
+                .collect::<Vec<_>>(),
+            [
+                "  first — alpha · one [available]",
+                "▌ selected — alpha · three [available]",
+            ]
+        );
+    }
+
+    #[test]
+    fn styled_frame_constructs_only_the_viewport_rows() {
+        let entries = (0..500)
+            .map(|index| {
+                entry(
+                    "connection",
+                    Some("account"),
+                    &format!("model-{index}"),
+                    true,
+                )
+            })
+            .collect();
+        let mut picker = ModelPicker::new(overview(entries, None, None), String::new());
+        picker.select_last();
+        let frame = picker.styled_frame(80, 5, &PickerPresentation::default());
+
+        assert_eq!(frame.total_rows, 501);
+        assert_eq!(frame.rows.len(), 2);
+        assert_eq!(frame.selected_row, Some(1));
+        assert!(frame.rows[1].plain_text().contains("model-499"));
     }
 
     #[test]
