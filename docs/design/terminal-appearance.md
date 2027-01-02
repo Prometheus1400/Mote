@@ -65,6 +65,8 @@ flowchart TD
 
 Rust owns terminal lifecycle and writes, input routing, cursor position, measurement, wrapping, clipping, layout primitives, Markdown parsing, syntax highlighting, color resolution and caching. Lua 5.4 chooses content, composition, spacing, symbols and semantic roles. Pass whole components or lines across the boundary, not a callback per character, syntax token or cell.
 
+Footer rows are sanitized and clipped without an ellipsis at grapheme boundaries, including graphemes whose text crosses styled spans; the chosen line alignment is preserved.
+
 Build on [styled lines](../decisions/0021-components-and-styled-lines.md), [cached live views](../decisions/0048-reuse-live-views.md) and [declarative views](../decisions/0049-declarative-extension-views.md). A preset does not take ownership of a widget’s state, an editor’s key bindings, tool execution or the model’s copy of a result.
 
 ### Streaming and syntax
