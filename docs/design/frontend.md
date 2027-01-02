@@ -283,6 +283,8 @@ Ctrl+R searches the same prompts in the list picker. Enter puts one in the compo
 
 A view is a function that returns [a description of what to show](../decisions/0049-declarative-extension-views.md). Rust validates the whole description, but builds and caches only the rows and click targets within the view's height. Wrapped lines stop producing rows when they fill the remaining height. Invalid content beyond that cutoff still fails the view.
 
+Tree layout numbers targets from the first content row, before any placement gap. The view manager caches those content rows and adds the current gap to the displayed rows and targets, so a layout change can move a cached view without rerunning its callback.
+
 ```lua
 local prices = {}
 

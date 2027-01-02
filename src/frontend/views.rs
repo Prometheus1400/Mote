@@ -61,11 +61,9 @@ use super::composer::{
 };
 use super::link::Link;
 use super::native;
-use super::render::wrap_line_capped;
 use super::spacing::DEFAULT_GAP;
 use super::styled::{
     Alignment, Attributes, Padding, Span, StyledLine, Token, tokens, wrap_styled_line,
-    wrap_styled_line_capped,
 };
 use super::tool_presentation::{
     GroupRows, PresentationLimits, ToolChild, ToolDetailLevel, ToolKind, ToolPresentation,
@@ -75,6 +73,9 @@ use super::tool_presentation::{
 use crate::contracts::{Call, CallActivity, Entry, Fault, NATIVE_OWNER, Outcome, Record, ViewWhen};
 use crate::extensions::host::Loaded;
 use crate::sanitize::sanitize_text;
+
+mod tree_layout;
+use tree_layout::{Interpreted, interpret};
 
 pub use crate::contracts::{
     ActionScope, RefreshRequest, ViewActionRegistration, ViewRegistration, ViewSnapshot,
@@ -1083,15 +1084,6 @@ impl ToolGroupTracker {
 // Tree interpretation
 // ---------------------------------------------------------------------
 
-#[derive(Default)]
-struct Interpreted {
-    rows: Vec<String>,
-    styled_rows: Vec<StyledLine>,
-    labels: Vec<Option<String>>,
-    targets: Vec<PointerTarget>,
-    selected: Option<String>,
-}
-
 /// What a row, or a group of rows, can have.
 const NODE_FIELDS: [&str; 19] = [
     "spans",
@@ -1125,14 +1117,6 @@ fn known_fields(
 
 fn object_str<'a>(object: &'a serde_json::Map<String, JsonValue>, key: &str) -> Option<&'a str> {
     object.get(key).and_then(JsonValue::as_str)
-}
-
-fn action_name(value: &JsonValue) -> Option<String> {
-    match value {
-        JsonValue::String(text) => Some(text.clone()),
-        JsonValue::Object(object) => object_str(object, "name").map(str::to_string),
-        _ => None,
-    }
 }
 
 fn parse_attributes(value: &JsonValue) -> Attributes {
@@ -1326,74 +1310,6 @@ fn failure_row(key: &ViewKey, fault: &Fault, width: usize) -> StyledLine {
     let text = sanitize_text(&format!(" {key} failed to draw: {reason}"));
     let text = super::styled::truncate_text(&text, width.max(1), true);
     StyledLine::new(vec![Span::new(text, Token::new(tokens::ERROR))])
-}
-
-fn interpret(
-    tree: &JsonValue,
-    key: &ViewKey,
-    width: usize,
-    max_height: Option<usize>,
-) -> anyhow::Result<Interpreted> {
-    let mut out = Interpreted::default();
-    walk(
-        tree,
-        None,
-        None,
-        false,
-        key,
-        width.max(1),
-        max_height,
-        &mut out,
-    )?;
-    out.targets.sort_by_key(|target| target.row);
-    out.selected = out.selected.filter(|selected| {
-        out.targets
-            .iter()
-            .any(|target| &target.target_id == selected)
-    });
-    Ok(out)
-}
-
-fn row_capacity(max_height: Option<usize>, out: &Interpreted) -> usize {
-    max_height.map_or(usize::MAX, |cap| cap.saturating_sub(out.rows.len()))
-}
-
-fn emit_line(
-    text: &str,
-    styled: Option<StyledLine>,
-    width: usize,
-    max_height: Option<usize>,
-    capture_label: bool,
-    out: &mut Interpreted,
-) {
-    let remaining = row_capacity(max_height, out);
-    if remaining == 0 {
-        return;
-    }
-    match styled {
-        Some(line) => {
-            for (index, row) in wrap_styled_line_capped(&line, width, remaining)
-                .into_iter()
-                .enumerate()
-            {
-                out.rows.push(row.plain_text());
-                out.styled_rows.push(row);
-                out.labels
-                    .push((index == 0 && capture_label).then(|| text.to_string()));
-            }
-        }
-        None => {
-            for (index, row) in wrap_line_capped(text, width, remaining)
-                .into_iter()
-                .enumerate()
-            {
-                out.styled_rows.push(StyledLine::plain(row.clone()));
-                out.rows.push(row);
-                out.labels
-                    .push((index == 0 && capture_label).then(|| text.to_string()));
-            }
-        }
-    }
 }
 
 /// Parsed UI rows and their complete measured size. `lines` contains only
@@ -1600,161 +1516,6 @@ fn collect_style_lines(
             ))
         }
     }
-}
-
-fn walk(
-    value: &JsonValue,
-    inherited_action: Option<String>,
-    parent_id: Option<&str>,
-    has_target_ancestor: bool,
-    key: &ViewKey,
-    width: usize,
-    max_height: Option<usize>,
-    out: &mut Interpreted,
-) -> anyhow::Result<()> {
-    match value {
-        JsonValue::Null | JsonValue::Bool(_) => {}
-        JsonValue::Number(number) => {
-            if row_capacity(max_height, out) > 0 {
-                emit_line(
-                    &number.to_string(),
-                    None,
-                    width,
-                    max_height,
-                    has_target_ancestor,
-                    out,
-                );
-            }
-        }
-        JsonValue::String(text) => {
-            for line in text.split('\n') {
-                emit_line(line, None, width, max_height, has_target_ancestor, out);
-            }
-        }
-        JsonValue::Array(items) => {
-            for item in items {
-                walk(
-                    item,
-                    inherited_action.clone(),
-                    parent_id,
-                    has_target_ancestor,
-                    key,
-                    width,
-                    max_height,
-                    out,
-                )?;
-            }
-        }
-        JsonValue::Object(object) => {
-            known_fields(object, "a row", &NODE_FIELDS)?;
-            if out.selected.is_none() {
-                out.selected = object_str(object, "selected").map(str::to_string);
-            }
-            let own_id = object_str(object, "id").map(str::to_string);
-            let own_action = object.get("action").and_then(action_name);
-            let action_ctx = own_action.clone().or_else(|| inherited_action.clone());
-            let child_parent = own_id.as_deref().or(parent_id);
-            let capture_label = has_target_ancestor || own_id.is_some();
-            let kind = object_str(object, "type").unwrap_or_default();
-            let start = out.rows.len();
-
-            if let Some(spans) = parse_styled_line_spans(object)? {
-                if row_capacity(max_height, out) > 0 {
-                    let styled = finish_styled_line(object, spans);
-                    let label = styled.plain_text();
-                    emit_line(&label, Some(styled), width, max_height, capture_label, out);
-                    if let Some(id) = own_id
-                        && out.rows.len() > start
-                    {
-                        out.targets.push(PointerTarget {
-                            view: key.clone(),
-                            target_id: id,
-                            action: own_action.or(action_ctx),
-                            row: start,
-                            label,
-                            parent_id: parent_id.map(str::to_string),
-                        });
-                    }
-                }
-                return Ok(());
-            }
-
-            if kind == "blank" {
-                emit_line("", None, width, max_height, capture_label, out);
-            }
-            if let Some(label) = object_str(object, "text")
-                && row_capacity(max_height, out) > 0
-            {
-                let mut line = label.to_string();
-                if let Some(status) = object_str(object, "status")
-                    && !line.contains(status)
-                {
-                    line.push_str("  ");
-                    line.push_str(status);
-                }
-                let label_style = styled_label(object, &line);
-                for part in label.split('\n') {
-                    if row_capacity(max_height, out) == 0 {
-                        break;
-                    }
-                    let plain = if part == label { &line } else { part };
-                    let styled = if part == label {
-                        label_style.clone()
-                    } else {
-                        styled_label(object, part)
-                    };
-                    emit_line(plain, styled, width, max_height, capture_label, out);
-                }
-            }
-            if let Some(lines) = list_field(object, "lines")? {
-                for item in lines {
-                    walk(
-                        item,
-                        action_ctx.clone(),
-                        child_parent,
-                        capture_label,
-                        key,
-                        width,
-                        max_height,
-                        out,
-                    )?;
-                }
-            }
-            if out.rows.len() == start
-                && let Some(field_value) = object.get("value")
-            {
-                match field_value {
-                    JsonValue::String(text) => {
-                        emit_line(text, None, width, max_height, capture_label, out);
-                    }
-                    JsonValue::Number(number) if row_capacity(max_height, out) > 0 => {
-                        emit_line(
-                            &number.to_string(),
-                            None,
-                            width,
-                            max_height,
-                            capture_label,
-                            out,
-                        );
-                    }
-                    _ => {}
-                }
-            }
-            if let Some(id) = own_id
-                && out.rows.len() > start
-            {
-                out.targets.push(PointerTarget {
-                    view: key.clone(),
-                    target_id: id,
-                    action: own_action.or(action_ctx),
-                    row: start,
-                    label: out.labels[start].clone().unwrap_or_default(),
-                    parent_id: parent_id.map(str::to_string),
-                });
-            }
-        }
-    }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------
@@ -2955,6 +2716,95 @@ mod tests {
         assert_eq!(interpreted.targets[0].label, "child");
         assert_eq!(interpreted.targets[1].label, "child");
         assert_eq!(interpreted.selected.as_deref(), Some("parent"));
+    }
+
+    #[tokio::test]
+    async fn cached_tree_targets_shift_with_layout_and_selection_tracks_the_cap() {
+        let source = r#"return { setup = function()
+            mote.ui.register_view({ id = "before", area = "main", render = function()
+                return "before"
+            end })
+            mote.ui.register_view({ id = "tree", area = "main", render = function()
+                return { selected = "hidden", lines = {
+                    "", { id = "wrapped", text = "abcdefgh" },
+                    { id = "hidden", text = "hidden row" },
+                } }
+            end })
+        end }"#;
+        let loaded = load(None, vec![("test.tree".into(), source.into())])
+            .await
+            .unwrap();
+        let before = key("test.tree", "before");
+        let tree = key("test.tree", "tree");
+        let mut manager = ViewManager::new();
+
+        let initial = ViewFrameInput {
+            placements: Some(vec![ViewPlacement {
+                key: tree.clone(),
+                gap: 0,
+                top: 4,
+                max_rows: Some(2),
+            }]),
+            ..input(4)
+        };
+        let out = manager.update(&loaded, &initial).await;
+        let view = out.view(&tree).unwrap();
+        assert_eq!(view.rows, ["", "", "", "", "abcd"]);
+        assert_eq!(view.pointer_targets[0].row, 4);
+        assert_eq!(view.selected_target, None, "selection is beyond the cap");
+
+        let reordered = ViewFrameInput {
+            placements: Some(vec![
+                ViewPlacement {
+                    key: before,
+                    gap: 0,
+                    top: 0,
+                    max_rows: None,
+                },
+                ViewPlacement {
+                    key: tree.clone(),
+                    gap: 2,
+                    top: 0,
+                    max_rows: Some(2),
+                },
+            ]),
+            ..initial.clone()
+        };
+        let out = manager.update(&loaded, &reordered).await;
+        assert!(out.reused.contains(&tree), "the reordered tree is cached");
+        assert_eq!(out.view(&tree).unwrap().pointer_targets[0].row, 3);
+
+        let raised = ViewFrameInput {
+            placements: Some(vec![ViewPlacement {
+                key: tree.clone(),
+                gap: 0,
+                top: 0,
+                max_rows: Some(4),
+            }]),
+            ..initial.clone()
+        };
+        let out = manager.update(&loaded, &raised).await;
+        assert!(out.rendered.contains(&tree), "raising the cap misses cache");
+        let view = out.view(&tree).unwrap();
+        assert_eq!(view.selected_target.as_deref(), Some("hidden"));
+        assert_eq!(view.pointer_targets[1].row, 3);
+
+        let lowered = ViewFrameInput {
+            placements: Some(vec![ViewPlacement {
+                key: tree.clone(),
+                gap: 0,
+                top: 0,
+                max_rows: Some(1),
+            }]),
+            ..initial
+        };
+        let out = manager.update(&loaded, &lowered).await;
+        assert!(
+            out.rendered.contains(&tree),
+            "lowering the cap misses cache"
+        );
+        assert!(out.view(&tree).unwrap().pointer_targets.is_empty());
+        assert_eq!(out.view(&tree).unwrap().selected_target, None);
     }
 
     #[test]
