@@ -680,7 +680,8 @@ impl UserData for LuaSession {
             let notices = this.host()?.take_notices().into_iter();
             notices
                 .map(|notice| {
-                    let one = lua.create_sequence_from([notice.level, notice.text])?;
+                    let one =
+                        lua.create_sequence_from([notice.level.as_str(), notice.text.as_str()])?;
                     one.set("kept", notice.persist)?;
                     Ok(one)
                 })

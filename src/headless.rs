@@ -46,9 +46,9 @@ use crate::context_usage::WindowSource;
 use crate::contracts::{
     ActiveTurn, AgentMessage, Appender, ByteStore, CancelToken, CharEstimator, CommandHandler,
     ControlReply, DirectModel, DirectRequest, Entry, ExtensionEntry, Fault, ForkRequest,
-    InvokeOutcome, Limits, Model, ModelAddress, ModelResolver, Observe, OutcomeData, Pending,
-    PendingInput, PendingTurn, Pos, Preview, QueueChange, Record, Request, ResultOf, Services,
-    SessionBackend, SessionDescriptor, Status, StepEnd, Tools, UserText, turn_reporter,
+    InvokeOutcome, Limits, Model, ModelAddress, ModelResolver, NoticeLevel, Observe, OutcomeData,
+    Pending, PendingInput, PendingTurn, Pos, Preview, QueueChange, Record, Request, ResultOf,
+    Services, SessionBackend, SessionDescriptor, Status, StepEnd, Tools, UserText, turn_reporter,
 };
 use crate::effort::{EffortChoice, EffortLevel};
 use crate::extensions::host::{
@@ -907,7 +907,7 @@ impl HeadlessCore {
                 let text = core.system_prompt().await?;
                 let loaded = core.state.lock().unwrap().loaded.clone();
                 if let Some(loaded) = loaded {
-                    loaded.notice(text, "info");
+                    loaded.notice(text, NoticeLevel::Info);
                 }
                 Ok(InvokeOutcome::Handled)
             })
@@ -937,7 +937,7 @@ impl HeadlessCore {
     fn notice(&self, text: String) {
         let loaded = self.state.lock().unwrap().loaded.clone();
         if let Some(loaded) = loaded {
-            loaded.notice(text, "info");
+            loaded.notice(text, NoticeLevel::Info);
         }
     }
 
@@ -965,7 +965,7 @@ impl HeadlessCore {
             let loaded = core.state.lock().unwrap().loaded.clone();
             if let Some(loaded) = loaded {
                 for note in notes {
-                    loaded.notice(note, "warning");
+                    loaded.notice(note, NoticeLevel::Warning);
                 }
             }
         });
@@ -1045,9 +1045,9 @@ impl HeadlessCore {
         loaded.notice(
             text,
             if outcome.failed > 0 {
-                "warning"
+                NoticeLevel::Warning
             } else {
-                "info"
+                NoticeLevel::Info
             },
         );
         Ok(())

@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use super::{HeadlessCore, ProviderActions};
-use crate::contracts::{Fault, ResultOf};
+use crate::contracts::{Fault, NoticeLevel, ResultOf};
 use crate::effort::EffortChoice;
 use crate::providers::catalog::management::ModelKey;
 use crate::session::Session;
@@ -89,7 +89,7 @@ impl HeadlessCore {
             text.push_str(" · type /login to connect one");
         }
         if let Some(loaded) = loaded {
-            loaded.notice(text, "error");
+            loaded.notice(text, NoticeLevel::Error);
         }
     }
 

@@ -10,7 +10,7 @@ use super::{
     tool_display_from_value, ui_diff_style_options, ui_parse_spans, ui_span_rows_to_lua,
     ui_spans_to_lua, ui_width, waits,
 };
-use crate::contracts::{ActionCondition, ActionScope, ViewData, ViewWhen};
+use crate::contracts::{ActionCondition, ActionScope, NoticeLevel, ViewData, ViewWhen};
 use crate::sanitize::sanitize_text;
 use crate::terminal::frontend::composer::EditorPresentation;
 use crate::terminal::frontend::graphics;
@@ -712,18 +712,18 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                 if text.trim().is_empty() {
                     return Err(runtime_err("mote.ui.notify: text must not be empty"));
                 }
-                let mut level = "info".to_string();
+                let mut level = NoticeLevel::Info;
                 let mut persist = false;
                 if let Some(options) = options {
                     match options.get::<Value>("level")? {
                         Value::Nil => {}
                         Value::String(value) => {
-                            level = value.to_str()?.to_string();
-                            if !matches!(level.as_str(), "info" | "warning" | "error") {
-                                return Err(runtime_err(
+                            let name = value.to_str()?;
+                            level = NoticeLevel::parse(name.as_ref()).ok_or_else(|| {
+                                runtime_err(
                                     "mote.ui.notify: level must be \"info\", \"warning\" or \"error\"",
-                                ));
-                            }
+                                )
+                            })?;
                         }
                         _ => {
                             return Err(runtime_err(

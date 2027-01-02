@@ -24,7 +24,7 @@ use std::time::Duration;
 use clap::{CommandFactory, Parser};
 use mote::commands::{COMMAND_MCP, COMMAND_PROMPT, COMMAND_RETRY};
 use mote::contracts::{
-    CancelToken, Event, Fault, InvokeOutcome, Observe, Pending, Preview, TurnId,
+    CancelToken, Event, Fault, InvokeOutcome, NoticeLevel, Observe, Pending, Preview, TurnId,
 };
 use mote::effort::EffortChoice;
 use mote::headless::{PersistentConfig, PersistentHeadless, ProviderActions};
@@ -1519,7 +1519,7 @@ async fn run_terminal(
             if let Some(text) = mote::update::daily_check(&cache).await
                 && let Some(host) = headless.ui_host()
             {
-                host.notice(text, "info");
+                host.notice(text, NoticeLevel::Info);
             }
         }
     });
@@ -1528,7 +1528,7 @@ async fn run_terminal(
         tokio::spawn(async move {
             for note in connecting.await {
                 if let Some(host) = headless.ui_host() {
-                    host.notice(note, "warning");
+                    host.notice(note, NoticeLevel::Warning);
                 }
             }
         })

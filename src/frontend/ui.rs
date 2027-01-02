@@ -50,7 +50,7 @@ use super::clock::{Clock, SystemClock};
 use super::composer::{
     EditorPresentation, KeyStroke, RouteContext, RouteOutcome, ShortcutResolution,
 };
-use super::core::{Effect, Notice, NoticeLevel, PickChoice, ReplayNotice, TerminalCore};
+use super::core::{Effect, Notice, PickChoice, ReplayNotice, TerminalCore};
 use super::input::{
     EXTERNAL_EDITOR_KEY, InputEvent, PROMPT_SEARCH_KEY, PointerInput, PointerKind,
     TOGGLE_EXPANDED_KEYS, TOGGLE_THINKING_KEY,
@@ -65,7 +65,7 @@ use super::views::{
 use crate::context_usage::{FILLING_PERCENT, NEARLY_FULL_PERCENT, percent, short_count};
 use crate::contracts::SessionId;
 use crate::contracts::{
-    ActionState, CallActivity, Fault, PendingInput, PendingKind, Phase, Record,
+    ActionState, CallActivity, Fault, NoticeLevel, PendingInput, PendingKind, Phase, Record,
     ViewActionRegistration, ViewData,
 };
 use crate::extensions::host::{AfterRequest, Loaded, UiComponent};
@@ -731,15 +731,6 @@ impl NoticeRender {
     }
 }
 
-/// Level of a notice from `mote.ui.notify`. The host has validated it.
-fn notice_level(level: &str) -> NoticeLevel {
-    match level {
-        "warning" => NoticeLevel::Warning,
-        "error" => NoticeLevel::Error,
-        _ => NoticeLevel::Info,
-    }
-}
-
 /// Run the `notice` hook for one recorded notice. Its argument is the
 /// original notice (text, level, owner, persist) and a context table
 /// (width, theme, replay). A failure or an invalid value gives the native
@@ -756,11 +747,7 @@ pub(super) async fn render_notice(
     let Some(component) = loaded.ui_component("notice") else {
         return NoticeRender::native();
     };
-    let level = match record.level() {
-        NoticeLevel::Info => "info",
-        NoticeLevel::Warning => "warning",
-        NoticeLevel::Error => "error",
-    };
+    let level = record.level.as_str();
     // Mote's own notices carry no `owner` key, so Lua reads nil (a JSON
     // null would arrive as the `mote.json.null` value).
     let mut notice = json!({
@@ -779,7 +766,7 @@ pub(super) async fn render_notice(
     for queued in loaded.take_notices() {
         render.diagnostics.push(Notice {
             text: queued.text,
-            level: notice_level(&queued.level),
+            level: queued.level,
             owner: queued.owner,
             persist: queued.persist,
         });
@@ -1225,7 +1212,7 @@ impl UiBridge {
         for notice in loaded.take_notices() {
             core.queue_notice(Notice {
                 text: notice.text,
-                level: notice_level(&notice.level),
+                level: notice.level,
                 owner: notice.owner,
                 persist: notice.persist,
             });

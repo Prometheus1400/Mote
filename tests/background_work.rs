@@ -106,7 +106,9 @@ impl Session {
     /// The notices queued for the user since the last call, with their levels.
     fn notices(&self) -> Vec<(String, String)> {
         let notices = self.host().take_notices().into_iter();
-        notices.map(|one| (one.level, one.text)).collect()
+        notices
+            .map(|one| (one.level.as_str().to_string(), one.text))
+            .collect()
     }
 
     /// What the model read as user input in its newest request.
