@@ -1,6 +1,6 @@
 # Diagnostics
 
-Code: [`src/logging.rs`](../../src/logging.rs), [`src/session.rs`](../../src/session.rs), [`src/agent_loop.rs`](../../src/agent_loop.rs), [`src/runtime.rs`](../../src/runtime.rs)
+Code: [`src/logging.rs`](../../src/logging.rs), [`src/session/mod.rs`](../../src/session/mod.rs), [`src/agent/turn_loop.rs`](../../src/agent/turn_loop.rs), [`src/extensions/runtime.rs`](../../src/extensions/runtime.rs)
 
 Mote writes structured `tracing` diagnostics to files in debug and release builds. Logging does not write to stdout or stderr, so it cannot draw over the terminal or enter the headless JSON protocol. User-facing errors and session history are separate from diagnostics.
 

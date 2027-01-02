@@ -1,5 +1,5 @@
 //! Background processes for plugins (`mote.process`), and what runs a session
-//! in another process ([`crate::remote::client`]). This module knows nothing of
+//! in another process ([`crate::clients::json::client`]). This module knows nothing of
 //! Lua: the host passes a listener and turns [`Process`] into a handle.
 //!
 //! A process belongs to the VM generation that started it. When that

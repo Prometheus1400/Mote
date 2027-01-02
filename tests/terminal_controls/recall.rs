@@ -4,10 +4,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use mote::clients::local::{LocalClient, LocalConfig, PreparedRoute};
+use mote::clients::port::SessionPort as _;
+use mote::clients::tui::InputEvent;
+use mote::clients::tui::composer::KeyStroke;
 use mote::contracts::{Entry, ExtensionEntry, Limits, Model, ModelResolver, Record, RecordData};
-use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute};
-use mote::terminal::frontend::composer::KeyStroke;
-use mote::terminal::{InputEvent, SessionPort as _};
 
 use super::picker::{
     RunningTerminal, finish_terminal, latest_live_contains, prompt_events, start_terminal,
@@ -23,8 +24,8 @@ async fn open(
     store: &str,
     directory: &Path,
     model: Arc<QueueModel>,
-) -> Arc<PersistentHeadless> {
-    let headless = Arc::new(PersistentHeadless::new(PersistentConfig {
+) -> Arc<LocalClient> {
+    let headless = Arc::new(LocalClient::new(LocalConfig {
         init: (store == "jsonl").then(|| jsonl::init(&fx.store_root, None)),
         home: Some(fx.home.clone()),
         store_root: fx.store_root.clone(),

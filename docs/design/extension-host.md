@@ -1,6 +1,6 @@
 # Extension host
 
-Code: [`src/extensions.rs`](../../src/extensions.rs), [`src/extensions/`](../../src/extensions) · API: [`types/mote.lua`](../../types/mote.lua) · Guide: [Write an extension](../book/writing-extensions.md) · Plugins: [`plugins/README.md`](../../plugins/README.md)
+Code: [`src/extensions/mod.rs`](../../src/extensions/mod.rs), [`src/extensions/`](../../src/extensions) · API: [`types/mote.lua`](../../types/mote.lua) · Guide: [Write an extension](../book/writing-extensions.md) · Plugins: [`plugins/README.md`](../../plugins/README.md)
 
 The host runs one Lua 5.4 VM for the open session. It loads plugins, records who registered what, settles conflicts and retires everything together on reload.
 
@@ -91,7 +91,7 @@ Mote never scans folders for plugins. Each embedded plugin has [a load policy](.
 
 A release is a git tag such as `v1.2.0`, so this works on any host. It fits when the manifest in it has this Mote's API number, or when it has no manifest ([decision 0116](../decisions/0116-plugins-follow-releases.md)). When none fits, nothing moves and Mote says what to update. A branch, a commit or one exact tag is used as it is. The repository's `mote-plugins.json` gives the plugin API version it was written for and, for each plugin, its `path`, `description` and `needs`. A repository with no manifest is one plugin at its root. What a plugin needs is set up first. A plugin is skipped, with a notice, when its repository is missing or a need is off or failed.
 
-`mote plugins`, or `/plugins` in a session, lists, checks for updates, installs, updates, restores and cleans up checkouts ([`src/plugins.rs`](../../src/plugins.rs)). They live in `$XDG_DATA_HOME/mote/plugins`, and `plugins.lock.json` beside `init.lua` records the commits. Loading never touches the network. A checkout with local changes is never overwritten or deleted. One command changes the plugins at a time, in this Mote or another: it locks the checkouts folder from before it reads the lockfile until it has written it, and another waits up to a minute for it.
+`mote plugins`, or `/plugins` in a session, lists, checks for updates, installs, updates, restores and cleans up checkouts ([`src/extensions/repositories.rs`](../../src/extensions/repositories.rs)). They live in `$XDG_DATA_HOME/mote/plugins`, and `plugins.lock.json` beside `init.lua` records the commits. Loading never touches the network. A checkout with local changes is never overwritten or deleted. One command changes the plugins at a time, in this Mote or another: it locks the checkouts folder from before it reads the lockfile until it has written it, and another waits up to a minute for it.
 
 `update NAME` takes one git repository: the one with that full name, or else the only one whose name ends with it. When several do, nothing is fetched and the error lists them. Every repository that `update` succeeds on gets its current URL, pin and commit in the lockfile, also when the commit stays, so `restore` accepts a changed pin. The other commands write an entry only when a checkout is installed or moved, or has none.
 
@@ -121,7 +121,7 @@ A release build [embeds this Lua](../decisions/0057-embedded-luau-defaults.md). 
 | `turn_ended` | The turn completed, failed or was interrupted | Status, time, steps, tools, token use |
 | `queue_changed` | A message joins or leaves the queue, or it pauses | The messages that wait |
 
-Plugins hear events in the order in which they happen, and a turn's calls run only after its earlier events were heard. The turn waits for `tool_result_accepted` listeners to finish. The others run [soon after](../../src/session_events.rs). One that waits for something itself, such as a model, doesn't hold up the turn. Until it is done, the queued events after it wait too, and calls and their results can come before them. A headless run may exit before a `turn_ended` listener finishes. Calls made inside Code Mode are not announced. Neither are results recorded after the user stops the turn, also from a call that still finishes in the [grace period](session-runtime-and-agent-loop.md#cancelling), so that a listener can't hold up the stop. They are in history when `turn_ended` comes. [`types/mote.lua`](../../types/mote.lua) has every field.
+Plugins hear events in the order in which they happen, and a turn's calls run only after its earlier events were heard. The turn waits for `tool_result_accepted` listeners to finish. The others run [soon after](../../src/extensions/turn_events.rs). One that waits for something itself, such as a model, doesn't hold up the turn. Until it is done, the queued events after it wait too, and calls and their results can come before them. A headless run may exit before a `turn_ended` listener finishes. Calls made inside Code Mode are not announced. Neither are results recorded after the user stops the turn, also from a call that still finishes in the [grace period](session-runtime-and-agent-loop.md#cancelling), so that a listener can't hold up the stop. They are in history when `turn_ended` comes. [`types/mote.lua`](../../types/mote.lua) has every field.
 
 ## Processes and messages to the agent
 
@@ -158,7 +158,7 @@ mote.agent.send("Process web (p1) failed with exit code 1.\nLast output:\n" .. o
 })
 ```
 
-`status` is `info`, `success` or `failed`, which has the error colour. `tail` keeps the end of a long `body` instead of its start. A look can change the mark through `mote.ui.register_messages`, role `message`, or draw the whole message with `mote.ui.register_agent_message`, as [`mote.tools`](../../plugins/tools/README.md) does. [Process code](../../src/extensions/process.rs), [session queue](../../src/session.rs).
+`status` is `info`, `success` or `failed`, which has the error colour. `tail` keeps the end of a long `body` instead of its start. A look can change the mark through `mote.ui.register_messages`, role `message`, or draw the whole message with `mote.ui.register_agent_message`, as [`mote.tools`](../../plugins/tools/README.md) does. [Process code](../../src/extensions/process.rs), [session queue](../../src/session/mod.rs).
 
 ## The queue
 
@@ -201,7 +201,7 @@ session:stop()
 
 `mote.session.directory()` is the folder of the open session, which `mote.env.cwd()` need not be.
 
-`mote.session` needs a Mote that was started as a program. [`mote.subagents`](../../plugins/subagents/README.md) is built on it. [Client code](../../src/remote/client.rs), [Lua side](../../src/extensions/host/sessions.rs).
+`mote.session` needs a Mote that was started as a program. [`mote.subagents`](../../plugins/subagents/README.md) is built on it. [Client code](../../src/clients/json/client.rs), [Lua side](../../src/extensions/host/sessions.rs).
 
 ## Working together
 

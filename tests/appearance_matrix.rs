@@ -3,6 +3,8 @@
 //! over a fixture SessionPort with a fixed size, manual clock, bundled themes
 //! and styling, and no provider, account, model, or shell side effects.
 
+use mote::clients::port::{Attached, SessionPort};
+
 use crate::caret;
 use mote::contracts::UserText;
 use std::{
@@ -13,6 +15,14 @@ use std::{
     time::Duration,
 };
 
+use mote::clients::tui::composer::KeyStroke;
+use mote::clients::tui::theme::{
+    BUNDLED_THEME_NAMES, ColorCapability, DEFAULT_THEME, ThemeSession,
+};
+use mote::clients::tui::{
+    CaptureSink, Color, InputEvent, LoopConfig, ManualClock, Palette, QueueInput, ResolvedStyle,
+    SemanticToken, StyledLine, TypedTraceEntry, WriteKind, run_terminal_with_theme, tokens,
+};
 use mote::contracts::{
     Call, ChildCallRecord, Entry, ExtensionEntry, LiveEvent, Outcome, Page, Phase, Pos, Preview,
     Record, Reply, ResultOf, SUMMARY_KIND, Snapshot, Status,
@@ -20,15 +30,6 @@ use mote::contracts::{
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::{self, Loaded};
 use mote::providers::catalog::management::{ModelEntry, ModelKey};
-use mote::terminal::frontend::composer::KeyStroke;
-use mote::terminal::frontend::theme::{
-    BUNDLED_THEME_NAMES, ColorCapability, DEFAULT_THEME, ThemeSession,
-};
-use mote::terminal::{
-    Attached, CaptureSink, Color, InputEvent, LoopConfig, ManualClock, Palette, QueueInput,
-    ResolvedStyle, SemanticToken, SessionPort, StyledLine, TypedTraceEntry, WriteKind,
-    run_terminal_with_theme, tokens,
-};
 
 #[expect(
     dead_code,
@@ -99,10 +100,10 @@ fn keys(text: &str) -> Vec<InputEvent> {
     text.chars().map(InputEvent::Char).collect()
 }
 
-fn overview() -> mote::terminal::frontend::picker::ProviderOverview {
+fn overview() -> mote::clients::port::provider::ProviderOverview {
     let local = ModelKey::new("local", None, "test-model");
     let other = ModelKey::new("remote", Some("work".to_string()), "other-model");
-    mote::terminal::frontend::picker::ProviderOverview {
+    mote::clients::port::provider::ProviderOverview {
         typed: Vec::new(),
         entries: vec![
             ModelEntry {
@@ -466,7 +467,7 @@ struct PreviewSource {
     events: VecDeque<LiveEvent>,
 }
 
-impl mote::terminal::LiveSource for PreviewSource {
+impl mote::clients::port::LiveSource for PreviewSource {
     fn recv(&mut self) -> mote::contracts::Pending<'_, Option<LiveEvent>> {
         if let Some(event) = self.events.pop_front() {
             return Box::pin(async move { Some(event) });
@@ -596,7 +597,7 @@ impl SessionPort for PreviewScriptPort {
     fn provider_overview(
         &self,
         _refresh: bool,
-    ) -> mote::contracts::Pending<'_, ResultOf<mote::terminal::frontend::picker::ProviderOverview>>
+    ) -> mote::contracts::Pending<'_, ResultOf<mote::clients::port::provider::ProviderOverview>>
     {
         let overview = overview();
         Box::pin(async move { Ok(overview) })
@@ -1176,7 +1177,7 @@ async fn invariants_across_sizes_all_bundled_themes_and_no_color() {
                 let token = token.as_str();
                 let style = session
                     .palette()
-                    .resolve(&mote::terminal::Token::new(token));
+                    .resolve(&mote::clients::tui::Token::new(token));
                 let label = format!("{theme}/{capability:?}/token {token}");
                 assert_capability_color(style.foreground, capability, &label, "foreground");
                 assert_capability_color(style.background, capability, &label, "background");
@@ -1199,7 +1200,7 @@ async fn invariants_across_sizes_all_bundled_themes_and_no_color() {
             format_color(
                 session
                     .palette()
-                    .resolve(&mote::terminal::Token::new(tokens::ACCENT))
+                    .resolve(&mote::clients::tui::Token::new(tokens::ACCENT))
                     .foreground,
             )
         })

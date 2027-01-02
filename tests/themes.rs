@@ -4,6 +4,8 @@
 //! Every run is offline with scripted ports and explicit temporary roots;
 //! no provider, model, ambient preference or environment capability is used.
 
+use mote::clients::port::{Attached, SessionPort};
+
 use mote::contracts::UserText;
 use std::io;
 use std::path::Path;
@@ -12,22 +14,22 @@ use std::time::Duration;
 
 use serde_json::json;
 
+use mote::clients::tui::render::markdown::{
+    MarkdownStream, MarkdownStyle, parse_style_choices, render,
+};
+use mote::clients::tui::theme::{
+    BUNDLED_THEME_NAMES, ColorCapability, DEFAULT_THEME, ThemeCatalog, ThemePicker, ThemeSession,
+    load_preference, preference_path, save_preference,
+};
+use mote::clients::tui::{
+    Attributes, CaptureSink, Color, InputEvent, LoopConfig, ManualClock, OutputSink, Palette,
+    QueueInput, RatatuiSink, ResolvedStyle, SemanticToken, SharedQueueInput, TerminalCore, Token,
+    TraceEntry, WriteKind, run_terminal_with_theme, tokens,
+};
 use mote::contracts::{Entry, LiveEvent, Page, Phase, Pos, Record, ResultOf, Snapshot};
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::{self, Loaded};
 use mote::paths::AppPaths;
-use mote::terminal::frontend::render::markdown::{
-    MarkdownStream, MarkdownStyle, parse_style_choices, render,
-};
-use mote::terminal::frontend::theme::{
-    BUNDLED_THEME_NAMES, ColorCapability, DEFAULT_THEME, ThemeCatalog, ThemePicker, ThemeSession,
-    load_preference, preference_path, save_preference,
-};
-use mote::terminal::{
-    Attached, Attributes, CaptureSink, Color, InputEvent, LoopConfig, ManualClock, OutputSink,
-    Palette, QueueInput, RatatuiSink, ResolvedStyle, SemanticToken, SessionPort, SharedQueueInput,
-    TerminalCore, Token, TraceEntry, WriteKind, run_terminal_with_theme, tokens,
-};
 
 use crate::color;
 use crate::writer;
@@ -1470,7 +1472,7 @@ fn picker_filters_selects_and_terminal_core_preserves_draft_and_active_turn() {
         assert!(
             !effects
                 .iter()
-                .any(|effect| matches!(effect, mote::terminal::Effect::Prompt(_)))
+                .any(|effect| matches!(effect, mote::clients::tui::Effect::Prompt(_)))
         );
     }
     assert_eq!(core.draft(), "keep my draft");
@@ -1499,13 +1501,13 @@ fn picker_filters_selects_and_terminal_core_preserves_draft_and_active_turn() {
     let effects = core.on_input(InputEvent::Down);
     assert!(effects.iter().any(|effect| matches!(
         effect,
-        mote::terminal::Effect::ThemePreview { name } if name == "default-light"
+        mote::clients::tui::Effect::ThemePreview { name } if name == "default-light"
     )));
     let effects = core.on_input(InputEvent::Escape);
     assert!(
         effects
             .iter()
-            .any(|effect| matches!(effect, mote::terminal::Effect::ThemeCancel))
+            .any(|effect| matches!(effect, mote::clients::tui::Effect::ThemeCancel))
     );
     assert!(!core.provider_modal_active());
     assert_eq!(core.draft(), "keep my draft");
@@ -1522,7 +1524,7 @@ struct ScriptSource {
     events: std::collections::VecDeque<LiveEvent>,
 }
 
-impl mote::terminal::LiveSource for ScriptSource {
+impl mote::clients::port::LiveSource for ScriptSource {
     fn recv(&mut self) -> mote::contracts::Pending<'_, Option<LiveEvent>> {
         let event = self.events.pop_front();
         Box::pin(async move { event })

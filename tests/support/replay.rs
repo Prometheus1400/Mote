@@ -5,11 +5,11 @@ use mote::contracts::UserText;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use mote::clients::port::SessionPort;
 use mote::contracts::{
     Call, Entry, InvokeOutcome, MAX_PAGE_ENTRIES, Outcome, Page, Phase, Pos, Record, Reply,
     ResultOf, SessionId, Snapshot, Status, TurnId,
 };
-use mote::terminal::frontend::session_port::SessionPort;
 
 pub fn snapshot(through: Pos) -> Snapshot {
     Snapshot {
@@ -102,7 +102,7 @@ impl ReplayPort {
 }
 
 impl SessionPort for ReplayPort {
-    fn attach(&self) -> mote::contracts::Pending<'_, ResultOf<mote::terminal::Attached>> {
+    fn attach(&self) -> mote::contracts::Pending<'_, ResultOf<mote::clients::port::Attached>> {
         panic!("replay source never reattaches")
     }
 

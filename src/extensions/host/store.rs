@@ -12,7 +12,7 @@ use super::{
     lua_to_json, runtime_err, services_or_err,
 };
 use crate::contracts::{ByteStore, StoreHandle};
-use crate::runtime::HostServices;
+use crate::extensions::runtime::HostServices;
 
 fn store_io(services: &Arc<HostServices>) -> mlua::Result<Arc<dyn ByteStore>> {
     services

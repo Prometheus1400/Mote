@@ -42,7 +42,7 @@ use mote::providers::{ConnectionKind, ResolvedModel};
 pub fn anthropic_resolved() -> ResolvedModel {
     ResolvedModel {
         alias: "claude".to_string(),
-        effort_support: mote::effort::EffortSupport::Unknown,
+        effort_support: mote::providers::effort::EffortSupport::Unknown,
         model_id: "claude-fake".to_string(),
         connection_id: "anthropic-1".to_string(),
         kind: ConnectionKind::ApiKey,

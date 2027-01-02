@@ -3,13 +3,13 @@
 //! bounded draft/menu indicators.
 
 use crate::caret;
-use mote::commands::{CommandDefinition, CommandTarget};
-use mote::extensions::host::{self, Loaded};
-use mote::terminal::frontend::composer::{
+use mote::clients::tui::composer::{
     Composer, ComposerPresentation, DefaultAction, KeyStroke, MenuAction, RouteContext,
     RouteOutcome, Suggestion,
 };
-use mote::terminal::{InputEvent, StyledLine, TerminalCore};
+use mote::clients::tui::{InputEvent, StyledLine, TerminalCore};
+use mote::commands::{CommandDefinition, CommandTarget};
+use mote::extensions::host::{self, Loaded};
 
 async fn empty_host() -> Loaded {
     host::load_with_home(None, Vec::new(), None)

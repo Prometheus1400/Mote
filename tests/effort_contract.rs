@@ -1,5 +1,5 @@
 use mote::contracts::{Call, ProviderReplay, Reply, ReplyData};
-use mote::effort::{
+use mote::providers::effort::{
     EffortChoice, EffortLevel, EffortResolveError, EffortSupport, NativeEffort, SupportedEfforts,
     SupportedEffortsError, resolve_explicit, resolve_restored,
 };

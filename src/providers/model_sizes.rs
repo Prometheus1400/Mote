@@ -9,9 +9,9 @@ use std::sync::LazyLock;
 
 use serde::Deserialize;
 
-use crate::context_usage::WindowSource;
 use crate::contracts::Limits;
 use crate::providers::catalog::CHATGPT_CONNECTION_ID;
+use crate::session::usage::WindowSource;
 
 /// Budget for a model of unknown size.
 pub const UNLISTED_LIMITS: Limits = Limits {

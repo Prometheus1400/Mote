@@ -3,10 +3,11 @@
 
 use std::sync::{Arc, Mutex};
 
+use mote::clients::local::LocalClient;
+use mote::clients::port::SessionPort as _;
+use mote::clients::tui::composer::KeyStroke;
+use mote::clients::tui::{InputEvent, TraceEntry, WriteKind};
 use mote::contracts::{CancelToken, Fault};
-use mote::headless::PersistentHeadless;
-use mote::terminal::frontend::composer::KeyStroke;
-use mote::terminal::{InputEvent, SessionPort as _, TraceEntry, WriteKind};
 use mote::user_shell::{ShellCommand, ShellDone};
 
 use super::picker::{
@@ -15,7 +16,7 @@ use super::picker::{
 };
 use super::{Fixture, Gate, QueueModel, session_records, turn_ok, wait_idle, within};
 
-async fn run(hl: &PersistentHeadless, draft: &str) -> ShellDone {
+async fn run(hl: &LocalClient, draft: &str) -> ShellDone {
     let shell = ShellCommand::parse(draft).expect("a command");
     within(hl.run_shell(shell, CancelToken::new(), Arc::new(|_| {})))
         .await

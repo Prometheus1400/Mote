@@ -3,10 +3,10 @@
 
 use std::sync::Arc;
 
+use mote::clients::tui::views::ToolGroupTracker;
 use mote::contracts::{Call, CallActivity, CallState, Entry, Outcome, Record, Reply, Status};
 use mote::extensions::host::{self, Loaded};
-use mote::runtime::{CallbackKind, InvokeRequest};
-use mote::terminal::frontend::views::ToolGroupTracker;
+use mote::extensions::runtime::{CallbackKind, InvokeRequest};
 
 const DEPLOY: &str = r#"mote.tools.register({ name = "deploy", handler = function() end, display = {
     label = "ship",

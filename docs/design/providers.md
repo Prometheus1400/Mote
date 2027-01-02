@@ -1,6 +1,6 @@
 # Providers
 
-Code: [`src/providers.rs`](../../src/providers.rs), [`src/providers/`](../../src/providers), [`src/effort.rs`](../../src/effort.rs), [`src/launcher/runtime.rs`](../../src/launcher/runtime.rs)
+Code: [`src/providers/mod.rs`](../../src/providers/mod.rs), [`src/providers/`](../../src/providers), [`src/providers/effort.rs`](../../src/providers/effort.rs), [`src/launcher/runtime.rs`](../../src/launcher/runtime.rs)
 
 A **connection** is an account or key for one provider. A **route** is a connection plus a model ID. Every request names its exact route, and Mote [never changes it silently](../decisions/0067-explicit-billing-switch.md): not after a usage limit, not when an account is missing, and not to an API key that happens to be set.
 
@@ -105,7 +105,7 @@ The fallback [size list](../../src/providers/model_sizes.json) ships with Mote; 
 
 The route comes from the first of these that is set: the command line, the session's saved choice, the default in `settings.json`. The command line counts for every session of the run until the user picks a model. A refused selection is not a pick, and neither is signing in or out.
 
-A route is used only while its connection has the key or sign-in it needs. Otherwise there is no model, and [no other one stands in](../decisions/0100-require-a-connected-model.md). [`headless/connect.rs`](../../src/headless/connect.rs) refuses a prompt before the session accepts it, so nothing is saved, and keeps the chosen model to try again. The session still opens, so it can be read, named and resumed.
+A route is used only while its connection has the key or sign-in it needs. Otherwise there is no model, and [no other one stands in](../decisions/0100-require-a-connected-model.md). [`clients/local/connect.rs`](../../src/clients/local/connect.rs) refuses a prompt before the session accepts it, so nothing is saved, and keeps the chosen model to try again. The session still opens, so it can be read, named and resumed.
 
 - In the terminal the draft stays and `/login` opens. It lists the built-in connections and those in `connections.json`, says which are billed per use or by plan, and marks the connected ones. A key from the environment is shown by the variable's name, never its value.
 - After signing in, Mote connects the chosen or default model on that connection. If there is neither, it opens `/models` filtered to the connection. It never sends the kept draft by itself.

@@ -249,7 +249,7 @@ tally/
 
 | Field | Meaning |
 | --- | --- |
-| `api` | The version of the Lua API the plugins are written for. It is `API_VERSION` in [`src/plugins.rs`](../../src/plugins.rs) |
+| `api` | The version of the Lua API the plugins are written for. It is `API_VERSION` in [`src/extensions/repositories.rs`](../../src/extensions/repositories.rs) |
 | `plugins` | Each plugin by its full name. Start it with a name of your own, not `mote.` or `bundled.` |
 | `path` | The folder with its `init.lua`, from the top of the repository. A repository can hold several |
 | `description` | What it does, for people |

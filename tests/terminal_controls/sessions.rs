@@ -1,10 +1,11 @@
 //! Finding, opening, starting and naming sessions, through the real session
 //! port and the real terminal loop.
 
+use mote::clients::port::SessionPort as _;
+use mote::clients::tui::composer::KeyStroke;
+use mote::clients::tui::{InputEvent, TerminalCore};
 use mote::contracts::{ControlReply, Stop};
-use mote::session_list::SessionRow;
-use mote::terminal::frontend::composer::KeyStroke;
-use mote::terminal::{InputEvent, SessionPort as _, TerminalCore};
+use mote::session::catalog::SessionRow;
 
 use super::picker::{
     RunningTerminal, finish_terminal, latest_live_contains, prompt_events, start_terminal,

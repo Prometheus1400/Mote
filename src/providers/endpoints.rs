@@ -19,11 +19,10 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-use crate::context_usage::WindowSource;
 use crate::contracts::{Limits, ModelError, Request};
-use crate::effort::{EffortLevel, EffortSupport, SupportedEfforts};
 use crate::providers::catalog::{BuiltinConnection, OPENCODE_GO_CONNECTION_ID};
 use crate::providers::chat_completions::{ChatCompletionsDecoder, ChatSession, Dialect};
+use crate::providers::effort::{EffortLevel, EffortSupport, SupportedEfforts};
 use crate::providers::model_sizes::{self, UNLISTED_LIMITS};
 use crate::providers::openai::{OpenAiDecoder, encode_body};
 use crate::providers::opencode_go::{
@@ -33,6 +32,7 @@ use crate::providers::{
     DecodeSession, EffortRoute, EncodedRequest, ProviderDecoder, RequestAuth, ResolvedModel,
     encode_json,
 };
+use crate::session::usage::WindowSource;
 
 /// User-owned endpoint file under the config root.
 pub const CONNECTIONS_FILE: &str = "connections.json";

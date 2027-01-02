@@ -6,24 +6,23 @@ use std::sync::Arc;
 
 use serde_json::json;
 
+use mote::clients::port::SessionAppearance;
+use mote::clients::port::provider::{ProviderActionReply, ProviderOverview};
+use mote::clients::tui::composer::{
+    Composer, ComposerPresentation, ComposerStyle, DefaultAction, KeyStroke, Suggestion,
+    parse_composer_style,
+};
+use mote::clients::tui::picker::{
+    MaskedPrompt, ModelPicker, PickerFrame, PickerPresentation, PickerStyle, masked_prompt_frame,
+    parse_picker_style,
+};
+use mote::clients::tui::styled::{Padding, SemanticToken, display_width};
+use mote::clients::tui::ui::{StatusDisplay, StatusPresentation, UiBridge, render_status_frame};
+use mote::clients::tui::{InputEvent, StyledLine, TerminalCore, Token};
 use mote::contracts::{Phase, Snapshot};
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::{self};
 use mote::providers::catalog::management::{ModelEntry, ModelKey};
-use mote::terminal::frontend::composer::{
-    Composer, ComposerPresentation, ComposerStyle, DefaultAction, KeyStroke, Suggestion,
-    parse_composer_style,
-};
-use mote::terminal::frontend::picker::{
-    MaskedPrompt, ModelPicker, PickerFrame, PickerPresentation, PickerStyle, ProviderActionReply,
-    ProviderOverview, masked_prompt_frame, parse_picker_style,
-};
-use mote::terminal::frontend::session_port::SessionAppearance;
-use mote::terminal::frontend::styled::{Padding, SemanticToken, display_width};
-use mote::terminal::frontend::ui::{
-    StatusDisplay, StatusPresentation, UiBridge, render_status_frame,
-};
-use mote::terminal::{InputEvent, StyledLine, TerminalCore, Token};
 
 fn active_core() -> TerminalCore {
     let mut core = TerminalCore::new(80, 24);

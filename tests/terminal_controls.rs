@@ -9,7 +9,7 @@
 use crate::jsonl;
 use crate::scripted::{Attempt, Gate, QueueModel, Resolver, reply};
 
-use mote::headless::PreparedRoute;
+use mote::clients::local::PreparedRoute;
 use std::{
     future::Future,
     path::{Path, PathBuf},
@@ -18,12 +18,12 @@ use std::{
 };
 
 use mote::{
+    clients::local::{LocalClient, LocalConfig},
     commands::FrontendInvokeOutcome,
     contracts::{
         Call, ControlReply, Event, Fault, InvokeOutcome, Limits, LiveEvent, Model, ModelResolver,
         QueueChange, Reply, Stop, TurnId, Usage,
     },
-    headless::{PersistentConfig, PersistentHeadless},
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -105,7 +105,7 @@ impl Fixture {
         path
     }
 
-    fn headless(&self, model: Arc<QueueModel>, init: Option<PathBuf>) -> Arc<PersistentHeadless> {
+    fn headless(&self, model: Arc<QueueModel>, init: Option<PathBuf>) -> Arc<LocalClient> {
         let events: Arc<Mutex<Vec<(TurnId, Event)>>> = Arc::new(Mutex::new(Vec::new()));
         let observe = {
             let events = Arc::clone(&events);
@@ -113,7 +113,7 @@ impl Fixture {
                 events.lock().unwrap().push((turn, event));
             }) as mote::contracts::Observe
         };
-        let headless = PersistentHeadless::new(PersistentConfig {
+        let headless = LocalClient::new(LocalConfig {
             init: Some(jsonl::init(&self.store_root, init)),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
@@ -149,7 +149,7 @@ fn session_records(store_root: &Path, filename: &str) -> Vec<Value> {
         .collect()
 }
 
-async fn turn_ok(headless: &PersistentHeadless, text: &str) {
+async fn turn_ok(headless: &LocalClient, text: &str) {
     within(headless.turn(text.to_string()))
         .await
         .unwrap_or_else(|fault| panic!("turn {text:?} failed: {fault:?}"));
@@ -539,7 +539,7 @@ end }"#,
 // driven turns, interruption, paused follow-ups.
 // ---------------------------------------------------------------------------
 
-async fn wait_idle(hl: &PersistentHeadless) {
+async fn wait_idle(hl: &LocalClient) {
     within(async {
         loop {
             if !hl.is_busy() {
@@ -551,8 +551,8 @@ async fn wait_idle(hl: &PersistentHeadless) {
     .await;
 }
 
-async fn wait_through(hl: &PersistentHeadless, expected: u64) {
-    use mote::terminal::SessionPort as _;
+async fn wait_through(hl: &LocalClient, expected: u64) {
+    use mote::clients::port::SessionPort as _;
     within(async {
         loop {
             let attached = hl.attach().await.expect("attach during wait");
@@ -567,7 +567,7 @@ async fn wait_through(hl: &PersistentHeadless, expected: u64) {
 
 #[tokio::test]
 async fn port_prompt_acknowledges_on_acceptance_and_drives_to_completion() {
-    use mote::terminal::SessionPort as _;
+    use mote::clients::port::SessionPort as _;
     let fx = Fixture::new();
     let gate = Gate::new();
     let model = QueueModel::new();
@@ -597,7 +597,7 @@ async fn port_prompt_acknowledges_on_acceptance_and_drives_to_completion() {
     assert!(hl.is_busy(), "driver is holding the turn");
 
     // Registry reads stay available during the turn.
-    let definitions = within(mote::terminal::SessionPort::command_definitions(&*hl))
+    let definitions = within(mote::clients::port::SessionPort::command_definitions(&*hl))
         .await
         .unwrap();
     assert!(
@@ -634,7 +634,7 @@ async fn port_prompt_acknowledges_on_acceptance_and_drives_to_completion() {
 
 #[tokio::test]
 async fn port_interrupt_pauses_followups_and_resume_drives_the_next() {
-    use mote::terminal::SessionPort as _;
+    use mote::clients::port::SessionPort as _;
     let fx = Fixture::new();
     let model = QueueModel::new();
     model.never_answer();
@@ -711,11 +711,8 @@ async fn port_interrupt_pauses_followups_and_resume_drives_the_next() {
 
 /// Session `s1` with a finished turn, then a stopped one, which holds the
 /// follow-up queued during it.
-async fn session_with_held_follow_up(
-    fx: &Fixture,
-    model: &Arc<QueueModel>,
-) -> Arc<PersistentHeadless> {
-    use mote::terminal::SessionPort as _;
+async fn session_with_held_follow_up(fx: &Fixture, model: &Arc<QueueModel>) -> Arc<LocalClient> {
+    use mote::clients::port::SessionPort as _;
     model.reply("first-answer", vec![]);
     model.never_answer();
     let hl = fx.headless(model.clone(), None);
@@ -747,12 +744,8 @@ async fn session_with_held_follow_up(
 
 /// `command` is refused for the one queued message, which stays held. After
 /// removing it, the command works.
-async fn refused_until_the_queue_is_empty(
-    hl: &PersistentHeadless,
-    command: &str,
-    arguments: &[&str],
-) {
-    use mote::terminal::SessionPort as _;
+async fn refused_until_the_queue_is_empty(hl: &LocalClient, command: &str, arguments: &[&str]) {
+    use mote::clients::port::SessionPort as _;
     let arguments: Vec<String> = arguments.iter().map(ToString::to_string).collect();
     let waiting = hl.queue();
     let sessions = within(hl.list()).await.unwrap();
@@ -813,7 +806,7 @@ async fn a_fork_is_refused_while_a_follow_up_waits() {
 /// order.
 #[tokio::test]
 async fn port_failed_turn_holds_followups_until_resume() {
-    use mote::terminal::SessionPort as _;
+    use mote::clients::port::SessionPort as _;
     let fx = Fixture::new();
     let model = QueueModel::new();
     let gate = Gate::new();
@@ -889,7 +882,8 @@ async fn port_failed_turn_holds_followups_until_resume() {
 /// steering. The frontend gets both back, from the snapshot after each one.
 #[tokio::test]
 async fn port_undelivered_steering_returns_for_each_interrupt_across_session_switch() {
-    use mote::terminal::{SessionPort as _, TerminalCore};
+    use mote::clients::port::SessionPort as _;
+    use mote::clients::tui::TerminalCore;
     let fx = Fixture::new();
     let model = QueueModel::new();
     model.never_answer();
@@ -966,7 +960,7 @@ async fn port_undelivered_steering_returns_for_each_interrupt_across_session_swi
 
 #[tokio::test]
 async fn port_ui_command_replaces_draft_and_errors_preserve_it() {
-    use mote::terminal::SessionPort as _;
+    use mote::clients::port::SessionPort as _;
     let fx = Fixture::new();
     fx.write(
         "plugins/front.lua",
@@ -1018,7 +1012,7 @@ end }"#,
 
 #[tokio::test]
 async fn headless_turn_drives_followup_queued_via_port_during_turn() {
-    use mote::terminal::SessionPort as _;
+    use mote::clients::port::SessionPort as _;
     let fx = Fixture::new();
     let gate = Gate::new();
     let model = QueueModel::new();
@@ -1065,7 +1059,7 @@ async fn headless_turn_drives_followup_queued_via_port_during_turn() {
 
 #[tokio::test]
 async fn shutdown_cancels_gated_turn_and_starts_no_followup() {
-    use mote::terminal::SessionPort as _;
+    use mote::clients::port::SessionPort as _;
 
     let fx = Fixture::new();
     // Only cancellation can end this turn. The follow-up has no answer, so

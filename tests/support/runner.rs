@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use mote::clients::local::{LocalClient, LocalConfig, PreparedRoute};
 use mote::contracts::{InvokeOutcome, Limits, Model};
 use mote::extensions::host::Loaded;
-use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute};
 use mote::providers::EffortRoute;
 use serde_json::{Value, json};
 
@@ -32,7 +32,7 @@ end }"#;
 
 pub struct Runner {
     pub root: tempfile::TempDir,
-    pub headless: Arc<PersistentHeadless>,
+    pub headless: Arc<LocalClient>,
 }
 
 impl Runner {
@@ -40,7 +40,7 @@ impl Runner {
     /// needs before that.
     pub async fn open(
         model: Arc<dyn Model>,
-        finish: impl FnOnce(&std::path::Path, PersistentHeadless) -> PersistentHeadless,
+        finish: impl FnOnce(&std::path::Path, LocalClient) -> LocalClient,
     ) -> Runner {
         let root = tempfile::tempdir().unwrap();
         let path = |name: &str| -> PathBuf { root.path().join(name) };
@@ -49,7 +49,7 @@ impl Runner {
         }
         std::fs::write(path("runner.lua"), PLUGIN).unwrap();
         std::fs::write(path("user.lua"), "return { './runner.lua' }").unwrap();
-        let headless = PersistentHeadless::new(PersistentConfig {
+        let headless = LocalClient::new(LocalConfig {
             init: Some(jsonl::init(&path("store"), Some(path("user.lua")))),
             home: Some(path("home")),
             store_root: path("store"),

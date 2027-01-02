@@ -7,7 +7,7 @@ use mlua::{Function, Lua, Table, Value};
 
 use super::{INIT_OWNER, Shared, absolute_path, table_string_field};
 use crate::extensions::assets;
-use crate::plugins::{self, Pin, Repo, Source};
+use crate::extensions::repositories::{self, Pin, Repo, Source};
 
 pub(super) struct Spec {
     pub(super) owner: String,
@@ -290,7 +290,7 @@ impl SpecResolver<'_> {
                     .to_str()
                     .map(|text| text.to_string())
                     .unwrap_or_default();
-                if plugins::is_shorthand(&name) {
+                if repositories::is_shorthand(&name) {
                     let repo = shared.git_repo(&name, Pin::Default);
                     process_repo(lua, repo, None, true, None, shared, specs);
                     return;
@@ -460,7 +460,7 @@ fn repo_of_entry(table: &Table, base_dir: &Path, shared: &Shared) -> Option<anyh
             .raw_get::<Option<String>>(1)
             .ok()
             .flatten()
-            .filter(|text| plugins::is_shorthand(text))
+            .filter(|text| repositories::is_shorthand(text))
     })?;
     let mut pins = [
         ("branch", Pin::Branch as fn(String) -> Pin),

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mote::remote::client::Program;
+use mote::clients::json::client::Program;
 use serde_json::{Value, json};
 
 use crate::listener::{Listener, Stop};

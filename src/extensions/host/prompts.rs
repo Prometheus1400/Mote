@@ -8,7 +8,7 @@ use serde_json::{Value as JsonValue, json};
 
 use super::{PluginCtx, json_to_lua, runtime_err};
 use crate::contracts::{Pending, ResultOf};
-use crate::prompt_history::{PromptScope, SavedPrompt};
+use crate::session::prompt_history::{PromptScope, SavedPrompt};
 
 pub type ReadPrompts =
     Arc<dyn Fn(PromptScope) -> Pending<'static, ResultOf<Vec<SavedPrompt>>> + Send + Sync>;

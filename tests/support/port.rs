@@ -3,6 +3,7 @@
 //! Every other call answers with an empty history or an accepted control
 //! reply, so no provider, network or session store is involved.
 
+use mote::clients::port::{Attached, LiveSource, SessionPort};
 use mote::contracts::UserText;
 use std::{
     collections::VecDeque,
@@ -13,7 +14,6 @@ use mote::contracts::{
     ControlReply, InvokeOutcome, LiveEvent, Page, Phase, Pos, ResultOf, Snapshot, TurnId,
 };
 use mote::extensions::host::Loaded;
-use mote::terminal::{Attached, LiveSource, SessionPort};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::oneshot;
 

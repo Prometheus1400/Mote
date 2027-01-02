@@ -1,10 +1,10 @@
 //! While a reply streams, its blocks are committed one by one, and the gap
 //! between two of them is written once, with prefixes of any shape.
 
+use mote::clients::tui::render::MessagePrefixes;
+use mote::clients::tui::styled::Span;
+use mote::clients::tui::{Padding, StyledLine, TerminalCore, Token};
 use mote::contracts::{Entry, LiveEvent, Phase, Preview, Record, Reply, Snapshot};
-use mote::terminal::frontend::render::MessagePrefixes;
-use mote::terminal::frontend::styled::Span;
-use mote::terminal::{Padding, StyledLine, TerminalCore, Token};
 
 /// A prefix of one span.
 fn prefix(text: &str, token: &str) -> StyledLine {

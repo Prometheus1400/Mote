@@ -18,7 +18,7 @@ mod persistence;
 #[path = "extensions_storage/selection.rs"]
 mod selection;
 
-use mote::headless::PreparedRoute;
+use mote::clients::local::PreparedRoute;
 use std::{
     future::Future,
     path::{Path, PathBuf},
@@ -26,14 +26,14 @@ use std::{
     time::Duration,
 };
 
-use mote::retry::RetryPolicy;
+use mote::agent::model_retry::RetryPolicy;
 use mote::{
+    clients::local::{LocalClient, LocalConfig},
     contracts::{
         Appender, DirectModel, Entry, Event, Fault, Limits, Message, Model, ModelAddress,
         ModelResolver, Pending, Pos, Preview, Request, ResultOf, Stop, TurnId,
     },
-    headless::{PersistentConfig, PersistentHeadless},
-    runtime::{CallbackKind, HostServices, InjectedDirectModel, InvokeRequest},
+    extensions::runtime::{CallbackKind, HostServices, InjectedDirectModel, InvokeRequest},
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -145,12 +145,12 @@ impl Fixture {
         init: Option<PathBuf>,
         limits: Limits,
         events: Arc<Mutex<Vec<(TurnId, Event)>>>,
-    ) -> (Arc<PersistentHeadless>, Arc<TestResolver>) {
+    ) -> (Arc<LocalClient>, Arc<TestResolver>) {
         let resolver = TestResolver::new();
         let observe: mote::contracts::Observe = Arc::new(move |turn: TurnId, event: Event| {
             events.lock().unwrap().push((turn, event));
         });
-        let headless = PersistentHeadless::new(PersistentConfig {
+        let headless = LocalClient::new(LocalConfig {
             init: self.jsonl_init(init),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
@@ -242,7 +242,7 @@ fn outcomes_named(records: &[Value], id: &str) -> Vec<Value> {
         .collect()
 }
 
-async fn turn_ok(headless: &PersistentHeadless, text: &str) {
+async fn turn_ok(headless: &LocalClient, text: &str) {
     within(headless.turn(text.to_string()))
         .await
         .unwrap_or_else(|fault| panic!("turn {text:?} failed: {fault:?}"));
@@ -254,7 +254,7 @@ async fn turn_ok(headless: &PersistentHeadless, text: &str) {
 const TYPO_README: &str = "# Proejct\nFix teh typo in this file.\n";
 const FIXED_README: &str = "# Proejct\nFix the typo in this file.\n";
 
-async fn readme_typo_turn(headless: &PersistentHeadless, model: &QueueModel) {
+async fn readme_typo_turn(headless: &LocalClient, model: &QueueModel) {
     model.reply(
         "",
         vec![call("c1", "read", &json!({ "path": "README.md" }))],
@@ -831,7 +831,7 @@ async fn a_selection_that_splits_a_call_from_its_result_is_refused() {
 /// stop or a history can be branched, the next request still passes.
 #[tokio::test]
 async fn histories_mote_writes_keep_each_call_with_its_result() {
-    use mote::terminal::SessionPort;
+    use mote::clients::port::SessionPort;
     let fx = Fixture::new();
     fx.write("work/README.md", ALPHA);
     let model = QueueModel::new();
@@ -1653,7 +1653,7 @@ end }"#,
 
     // Fresh VM state: the plugin counter restarts at 1 in the
     // reloaded VM, and again in a forked (fresh) VM.
-    async fn bump(headless: &PersistentHeadless) -> Value {
+    async fn bump(headless: &LocalClient) -> Value {
         let host = headless.host().expect("VM host");
         let services = HostServices::new(
             host.generation(),
@@ -1725,19 +1725,19 @@ const NOTE_PLUGIN: &str = r#"return { setup = function()
     end)
 end }"#;
 
-type LoopTrace = Arc<Mutex<Vec<mote::terminal::TraceEntry>>>;
+type LoopTrace = Arc<Mutex<Vec<mote::clients::tui::TraceEntry>>>;
 
 /// Start the terminal loop on `headless` with an injected clock. Returns the
 /// trace, the input and the task. Stop it with [`stop_loop`].
 fn start_loop(
-    headless: &Arc<PersistentHeadless>,
-    clock: Arc<mote::terminal::ManualClock>,
+    headless: &Arc<LocalClient>,
+    clock: Arc<mote::clients::tui::ManualClock>,
 ) -> (
     LoopTrace,
-    mote::terminal::SharedQueueInput,
+    mote::clients::tui::SharedQueueInput,
     tokio::task::JoinHandle<mote::contracts::ResultOf<()>>,
 ) {
-    use mote::terminal::{
+    use mote::clients::tui::{
         CaptureSink, Clock, LoopConfig, SharedQueueInput, run_terminal_with_theme,
     };
     let clock: Arc<dyn Clock> = clock;
@@ -1755,7 +1755,7 @@ fn start_loop(
             tick_interval: Duration::from_millis(1),
         },
         None,
-        mote::terminal::frontend::theme::ColorCapability::TrueColor,
+        mote::clients::tui::theme::ColorCapability::TrueColor,
     ));
     (trace, input, handle)
 }
@@ -1763,8 +1763,8 @@ fn start_loop(
 /// Run the named action the way a keystroke would: invoke it on the host,
 /// then send one input so the loop draws a frame and drains its notices.
 async fn post_from_host(
-    headless: &PersistentHeadless,
-    input: &mote::terminal::SharedQueueInput,
+    headless: &LocalClient,
+    input: &mote::clients::tui::SharedQueueInput,
     action: &str,
 ) {
     let host = headless.ui_host().expect("extension host is loaded");
@@ -1776,14 +1776,14 @@ async fn post_from_host(
     within(host.invoke_action(&registration.owner, action, Vec::new(), None))
         .await
         .unwrap();
-    input.push(mote::terminal::InputEvent::Char('x'));
+    input.push(mote::clients::tui::InputEvent::Char('x'));
 }
 
 /// Wait until the live frame or the transcript satisfies `check`.
 async fn wait_trace(
     trace: &LoopTrace,
     what: &str,
-    check: impl Fn(&[mote::terminal::TraceEntry]) -> bool,
+    check: impl Fn(&[mote::clients::tui::TraceEntry]) -> bool,
 ) {
     let found = tokio::time::timeout(DEADLOCK, async {
         loop {
@@ -1805,10 +1805,10 @@ async fn wait_trace(
 /// Stop a loop started by [`start_loop`] and return its committed rows.
 async fn stop_loop(
     trace: &LoopTrace,
-    input: &mote::terminal::SharedQueueInput,
+    input: &mote::clients::tui::SharedQueueInput,
     handle: tokio::task::JoinHandle<mote::contracts::ResultOf<()>>,
 ) -> Vec<String> {
-    use mote::terminal::{InputEvent, WriteKind};
+    use mote::clients::tui::{InputEvent, WriteKind};
     within(async {
         while !handle.is_finished() {
             input.push(InputEvent::InterruptKey);
@@ -1826,8 +1826,8 @@ async fn stop_loop(
         .collect()
 }
 
-fn live_text(trace: &[mote::terminal::TraceEntry]) -> String {
-    use mote::terminal::WriteKind;
+fn live_text(trace: &[mote::clients::tui::TraceEntry]) -> String {
+    use mote::clients::tui::WriteKind;
     trace
         .iter()
         .rev()
@@ -1837,7 +1837,7 @@ fn live_text(trace: &[mote::terminal::TraceEntry]) -> String {
 }
 
 /// Post NOTE_PLUGIN's saved notice. The loop draws it on its first frame.
-async fn post_note(headless: &Arc<PersistentHeadless>) {
+async fn post_note(headless: &Arc<LocalClient>) {
     let host = headless.ui_host().expect("a loaded host");
     let owner = host
         .action_registrations()
@@ -1853,11 +1853,11 @@ async fn post_note(headless: &Arc<PersistentHeadless>) {
 /// Run the real terminal loop on `headless` until `needle` is committed to
 /// the transcript, press Ctrl+C, and return every committed row.
 async fn loop_until_committed(
-    headless: &Arc<PersistentHeadless>,
-    keys: Vec<mote::terminal::InputEvent>,
+    headless: &Arc<LocalClient>,
+    keys: Vec<mote::clients::tui::InputEvent>,
     needle: &str,
 ) -> Vec<String> {
-    use mote::terminal::{
+    use mote::clients::tui::{
         CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, WriteKind,
         run_terminal_with_theme,
     };
@@ -1876,7 +1876,7 @@ async fn loop_until_committed(
             tick_interval: Duration::from_millis(1),
         },
         None,
-        mote::terminal::frontend::theme::ColorCapability::TrueColor,
+        mote::clients::tui::theme::ColorCapability::TrueColor,
     ));
     // Keys go in once the composer is drawn, so the host has loaded.
     within(async {
@@ -2061,8 +2061,8 @@ fn notes_in(rows: &[String]) -> usize {
         .count()
 }
 
-async fn saved_notices(headless: &PersistentHeadless) -> usize {
-    use mote::terminal::SessionPort;
+async fn saved_notices(headless: &LocalClient) -> usize {
+    use mote::clients::port::SessionPort;
     let session = SessionPort::session_id(headless);
     let through = headless.confirmed_through();
     let page = within(SessionPort::page(headless, session, through, 1, 100))
@@ -2083,7 +2083,8 @@ async fn saved_notices(headless: &PersistentHeadless) -> usize {
 /// fork, and never sent to the model. Runs on both bundled store backends.
 #[tokio::test]
 async fn a_notice_posted_during_a_turn_is_saved() {
-    use mote::terminal::{InputEvent, ManualClock, SessionPort, WriteKind};
+    use mote::clients::port::SessionPort;
+    use mote::clients::tui::{InputEvent, ManualClock, WriteKind};
     for backend in ["jsonl", "sqlite"] {
         let fx = Fixture::new();
         fx.write("plugins/manager.lua", NOTIFYING_MANAGER);
@@ -2222,7 +2223,7 @@ end }"#;
 /// `ctx.replay`, and neither brings an old notice back to the footer.
 #[tokio::test]
 async fn a_footer_notifier_shows_for_a_few_seconds_and_not_on_replay() {
-    use mote::terminal::ManualClock;
+    use mote::clients::tui::ManualClock;
     let fx = Fixture::new();
     fx.write("plugins/notes.lua", NOTE_PLUGIN);
     fx.write("plugins/footer.lua", FOOTER_NOTIFIER);
@@ -2262,7 +2263,7 @@ async fn a_footer_notifier_shows_for_a_few_seconds_and_not_on_replay() {
     );
     clock.advance(Duration::from_millis(2_000));
     // The loop sleeps by a real clock, so an input wakes it.
-    input.push(mote::terminal::InputEvent::Char('x'));
+    input.push(mote::clients::tui::InputEvent::Char('x'));
     wait_trace(&trace, "footer note expires after 4 s", |entries| {
         !live_text(entries).contains("footer note")
     })
@@ -2276,7 +2277,7 @@ async fn a_footer_notifier_shows_for_a_few_seconds_and_not_on_replay() {
     .await;
     clock.advance(Duration::from_millis(5_000));
     // The loop sleeps by a real clock, so an input wakes it.
-    input.push(mote::terminal::InputEvent::Char('x'));
+    input.push(mote::clients::tui::InputEvent::Char('x'));
     wait_trace(&trace, "saved note expires", |entries| {
         !live_text(entries).contains("saved note")
     })
@@ -2285,14 +2286,14 @@ async fn a_footer_notifier_shows_for_a_few_seconds_and_not_on_replay() {
     // A resize redraws the transcript, running the notifier for the old
     // notices again.
     let before = trace.lock().unwrap().len();
-    input.push(mote::terminal::InputEvent::Resize {
+    input.push(mote::clients::tui::InputEvent::Resize {
         width: 60,
         height: 24,
     });
-    let replaced = |entries: &[mote::terminal::TraceEntry]| {
+    let replaced = |entries: &[mote::clients::tui::TraceEntry]| {
         entries[before..]
             .iter()
-            .position(|entry| entry.kind == mote::terminal::WriteKind::Replaced)
+            .position(|entry| entry.kind == mote::clients::tui::WriteKind::Replaced)
     };
     within(async {
         while replaced(&trace.lock().unwrap()).is_none() {
@@ -2302,7 +2303,7 @@ async fn a_footer_notifier_shows_for_a_few_seconds_and_not_on_replay() {
     })
     .await;
     // The frames after the redraw, once one more input has been drawn.
-    input.push(mote::terminal::InputEvent::Char('q'));
+    input.push(mote::clients::tui::InputEvent::Char('q'));
     wait_trace(&trace, "a frame after the redraw", |entries| {
         live_text(entries).contains('q')
     })
@@ -2340,7 +2341,7 @@ async fn a_footer_notifier_shows_for_a_few_seconds_and_not_on_replay() {
             .any(|entry| entry.lines.iter().any(|line| line.contains("redraw")))
     })
     .await;
-    input.push(mote::terminal::InputEvent::Char('q'));
+    input.push(mote::clients::tui::InputEvent::Char('q'));
     wait_trace(&trace, "a frame after the replay", |entries| {
         live_text(entries).contains('q')
     })
@@ -2358,7 +2359,7 @@ async fn a_footer_notifier_shows_for_a_few_seconds_and_not_on_replay() {
 /// Mote's own notices reach the notifier like any other, with no owner.
 #[tokio::test]
 async fn motes_own_notice_reaches_the_notifier_with_no_owner() {
-    use mote::terminal::InputEvent;
+    use mote::clients::tui::InputEvent;
     let fx = Fixture::new();
     fx.write(
         "plugins/notifier.lua",
@@ -2373,7 +2374,7 @@ end }"#,
     let (headless, _r) = fx.headless(no_model.clone(), Some(init), big_limits(), events_log());
     within(headless.create("s1")).await.unwrap();
     let (trace, input, handle) =
-        start_loop(&headless, Arc::new(mote::terminal::ManualClock::new()));
+        start_loop(&headless, Arc::new(mote::clients::tui::ManualClock::new()));
     wait_trace(&trace, "the composer is drawn", |entries| {
         !live_text(entries).is_empty()
     })
@@ -2384,7 +2385,7 @@ end }"#,
     input.push(InputEvent::Enter);
     wait_trace(&trace, "the notifier drew Mote's notice", |entries| {
         entries.iter().any(|entry| {
-            entry.kind == mote::terminal::WriteKind::Committed
+            entry.kind == mote::clients::tui::WriteKind::Committed
                 && entry.lines.iter().any(|line| line.contains("owner="))
         })
     })
@@ -2436,14 +2437,14 @@ async fn committed_for_actions(
     let model = QueueModel::new();
     let (headless, _r) = fx.headless(model.clone(), Some(init), big_limits(), events_log());
     within(headless.create("s1")).await.unwrap();
-    let clock = Arc::new(mote::terminal::ManualClock::new());
+    let clock = Arc::new(mote::clients::tui::ManualClock::new());
     let (trace, input, handle) = start_loop(&headless, clock);
     for action in actions.iter().chain(std::iter::once(&"finish")) {
         post_from_host(&headless, &input, action).await;
     }
     wait_trace(&trace, "the done notice is drawn", |entries| {
         entries.iter().any(|entry| {
-            entry.kind == mote::terminal::WriteKind::Committed
+            entry.kind == mote::clients::tui::WriteKind::Committed
                 && entry
                     .lines
                     .iter()
@@ -2584,13 +2585,14 @@ end }}"#
         events_log(),
     );
     within(first.create("s1")).await.unwrap();
-    let (trace, input, handle) = start_loop(&first, Arc::new(mote::terminal::ManualClock::new()));
+    let (trace, input, handle) =
+        start_loop(&first, Arc::new(mote::clients::tui::ManualClock::new()));
     for owner in 0..64 {
         post_from_host(&first, &input, &format!("note{owner:02}")).await;
     }
     wait_trace(&trace, "the last notice is drawn", |entries| {
         entries.iter().any(|entry| {
-            entry.kind == mote::terminal::WriteKind::Committed
+            entry.kind == mote::clients::tui::WriteKind::Committed
                 && entry.lines.iter().any(|line| line.contains("saved 63.8;"))
         })
     })
@@ -2633,14 +2635,14 @@ end }"#,
     let (headless, _r) = fx.headless(no_model.clone(), Some(init), big_limits(), events_log());
     within(headless.create("s1")).await.unwrap();
     let (trace, input, handle) =
-        start_loop(&headless, Arc::new(mote::terminal::ManualClock::new()));
+        start_loop(&headless, Arc::new(mote::clients::tui::ManualClock::new()));
     for _ in 0..3 {
         post_from_host(&headless, &input, "poke").await;
     }
     wait_trace(&trace, "the warning and the pokes are drawn", |entries| {
         let committed: Vec<&String> = entries
             .iter()
-            .filter(|entry| entry.kind == mote::terminal::WriteKind::Committed)
+            .filter(|entry| entry.kind == mote::clients::tui::WriteKind::Committed)
             .flat_map(|entry| &entry.lines)
             .collect();
         committed.iter().filter(|row| row.contains("poked")).count() == 3
@@ -2820,7 +2822,7 @@ end }"#,
 /// or shutdown cancels what is pending.
 #[tokio::test]
 async fn after_callbacks_debounce_report_errors_and_stop_at_reload_and_shutdown() {
-    use mote::terminal::{InputEvent, ManualClock, WriteKind};
+    use mote::clients::tui::{InputEvent, ManualClock, WriteKind};
     let fx = Fixture::new();
     fx.write(
         "plugins/timers.lua",
@@ -2846,7 +2848,7 @@ end }"#,
     let (trace, input, handle) = start_loop(&headless, clock.clone());
 
     let committed = |needle: &'static str| {
-        move |entries: &[mote::terminal::TraceEntry]| {
+        move |entries: &[mote::clients::tui::TraceEntry]| {
             entries.iter().any(|entry| {
                 entry.kind == WriteKind::Committed
                     && entry.lines.iter().any(|line| line.contains(needle))

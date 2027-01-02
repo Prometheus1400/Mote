@@ -11,14 +11,12 @@ use std::{
 };
 
 use mote::{
+    clients::local::{LocalClient, LocalConfig},
+    clients::tui::{composer::KeyStroke, core::TerminalCore, input::InputEvent, ui::UiBridge},
     contracts::{Event, Limits, Model, ModelResolver, TurnId},
     extensions::{
         assets::BundledSources,
         host::{self, Loaded},
-    },
-    headless::{PersistentConfig, PersistentHeadless},
-    terminal::frontend::{
-        composer::KeyStroke, core::TerminalCore, input::InputEvent, ui::UiBridge,
     },
 };
 use tempfile::TempDir;
@@ -261,7 +259,7 @@ async fn late_answers_never_reopen_or_move_the_highlight() {
     let loaded = host::load_with_home(None, vec![("growing".into(), GROWING.into())], None)
         .await
         .unwrap();
-    let mut composer = mote::terminal::frontend::composer::Composer::new();
+    let mut composer = mote::clients::tui::composer::Composer::new();
     composer.load_draft("x", 1);
     composer.refresh_suggestions(&loaded).await;
     composer.refresh_suggestions(&loaded).await;
@@ -328,12 +326,12 @@ async fn mention_reaches_the_model_as_literal_text() {
     let home = tempfile::tempdir().unwrap();
     let model = QueueModel::new();
     model.reply("done", vec![]);
-    let headless = Arc::new(PersistentHeadless::new(PersistentConfig {
+    let headless = Arc::new(LocalClient::new(LocalConfig {
         init: Some(jsonl::init(store.path(), None)),
         home: Some(PathBuf::from(home.path())),
         store_root: store.path().to_path_buf(),
         directory: project.path().to_path_buf(),
-        route: Some(mote::headless::PreparedRoute {
+        route: Some(mote::clients::local::PreparedRoute {
             effort: Default::default(),
             model: model.clone() as Arc<dyn Model>,
             resolver: Arc::new(Resolver) as Arc<dyn ModelResolver>,

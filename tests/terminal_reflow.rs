@@ -1,12 +1,12 @@
 //! Phase 9E: rebuildable inline transcript integration over the real
-//! offline `PersistentHeadless` session, real Lua plugins and stores,
+//! offline `LocalClient` session, real Lua plugins and stores,
 //! and real terminal loop. The model is a strict scripted queue (an
 //! unexpected attempt fails the test), waits are bounded polls under a
 //! deadlock guard, and no sleeps, network services or ambient
 //! preferences are used.
 
 use crate::scripted::{Attempt, Gate, QueueModel, Resolver, reply};
-use mote::headless::PreparedRoute;
+use mote::clients::local::PreparedRoute;
 use std::{
     future::Future,
     path::{Path, PathBuf},
@@ -14,14 +14,14 @@ use std::{
     time::Duration,
 };
 
-use mote::contracts::{Call, Event, Limits, Model, ModelResolver, Preview, ResultOf, TurnId};
-use mote::headless::{PersistentConfig, PersistentHeadless};
-use mote::terminal::frontend::clock::TRANSCRIPT_REFLOW_DEBOUNCE;
-use mote::terminal::frontend::theme::{ColorCapability, load_preference, preference_path};
-use mote::terminal::{
+use mote::clients::local::{LocalClient, LocalConfig};
+use mote::clients::tui::clock::TRANSCRIPT_REFLOW_DEBOUNCE;
+use mote::clients::tui::theme::{ColorCapability, load_preference, preference_path};
+use mote::clients::tui::{
     CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput,
     TRANSCRIPT_ROW_BUDGET, TraceEntry, WriteKind, run_terminal_with_theme,
 };
+use mote::contracts::{Call, Event, Limits, Model, ModelResolver, Preview, ResultOf, TurnId};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -89,7 +89,7 @@ impl Fixture {
         self.write("plugins/jsonl-init.lua", &source)
     }
 
-    fn headless(&self, model: Arc<QueueModel>, init: Option<PathBuf>) -> Arc<PersistentHeadless> {
+    fn headless(&self, model: Arc<QueueModel>, init: Option<PathBuf>) -> Arc<LocalClient> {
         self.headless_with_window(model, init, 100_000)
     }
 
@@ -98,7 +98,7 @@ impl Fixture {
         model: Arc<QueueModel>,
         init: Option<PathBuf>,
         window: usize,
-    ) -> Arc<PersistentHeadless> {
+    ) -> Arc<LocalClient> {
         let events: Arc<Mutex<Vec<(TurnId, Event)>>> = Arc::new(Mutex::new(Vec::new()));
         let observe = {
             let events = Arc::clone(&events);
@@ -106,7 +106,7 @@ impl Fixture {
                 events.lock().unwrap().push((turn, event));
             }) as mote::contracts::Observe
         };
-        Arc::new(PersistentHeadless::new(PersistentConfig {
+        Arc::new(LocalClient::new(LocalConfig {
             init: Some(self.jsonl_init(init)),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
@@ -143,7 +143,7 @@ fn session_records(store_root: &Path, filename: &str) -> Vec<Value> {
         .collect()
 }
 
-async fn turn_ok(headless: &PersistentHeadless, text: &str) {
+async fn turn_ok(headless: &LocalClient, text: &str) {
     within(headless.turn(text.to_string()))
         .await
         .unwrap_or_else(|fault| panic!("turn {text:?} failed: {fault:?}"));
@@ -190,7 +190,7 @@ struct RunningTerminal {
 
 impl RunningTerminal {
     fn start(
-        headless: &Arc<PersistentHeadless>,
+        headless: &Arc<LocalClient>,
         config: LoopConfig,
         settings: Option<PathBuf>,
     ) -> RunningTerminal {

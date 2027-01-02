@@ -13,7 +13,7 @@
 use crate::mcp as fake;
 use crate::scripted::{QueueModel, Resolver};
 
-use mote::headless::PreparedRoute;
+use mote::clients::local::PreparedRoute;
 use std::{
     future::Future,
     path::{Path, PathBuf},
@@ -22,9 +22,9 @@ use std::{
 };
 
 use mote::{
+    clients::local::{LocalClient, LocalConfig},
+    clients::port::SessionPort as _,
     contracts::{Entry, Fault, Limits, LiveEvent, Message, Model, ModelResolver, Request, TurnId},
-    headless::{PersistentConfig, PersistentHeadless},
-    terminal::SessionPort as _,
     tools::{
         McpServerEntry, ToolOptions,
         mcp::{McpClient as _, McpServerConfig, McpTransport, NativeMcpClient},
@@ -110,9 +110,9 @@ impl Fixture {
         model: Arc<QueueModel>,
         init: Option<PathBuf>,
         options: ToolOptions,
-    ) -> Arc<PersistentHeadless> {
-        Arc::new(PersistentHeadless::new_with_tools(
-            PersistentConfig {
+    ) -> Arc<LocalClient> {
+        Arc::new(LocalClient::new_with_tools(
+            LocalConfig {
                 init: Some(self.jsonl_init(init)),
                 home: Some(self.home.clone()),
                 store_root: self.store_root.clone(),
@@ -139,7 +139,7 @@ fn big_limits() -> Limits {
     }
 }
 
-async fn turn_ok(headless: &PersistentHeadless, text: &str) {
+async fn turn_ok(headless: &LocalClient, text: &str) {
     within(headless.turn(text.to_string()))
         .await
         .unwrap_or_else(|fault| panic!("turn {text:?} failed: {fault:?}"));
@@ -228,7 +228,7 @@ fn model_tool_ids(request: &Request) -> Vec<String> {
 
 /// Drain queued live events after a turn (all events are queued by
 /// the time `turn` returns; the short timeout only bounds the tail).
-async fn drain_live(attached: &mut mote::terminal::Attached) -> Vec<LiveEvent> {
+async fn drain_live(attached: &mut mote::clients::port::Attached) -> Vec<LiveEvent> {
     let mut events = Vec::new();
     while let Ok(Some(event)) =
         tokio::time::timeout(Duration::from_millis(300), attached.source.recv()).await

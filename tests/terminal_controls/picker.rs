@@ -11,14 +11,15 @@ use std::{
     },
 };
 
-use mote::contracts::{Fault, Limits, Model, ModelResolver, Pending, ResultOf};
-use mote::headless::{PersistentConfig, PersistentHeadless, PreparedRoute, ProviderActions};
-use mote::providers::catalog::management::{ModelEntry, ModelKey};
-use mote::terminal::frontend::composer::KeyStroke;
-use mote::terminal::{
-    CaptureSink, Clock, InputEvent, ManualClock, ProviderActionReply, SharedQueueInput, TraceEntry,
-    WriteKind, run_terminal,
+use mote::clients::local::{LocalClient, LocalConfig, PreparedRoute, ProviderActions};
+use mote::clients::port::provider::ProviderActionReply;
+use mote::clients::tui::composer::KeyStroke;
+use mote::clients::tui::{
+    CaptureSink, Clock, InputEvent, ManualClock, SharedQueueInput, TraceEntry, WriteKind,
+    run_terminal,
 };
+use mote::contracts::{Fault, Limits, Model, ModelResolver, Pending, ResultOf};
+use mote::providers::catalog::management::{ModelEntry, ModelKey};
 use tokio::sync::watch;
 
 use super::{Fixture, Gate, QueueModel, Resolver, turn_ok, within};
@@ -265,7 +266,7 @@ fn headless_with_actions(
     fx: &Fixture,
     launch: Arc<QueueModel>,
     actions: Arc<dyn ProviderActions>,
-) -> Arc<PersistentHeadless> {
+) -> Arc<LocalClient> {
     headless_with_actions_init(fx, launch, actions, None)
 }
 
@@ -274,9 +275,9 @@ fn headless_with_actions_init(
     launch: Arc<QueueModel>,
     actions: Arc<dyn ProviderActions>,
     init: Option<std::path::PathBuf>,
-) -> Arc<PersistentHeadless> {
+) -> Arc<LocalClient> {
     let observe: mote::contracts::Observe = Arc::new(|_, _| {});
-    let headless = PersistentHeadless::new(PersistentConfig {
+    let headless = LocalClient::new(LocalConfig {
         init,
         home: Some(fx.home.clone()),
         store_root: fx.store_root.clone(),
@@ -308,8 +309,8 @@ pub(super) fn typed_events(text: &str) -> Vec<InputEvent> {
     text.chars().map(InputEvent::Char).collect()
 }
 
-pub(super) fn loop_config() -> mote::terminal::LoopConfig {
-    mote::terminal::LoopConfig {
+pub(super) fn loop_config() -> mote::clients::tui::LoopConfig {
+    mote::clients::tui::LoopConfig {
         width: 100,
         height: 24,
         tick_interval: std::time::Duration::from_millis(1),
@@ -391,7 +392,7 @@ pub(super) struct RunningTerminal {
     pub(super) handle: tokio::task::JoinHandle<ResultOf<()>>,
 }
 
-pub(super) fn start_terminal(hl: &Arc<PersistentHeadless>) -> RunningTerminal {
+pub(super) fn start_terminal(hl: &Arc<LocalClient>) -> RunningTerminal {
     let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
     let sink = CaptureSink::new(clock.clone());
     let trace = sink.trace_handle();
@@ -458,18 +459,18 @@ async fn history_selection_restores_on_reload_and_fork_but_cli_override_wins() {
 }
 
 /// A prompt goes to `model`, the route of `key`.
-async fn answered_by(hl: &PersistentHeadless, model: &QueueModel, key: &ModelKey) {
+async fn answered_by(hl: &LocalClient, model: &QueueModel, key: &ModelKey) {
     assert_eq!(hl.active_model_key().as_ref(), Some(key));
     model.reply("ok", vec![]);
     turn_ok(hl, "next").await;
 }
 
-async fn rewind_to_the_start(hl: &PersistentHeadless) {
+async fn rewind_to_the_start(hl: &LocalClient) {
     let first = within(hl.rewind_targets()).await.unwrap()[0].prompt;
     within(hl.rewind(first)).await.unwrap();
 }
 
-fn launched(hl: Arc<PersistentHeadless>, key: &ModelKey) -> Arc<PersistentHeadless> {
+fn launched(hl: Arc<LocalClient>, key: &ModelKey) -> Arc<LocalClient> {
     let hl = Arc::into_inner(hl).expect("not shared yet");
     Arc::new(hl.with_explicit_launch_model(key.clone()))
 }

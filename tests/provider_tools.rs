@@ -1,4 +1,4 @@
-//! Phase 4E acceptance: the real `PersistentHeadless` +
+//! Phase 4E acceptance: the real `LocalClient` +
 //! `ProviderClient` + `OpenAiDecoder` stack, driven entirely by the
 //! strict fixture [`StrictTransport`] in `tests/support/transport.rs`
 //! with synthetic credentials for both connections through one
@@ -17,7 +17,7 @@
 use crate::jsonl;
 use crate::transport as transport_support;
 
-use mote::headless::PreparedRoute;
+use mote::clients::local::PreparedRoute;
 use std::{
     future::Future,
     path::PathBuf,
@@ -25,16 +25,17 @@ use std::{
     time::Duration,
 };
 
-use mote::retry::RetryPolicy;
+use mote::agent::model_retry::RetryPolicy;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use mote::{
+    clients::local::{LocalClient, LocalConfig},
+    clients::port::SessionPort,
     contracts::{
         Entry, Event, Fault, InvokeOutcome, Limits, Model, ModelResolver, Observe, Outcome, Record,
         RecordData, Reply, Status, Stop, TurnId,
     },
-    headless::{PersistentConfig, PersistentHeadless},
     providers::{
         AliasResolver, CredentialSource, ProviderClient, Transport,
         auth::{
@@ -47,7 +48,6 @@ use mote::{
         },
         openai::{OpenAiDecoder, RESPONSES_ROUTE},
     },
-    terminal::SessionPort,
 };
 
 use transport_support::{Expect, ScriptedResponse, StrictTransport};
@@ -150,7 +150,7 @@ impl Harness {
         }
     }
 
-    fn headless(&self, alias: &str, init: Option<PathBuf>) -> Arc<PersistentHeadless> {
+    fn headless(&self, alias: &str, init: Option<PathBuf>) -> Arc<LocalClient> {
         let credentials: Arc<dyn CredentialSource> = Arc::new(RoutedCredentialSource::new(vec![
             (
                 API_KEY_CONNECTION_ID.to_string(),
@@ -176,7 +176,7 @@ impl Harness {
                 accepted.notify_one();
             }
         });
-        let headless = PersistentHeadless::new(PersistentConfig {
+        let headless = LocalClient::new(LocalConfig {
             init: Some(jsonl::init(&self.store_root, init)),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
@@ -996,7 +996,7 @@ async fn held_response_cancel_stops_without_retry_or_dispatch() {
     assert_eq!(fx.transport.held_outstanding(), 1);
     let turn_id = within(fx.wait_accepted()).await;
 
-    let reply = within(<PersistentHeadless as SessionPort>::interrupt(&hl, turn_id)).await;
+    let reply = within(<LocalClient as SessionPort>::interrupt(&hl, turn_id)).await;
     assert!(
         matches!(reply, Ok(mote::contracts::ControlReply::Stopping(_))),
         "interrupt accepted: {reply:?}"

@@ -114,7 +114,7 @@ fn every_test_file_belongs_to_exactly_one_suite() {
 #[test]
 fn no_rust_test_uses_a_first_party_plugin() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let manifest = mote::plugins::Repo::local("mote", root.to_path_buf())
+    let manifest = mote::extensions::repositories::Repo::local("mote", root.to_path_buf())
         .manifest()
         .unwrap();
     let mut todo = vec![

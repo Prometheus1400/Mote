@@ -1,7 +1,7 @@
 //! Phase 4B: the single OpenAI Responses adapter serving both the
 //! API-key connection and the ChatGPT-subscription (plan) connection
 //! (ADR 0066). It implements the fallible [`ProviderDecoder`] /
-//! [`DecodeSession`] pair from `src/providers.rs`: encoding is done
+//! [`DecodeSession`] pair from `src/providers/mod.rs`: encoding is done
 //! once per attempt by the shared client, and a fresh session decodes
 //! one attempt's SSE byte stream.
 //!
@@ -66,8 +66,8 @@ use crate::contracts::{
     Call, Definition, Entry, Message, ModelError, Preview, ProviderMetadata, ProviderReplay, Reply,
     Request, Source, Stop, ToolPreview, Usage,
 };
-use crate::effort::{EffortLevel, NativeEffort};
 use crate::images;
+use crate::providers::effort::{EffortLevel, NativeEffort};
 use crate::providers::{
     ConnectionKind, DecodeSession, EffortRoute, EncodedRequest, ProviderDecoder, RequestAuth,
     ResolvedModel, SessionUpdate, default_http_error, early_eof, encode_json,
@@ -1765,7 +1765,7 @@ impl DecodeSession for OpenAiSession {
 mod tests {
     use super::*;
     use crate::contracts::{Limits, Outcome, Status};
-    use crate::effort::ResolvedEffort;
+    use crate::providers::effort::ResolvedEffort;
     use std::cell::RefCell;
     use std::path::PathBuf;
 

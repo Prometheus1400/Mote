@@ -4,7 +4,7 @@
 //! the prompt pieces it feeds and the session store), plus the colour themes
 //! and the effort key, which are on unless switched off. Everything in
 //! `plugins/` is installed from git instead, like any other plugin
-//! (`crate::plugins`).
+//! (`crate::extensions::repositories`).
 //!
 //! It is embedded so one executable is enough. [`BundledSources`] is the
 //! single loader all callers (`context`, `store`, `headless`) go through:

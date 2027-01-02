@@ -14,15 +14,13 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 
+use mote::clients::tui::native::render_tool_group;
+use mote::clients::tui::tool_presentation::{ToolChild, ToolKind, ToolPresentation, ToolState};
+use mote::clients::tui::ui_helpers::strip_ansi;
+use mote::clients::tui::views::ToolGroupTracker;
+use mote::clients::tui::{OutputSink, RatatuiSink, StyledLine, render_record_styled};
 use mote::contracts::{Call, CallActivity, CallState, Entry, Outcome, Record, Reply, Status};
 use mote::extensions::host::Loaded;
-use mote::terminal::frontend::native::render_tool_group;
-use mote::terminal::frontend::tool_presentation::{
-    ToolChild, ToolKind, ToolPresentation, ToolState,
-};
-use mote::terminal::frontend::ui_helpers::strip_ansi;
-use mote::terminal::frontend::views::ToolGroupTracker;
-use mote::terminal::{OutputSink, RatatuiSink, StyledLine, render_record_styled};
 
 const BEFORE: &str = "before-marker";
 const AFTER: &str = "after-marker";

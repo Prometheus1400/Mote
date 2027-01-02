@@ -2,10 +2,12 @@
 //! runs, in the same header the finished row uses (visual language, "Calls").
 //! Scripted model and shell commands that wait on files; offline only.
 
+use mote::clients::port::SessionPort;
+
 use crate::jsonl;
 use crate::scripted::{QueueModel, Resolver, Scripted};
 
-use mote::headless::PreparedRoute;
+use mote::clients::local::PreparedRoute;
 use std::{
     future::Future,
     path::PathBuf,
@@ -13,15 +15,15 @@ use std::{
     time::Duration,
 };
 
-use mote::contracts::{Call, Limits, Model, ModelResolver, ResultOf};
-use mote::headless::{PersistentConfig, PersistentHeadless};
-use mote::terminal::frontend::composer::KeyStroke;
-use mote::terminal::frontend::styled::StyledLine;
-use mote::terminal::frontend::theme::ColorCapability;
-use mote::terminal::{
-    CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SessionPort, SharedQueueInput,
-    TypedTraceEntry, WriteKind, run_terminal_with_theme,
+use mote::clients::local::{LocalClient, LocalConfig};
+use mote::clients::tui::composer::KeyStroke;
+use mote::clients::tui::styled::StyledLine;
+use mote::clients::tui::theme::ColorCapability;
+use mote::clients::tui::{
+    CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, TypedTraceEntry,
+    WriteKind, run_terminal_with_theme,
 };
+use mote::contracts::{Call, Limits, Model, ModelResolver, ResultOf};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -50,14 +52,14 @@ impl Fixture {
 
     /// A headless session. `plugin` is an init entry list such as
     /// `{ name = '/path/to/plugin.lua' }`.
-    async fn open(&self, plugin: Option<&str>) -> Arc<PersistentHeadless> {
+    async fn open(&self, plugin: Option<&str>) -> Arc<LocalClient> {
         let hl = self.headless(plugin);
         within(hl.create("s1")).await.unwrap();
         hl
     }
 
     /// The same, with no session open yet.
-    fn headless(&self, plugin: Option<&str>) -> Arc<PersistentHeadless> {
+    fn headless(&self, plugin: Option<&str>) -> Arc<LocalClient> {
         let store_root = self.path("store");
         let init = plugin.map(|entry| {
             let path = self.path("user.lua");
@@ -66,7 +68,7 @@ impl Fixture {
         });
         let observe = Arc::new(|_turn: mote::contracts::TurnId, _event: mote::contracts::Event| {})
             as mote::contracts::Observe;
-        Arc::new(PersistentHeadless::new(PersistentConfig {
+        Arc::new(LocalClient::new(LocalConfig {
             init: Some(jsonl::init(&store_root, init)),
             home: Some(self.path("home")),
             store_root,
@@ -133,7 +135,7 @@ struct Terminal {
 }
 
 impl Terminal {
-    fn start(hl: &Arc<PersistentHeadless>) -> Terminal {
+    fn start(hl: &Arc<LocalClient>) -> Terminal {
         let manual = Arc::new(ManualClock::new());
         let clock: Arc<dyn Clock> = manual.clone();
         let sink = CaptureSink::new(clock.clone());
@@ -201,7 +203,7 @@ impl Terminal {
 }
 
 /// Start a turn on another task so the terminal loop can draw it live.
-fn turn(hl: &Arc<PersistentHeadless>, text: &str) -> tokio::task::JoinHandle<ResultOf<()>> {
+fn turn(hl: &Arc<LocalClient>, text: &str) -> tokio::task::JoinHandle<ResultOf<()>> {
     let hl = Arc::clone(hl);
     let text = text.to_string();
     tokio::spawn(async move { hl.turn(text).await })
@@ -377,7 +379,7 @@ async fn turn_with_a_message(
     attach_late: bool,
     plugin: Option<&str>,
     second: Vec<Call>,
-    send: impl AsyncFnOnce(&PersistentHeadless),
+    send: impl AsyncFnOnce(&LocalClient),
     message: &str,
 ) -> (String, String) {
     let fixture = Fixture::new();
@@ -469,7 +471,7 @@ fn assert_message_splits_the_calls(live: &str, message: &str) {
     assert!(order.is_sorted(), "{live}");
 }
 
-async fn steer(hl: &PersistentHeadless) {
+async fn steer(hl: &LocalClient) {
     within(SessionPort::steer(hl, 1, "STEERNOW".to_string().into()))
         .await
         .unwrap();

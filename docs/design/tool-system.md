@@ -1,6 +1,6 @@
 # Tools
 
-Code: [`src/tools.rs`](../../src/tools.rs), [`src/tools/`](../../src/tools)
+Code: [`src/tools/mod.rs`](../../src/tools/mod.rs), [`src/tools/`](../../src/tools)
 
 One registry holds native, Lua and MCP tools. The model, Code Mode scripts and other tools all call through it, so a replacement, a filter or a check applies everywhere.
 

@@ -1,6 +1,6 @@
 # Session and agent loop
 
-Code: [`src/session.rs`](../../src/session.rs), [`src/agent_loop.rs`](../../src/agent_loop.rs), [`src/prepare.rs`](../../src/prepare.rs), [`src/remote.rs`](../../src/remote.rs), types in [`src/contracts.rs`](../../src/contracts.rs)
+Code: [`src/session/mod.rs`](../../src/session/mod.rs), [`src/agent/turn_loop.rs`](../../src/agent/turn_loop.rs), [`src/agent/prepare.rs`](../../src/agent/prepare.rs), [`src/clients/json/server.rs`](../../src/clients/json/server.rs), types in [`src/contracts/`](../../src/contracts)
 
 The session owns the conversation. The loop runs one step at a time for it. Only the session accepts history and [ends a turn](../decisions/0007-session-turn-ownership.md).
 
@@ -22,7 +22,7 @@ A client attaches by getting [the current state and a subscription together](../
 
 ## Driving a session from another program
 
-`mote --headless --json` gives a script, an editor or another Mote the same operations as the terminal ([`src/remote.rs`](../../src/remote.rs)). Requests come in on stdin and everything else goes out on stdout, one JSON object per line.
+`mote --headless --json` gives a script, an editor or another Mote the same operations as the terminal ([`src/clients/json/server.rs`](../../src/clients/json/server.rs)). Requests come in on stdin and everything else goes out on stdout, one JSON object per line.
 
 ```jsonl
 {"id": 1, "do": "attach"}
@@ -101,7 +101,7 @@ The model layer says whether a failure is temporary and keeps the delay the prov
 | Request too long | Ask the context manager for [one smaller request](../decisions/0092-overflow-retry.md) |
 | Usage limit, refused credential, cut-off or rejected request | End the step |
 
-The numbers are `RetryPolicy::DEFAULT` in [`src/retry.rs`](../../src/retry.rs). Cancelling ends a wait at once and sends nothing more.
+The numbers are `RetryPolicy::DEFAULT` in [`src/agent/model_retry.rs`](../../src/agent/model_retry.rs). Cancelling ends a wait at once and sends nothing more.
 
 While waiting, the native look draws one row: the reason, the seconds left, the attempt and `Esc to stop`. A look with its own activity row gets the same words as `data.label`, and `data.retry` ([`MoteRetryWait`](../../types/mote.lua)). Headless runs write each wait to stderr.
 

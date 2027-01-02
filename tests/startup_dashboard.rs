@@ -7,7 +7,7 @@ use crate::jsonl;
 use crate::scripted::Resolver;
 
 use crate::wait;
-use mote::headless::PreparedRoute;
+use mote::clients::local::PreparedRoute;
 use wait::{DEADLOCK, wait_for, within};
 
 use std::{
@@ -16,18 +16,18 @@ use std::{
     time::Duration,
 };
 
+use mote::clients::local::{LocalClient, LocalConfig};
+use mote::clients::port::SessionPort;
+use mote::clients::tui::core::TerminalCore;
+use mote::clients::tui::styled::StyledLine;
+use mote::clients::tui::theme::ColorCapability;
+use mote::clients::tui::{
+    CaptureSink, Clock, Effect, InputEvent, LoopConfig, ManualClock, SharedQueueInput, TraceEntry,
+    TypedTraceEntry, WriteKind, display_width, run_terminal_with_theme,
+};
 use mote::contracts::{
     CallActivity, CallState, Entry, ExtensionEntry, InvokeOutcome, Limits, LiveEvent, Model,
     ModelResolver, Phase, Record, ResultOf, Snapshot,
-};
-use mote::headless::{PersistentConfig, PersistentHeadless};
-use mote::terminal::frontend::core::TerminalCore;
-use mote::terminal::frontend::session_port::SessionPort;
-use mote::terminal::frontend::styled::StyledLine;
-use mote::terminal::frontend::theme::ColorCapability;
-use mote::terminal::{
-    CaptureSink, Clock, Effect, InputEvent, LoopConfig, ManualClock, SharedQueueInput, TraceEntry,
-    TypedTraceEntry, WriteKind, display_width, run_terminal_with_theme,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -77,8 +77,8 @@ impl Fixture {
         &self,
         model: Arc<QueueModel>,
         init: Option<PathBuf>,
-    ) -> Arc<PersistentHeadless> {
-        Arc::new(PersistentHeadless::new(PersistentConfig {
+    ) -> Arc<LocalClient> {
+        Arc::new(LocalClient::new(LocalConfig {
             init: Some(jsonl::init_with(
                 &self.store_root,
                 init,
@@ -102,7 +102,7 @@ impl Fixture {
         }))
     }
 
-    fn headless(&self, model: Arc<QueueModel>) -> Arc<PersistentHeadless> {
+    fn headless(&self, model: Arc<QueueModel>) -> Arc<LocalClient> {
         self.headless_with_init(model, None)
     }
 }
@@ -135,7 +135,7 @@ struct Terminal {
 }
 
 impl Terminal {
-    fn start(headless: Arc<PersistentHeadless>, width: u16, height: u16) -> Terminal {
+    fn start(headless: Arc<LocalClient>, width: u16, height: u16) -> Terminal {
         let manual = Arc::new(ManualClock::new());
         let clock: Arc<dyn Clock> = manual.clone();
         let sink = CaptureSink::new(clock.clone());

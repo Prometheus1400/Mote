@@ -1,6 +1,6 @@
 # Frontend
 
-Code: [`src/frontend/`](../../src/frontend) · Look: [visual language](visual-language.md) · Plugin UI: [terminal appearance](terminal-appearance.md)
+Code: [`src/clients/tui/`](../../src/clients/tui) · Look: [visual language](visual-language.md) · Plugin UI: [terminal appearance](terminal-appearance.md)
 
 The frontend owns the draft, focus and what has been printed. It shows what the session reports, and never decides whether work succeeded or a turn is over.
 
@@ -15,11 +15,11 @@ Mote draws inline, not on a separate screen. The bottom few rows are the **live 
 
 A rebuild prints the newest 4,000 rendered rows, or 8,000 when expanded. It reads history newest to oldest in bounded pages, cuts and renders only at group boundaries (where no group pending call crosses), and releases raw records as segments complete, stopping once the row budget is filled. Large tool outputs that collapse to one-line summaries therefore do not shrink a rebuild's transcript or accumulate between closed groups. One indivisible tool group is never split across segments: its raw records stay in memory while it is being closed and are accounted in replay stats (`peak_open_segment_bytes`). The source-byte budgets (1 MiB collapsed, 4 MiB expanded; 32 MiB prose fit for `/history n`) bound the committed preview and oversized user or assistant prose text, never tool outcomes, extension payloads or tool calls. `/history n` shows the newest `n` records (up to 50,000 rendered rows); `/history all` redraws the entire session without row or record caps. Once the transcript has filled the screen, the live area stays at the bottom through a rebuild: a shorter rebuilt transcript is printed below blank rows so the composer never jumps up.
 
-The [terminal writer](../../src/frontend/writer.rs) compares each frame with the last one and sends only the changed cells, inside a synchronized update. A submitted prompt leaves the composer in the frame that prints it, and a queued message leaves the queue the same way; Mote holds the previous frame for up to 100 ms while it waits for the prompt's record. Its cell drawing is [adapted from Codex](../../third_party/codex/README.md). Mote never asks the terminal where the cursor is.
+The [terminal writer](../../src/clients/tui/writer.rs) compares each frame with the last one and sends only the changed cells, inside a synchronized update. A submitted prompt leaves the composer in the frame that prints it, and a queued message leaves the queue the same way; Mote holds the previous frame for up to 100 ms while it waits for the prompt's record. Its cell drawing is [adapted from Codex](../../third_party/codex/README.md). Mote never asks the terminal where the cursor is.
 
 The cursor is the terminal's own, so the terminal and its theme decide its colour, and an input method opens its window at it. The row where text is typed marks a cell: the one the next character goes before, or a blank one after the last. The text keeps its place, and an empty composer has the cursor on the first character of its placeholder. A mark cannot be made from Lua. Of several the lowest row wins, and a mark clipped off the screen is none. Without a mark the cursor is hidden.
 
-Mote's [writer](../../src/frontend/writer/caret.rs) moves the cursor there at the end of a frame and goes back to the last live row before it writes again, so a frame that has not changed writes nothing and an idle Mote does not wake to blink anything. After a resize it goes up from the cursor to the top of the live area and clears downward, because a terminal that got shorter may have dropped the rows below the cursor. On leaving, suspending or panicking, the cursor goes below the frame with the user's own shape.
+Mote's [writer](../../src/clients/tui/writer/caret.rs) moves the cursor there at the end of a frame and goes back to the last live row before it writes again, so a frame that has not changed writes nothing and an idle Mote does not wake to blink anything. After a resize it goes up from the cursor to the top of the live area and clears downward, because a terminal that got shorter may have dropped the rows below the cursor. On leaving, suspending or panicking, the cursor goes below the frame with the user's own shape.
 
 ## Streaming replies
 
@@ -47,11 +47,11 @@ Mote reports where it stands with [OSC 7501](https://www.superlogical.com/rex/do
 | `done`, `error` | How the last work ended, until a key or a paste |
 | `idle` | Otherwise, also after an interrupt |
 
-The [status tracker](../../src/frontend/program_status.rs) derives this from the terminal state, and remembers only how work ended and that a compaction runs. The event loop asks it on each pass, so the terminal hears of a change before the loop waits, whether or not a frame is due. A turn ends only with the session's `Completed`, `Failed` or `Interrupted`: a saved record, an empty queue or a missing turn says nothing about success, and history read back after a resume or an overflow gives no `done`. The session [starts the next follow-up](../../src/session.rs) after it has announced the end of a turn, so a follow-up that is not held keeps the state `working`.
+The [status tracker](../../src/clients/tui/program_status.rs) derives this from the terminal state, and remembers only how work ended and that a compaction runs. The event loop asks it on each pass, so the terminal hears of a change before the loop waits, whether or not a frame is due. A turn ends only with the session's `Completed`, `Failed` or `Interrupted`: a saved record, an empty queue or a missing turn says nothing about success, and history read back after a resume or an overflow gives no `done`. The session [starts the next follow-up](../../src/session/task.rs) after it has announced the end of a turn, so a follow-up that is not held keeps the state `working`.
 
 Waits come from the open session's plugins. While another session is shown in its place, their questions are not drawn and their keys do not work, so the record is about the shown session alone and the wait is told again on return. The loop awaits commands, key actions and picker choices, some of which sign in somewhere, so it reports their waits while it is in them.
 
-The sink writes a report when it differs from the last. It clears the record before the external editor gets the terminal and when Mote ends, also from the [panic hook](../../src/terminal.rs), but only one that Mote has set: clearing the root record takes all others with it. After a failure that ends the session, `error` stays.
+The sink writes a report when it differs from the last. It clears the record before the external editor gets the terminal and when Mote ends, also from the [panic hook](../../src/clients/tui/runner.rs), but only one that Mote has set: clearing the root record takes all others with it. After a failure that ends the session, `error` stays.
 
 Reports are fixed words. There is no message, title or progress, and no way for Lua to write the sequence, so no prompt, path or error text reaches a tab bar. They are written to an interactive terminal only, and not to VTE before 0.54, which prints what it does not know. Mote does not ask the terminal whether it takes them: a terminal that does not ignores an unknown sequence, and a query would cost a read of the input.
 
@@ -63,7 +63,7 @@ Reports are fixed words. There is no message, title or progress, and no way for 
 
 A session whose directory is gone is listed but cannot be opened. When Mote quits it prints the command that resumes the session, after the terminal is restored, unless nothing was asked. On SIGTERM, SIGINT or SIGHUP, which a closing terminal sends, it restores the terminal, stops the turn and every command, saves, and exits with status 1.
 
-The list is [`list_picker.rs`](../../src/frontend/list_picker.rs), which knows nothing about sessions. It uses the model picker's markers, colors and row limit. `/login` uses it too, to [connect a model](providers.md#choosing-a-model).
+The list is [`list_picker.rs`](../../src/clients/tui/list_picker.rs), which knows nothing about sessions. It uses the model picker's markers, colors and row limit. `/login` uses it too, to [connect a model](providers.md#choosing-a-model).
 
 ## Browsing MCP servers
 
@@ -80,7 +80,7 @@ Commands with arguments still go through the command registry.
 
 ## Context use
 
-Mote says how full the context is from the token counts providers send with their replies, which history keeps. It never estimates them. The number is what the newest request carried plus its reply, so it is about what the next request starts from, before your next message and any tool results. Reasoning counts although it may not be sent again, so it can run slightly high. [`context_usage.rs`](../../src/context_usage.rs) holds the rules, the session keeps the current value, and resume and fork read it back from history.
+Mote says how full the context is from the token counts providers send with their replies, which history keeps. It never estimates them. The number is what the newest request carried plus its reply, so it is about what the next request starts from, before your next message and any tool results. Reasoning counts although it may not be sent again, so it can run slightly high. [`usage.rs`](../../src/session/usage.rs) holds the rules, the session keeps the current value, and resume and fork read it back from history.
 
 | Situation | What Mote knows |
 | --- | --- |
@@ -119,7 +119,7 @@ A plugin can put [a session it runs](extension-host.md#sessions-of-a-plugin) in 
 - **Back:** Escape. It stops nothing. `mote.session.show_main()` and the end of the shown session go back too.
 - **Drafts:** each session keeps its unsent text until Mote quits.
 
-The terminal knows sessions only through [`SessionPort`](../../src/frontend/session_port.rs), and [`shown.rs`](../../src/frontend/shown.rs) sends each call to one of the two. The shown process stays up while it is on screen, so a resize can read its history again.
+The terminal knows sessions only through [`SessionPort`](../../src/clients/port.rs), and [`shown.rs`](../../src/clients/tui/shown.rs) sends each call to one of the two. The shown process stays up while it is on screen, so a resize can read its history again.
 
 ## Who gets a key press
 
@@ -220,11 +220,11 @@ Typing `@` at the start of a word suggests paths under the session directory. Th
 
 The model receives the mention as text. No file is attached: the model reads it with its `read` tool when it needs to, and one line of prompt guidance tells it to leave out the `@`.
 
-[`mote.fs.search`](../../src/file_index.rs) does the finding, in Rust:
+[`mote.fs.search`](../../src/extensions/host/files/index.rs) does the finding, in Rust:
 
 - `.git` and what Git ignores are left out, and hidden files are kept. Outside a repository, only `.gitignore` files inside the directory apply.
 - Symbolic links are listed but never walked into, so a search cannot leave the directory or loop. Names with control characters are left out.
-- Matches in the file name come first, then shorter names and shallower paths. Letters may be spread out, as in `sfc.rs` for `src/frontend/core.rs`. An empty query lists the top level.
+- Matches in the file name come first, then shorter names and shallower paths. Letters may be spread out, as in `sctc.rs` for `src/clients/tui/core.rs`. An empty query lists the top level.
 - The walk runs in the background, starting with the first search, so startup costs nothing. Only the key that starts it waits, at most 30 ms. After that the menu shows what has been found, says it is still indexing, and fills in. A walk older than five seconds (or ten times as long as it took) is redone behind the old answers. Only suggestions whose contributor passed its `ctx.refresh` to the search are asked for again.
 - At most 200,000 entries are indexed. In your home directory or a filesystem root nothing is walked: only the directory the query names is listed.
 
@@ -258,7 +258,7 @@ A command shows its newest output lines while it runs, then a block like a `shel
 
 A tool result can hold images, and a plugin can show them: `mote.ui.image_rows` turns a file into rows, and `mote.ui.register_tool_images` puts rows under a call whose result has images, below whatever drew the call. [`mote.image`](../../plugins/image/README.md) joins the two.
 
-The rows are [Kitty's Unicode placeholders](https://sw.kovidgoyal.net/kitty/graphics-protocol/#unicode-placeholders): ordinary characters whose foreground colour names the image. So an image wraps, scrolls, reaches native scrollback and is rebuilt like text, and the cell diff needs to know nothing about it. The [writer](../../src/frontend/writer.rs) sends the picture itself before the first row that shows it, and again after a rebuild, because clearing the screen drops the terminal's images. An image's number comes from a hash of the picture and its size in cells, so that another run in the same terminal gives old scrollback no other picture. A second picture that would take a number in use gets a free one, for as long as the process runs; across runs, only such a pair could swap. [`graphics.rs`](../../src/frontend/graphics.rs) holds the rest: detection, sizing and the bytes.
+The rows are [Kitty's Unicode placeholders](https://sw.kovidgoyal.net/kitty/graphics-protocol/#unicode-placeholders): ordinary characters whose foreground colour names the image. So an image wraps, scrolls, reaches native scrollback and is rebuilt like text, and the cell diff needs to know nothing about it. The [writer](../../src/clients/tui/writer.rs) sends the picture itself before the first row that shows it, and again after a rebuild, because clearing the screen drops the terminal's images. An image's number comes from a hash of the picture and its size in cells, so that another run in the same terminal gives old scrollback no other picture. A second picture that would take a number in use gets a free one, for as long as the process runs; across runs, only such a pair could swap. [`graphics.rs`](../../src/clients/tui/graphics.rs) holds the rest: detection, sizing and the bytes.
 
 Drawing over reserved blank rows, as Pi does with the Kitty and iTerm2 protocols, reaches more terminals. It lost because the writer would have to keep track of where each picture is, so as not to overwrite it, through scrolling, resizing and replay. Placeholders leave out iTerm2, WezTerm and anything behind tmux, which get no rows and so look as before.
 

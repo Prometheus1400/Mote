@@ -14,21 +14,22 @@ use mlua::{
     Error, FromLua, Function, Lua, LuaSerdeExt as _, Table, UserData, UserDataMethods, Value,
     Variadic,
 };
+use mote::agent::model_retry::RetryPolicy;
+use mote::clients::port::SessionPort;
+use mote::clients::tui::composer::KeyStroke;
+use mote::clients::tui::render::MessagePrefixes;
+use mote::clients::tui::render::markdown::MarkdownStyle;
+use mote::clients::tui::tool_presentation::render_tool_history_styled;
+use mote::clients::tui::views::{ToolGroupTracker, parse_ui_lines};
+use mote::clients::tui::{
+    InputEvent, ManualClock, StyledLine, SystemClock, TypedTraceEntry, WriteKind,
+};
 use mote::contracts::{
     Call, CallActivity, CallState, ChildCallRecord, ControlReply, Entry, InvokeOutcome, Limits,
     Message, ModelError, Outcome, Preview, ProviderMetadata, Record, Reply, Request, Source,
     Status, Stop, ToolPreview,
 };
 use mote::extensions::host::{Diagnostic, Loaded, UiSurface};
-use mote::retry::RetryPolicy;
-use mote::terminal::frontend::composer::KeyStroke;
-use mote::terminal::frontend::render::MessagePrefixes;
-use mote::terminal::frontend::render::markdown::MarkdownStyle;
-use mote::terminal::frontend::tool_presentation::render_tool_history_styled;
-use mote::terminal::frontend::views::{ToolGroupTracker, parse_ui_lines};
-use mote::terminal::{
-    InputEvent, ManualClock, SessionPort, StyledLine, SystemClock, TypedTraceEntry, WriteKind,
-};
 use serde::Deserialize;
 use tokio::sync::Semaphore;
 

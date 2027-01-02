@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use mote::terminal::{Palette, ResolvedStyle, StyledLine, layout_styled_lines};
+use mote::clients::tui::{Palette, ResolvedStyle, StyledLine, layout_styled_lines};
 use serde::Deserialize;
 use serde_json::Value;
 

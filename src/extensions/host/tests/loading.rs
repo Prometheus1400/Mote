@@ -274,7 +274,7 @@ async fn a_missing_git_plugin_never_blocks_loading() {
     );
     let paths = PluginPaths {
         checkouts: dir.path().join("plugins"),
-        lockfile: dir.path().join(plugins::LOCKFILE),
+        lockfile: dir.path().join(crate::extensions::repositories::LOCKFILE),
     };
     let loaded = load_with_settings(Some(&init), Vec::new(), None, None, Some(paths.clone()))
         .await

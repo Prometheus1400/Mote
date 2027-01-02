@@ -4,10 +4,10 @@ Read the rules for the component even when the file sits beside its directory:
 
 | For | Read |
 | --- | --- |
-| `extensions.rs`, `extensions/`, `runtime.rs` | [Extension host](extensions/AGENTS.md) |
-| `tools.rs`, `tools/` | [Tools](tools/AGENTS.md) |
-| `providers.rs`, `providers/`, `effort.rs` | [Providers](providers/AGENTS.md) |
-| `terminal.rs`, `frontend/` | [Terminal](frontend/AGENTS.md) |
+| `extensions/` | [Extension host](extensions/AGENTS.md) |
+| `tools/` | [Tools](tools/AGENTS.md) |
+| `providers/` | [Providers](providers/AGENTS.md) |
+| `clients/tui/` | [Terminal](clients/tui/AGENTS.md) |
 
 - The [session](../docs/design/session-runtime-and-agent-loop.md) orders input, accepts history and decides when to continue or finish. The loop runs a step. Make ordering decisions in the session, not by racing callbacks or comparing timestamps.
 - **Accepted** means a record is readable. **Confirmed** means the store has acknowledged it and every earlier record. Decide which one the operation needs. Neither says what has been printed or sent to a model.

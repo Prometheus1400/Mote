@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::json;
 
 use super::host::{ReplyFilterRef, ReportFailure, callback_error};
-use crate::agent_loop::{ReplyFilter, ReplyStream};
+use crate::agent::turn_loop::{ReplyFilter, ReplyStream};
 use crate::contracts::{Fault, Pending, ResultOf};
-use crate::runtime::{CallbackKind, HostHandle, InvokeRequest};
+use crate::extensions::runtime::{CallbackKind, HostHandle, InvokeRequest};
 
 pub struct LuaReplyFilter {
     host: HostHandle,

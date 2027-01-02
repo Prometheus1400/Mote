@@ -1,15 +1,15 @@
 //! Ignored, offline PTY benchmark for real session resume. The external driver
 //! creates isolated fixture files and launches this test executable under a PTY.
 
-use mote::headless::PreparedRoute;
+use mote::clients::local::PreparedRoute;
 use std::{env, path::PathBuf, sync::Arc};
 
+use mote::clients::local::{LocalClient, LocalConfig};
+use mote::clients::tui::{LoopConfig, runner::run_real_with_startup_lines};
 use mote::contracts::{
     CancelToken, DirectModel, DirectRequest, Limits, Model, ModelAddress, ModelError,
     ModelResolver, Pending, Preview, Reply, Request, ResultOf,
 };
-use mote::headless::{PersistentConfig, PersistentHeadless};
-use mote::terminal::{LoopConfig, run_real_with_startup_lines};
 
 /// Nothing is sent to the model: the driver only opens a session and types.
 struct NoModel;
@@ -68,7 +68,7 @@ async fn interactive_resume_probe() {
         "fixture was not fully prepared"
     );
 
-    let client = Arc::new(PersistentHeadless::new(PersistentConfig {
+    let client = Arc::new(LocalClient::new(LocalConfig {
         init,
         home: Some(root.join("home")),
         store_root,

@@ -7,10 +7,12 @@
 //! look, and with plugins of `tests/fixtures/` that add rows of their own around
 //! the composer.
 
+use mote::clients::port::SessionPort;
+
 use crate::plugin_session::Store;
 use crate::scripted::Resolver;
 
-use mote::headless::PreparedRoute;
+use mote::clients::local::PreparedRoute;
 use std::{
     future::Future,
     path::PathBuf,
@@ -21,19 +23,19 @@ use std::{
     time::Duration,
 };
 
+use mote::agent::model_retry::RetryPolicy;
+use mote::clients::local::{LocalClient, LocalConfig};
+use mote::clients::tui::composer::KeyStroke;
+use mote::clients::tui::spacing::DEFAULT_GAP;
+use mote::clients::tui::styled::StyledLine;
+use mote::clients::tui::theme::ColorCapability;
+use mote::clients::tui::{
+    CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, TypedTraceEntry,
+    WriteKind, run_terminal_with_theme,
+};
 use mote::contracts::{
     Call, CancelToken, Limits, Model, ModelError, ModelResolver, Pending, Preview, Reply, Request,
     ResultOf, Stop, ToolPreview,
-};
-use mote::headless::{PersistentConfig, PersistentHeadless};
-use mote::retry::RetryPolicy;
-use mote::terminal::frontend::composer::KeyStroke;
-use mote::terminal::frontend::spacing::DEFAULT_GAP;
-use mote::terminal::frontend::styled::StyledLine;
-use mote::terminal::frontend::theme::ColorCapability;
-use mote::terminal::{
-    CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SessionPort, SharedQueueInput,
-    TypedTraceEntry, WriteKind, run_terminal_with_theme,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -332,14 +334,14 @@ impl Fixture {
         Some(path)
     }
 
-    fn headless(&self, model: Arc<QueueModel>, init: Option<PathBuf>) -> Arc<PersistentHeadless> {
+    fn headless(&self, model: Arc<QueueModel>, init: Option<PathBuf>) -> Arc<LocalClient> {
         let observe = Arc::new(|_turn: mote::contracts::TurnId, _event: mote::contracts::Event| {})
             as mote::contracts::Observe;
         let init = match Store::usual() {
             Store::Sqlite => init,
             Store::Jsonl => Some(crate::jsonl::init(&self.store_root, init)),
         };
-        let headless = PersistentHeadless::new(PersistentConfig {
+        let headless = LocalClient::new(LocalConfig {
             init,
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
@@ -611,7 +613,7 @@ fn script_all_pairs() -> Vec<Turn> {
 /// none, up to the row with `last`. Returns the committed rows and the idle
 /// frame.
 async fn whole_session(
-    hl: &Arc<PersistentHeadless>,
+    hl: &Arc<LocalClient>,
     width: u16,
     turns: Vec<Turn>,
     last: &str,
@@ -918,11 +920,11 @@ struct Running {
 }
 
 impl Running {
-    fn start(hl: &Arc<PersistentHeadless>) -> Running {
+    fn start(hl: &Arc<LocalClient>) -> Running {
         Running::sized(hl, 60)
     }
 
-    fn sized(hl: &Arc<PersistentHeadless>, width: u16) -> Running {
+    fn sized(hl: &Arc<LocalClient>, width: u16) -> Running {
         let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
         let sink = CaptureSink::new(clock.clone());
         let typed = sink.typed_trace_handle();
@@ -1009,7 +1011,7 @@ impl Running {
 }
 
 async fn play(
-    hl: &Arc<PersistentHeadless>,
+    hl: &Arc<LocalClient>,
     model: &Arc<QueueModel>,
     running: &Running,
     scenario: Scenario,

@@ -5,6 +5,8 @@
 //! views, menus and ties), and CR/LF handling. No provider or network
 //! is involved.
 
+use mote::clients::port::{Attached, LiveSource, SessionPort};
+
 use mote::contracts::UserText;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -14,24 +16,24 @@ use mote::contracts::{
     ControlReply, Fault, LiveEvent, Page, Pending, Phase, Pos, Record, ResultOf, Snapshot, TurnId,
 };
 
+use mote::clients::tui::composer::{
+    Composer, DefaultAction, KeyStroke, MenuAction, RouteContext, RouteOutcome, ShortcutResolution,
+    ShortcutStage, ViewFocus,
+};
+use mote::clients::tui::help::{HelpFocus, help_report};
+use mote::clients::tui::input::{InputEvent, NEWLINE_KEY, QueueInput};
+use mote::clients::tui::ui::UiBridge;
+use mote::clients::tui::{
+    CaptureSink, Effect, LoopConfig, ManualClock, TerminalCore, WriteKind, run_terminal,
+};
 use mote::commands::{
     BuiltinHandlers, CommandDefinition, CommandRegistry, CommandTarget, FrontendInvokeOutcome,
-    HelpFocus, builtin_definitions, help_report,
+    builtin_definitions,
 };
 use mote::contracts::CharEstimator;
 use mote::contracts::{ActionScope, InvokeOutcome};
 use mote::extensions::host::{self, Loaded};
-use mote::runtime::HostServices;
-use mote::terminal::frontend::composer::{
-    Composer, DefaultAction, KeyStroke, MenuAction, RouteContext, RouteOutcome, ShortcutResolution,
-    ShortcutStage, ViewFocus,
-};
-use mote::terminal::frontend::input::{InputEvent, NEWLINE_KEY, QueueInput};
-use mote::terminal::frontend::ui::UiBridge;
-use mote::terminal::{
-    Attached, CaptureSink, Effect, LiveSource, LoopConfig, ManualClock, SessionPort, TerminalCore,
-    WriteKind, run_terminal,
-};
+use mote::extensions::runtime::HostServices;
 
 const PLUGIN_OWNER: &str = "keyboard-fixture";
 const PLUGIN_SOURCE: &str = r#"
@@ -102,7 +104,7 @@ async fn help_is_generated_from_registered_commands_actions_and_focus() {
     let registry = fixture_registry(&loaded);
     let actions = loaded.action_registrations();
 
-    let composer = registry.help_report(&actions, HelpFocus::composer());
+    let composer = help_report(registry.definitions(), &actions, HelpFocus::composer());
     assert_eq!(composer.focus.label(), "composer");
     let composer_lines = composer.lines().join("\n");
     assert!(composer_lines.contains("focus: composer"));
@@ -156,7 +158,11 @@ async fn help_is_generated_from_registered_commands_actions_and_focus() {
     assert!(composer_lines.contains("keyboard-fixture.unbound — unbound"));
 
     // Focused view makes its local binding contextual before globals.
-    let dock = registry.help_report(&actions, HelpFocus::view(PLUGIN_OWNER, "dock"));
+    let dock = help_report(
+        registry.definitions(),
+        &actions,
+        HelpFocus::view(PLUGIN_OWNER, "dock"),
+    );
     assert_eq!(dock.focus.label(), "view keyboard-fixture/dock");
     let dock_lines = dock.lines().join("\n");
     assert!(dock_lines.contains("ctrl+f — keyboard-fixture.inspect [view dock] (local)"));
@@ -167,16 +173,14 @@ async fn help_is_generated_from_registered_commands_actions_and_focus() {
     );
 
     // Picker help describes its own direct controls.
-    let theme = registry
-        .help_report(&actions, HelpFocus::ThemePicker)
+    let theme = help_report(registry.definitions(), &actions, HelpFocus::ThemePicker)
         .lines()
         .join("\n");
     assert!(theme.contains("focus: theme picker"));
     assert!(theme.contains("keyboard-fixture.interrupt — global, not active on this focus"));
     assert!(theme.contains("enter — save the selected theme"));
     assert!(theme.contains("escape — cancel preview and restore the prior theme"));
-    let model = registry
-        .help_report(&actions, HelpFocus::ModelPicker)
+    let model = help_report(registry.definitions(), &actions, HelpFocus::ModelPicker)
         .lines()
         .join("\n");
     assert!(model.contains("focus: model picker"));
@@ -258,7 +262,7 @@ async fn composer_precedence_covers_escape_interrupt_view_menu_and_ties() {
     // Menu Escape is handled by the focused component and stops before
     // the global shortcut stage (so global_escape cannot run).
     composer.set_suggestions(
-        vec![mote::terminal::frontend::composer::Suggestion::new(
+        vec![mote::clients::tui::composer::Suggestion::new(
             "alpha", "test",
         )],
         true,
@@ -337,7 +341,7 @@ async fn composer_precedence_covers_escape_interrupt_view_menu_and_ties() {
     let frame = effects
         .iter()
         .flat_map(|effect| match effect {
-            mote::terminal::frontend::core::Effect::Commit(lines) => lines.clone(),
+            mote::clients::tui::core::Effect::Commit(lines) => lines.clone(),
             _ => Vec::new(),
         })
         .collect::<Vec<_>>()
@@ -406,7 +410,10 @@ fn help_report_without_actions_states_no_shortcuts() {
     assert_eq!(lines[shortcuts_index + 1], "  (none)");
     let empty: BTreeMap<String, String> = BTreeMap::new();
     let registry = CommandRegistry::new(BuiltinHandlers::default(), Vec::new(), &empty);
-    assert_eq!(registry.help_lines(&[], HelpFocus::composer()), lines);
+    assert_eq!(
+        help_report(registry.definitions(), &[], HelpFocus::composer()).lines(),
+        lines
+    );
 }
 
 const REPLACEMENT_SOURCE: &str = r#"
@@ -612,7 +619,7 @@ fn loop_config(width: u16, height: u16) -> LoopConfig {
     }
 }
 
-fn typed_plain(typed: &[mote::terminal::TypedTraceEntry]) -> String {
+fn typed_plain(typed: &[mote::clients::tui::TypedTraceEntry]) -> String {
     typed
         .iter()
         .flat_map(|entry| entry.lines.iter())
@@ -626,7 +633,7 @@ async fn run_port(
     inputs: Vec<InputEvent>,
     width: u16,
     height: u16,
-) -> Vec<mote::terminal::TypedTraceEntry> {
+) -> Vec<mote::clients::tui::TypedTraceEntry> {
     let clock = Arc::new(ManualClock::new());
     let sink = CaptureSink::new(clock.clone());
     let typed = sink.typed_trace_handle();
@@ -646,10 +653,13 @@ async fn run_port(
 async fn actual_loop_help_renders_registered_commands_and_actions() {
     let loaded = fixture_host().await;
     let registry = command_registry(&loaded);
-    let expected = registry
-        .help_report(&loaded.action_registrations(), HelpFocus::composer())
-        .lines()
-        .join("\n");
+    let expected = help_report(
+        registry.definitions(),
+        &loaded.action_registrations(),
+        HelpFocus::composer(),
+    )
+    .lines()
+    .join("\n");
     assert!(expected.contains("focus: composer"));
     let port = LoopPort::new(Arc::clone(&loaded), registry);
 

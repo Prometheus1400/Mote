@@ -8,13 +8,13 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+use mote::clients::port::SessionAppearance;
+use mote::clients::tui::ui::UiBridge;
+use mote::clients::tui::views::parse_ui_lines;
+use mote::clients::tui::{Alignment, Attributes, Padding, Span, StyledLine, TerminalCore, Token};
 use mote::contracts::{Phase, Snapshot};
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::{self, Loaded};
-use mote::terminal::frontend::session_port::SessionAppearance;
-use mote::terminal::frontend::ui::UiBridge;
-use mote::terminal::frontend::views::parse_ui_lines;
-use mote::terminal::{Alignment, Attributes, Padding, Span, StyledLine, TerminalCore, Token};
 
 const UI_OWNERS: [&str; 3] = [
     "bundled.theme.default-dark",

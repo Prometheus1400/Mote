@@ -8,6 +8,8 @@
 //! modified for Mote's SessionPort pages, expanded-view replay merging, replay faults,
 //! live acceptance and reload/theme capture boundaries.
 
+use mote::clients::port::{Attached, SessionPort};
+
 use mote::contracts::UserText;
 use std::{
     collections::VecDeque,
@@ -20,6 +22,15 @@ use std::{
     time::Duration,
 };
 
+use mote::clients::port::LiveSource;
+use mote::clients::tui::clock::TRANSCRIPT_REFLOW_DEBOUNCE;
+use mote::clients::tui::composer::KeyStroke;
+use mote::clients::tui::input::InputSource;
+use mote::clients::tui::theme::{ColorCapability, load_preference};
+use mote::clients::tui::{
+    CaptureSink, InputEvent, LoopConfig, ManualClock, TraceEntry, WriteKind, run_terminal,
+    run_terminal_with_theme,
+};
 use mote::commands::CommandDefinition;
 use mote::contracts::{
     Call, CallActivity, CallState, ControlReply, Entry, Fault, InvokeOutcome, LiveEvent, Outcome,
@@ -28,15 +39,6 @@ use mote::contracts::{
 };
 use mote::extensions::assets::BundledSources;
 use mote::extensions::host::{self, Loaded};
-use mote::terminal::frontend::clock::TRANSCRIPT_REFLOW_DEBOUNCE;
-use mote::terminal::frontend::composer::KeyStroke;
-use mote::terminal::frontend::input::InputSource;
-use mote::terminal::frontend::session_port::LiveSource;
-use mote::terminal::frontend::theme::{ColorCapability, load_preference};
-use mote::terminal::{
-    Attached, CaptureSink, InputEvent, LoopConfig, ManualClock, SessionPort, TraceEntry, WriteKind,
-    run_terminal, run_terminal_with_theme,
-};
 
 const DEADLOCK: Duration = Duration::from_secs(5);
 

@@ -4,11 +4,11 @@
 use std::sync::Arc;
 
 use mote::{
+    agent::prepare::ContextAdapter,
     contracts::{
         Appender, CancelToken, DirectModel, DirectRequest, Entry, Fault, Limits, Pending, Pos,
         Reply, ResultOf,
     },
-    prepare::ContextAdapter,
 };
 
 struct Refuse;

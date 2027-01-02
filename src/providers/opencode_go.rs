@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::contracts::{CancelToken, ModelError, Pending, Request, Stop};
-use crate::effort::{EffortLevel, EffortSupport, NativeEffort};
+use crate::providers::effort::{EffortLevel, EffortSupport, NativeEffort};
 use crate::providers::{
     ConnectionKind, DecodeSession, EncodedRequest, ProviderDecoder, RequestAuth, ResolvedModel,
     catalog::{OPENCODE_GO_CONNECTION_ID, OPENCODE_GO_PROVIDER},
@@ -851,7 +851,7 @@ mod tests {
         Availability, Call, CancelToken, Definition, Entry, ExtensionEntry, Limits, Message, Model,
         Outcome, Preview, ProviderReplay, Reply, Status, ToolPreview, Usage,
     };
-    use crate::effort::{EffortChoice, ResolvedEffort};
+    use crate::providers::effort::{EffortChoice, ResolvedEffort};
     use crate::providers::{
         Credential, ExpectedRequest, FixtureTransport, ProviderClient, SessionUpdate,
         StaticCatalog, StaticCredentialSource,

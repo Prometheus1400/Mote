@@ -5,10 +5,10 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use mote::clients::json::client::Program;
 use mote::contracts::{CancelToken, Model, ModelError, Pending, Preview, Reply, Request};
-use mote::effort::{EffortChoice, EffortLevel};
 use mote::providers::catalog::management::ModelKey;
-use mote::remote::client::Program;
+use mote::providers::effort::{EffortChoice, EffortLevel};
 use serde_json::{Value, json};
 
 use crate::fixture_provider;

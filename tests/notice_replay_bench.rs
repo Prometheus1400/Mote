@@ -4,7 +4,8 @@
 
 use std::sync::Arc;
 
-use mote::terminal::{SessionPort as _, TerminalCore};
+use mote::clients::port::SessionPort as _;
+use mote::clients::tui::TerminalCore;
 use serde_json::json;
 
 use crate::measure;

@@ -1,7 +1,7 @@
 //! Offline phase 10B probe for the real opt-in infinite-context manager.
 //! See experiments/06-session-resume/infinite-context.md. Run one size at a time.
 
-use mote::headless::PreparedRoute;
+use mote::clients::local::PreparedRoute;
 use std::{
     io::Write,
     path::PathBuf,
@@ -10,11 +10,11 @@ use std::{
 };
 
 use mote::{
+    clients::local::{LocalClient, LocalConfig},
     contracts::{
         Call, CancelToken, Entry, ExtensionEntry, Limits, Message, Model, ModelAddress, ModelError,
         ModelResolver, Pending, Record, RecordData, Reply, Request, ResultOf, Status,
     },
-    headless::{PersistentConfig, PersistentHeadless},
 };
 use tempfile::TempDir;
 
@@ -168,7 +168,7 @@ async fn benchmark_infinite_context_resume_sizes() {
         attempt_ns: Mutex::new(vec![]),
         requests: Mutex::new(vec![]),
     });
-    let client = PersistentHeadless::new(PersistentConfig {
+    let client = LocalClient::new(LocalConfig {
         init: Some(init),
         home: Some(home),
         store_root: store.clone(),

@@ -6,15 +6,15 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mote::commands::{CommandDefinition, CommandTarget};
-use mote::contracts::{Fault, InvokeOutcome, LiveEvent, Stop};
-use mote::retry::RetryPolicy;
-use mote::terminal::frontend::composer::KeyStroke;
-use mote::terminal::frontend::shown::{Shown, ShownAs};
-use mote::terminal::{
+use mote::agent::model_retry::RetryPolicy;
+use mote::clients::tui::composer::KeyStroke;
+use mote::clients::tui::shown::{Shown, ShownAs};
+use mote::clients::tui::{
     CaptureSink, InputEvent, LoopConfig, SharedQueueInput, StatusReport, SystemClock, WriteKind,
     run_terminal,
 };
+use mote::commands::{CommandDefinition, CommandTarget};
+use mote::contracts::{Fault, InvokeOutcome, LiveEvent, Stop};
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
 

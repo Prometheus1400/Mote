@@ -8,7 +8,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use mote::terminal::{Span, StyledLine, Token, wrap_styled_line};
+use mote::clients::tui::{Span, StyledLine, Token, wrap_styled_line};
 
 thread_local! {
     static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };

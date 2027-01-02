@@ -8,21 +8,21 @@ use crate::scripted;
 use crate::scripted::Resolver;
 use crate::wait;
 
-use mote::headless::PreparedRoute;
+use mote::clients::local::PreparedRoute;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use mote::contracts::{Call, Event, Limits, Model, ModelResolver, ResultOf, TurnId};
-use mote::headless::{PersistentConfig, PersistentHeadless};
-use mote::terminal::frontend::composer::KeyStroke;
-use mote::terminal::frontend::theme::ColorCapability;
-use mote::terminal::{
+use mote::clients::local::{LocalClient, LocalConfig};
+use mote::clients::tui::composer::KeyStroke;
+use mote::clients::tui::theme::ColorCapability;
+use mote::clients::tui::{
     CaptureSink, Clock, InputEvent, LoopConfig, ManualClock, SharedQueueInput, TraceEntry,
     WriteKind, run_terminal_with_theme,
 };
+use mote::contracts::{Call, Event, Limits, Model, ModelResolver, ResultOf, TurnId};
 use scripted::{Gate, QueueModel};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -54,9 +54,9 @@ impl Fixture {
         }
     }
 
-    fn headless(&self, model: Arc<QueueModel>) -> Arc<PersistentHeadless> {
+    fn headless(&self, model: Arc<QueueModel>) -> Arc<LocalClient> {
         let observe = Arc::new(move |_: TurnId, _: Event| {}) as mote::contracts::Observe;
-        Arc::new(PersistentHeadless::new(PersistentConfig {
+        Arc::new(LocalClient::new(LocalConfig {
             init: Some(jsonl::init(&self.store_root, None)),
             home: Some(self.home.clone()),
             store_root: self.store_root.clone(),
@@ -156,7 +156,7 @@ struct Running {
 }
 
 impl Running {
-    fn start(headless: &Arc<PersistentHeadless>) -> Running {
+    fn start(headless: &Arc<LocalClient>) -> Running {
         let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
         let sink = CaptureSink::new(clock.clone());
         let trace = sink.trace_handle();
