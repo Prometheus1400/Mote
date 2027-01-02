@@ -52,8 +52,9 @@ use crate::clients::tui::recall::Load;
 use crate::clients::tui::render::markdown::{self, MarkdownStream, MarkdownStyle};
 use crate::clients::tui::render::report::fault_report;
 use crate::clients::tui::render::{
-    MessagePrefixes, apply_message_prefix, message_body_width, render_assistant_markdown,
-    render_call_rows, render_record_styled_with_style, render_thinking, thinking_prefix, wrap_line,
+    MessagePrefixes, apply_message_prefix, assistant_pane_width, message_body_width,
+    render_assistant_markdown, render_call_rows, render_record_styled_with_style, render_thinking,
+    thinking_prefix, wrap_line,
 };
 use crate::clients::tui::shown::ShownAs;
 use crate::clients::tui::spacing::{BlockKind, TranscriptStyle, is_unpainted_blank, place_block};
@@ -864,6 +865,23 @@ impl TerminalCore {
         self.width as usize
     }
 
+    /// Pane width for assistant prose. The transcript gutter is drawn beside
+    /// it only when the messages hook supplies no assistant prefix.
+    fn assistant_prose_pane(&self) -> usize {
+        assistant_pane_width(
+            self.width(),
+            &self.message_prefixes.assistant,
+            self.transcript_style.gutter,
+        )
+    }
+
+    fn assistant_prose_body(&self) -> usize {
+        message_body_width(
+            self.assistant_prose_pane(),
+            &self.message_prefixes.assistant,
+        )
+    }
+
     pub fn is_quit(&self) -> bool {
         self.quit
     }
@@ -1434,17 +1452,16 @@ impl TerminalCore {
                 .unwrap_or(&self.partial);
             let tail = bounded_tail(unprinted, LIVE_THINKING_TAIL_BYTES);
             let prefix = &self.message_prefixes.assistant;
-            let rows = markdown::render(
-                tail,
-                message_body_width(self.width(), prefix),
-                &self.markdown_style,
-            );
+            let rows = markdown::render(tail, self.assistant_prose_body(), &self.markdown_style);
             let rows = apply_message_prefix(prefix, rows, !self.assistant_prefix_started());
             self.markdown_live = keep_live_tail(rows, self.height());
             return;
         }
         let live = if self.paging_done && !self.markdown.diverged() {
-            Some(self.markdown.live(&self.partial, self.width()))
+            Some(
+                self.markdown
+                    .live(&self.partial, self.assistant_prose_pane()),
+            )
         } else {
             None
         };
@@ -1466,8 +1483,7 @@ impl TerminalCore {
         }
         let source = self.partial.trim_matches('\n');
         if !source.trim().is_empty() {
-            let body_width = message_body_width(self.width(), prefix);
-            let body = markdown::render(source, body_width, &self.markdown_style);
+            let body = markdown::render(source, self.assistant_prose_body(), &self.markdown_style);
             lines.extend(apply_message_prefix(prefix, body, !started));
         }
         self.markdown_live = lines;
@@ -1995,7 +2011,7 @@ impl TerminalCore {
             && self.partial.is_char_boundary(offset)
         {
             let prefix = self.partial[..offset].to_string();
-            let _ = self.markdown.update(&prefix, self.width());
+            let _ = self.markdown.update(&prefix, self.assistant_prose_pane());
             if self.markdown.committed_offset() == offset {
                 self.printed_source = offset;
             }
@@ -2541,10 +2557,13 @@ impl TerminalCore {
             return vec![self.emit_block(BlockKind::Shell, rows)];
         }
         let width = self.width();
+        let pane_width = self.assistant_prose_pane();
+        let gutter = self.transcript_style.gutter;
         let style = self.markdown_style.clone();
         let prefixes = self.message_prefixes.clone();
         let assistant_prefix = &prefixes.assistant;
         let body_width = message_body_width(width, assistant_prefix);
+        let prose_width = message_body_width(pane_width, assistant_prefix);
         let mut effects = Vec::new();
         let summary_owns_calls = pre_rendered.is_some();
         let streamed_suffix = matches!(
@@ -2578,13 +2597,13 @@ impl TerminalCore {
                     // accepted suffix beyond the printed source offset.
                     let (finished, diverged) = if let Some(mut retained) = retained_printed {
                         retained.stream.set_style(style.clone());
-                        let finished = retained.stream.finish(&reply.text, width);
+                        let finished = retained.stream.finish(&reply.text, pane_width);
                         (finished, retained.stream.diverged())
                     } else {
                         let finish_width = if self.thinking_visible() && self.printed_source == 0 {
-                            body_width
+                            prose_width
                         } else {
-                            width
+                            pane_width
                         };
                         let finished = self.markdown.finish(&reply.text, finish_width);
                         (finished, self.markdown.diverged())
@@ -2595,7 +2614,7 @@ impl TerminalCore {
                         lines.extend(self.wrap_role(warning, tokens::WARNING, width));
                         let source = reply.text.trim_matches('\n');
                         if !source.trim().is_empty() {
-                            let body = markdown::render(source, body_width, &style);
+                            let body = markdown::render(source, prose_width, &style);
                             lines.extend(apply_message_prefix(
                                 assistant_prefix,
                                 body,
@@ -2632,14 +2651,20 @@ impl TerminalCore {
                     let lines = match &record.entry {
                         // Same ownership rule as the suffix branch: no
                         // per-call lines when the tracker owns groups.
-                        Entry::Assistant(reply) if tracker_owned => {
-                            render_assistant_markdown(&reply.text, width, &style, assistant_prefix)
-                        }
+                        Entry::Assistant(reply) if tracker_owned => render_assistant_markdown(
+                            &reply.text,
+                            width,
+                            gutter,
+                            &style,
+                            assistant_prefix,
+                        ),
                         // The tracker's settled group rows already show
                         // this outcome; printing the record too would
                         // duplicate it.
                         Entry::Tool(_) if tracker_owned => Vec::new(),
-                        _ => render_record_styled_with_style(record, width, &style, &prefixes),
+                        _ => render_record_styled_with_style(
+                            record, width, gutter, &style, &prefixes,
+                        ),
                     };
                     if !lines.is_empty() {
                         effects.push(self.emit_block(record_block_kind(record), lines));
@@ -2724,7 +2749,9 @@ impl TerminalCore {
             return Vec::new();
         }
         let started = self.assistant_prefix_started();
-        let update = self.markdown.update(&self.partial, self.width());
+        let update = self
+            .markdown
+            .update(&self.partial, self.assistant_prose_pane());
         let committed =
             apply_message_prefix(&self.message_prefixes.assistant, update.committed, !started);
         self.printed_source = self.markdown.committed_offset();

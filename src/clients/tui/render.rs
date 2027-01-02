@@ -417,6 +417,22 @@ pub fn message_body_width(width: usize, prefix: &[StyledLine]) -> usize {
     width.saturating_sub(message_prefix_width(prefix)).max(1)
 }
 
+/// Pane columns left for assistant prose. The transcript gutter is drawn
+/// beside prose only when the messages hook supplies no assistant prefix.
+pub fn assistant_pane_width(width: usize, prefix: &[StyledLine], gutter: usize) -> usize {
+    if prefix.is_empty() {
+        width.saturating_sub(gutter).max(1)
+    } else {
+        width
+    }
+}
+
+/// Body width left for an assistant reply after its prefix and the gutter
+/// the transcript draws beside prose without one.
+pub fn assistant_body_width(width: usize, prefix: &[StyledLine], gutter: usize) -> usize {
+    message_body_width(assistant_pane_width(width, prefix, gutter), prefix)
+}
+
 fn indent_line(line: &mut StyledLine, width: usize) {
     if width == 0 || line.spans.is_empty() {
         return;
@@ -477,6 +493,7 @@ pub fn apply_message_prefix(
 pub fn render_assistant_markdown(
     source: &str,
     width: usize,
+    gutter: usize,
     style: &markdown::MarkdownStyle,
     prefix: &[StyledLine],
 ) -> Vec<StyledLine> {
@@ -484,7 +501,7 @@ pub fn render_assistant_markdown(
     if source.trim().is_empty() {
         return Vec::new();
     }
-    let body_width = message_body_width(width, prefix);
+    let body_width = assistant_body_width(width, prefix, gutter);
     apply_message_prefix(prefix, markdown::render(source, body_width, style), true)
 }
 
@@ -606,13 +623,14 @@ fn assistant_call_lines(calls: &[crate::contracts::Call], width: usize) -> Vec<S
 pub fn render_record_styled_with_style(
     record: &Record,
     width: usize,
+    gutter: usize,
     style: &markdown::MarkdownStyle,
     prefixes: &MessagePrefixes,
 ) -> Vec<StyledLine> {
     match &record.entry {
         Entry::Assistant(reply) => {
             let mut lines =
-                render_assistant_markdown(&reply.text, width, style, &prefixes.assistant);
+                render_assistant_markdown(&reply.text, width, gutter, style, &prefixes.assistant);
             let body_width = message_body_width(width, &prefixes.assistant);
             let calls = assistant_call_lines(&reply.calls, body_width);
             lines.extend(apply_message_prefix(&prefixes.assistant, calls, false));

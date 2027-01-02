@@ -1429,6 +1429,17 @@ async fn three_paths(
     expanded: bool,
 ) -> [Vec<StyledLine>; 3] {
     let turns = script_pair(first, second);
+    three_paths_for_turns(fx, init, width, turns, last, expanded).await
+}
+
+async fn three_paths_for_turns(
+    fx: &Fixture,
+    init: Option<PathBuf>,
+    width: u16,
+    turns: Vec<Turn>,
+    last: &str,
+    expanded: bool,
+) -> [Vec<StyledLine>; 3] {
     let model = QueueModel::new();
     model.script(&turns);
     let hl = fx.headless(Arc::clone(&model), init.clone());
@@ -1525,6 +1536,61 @@ async fn transcript_hook_gutter_indents_rust_drawn_prose() {
             .expect("prose row");
         let indent = prose.len() - prose.trim_start().len();
         assert_eq!(indent, gutter, "gutter {gutter}: {prose:?}");
+    }
+}
+
+/// Prose wraps beside the gutter so no character is clipped at the pane edge.
+#[tokio::test]
+async fn wrapped_prose_keeps_every_character_beside_the_gutter() {
+    const WORDS: &str = "alpha bravo charlie delta echo foxtrot golf hotel \
+        india juliet kilo lima mike november oscar papa quebec romeo sierra \
+        tango uniform victor whiskey xray yankee zulu";
+    let expected: Vec<&str> = WORDS.split_whitespace().collect();
+    // Widths where a line would end exactly at the pane edge without the
+    // gutter columns left for it.
+    for width in [20u16, 24] {
+        for (label, init_source) in [
+            ("default", None),
+            (
+                "gutter 2",
+                Some(
+                    "return {{ {{ name = 'test.prose-gutter', setup = function() \
+                     mote.ui.register_transcript({{ gap = 1, gutter = 2 }}) end }} }}",
+                ),
+            ),
+        ] {
+            let fx = Fixture::new();
+            let init = init_source.map(|source| fx.custom_init("gutter-init.lua", source));
+            let turns = vec![Turn {
+                prompt: "SCENARIO".to_string(),
+                replies: vec![reply(WORDS, vec![])],
+            }];
+            let paths = three_paths_for_turns(&fx, init, width, turns, "SCENARIO", false).await;
+            assert_paths_agree(&paths, &format!("{label} width {width}"));
+            for (rows, which) in paths.iter().zip(["live", "replay", "resume"]) {
+                let text = texts(rows);
+                let first = text
+                    .iter()
+                    .position(|row| row.contains("alpha"))
+                    .unwrap_or_else(|| panic!("{which}: missing first word"));
+                let last = text
+                    .iter()
+                    .position(|row| row.contains("zulu"))
+                    .unwrap_or_else(|| panic!("{which}: missing last word"));
+                let prose = &text[first..=last];
+                for row in prose {
+                    assert!(
+                        row.trim_end().chars().count() <= usize::from(width),
+                        "{label} width {width} {which} {row}: row is wider than the pane: {prose:?}"
+                    );
+                }
+                let words: Vec<&str> = prose
+                    .iter()
+                    .flat_map(|row| row.split_whitespace())
+                    .collect();
+                assert_eq!(words, expected, "{label} width {width} {which}: {prose:?}");
+            }
+        }
     }
 }
 

@@ -427,9 +427,10 @@ fn table_resize_before_close_rewraps_live_and_accepted_matches() {
         record: assistant(1, full),
     });
     committed.extend(commits(&effects));
-    // Rust-drawn prose carries the default one-column gutter.
+    // Rust-drawn prose carries the default one-column gutter, so it wraps
+    // within the columns beside it.
     let expected: Vec<String> =
-        crate::clients::tui::styled::to_plain_lines(&render(full, 20, &MarkdownStyle::default()))
+        crate::clients::tui::styled::to_plain_lines(&render(full, 19, &MarkdownStyle::default()))
             .into_iter()
             .map(|line| {
                 if line.is_empty() {

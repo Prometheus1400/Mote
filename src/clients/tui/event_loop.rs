@@ -707,7 +707,9 @@ where
     let mut thinking_prefix_loaded = false;
     let mut ui_hooks_key: Option<u64> = None;
     let mut look_seen = port.ui_host().map(|loaded| loaded.look_revision());
-    let mut history_summary = ToolHistorySummaryState::new().with_gap(core.transcript_style().gap);
+    let mut history_summary = ToolHistorySummaryState::new()
+        .with_gap(core.transcript_style().gap)
+        .with_gutter(core.transcript_style().gutter);
     let mut history_catchup_active = false;
 
     let mut source: Option<Box<dyn crate::clients::port::LiveSource>> = None;
@@ -855,6 +857,7 @@ where
             let picker_changed = core.set_picker_style(styles.picker);
             let transcript_changed = core.set_transcript_style(styles.transcript);
             history_summary.set_gap(styles.transcript.gap);
+            history_summary.set_gutter(styles.transcript.gutter);
             if style_changed
                 || prefix_changed
                 || composer_changed
@@ -985,7 +988,8 @@ where
                                     status.reset();
                                 }
                                 history_summary = ToolHistorySummaryState::new()
-                                    .with_gap(core.transcript_style().gap);
+                                    .with_gap(core.transcript_style().gap)
+                                    .with_gutter(core.transcript_style().gutter);
                                 history_catchup_active = false;
                                 attached_session = Some(snapshot.session.clone());
                                 let open_calls: Vec<_> = if bridge.has_host() {
@@ -1699,7 +1703,9 @@ where
                     let mut styled = false;
                     if let (Some(loaded), Ok(page)) = (bridge.host().cloned(), &reply) {
                         if !history_catchup_active {
-                            history_summary = ToolHistorySummaryState::new().with_gap(core.transcript_style().gap);
+                            history_summary = ToolHistorySummaryState::new()
+                                .with_gap(core.transcript_style().gap)
+                                .with_gutter(core.transcript_style().gutter);
                             history_catchup_active = true;
                         }
                         history_summary.set_thinking_visible(core.thinking_visible());
@@ -1768,7 +1774,9 @@ where
                             }
                         }
                         history_catchup_active = false;
-                        history_summary = ToolHistorySummaryState::new().with_gap(core.transcript_style().gap);
+                        history_summary = ToolHistorySummaryState::new()
+                            .with_gap(core.transcript_style().gap)
+                            .with_gutter(core.transcript_style().gutter);
                     }
                     if styled {
                         pending_effects.extend(core.on_page_styled(
