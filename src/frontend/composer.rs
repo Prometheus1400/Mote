@@ -37,6 +37,7 @@
 //! [`RouteOutcome`]; until then the core's own draft handling is
 //! untouched.
 
+mod geometry;
 mod menu;
 mod recall;
 
@@ -46,7 +47,10 @@ use std::cell::Cell;
 use serde_json::{Value, json};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::composer_elements::{Elements, Labels, Pasted, is_element_char};
+use self::geometry::{ComposerLayout, LayoutPurpose};
+#[cfg(test)]
+use super::composer_elements::Labels;
+use super::composer_elements::{Elements, Pasted, is_element_char};
 use super::shown::ShownAs;
 use super::styled::{
     Alignment, Attributes, Caret, Padding, SemanticToken, Span, StyledLine, Token,
@@ -1020,22 +1024,16 @@ impl Composer {
             width,
             self.cursor,
             self.elements.labels(&self.draft),
+            LayoutPurpose::Motion,
         );
         let (row, column) = layout.cursor_position();
         let target = row as isize + delta;
-        // After a last row that is full, the cursor has a row of its own.
-        let end = ComposerLayout::new(
-            &self.draft,
-            width,
-            usize::MAX,
-            self.elements.labels(&self.draft),
-        );
-        if target < 0 || target as usize >= layout.rows.len().max(end.rows.len()) {
+        if target < 0 || target as usize >= layout.painted_rows.max(layout.end_painted_rows) {
             return false;
         }
         let preferred = self.preferred_column.unwrap_or(column);
         self.preferred_column = Some(preferred);
-        self.cursor = layout.cursor_in_row(&self.draft, target as usize, preferred);
+        self.cursor = layout.cursor_in_row(target as usize, preferred);
         self.selection = None;
         self.typing_run = false;
         true
@@ -1077,27 +1075,14 @@ impl Composer {
             0 => usize::MAX / 4,
             width => width,
         };
-        let labels = self.elements.labels(&self.draft);
-        let mut rows = Vec::new();
-        let (mut start, mut offset, mut used) = (0usize, 0usize, 0usize);
-        for grapheme in self.draft.graphemes(true) {
-            let end = offset + grapheme.chars().count();
-            if is_line_break(grapheme) {
-                rows.push((start, offset));
-                (start, used) = (end, 0);
-            } else {
-                let mut cells = layout_width(grapheme, used, width, &labels);
-                if cells > 0 && used > 0 && used + cells > width {
-                    rows.push((start, offset));
-                    (start, used) = (offset, 0);
-                    cells = layout_width(grapheme, 0, width, &labels);
-                }
-                used += cells;
-            }
-            offset = end;
-        }
-        rows.push((start, offset));
-        rows
+        ComposerLayout::new(
+            &self.draft,
+            width,
+            self.cursor,
+            self.elements.labels(&self.draft),
+            LayoutPurpose::Rows,
+        )
+        .row_ranges
     }
 
     /// The one table argument offered to the selected editor. What is unset
@@ -2416,259 +2401,6 @@ pub fn parse_composer_style(value: &Value) -> anyhow::Result<ComposerStyle> {
     }
 }
 
-#[derive(Clone, Debug)]
-struct LayoutCell {
-    start: usize,
-    end: usize,
-    /// Empty for the cell the cursor has after the end of a line.
-    text: String,
-    /// The cursor is on this cell.
-    cursor: bool,
-    /// The label of an element, not text from the draft.
-    element: bool,
-    width: usize,
-}
-
-#[derive(Clone, Debug)]
-struct VisualRow {
-    cells: Vec<LayoutCell>,
-}
-
-#[derive(Clone, Debug)]
-struct ComposerLayout {
-    labels: Labels,
-    rows: Vec<VisualRow>,
-    content_width: usize,
-}
-
-impl ComposerLayout {
-    /// The cursor lies on the text it covers and takes no column of its own,
-    /// except at a line end.
-    fn new(draft: &str, content_width: usize, cursor: usize, labels: Labels) -> Self {
-        let content_width = content_width.max(1);
-        let cursor = cursor.min(draft.chars().count());
-        let mut rows = Vec::new();
-        let mut current = Vec::new();
-        let mut used = 0usize;
-        let mut offset = 0usize;
-        let mut placed = false;
-        for grapheme in draft.graphemes(true) {
-            let start = offset;
-            let end = start + grapheme.chars().count();
-            offset = end;
-            let covered = !placed && cursor < end;
-            if is_line_break(grapheme) {
-                if covered {
-                    push_cursor_cell(&mut rows, &mut current, &mut used, content_width, start);
-                    placed = true;
-                }
-                rows.push(VisualRow {
-                    cells: std::mem::take(&mut current),
-                });
-                used = 0;
-                continue;
-            }
-            let (mut text, mut width) = layout_grapheme(grapheme, used, content_width, &labels);
-            if width > 0 && used > 0 && used + width > content_width {
-                rows.push(VisualRow {
-                    cells: std::mem::take(&mut current),
-                });
-                used = 0;
-                (text, width) = layout_grapheme(grapheme, 0, content_width, &labels);
-            }
-            current.push(LayoutCell {
-                start,
-                end,
-                text,
-                cursor: covered,
-                element: labels.of(grapheme, content_width).is_some(),
-                width,
-            });
-            placed |= covered;
-            used += width;
-        }
-        if !placed {
-            push_cursor_cell(&mut rows, &mut current, &mut used, content_width, cursor);
-        }
-        rows.push(VisualRow { cells: current });
-        Self {
-            labels,
-            rows,
-            content_width,
-        }
-    }
-
-    fn cursor_position(&self) -> (usize, usize) {
-        for (row_index, row) in self.rows.iter().enumerate() {
-            let mut column = 0usize;
-            for cell in &row.cells {
-                if cell.cursor {
-                    return (row_index, column);
-                }
-                column += cell.width;
-            }
-        }
-        (0, 0)
-    }
-
-    fn cursor_in_row(&self, draft: &str, row_index: usize, preferred_column: usize) -> usize {
-        let mut best: Option<(usize, usize)> = None;
-        let mut consider = |offset: usize, row: usize, used: usize| {
-            let (cursor_row, column) = if used > 0 && used + 1 > self.content_width {
-                (row + 1, 0)
-            } else {
-                (row, used)
-            };
-            if cursor_row == row_index
-                && best.is_none_or(|(_, best_column)| {
-                    column.abs_diff(preferred_column) < best_column.abs_diff(preferred_column)
-                })
-            {
-                best = Some((offset, column));
-            }
-        };
-
-        let mut row = 0usize;
-        let mut used = 0usize;
-        let mut offset = 0usize;
-        consider(offset, row, used);
-        for grapheme in draft.graphemes(true) {
-            offset += grapheme.chars().count();
-            if is_line_break(grapheme) {
-                row += 1;
-                used = 0;
-            } else {
-                let mut width = layout_width(grapheme, used, self.content_width, &self.labels);
-                if width > 0 && used > 0 && used + width > self.content_width {
-                    row += 1;
-                    used = 0;
-                    width = layout_width(grapheme, 0, self.content_width, &self.labels);
-                }
-                used += width;
-            }
-            consider(offset, row, used);
-        }
-        best.map_or(0, |(offset, _)| offset)
-    }
-}
-
-/// The cell the cursor has after the end of a line.
-fn push_cursor_cell(
-    rows: &mut Vec<VisualRow>,
-    current: &mut Vec<LayoutCell>,
-    used: &mut usize,
-    content_width: usize,
-    cursor: usize,
-) {
-    if *used >= content_width {
-        rows.push(VisualRow {
-            cells: std::mem::take(current),
-        });
-        *used = 0;
-    }
-    current.push(LayoutCell {
-        start: cursor,
-        end: cursor,
-        text: String::new(),
-        cursor: true,
-        element: false,
-        width: 1,
-    });
-    *used += 1;
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Viewport {
-    scroll: usize,
-    capacity: usize,
-    show_above: bool,
-    show_below: bool,
-}
-
-fn viewport_for(total: usize, cursor: usize, budget: usize) -> Viewport {
-    let budget = budget.max(1);
-    if total <= budget {
-        return Viewport {
-            scroll: 0,
-            capacity: total,
-            show_above: false,
-            show_below: false,
-        };
-    }
-    if budget < 3 {
-        return Viewport {
-            scroll: cursor.saturating_sub(budget - 1).min(total - budget),
-            capacity: budget,
-            show_above: false,
-            show_below: false,
-        };
-    }
-    let single_indicator_capacity = budget - 1;
-    let scroll = cursor
-        .saturating_sub(single_indicator_capacity - 1)
-        .min(total - single_indicator_capacity);
-    if scroll == 0 {
-        return Viewport {
-            scroll: 0,
-            capacity: single_indicator_capacity,
-            show_above: false,
-            show_below: true,
-        };
-    }
-    if scroll >= total - single_indicator_capacity {
-        return Viewport {
-            scroll: total - single_indicator_capacity,
-            capacity: single_indicator_capacity,
-            show_above: true,
-            show_below: false,
-        };
-    }
-    let capacity = budget - 2;
-    let scroll = cursor
-        .saturating_sub(capacity.saturating_sub(1))
-        .clamp(1, total - capacity - 1);
-    Viewport {
-        scroll,
-        capacity,
-        show_above: true,
-        show_below: true,
-    }
-}
-
-fn is_line_break(grapheme: &str) -> bool {
-    grapheme == "\n" || grapheme == "\r" || grapheme == "\r\n"
-}
-
-fn layout_width(grapheme: &str, column: usize, row: usize, labels: &Labels) -> usize {
-    if let Some(label) = labels.of(grapheme, row) {
-        return crate::terminal::frontend::styled::display_width(&label);
-    }
-    if grapheme == "\t" {
-        return 4 - (column % 4);
-    }
-    if grapheme.chars().any(char::is_control) {
-        return crate::terminal::frontend::styled::display_width(grapheme);
-    }
-    unicode_width::UnicodeWidthStr::width(grapheme)
-}
-
-fn layout_grapheme(grapheme: &str, column: usize, row: usize, labels: &Labels) -> (String, usize) {
-    if let Some(label) = labels.of(grapheme, row) {
-        let width = crate::terminal::frontend::styled::display_width(&label);
-        return (label, width);
-    }
-    if grapheme == "\t" {
-        let width = 4 - (column % 4);
-        return (" ".repeat(width), width);
-    }
-    let sanitized: String = grapheme
-        .chars()
-        .map(|ch| if ch.is_control() { ' ' } else { ch })
-        .collect();
-    let width = crate::terminal::frontend::styled::display_width(&sanitized);
-    (sanitized, width)
-}
-
 fn previous_grapheme_boundary(draft: &str, at: usize) -> usize {
     let at = at.min(draft.chars().count());
     let mut previous = 0usize;
@@ -2908,13 +2640,14 @@ impl Composer {
             content_width,
             cursor_scalar,
             self.elements.labels(draft),
+            LayoutPurpose::Paint,
         );
         self.layout_width.set(content_width);
         let rows = &layout.rows;
         let (cursor_row, cursor_column) = layout.cursor_position();
 
         let total_rows = rows.len().max(1);
-        let viewport = viewport_for(total_rows, cursor_row, content_budget);
+        let viewport = ComposerLayout::viewport_for(total_rows, cursor_row, content_budget);
         let scroll = viewport.scroll;
 
         let placeholder = sanitize_text(&presentation.placeholder);
@@ -3073,7 +2806,7 @@ impl Composer {
                 .selected
                 .unwrap_or(0)
                 .min(menu_total.saturating_sub(1));
-            let menu_view = viewport_for(menu_total, selected, menu_budget);
+            let menu_view = ComposerLayout::viewport_for(menu_total, selected, menu_budget);
             let tokens = &presentation.tokens;
             let menu_line = |line: StyledLine| {
                 let mut line = band_line(line);
@@ -3628,6 +3361,83 @@ mod tests {
             .iter()
             .map(|s| s.label.clone())
             .collect()
+    }
+
+    #[test]
+    fn layout_shares_wrapping_and_preserves_vertical_navigation_candidates() {
+        let mut composer = Composer::new();
+        composer.layout_width.set(3);
+        composer.load_draft("ab你", 0);
+        assert!(composer.move_vertical(1));
+        assert_eq!(composer.cursor(), 3);
+
+        composer.layout_width.set(4);
+        composer.load_draft("abcd\n\nx", 0);
+        assert!(composer.move_vertical(1));
+        assert_eq!(
+            composer.cursor(),
+            4,
+            "full row before newline maps to row 1"
+        );
+        assert!(composer.move_vertical(1));
+        assert_eq!(composer.cursor(), 6, "empty row keeps the newline boundary");
+
+        composer.load_draft("abcd\nx", 4);
+        assert!(composer.move_vertical(1));
+        assert_eq!(
+            composer.cursor(),
+            0,
+            "painted cursor row remains addressable"
+        );
+
+        let painted = ComposerLayout::new("abcd\nx", 4, 4, Labels::default(), LayoutPurpose::Paint);
+        assert_eq!(painted.rows.len(), 3);
+        assert_eq!(
+            painted.rows[0]
+                .cells
+                .iter()
+                .map(|cell| cell.text.as_str())
+                .collect::<String>(),
+            "abcd"
+        );
+        assert!(painted.rows[1].cells[0].cursor);
+
+        let motion =
+            ComposerLayout::new("abcd\nabcd", 4, 4, Labels::default(), LayoutPurpose::Motion);
+        assert_eq!(motion.painted_rows, 3);
+        assert_eq!(motion.end_painted_rows, 3);
+        composer.load_draft("abcd\nabcd", 4);
+        assert!(
+            !composer.move_vertical(2),
+            "the active cursor and end cursor share three painted rows"
+        );
+
+        let draft = "a你e\u{301}\nbc";
+        let layout = ComposerLayout::new(
+            draft,
+            3,
+            usize::MAX,
+            Labels::default(),
+            LayoutPurpose::Paint,
+        );
+        let ranges = ComposerLayout::new(draft, 3, 0, Labels::default(), LayoutPurpose::Rows);
+        assert_eq!(ranges.row_ranges, [(0, 2), (2, 4), (5, 7)]);
+        assert!(
+            layout
+                .rows
+                .iter()
+                .any(|row| row.cells.iter().any(|cell| cell.text == "你"))
+        );
+
+        let bidi = "a\u{202e}b";
+        let painted = ComposerLayout::new(bidi, 2, 0, Labels::default(), LayoutPurpose::Paint);
+        let ranges = ComposerLayout::new(bidi, 2, 0, Labels::default(), LayoutPurpose::Rows);
+        assert_eq!(ranges.row_ranges, [(0, 3)]);
+        assert_eq!(
+            painted.rows.len(),
+            2,
+            "paint width includes sanitized bidi text"
+        );
     }
 
     #[test]
