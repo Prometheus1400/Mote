@@ -463,10 +463,12 @@ async fn read(stdout: ChildStdout, shared: Arc<Shared>) {
 
 async fn deliver(listener: Listener, shared: Arc<Shared>, retired: CancelToken) {
     let mut listening = true;
+    let retirement = retired.cancelled();
+    tokio::pin!(retirement);
     loop {
         tokio::select! {
             _ = shared.arrived.notified() => {}
-            _ = retired.cancelled() => return,
+            _ = &mut retirement => return,
         }
         tokio::time::sleep(GATHER).await;
         loop {
@@ -762,6 +764,40 @@ impl SessionPort for Viewer {
 mod tests {
     use super::*;
     use crate::contracts::TurnCause;
+
+    #[tokio::test]
+    async fn many_deliveries_wait_for_retirement_once() {
+        let (requests, _lines) = mpsc::unbounded_channel();
+        let shared = Arc::new(Shared {
+            state: watch::Sender::default(),
+            requests,
+            unheard: Mutex::default(),
+            arrived: Notify::new(),
+            broken: CancelToken::new(),
+        });
+        let (heard, mut hears) = mpsc::unbounded_channel();
+        let listener: Listener = Arc::new(move |_| {
+            heard.send(()).expect("the test listens");
+            Box::pin(async { true })
+        });
+        let retired = CancelToken::new();
+        let delivery = tokio::spawn(deliver(listener, Arc::clone(&shared), retired.clone()));
+
+        for turn in 0..5 {
+            shared.tell(Told::Event(LiveEvent::Started {
+                turn,
+                cause: TurnCause::Retry,
+            }));
+            assert_eq!(hears.recv().await, Some(()));
+        }
+        retired.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(10), delivery)
+            .await
+            .expect("retirement ends delivery")
+            .expect("the task joins");
+
+        assert_eq!(retired.waits(), 1);
+    }
 
     /// A retry adds no record, so nothing else tells of it until a reply.
     #[test]

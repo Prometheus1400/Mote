@@ -1504,6 +1504,9 @@ struct CancelInner {
     flag: AtomicBool,
     notify: Arc<Notify>,
     parents: Vec<CancelToken>,
+    /// How many waiters [`CancelToken::cancelled`] has built on this token.
+    #[cfg(test)]
+    waits: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Clone)]
@@ -1515,6 +1518,8 @@ impl CancelToken {
             flag: AtomicBool::new(false),
             notify: Arc::new(Notify::new()),
             parents: Vec::new(),
+            #[cfg(test)]
+            waits: Default::default(),
         }))
     }
 
@@ -1527,6 +1532,8 @@ impl CancelToken {
             flag: AtomicBool::new(false),
             notify: Arc::new(Notify::new()),
             parents: parents.into_iter().collect(),
+            #[cfg(test)]
+            waits: Default::default(),
         }))
     }
 
@@ -1547,7 +1554,14 @@ impl CancelToken {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn waits(&self) -> usize {
+        self.0.waits.load(Ordering::SeqCst)
+    }
+
     pub async fn cancelled(&self) {
+        #[cfg(test)]
+        self.0.waits.fetch_add(1, Ordering::SeqCst);
         // One `Notified` future per token in the ancestry, created
         // before polling and kept alive across every poll: dropping
         // a `Notified` future after a poll unregisters its waker and
