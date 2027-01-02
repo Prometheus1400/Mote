@@ -720,11 +720,19 @@ async fn run_inner(
         if reply.effort.is_none() && request.effort != Default::default() {
             reply.effort = Some(Box::new(request.effort.clone()));
         }
-        let calls = reply.calls.clone();
-        step_trace.calls = Some(calls.len());
-        let proposal = reply.text.clone();
-        let assistant_pos = match turn.record(Entry::Assistant(reply)).await {
-            Ok(record) => record.pos,
+        step_trace.calls = Some(reply.calls.len());
+        // The accepted record is what runs and what the check sees.
+        let (assistant_pos, calls, proposal) = match turn.record(Entry::Assistant(reply)).await {
+            Ok(Record {
+                pos,
+                entry: Entry::Assistant(accepted),
+            }) => (pos, accepted.calls, accepted.text),
+            Ok(_) => {
+                let fault =
+                    Fault::Invalid("the saved record is not the assistant reply".to_owned());
+                step_trace.finish(fault_outcome(&fault, cancel));
+                return fail_or_interrupt(turn, cancel, Vec::new(), fault).await;
+            }
             Err(fault) => {
                 step_trace.finish(fault_outcome(&fault, cancel));
                 return fail_or_interrupt(turn, cancel, Vec::new(), fault).await;
@@ -789,7 +797,7 @@ async fn run_inner(
                             }
                         }
                     }
-                    Raced::Done(Ok(_)) => {}
+                    Raced::Done(Ok(CompletionCheck::Done | CompletionCheck::Feedback(_))) => {}
                 }
             }
         }
@@ -1407,6 +1415,8 @@ mod tests {
         record_plan: Mutex<VecDeque<Fault>>,
         /// The record that would get this position fails.
         record_fault_at: Mutex<Option<(Pos, Fault)>>,
+        /// The next saved entry is stored as this one instead.
+        accepted_as: Mutex<Option<Entry>>,
         /// This `check_active` call, counted from 1, cancels the turn.
         cancel_on_check: Mutex<Option<usize>>,
         entries: Mutex<Vec<(Pos, Entry)>>,
@@ -1427,6 +1437,7 @@ mod tests {
                 check_active_plan: Mutex::new(VecDeque::new()),
                 record_plan: Mutex::new(VecDeque::new()),
                 record_fault_at: Mutex::new(None),
+                accepted_as: Mutex::new(None),
                 cancel_on_check: Mutex::new(None),
                 entries: Mutex::new(Vec::new()),
                 progress: Mutex::new(Vec::new()),
@@ -1463,6 +1474,7 @@ mod tests {
                 let mut next = self.next_pos.lock().unwrap();
                 let pos = *next;
                 *next += 1;
+                let entry = self.accepted_as.lock().unwrap().take().unwrap_or(entry);
                 self.entries.lock().unwrap().push((pos, entry.clone()));
                 Ok(Record { pos, entry })
             };
@@ -2228,6 +2240,142 @@ mod tests {
         assert_eq!(*assistant_positions.lock().unwrap(), vec![2]);
         assert_eq!(*check_positions.lock().unwrap(), vec![2]);
         assert_eq!(*turn.views.lock().unwrap(), vec![1, 2]);
+    }
+
+    #[tokio::test]
+    async fn the_calls_run_are_those_of_the_accepted_reply() {
+        let model = Arc::new(FakeModel::new(vec![
+            ModelStep::Reply {
+                previews: Vec::new(),
+                reply: reply("editing", vec![call("e1", "edit")]),
+            },
+            ModelStep::Reply {
+                previews: Vec::new(),
+                reply: reply("done", Vec::new()),
+            },
+        ]));
+        let tools = Arc::new(FakeTools::new());
+        let prepare = Arc::new(FakePrepare::new());
+        let turn = Arc::new(FakeTurn::new(1));
+        *turn.accepted_as.lock().unwrap() =
+            Some(Entry::Assistant(reply("saved", vec![call("e2", "edit")])));
+
+        let result = run(turn.clone(), 1, model, tools.clone(), prepare).await;
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(dispatched(&tools), ["e2"]);
+    }
+
+    #[tokio::test]
+    async fn the_completion_check_reads_the_accepted_text() {
+        let model = Arc::new(FakeModel::new(vec![ModelStep::Reply {
+            previews: Vec::new(),
+            reply: reply("proposed", Vec::new()),
+        }]));
+        let tools = Arc::new(FakeTools::new());
+        let prepare = Arc::new(FakePrepare::new());
+        let turn = Arc::new(FakeTurn::new(1));
+        *turn.accepted_as.lock().unwrap() = Some(Entry::Assistant(reply("saved", Vec::new())));
+        let proposals = Arc::new(Mutex::new(Vec::new()));
+        let mut hooks = LoopHooks::new(prepare);
+        hooks.completion_check = Some({
+            let proposals = Arc::clone(&proposals);
+            Arc::new(move |_turn, _through, proposal| {
+                let proposals = Arc::clone(&proposals);
+                Box::pin(async move {
+                    proposals.lock().unwrap().push(proposal);
+                    Ok(CompletionCheck::Done)
+                })
+            })
+        });
+
+        let result = run_with(turn.clone(), 1, model, tools, hooks).await;
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(*proposals.lock().unwrap(), ["saved"]);
+    }
+
+    #[tokio::test]
+    async fn a_saved_entry_that_is_not_the_reply_fails_the_turn_without_dispatch() {
+        let model = Arc::new(FakeModel::new(vec![
+            ModelStep::Reply {
+                previews: Vec::new(),
+                reply: reply("editing", vec![call("e1", "edit")]),
+            },
+            ModelStep::Reply {
+                previews: Vec::new(),
+                reply: reply("done", Vec::new()),
+            },
+        ]));
+        let tools = Arc::new(FakeTools::new());
+        let prepare = Arc::new(FakePrepare::new());
+        let turn = Arc::new(FakeTurn::new(1));
+        *turn.accepted_as.lock().unwrap() = Some(Entry::Tool(outcome(
+            "e1",
+            Status::Succeeded,
+            "not the reply",
+        )));
+
+        let result = run(turn.clone(), 1, model, tools.clone(), prepare).await;
+
+        let fault = Fault::Invalid("the saved record is not the assistant reply".to_owned());
+        assert_eq!(result, Err(fault.clone()));
+        assert_eq!(dispatched(&tools), Vec::<String>::new());
+        assert_eq!(*turn.step_ends.lock().unwrap(), [StepEnd::Failed(fault)]);
+    }
+
+    #[tokio::test]
+    async fn a_rejected_text_reply_runs_no_completion_check() {
+        let model = Arc::new(FakeModel::new(vec![ModelStep::Reply {
+            previews: Vec::new(),
+            reply: reply("done", Vec::new()),
+        }]));
+        let tools = Arc::new(FakeTools::new());
+        let prepare = Arc::new(FakePrepare::new());
+        let turn = Arc::new(FakeTurn::new(1));
+        turn.record_plan
+            .lock()
+            .unwrap()
+            .push_back(Fault::Save("disk full".to_owned()));
+        let checks = Arc::new(AtomicUsize::new(0));
+        let mut hooks = LoopHooks::new(prepare);
+        hooks.completion_check = Some({
+            let checks = Arc::clone(&checks);
+            Arc::new(move |_turn, _through, _proposal| {
+                let checks = Arc::clone(&checks);
+                Box::pin(async move {
+                    checks.fetch_add(1, Ordering::SeqCst);
+                    Ok(CompletionCheck::Done)
+                })
+            })
+        });
+
+        let result = run_with(turn.clone(), 1, model, tools.clone(), hooks).await;
+
+        assert_eq!(result, Err(Fault::Save("disk full".to_owned())));
+        assert_eq!(checks.load(Ordering::SeqCst), 0);
+        assert_eq!(dispatched(&tools), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn empty_feedback_closes_the_turn_as_an_answer() {
+        let model = Arc::new(FakeModel::new(vec![ModelStep::Reply {
+            previews: Vec::new(),
+            reply: reply("done", Vec::new()),
+        }]));
+        let tools = Arc::new(FakeTools::new());
+        let prepare = Arc::new(FakePrepare::new());
+        let turn = Arc::new(FakeTurn::new(1));
+        let mut hooks = LoopHooks::new(prepare);
+        hooks.completion_check = Some(Arc::new(|_turn, _through, _proposal| {
+            Box::pin(async { Ok(CompletionCheck::Feedback(Vec::new())) })
+        }));
+
+        let result = run_with(turn.clone(), 1, model.clone(), tools, hooks).await;
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(model.requests.lock().unwrap().len(), 1);
+        assert_eq!(*turn.step_ends.lock().unwrap(), [StepEnd::Answer]);
     }
 
     fn entries_of(turn: &Arc<FakeTurn>) -> Vec<Entry> {
