@@ -71,11 +71,15 @@ use crate::contracts::{
     ResultOf, Status, ToolContext, ToolScope, Tools,
 };
 use crate::tools::discovery;
+use crate::tools::head_tail::HeadTailBuffer;
 
 pub const CODEMODE_TOOL_NAME: &str = "codemode";
 
 /// Results of `search` unless it says `limit`.
 const SEARCH_LIMIT: usize = 8;
+
+/// The most of a script's output that its result keeps.
+const OUTPUT_BUDGET: usize = 128 * 1024;
 
 /// Heap cap for each script runtime.
 const MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
@@ -85,7 +89,7 @@ feed the result of one into the next, or to cut large output down to what you ne
 `tools[name](args)`, starts a call right away, even if not awaited, and returns a promise of `{id, status, content}`, \
 where status is succeeded, rejected, failed, cancelled or unresolved. A failed call does not throw. The script ends only \
 after every call it started has ended. `output(value)` adds a line to the result, and the returned value comes last, as \
-JSON unless it is a string. Every call to this tool starts afresh, with no fetch, process or file system, and without \
+JSON unless it is a string. Of more than 128 KiB only the start and the end are kept. Every call to this tool starts afresh, with no fetch, process or file system, and without \
 `codemode` itself.";
 
 pub fn schema() -> Value {
@@ -263,6 +267,31 @@ impl Drop for Reply {
     }
 }
 
+/// The lines of a script's result, joined as they arrive and bounded.
+struct Output {
+    text: HeadTailBuffer,
+    empty: bool,
+}
+
+impl Default for Output {
+    fn default() -> Output {
+        Output {
+            text: HeadTailBuffer::new(OUTPUT_BUDGET),
+            empty: true,
+        }
+    }
+}
+
+impl Output {
+    fn line(&mut self, line: &str) {
+        if !self.empty {
+            self.text.push(b"\n");
+        }
+        self.empty = false;
+        self.text.push(line.as_bytes());
+    }
+}
+
 /// Script result as plain Rust data crossing from the blocking
 /// thread back to the caller: `Done(None)` is an `undefined`
 /// return.
@@ -326,7 +355,7 @@ async fn run_script(
             Err(err) => {
                 return (
                     ScriptOutcome::Failed(format!("code mode runtime unavailable: {err}")),
-                    Vec::new(),
+                    Output::default(),
                 );
             }
         };
@@ -346,30 +375,32 @@ async fn run_script(
         )
     });
 
-    let (scripted, outputs) = blocking
+    let (scripted, mut outputs) = blocking
         .await
         .map_err(|err| Fault::Invalid(format!("code mode runtime task failed: {err}")))?;
 
     if token.is_cancelled() {
         return Err(Fault::Cancelled);
     }
-    let mut error = match scripted {
+    let error = match scripted {
         ScriptOutcome::Done(returned) => {
-            let mut parts = outputs;
             if let Some(text) = returned {
-                parts.push(text);
+                outputs.line(&text);
             }
-            return Ok(parts.join("\n"));
+            return Ok(outputs.text.render());
         }
         ScriptOutcome::Cancelled => return Err(Fault::Cancelled),
         ScriptOutcome::OutOfMemory => "script ran out of memory (the limit is 256 MiB)".to_string(),
         ScriptOutcome::Failed(message) => format!("script error: {}", message.trim()),
     };
-    if !outputs.is_empty() {
-        error.push_str("\n\nOutput before the error:\n");
-        error.push_str(&outputs.join("\n"));
+    // The error and the output share one budget, as the text they make.
+    let mut result = HeadTailBuffer::new(OUTPUT_BUDGET);
+    result.push(error.as_bytes());
+    if !outputs.empty {
+        result.push(b"\n\nOutput before the error:\n");
+        result.append(&outputs.text);
     }
-    Err(Fault::Invalid(error))
+    Err(Fault::Invalid(result.render()))
 }
 
 /// Admission state behind one `tools.<name>` binding. Holds no
@@ -462,8 +493,8 @@ async fn run_on_blocking_thread(
     code: String,
     token: CancelToken,
     stop_token: CancelToken,
-) -> (ScriptOutcome, Vec<String>) {
-    let fail = |message: String| (ScriptOutcome::Failed(message), Vec::new());
+) -> (ScriptOutcome, Output) {
+    let fail = |message: String| (ScriptOutcome::Failed(message), Output::default());
 
     let runtime = match new_runtime() {
         Ok(runtime) => runtime,
@@ -494,7 +525,7 @@ async fn run_on_blocking_thread(
     let closed = Arc::new(AtomicBool::new(false));
     let joinset: Arc<Mutex<tokio::task::JoinSet<()>>> =
         Arc::new(Mutex::new(tokio::task::JoinSet::new()));
-    let outputs: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let outputs: Arc<Mutex<Output>> = Arc::default();
     let (completion_tx, mut completion_rx) = tokio::sync::mpsc::unbounded_channel::<Completion>();
 
     let closed_root = Arc::clone(&closed);
@@ -772,15 +803,11 @@ fn stringify_value<'js>(ctx: &Ctx<'js>, value: &JsValue<'js>) -> anyhow::Result<
     }
 }
 
-fn record_output_value<'js>(
-    outputs: Arc<Mutex<Vec<String>>>,
-    ctx: Ctx<'js>,
-    args: Opt<JsValue<'js>>,
-) {
+fn record_output_value<'js>(outputs: Arc<Mutex<Output>>, ctx: Ctx<'js>, args: Opt<JsValue<'js>>) {
     if let Some(value) = &args.0
         && let Some(text) = value_to_output_text(&ctx, value)
     {
-        outputs.lock().unwrap().push(text);
+        outputs.lock().unwrap().line(&text);
     }
 }
 
@@ -1053,6 +1080,90 @@ mod tests {
         assert_eq!(outcome.status, Status::Succeeded, "{}", outcome.content);
         assert_eq!(outcome.content, "done");
         assert_eq!(dispatched.lock().unwrap().len(), 1);
+    }
+
+    const KEPT: usize = 128 * 1024;
+
+    async fn run_printing(code: &str) -> Outcome {
+        let (tools, _) = fake_tools(immediate_handler());
+        run_codemode(tools, CancelToken::new(), code).await
+    }
+
+    #[tokio::test]
+    async fn output_up_to_the_limit_is_kept_whole() {
+        let outcome = run_printing("output('a'.repeat(100000)); return 'b'.repeat(31071);").await;
+        assert_eq!(outcome.status, Status::Succeeded);
+        assert_eq!(
+            outcome.content,
+            format!("{}\n{}", "a".repeat(100_000), "b".repeat(31_071))
+        );
+        assert_eq!(outcome.content.len(), KEPT);
+    }
+
+    #[tokio::test]
+    async fn one_byte_over_the_limit_drops_the_middle() {
+        let outcome = run_printing("output('a'.repeat(100000)); return 'b'.repeat(31072);").await;
+        assert_eq!(outcome.status, Status::Succeeded);
+        let (head, tail) = outcome.content.split_once("[truncated 1 bytes]").unwrap();
+        assert_eq!(head, "a".repeat(KEPT / 2));
+        assert_eq!(tail.len(), KEPT / 2);
+        assert!(tail.ends_with(&"b".repeat(31_072)));
+    }
+
+    #[tokio::test]
+    async fn many_lines_and_a_large_return_keep_the_first_and_the_last() {
+        let lines =
+            run_printing("for (let i = 0; i < 5000; i++) output(`line ${i} ${'x'.repeat(90)}`);")
+                .await;
+        let returned = run_printing("output('first'); return 'z'.repeat(1000000);").await;
+        for outcome in [&lines, &returned] {
+            assert_eq!(outcome.status, Status::Succeeded);
+            assert!(outcome.content.contains("[truncated "));
+            assert!(outcome.content.len() < KEPT + 40);
+        }
+        assert!(lines.content.starts_with("line 0 x"));
+        assert!(
+            lines
+                .content
+                .ends_with(&format!("line 4999 {}", "x".repeat(90)))
+        );
+        assert!(returned.content.starts_with("first\nzz"));
+        assert!(returned.content.ends_with("zz"));
+    }
+
+    #[tokio::test]
+    async fn a_character_cut_by_the_limit_leaves_valid_text() {
+        // Two bytes each, so the cut at 64 KiB after one ASCII byte splits one.
+        let outcome = run_printing("return 'a' + '\u{e9}'.repeat(100000);").await;
+        assert_eq!(outcome.status, Status::Succeeded);
+        assert!(outcome.content.starts_with("a\u{e9}"));
+        assert!(outcome.content.ends_with('\u{e9}'));
+        assert!(outcome.content.contains("\u{fffd}[truncated "));
+        assert!(outcome.content.len() < KEPT + 40);
+    }
+
+    #[tokio::test]
+    async fn a_failed_script_is_cut_as_one_text() {
+        let printed = run_printing(
+            "output('a'.repeat(100000)); output('b'.repeat(100000)); throw new Error('boom');",
+        )
+        .await;
+        let thrown = run_printing("output('kept'); throw new Error('c'.repeat(1000000));").await;
+        for outcome in [&printed, &thrown] {
+            assert_eq!(outcome.status, Status::Failed);
+            assert!(
+                outcome
+                    .content
+                    .starts_with("codemode failed: script error: ")
+            );
+            assert!(outcome.content.contains("[truncated "));
+            // The tool puts its own short prefix before the text.
+            assert!(outcome.content.len() < KEPT + 64);
+        }
+        assert!(printed.content.contains("boom"));
+        assert!(printed.content.contains("Output before the error:\naaa"));
+        assert!(printed.content.ends_with(&"b".repeat(KEPT / 2)));
+        assert!(thrown.content.ends_with("Output before the error:\nkept"));
     }
 
     #[tokio::test]

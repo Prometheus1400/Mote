@@ -106,6 +106,8 @@ return a.content === b.content;
 
 A blocked or failed call returns its status and does not throw. So does a call that crashes without a result: it returns as unresolved, with an empty `id`, and the script goes on. A script that does throw, or runs out of memory, is a failed call: its result has the error, then what `output` had recorded. When the script returns, Mote [waits for every call it started](../decisions/0073-tool-exposure-and-children.md), even ones it did not await. A script cannot start another script, directly or through a tool.
 
+The result keeps at most 128 KiB: what `output` recorded and the returned value together, or for a failed script the error and the output before it. Longer text keeps its first and last 64 KiB with `[truncated N bytes]` between, as `shell` output does, and a script that succeeded still succeeds. The text is cut as the script prints it, so printing in a loop does not use memory without bound. It is not an error, so that a script whose calls took effect is not reported as failed for saying too much.
+
 ## MCP servers
 
 The [client is native](../decisions/0033-native-mcp-client.md). It runs local servers over stdio and reaches remote ones over streamable HTTP. A server's tool `edit` becomes `NAME__edit`, so it cannot replace a native tool by accident.

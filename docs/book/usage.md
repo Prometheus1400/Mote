@@ -331,7 +331,9 @@ there are several matches or the file changed since it was read. `write`
 creates or replaces a file. `shell` runs in the session directory and keeps the
 first and last 32 KiB of each stream; it has no time limit unless the call sets
 `timeout_seconds`. `codemode` runs a JavaScript script that can call other
-tools, including calls in parallel. Direct calls run one at a time. See
+tools, including calls in parallel. Its result keeps at most 128 KiB of what
+the script printed and returned, or of its error and output if it failed:
+longer text keeps the first and last 64 KiB. Direct calls run one at a time. See
 [native tools and Code Mode](../../docs/design/tool-system.md).
 
 A call ends as succeeded, failed, rejected, cancelled or unresolved. A failed
