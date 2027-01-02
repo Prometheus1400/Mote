@@ -56,6 +56,7 @@ A client attaches by getting [the current state and a subscription together](../
 - **Printing.** Startup messages and anything a plugin prints go to stderr.
 - **With `--prompt`** there are no requests: the events of one turn are written, and the exit status is 1 if it failed.
 - **Ending.** When stdin closes, Mote finishes the running turn and its follow-ups, then exits. On SIGTERM, SIGHUP or Ctrl+C, or when nobody reads stdout any more, it interrupts the turn, saves it and exits with status 1. Without `--json`, headless mode does the same on these signals.
+- **Lost output.** If a line cannot be written, a closed pipe included, or the events that fill the lines are lost, the exit status is 1 even though the turn finished. A failure of the session or of the `--prompt` turn is reported first. Nothing is run again to deliver a line.
 
 ## A step
 
