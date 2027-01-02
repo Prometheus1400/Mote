@@ -36,7 +36,8 @@ async fn a_plugin_draws_messages_itself_or_leaves_them_to_mote() {
     terminal.input.push(key("ctrl+o"));
     terminal
         .until("used the native look", |screen, _| {
-            screen.contains("◇ Server exited with code 1\n  one") && !screen.contains("model only")
+            screen.contains(" ◇ Server exited with code 1\n   one")
+                && !screen.contains("model only")
         })
         .await;
     // The message woke the agent, whose answer the screen does not wait for.

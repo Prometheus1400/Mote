@@ -33,7 +33,7 @@ local FAILED_SERVER = [==[mote.ui.register_action('tell', function()
 end, { scope = 'global', shortcut = 'ctrl+x' })]==]
 
 for _, case in ipairs({
-	{ "mote", "◇ Server exited", "\n  … 1 earlier line", "\n  one\n" },
+	{ "mote", " ◇ Server exited", "\n   … 1 earlier line", "\n   one\n" },
 	{ "codex", "• Server exited", "\n  └ … +1 line", "\n  └ one\n" },
 	{ "claude-code", "⏺ Server exited", "\n  ⎿  … +3 lines (ctrl+o", "\n  ⎿  one\n" },
 }) do
