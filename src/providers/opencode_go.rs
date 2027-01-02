@@ -1022,81 +1022,112 @@ mod tests {
             }
             item
         };
-        let cases: &[(Option<&str>, &[&str], Option<&str>, Option<GoProtocol>)] = &[
-            (Some("responses"), &all, None, Some(GoProtocol::Responses)),
-            (Some("messages"), &all, None, Some(GoProtocol::Messages)),
-            (
-                Some("chat-completions"),
-                &all,
-                None,
-                Some(GoProtocol::ChatCompletions),
-            ),
+        struct ProtocolCase<'a> {
+            recommended: Option<&'a str>,
+            apis: &'a [&'a str],
+            reasoning_field: Option<&'a str>,
+            expected: Option<GoProtocol>,
+        }
+        let cases = [
+            ProtocolCase {
+                recommended: Some("responses"),
+                apis: &all,
+                reasoning_field: None,
+                expected: Some(GoProtocol::Responses),
+            },
+            ProtocolCase {
+                recommended: Some("messages"),
+                apis: &all,
+                reasoning_field: None,
+                expected: Some(GoProtocol::Messages),
+            },
+            ProtocolCase {
+                recommended: Some("chat-completions"),
+                apis: &all,
+                reasoning_field: None,
+                expected: Some(GoProtocol::ChatCompletions),
+            },
             // A recommendation the item does not offer falls back in order.
-            (
-                Some("messages"),
-                &["chat-completions", "responses"],
-                None,
-                Some(GoProtocol::ChatCompletions),
-            ),
-            (
-                Some("responses"),
-                &["messages"],
-                None,
-                Some(GoProtocol::Messages),
-            ),
+            ProtocolCase {
+                recommended: Some("messages"),
+                apis: &["chat-completions", "responses"],
+                reasoning_field: None,
+                expected: Some(GoProtocol::ChatCompletions),
+            },
+            ProtocolCase {
+                recommended: Some("responses"),
+                apis: &["messages"],
+                reasoning_field: None,
+                expected: Some(GoProtocol::Messages),
+            },
             // Unknown or missing recommendations fall back in order.
-            (
-                Some("legacy"),
-                &["responses", "messages"],
-                None,
-                Some(GoProtocol::Responses),
-            ),
-            (
-                None,
-                &["messages", "responses"],
-                None,
-                Some(GoProtocol::Responses),
-            ),
-            (None, &["messages"], None, Some(GoProtocol::Messages)),
+            ProtocolCase {
+                recommended: Some("legacy"),
+                apis: &["responses", "messages"],
+                reasoning_field: None,
+                expected: Some(GoProtocol::Responses),
+            },
+            ProtocolCase {
+                recommended: None,
+                apis: &["messages", "responses"],
+                reasoning_field: None,
+                expected: Some(GoProtocol::Responses),
+            },
+            ProtocolCase {
+                recommended: None,
+                apis: &["messages"],
+                reasoning_field: None,
+                expected: Some(GoProtocol::Messages),
+            },
             // Nothing supported gives no model.
-            (None, &["legacy"], None, None),
-            (Some("legacy"), &["legacy"], None, None),
+            ProtocolCase {
+                recommended: None,
+                apis: &["legacy"],
+                reasoning_field: None,
+                expected: None,
+            },
+            ProtocolCase {
+                recommended: Some("legacy"),
+                apis: &["legacy"],
+                reasoning_field: None,
+                expected: None,
+            },
             // Reasoning fields are checked only for a selected Chat Completions protocol.
-            (
-                Some("chat-completions"),
-                &["chat-completions"],
-                Some("reasoning"),
-                Some(GoProtocol::ChatCompletions),
-            ),
-            (
-                Some("chat-completions"),
-                &["chat-completions"],
-                Some("reasoning_content"),
-                Some(GoProtocol::ChatCompletions),
-            ),
-            (
-                Some("chat-completions"),
-                &["chat-completions"],
-                Some("mystery"),
-                None,
-            ),
-            (
-                Some("responses"),
-                &["chat-completions", "responses"],
-                Some("mystery"),
-                Some(GoProtocol::Responses),
-            ),
-            (
-                Some("messages"),
-                &["messages"],
-                Some("mystery"),
-                Some(GoProtocol::Messages),
-            ),
+            ProtocolCase {
+                recommended: Some("chat-completions"),
+                apis: &["chat-completions"],
+                reasoning_field: Some("reasoning"),
+                expected: Some(GoProtocol::ChatCompletions),
+            },
+            ProtocolCase {
+                recommended: Some("chat-completions"),
+                apis: &["chat-completions"],
+                reasoning_field: Some("reasoning_content"),
+                expected: Some(GoProtocol::ChatCompletions),
+            },
+            ProtocolCase {
+                recommended: Some("chat-completions"),
+                apis: &["chat-completions"],
+                reasoning_field: Some("mystery"),
+                expected: None,
+            },
+            ProtocolCase {
+                recommended: Some("responses"),
+                apis: &["chat-completions", "responses"],
+                reasoning_field: Some("mystery"),
+                expected: Some(GoProtocol::Responses),
+            },
+            ProtocolCase {
+                recommended: Some("messages"),
+                apis: &["messages"],
+                reasoning_field: Some("mystery"),
+                expected: Some(GoProtocol::Messages),
+            },
         ];
-        for (recommended, apis, reasoning_field, expected) in cases {
-            let item = item(*recommended, apis, *reasoning_field);
+        for case in cases {
+            let item = item(case.recommended, case.apis, case.reasoning_field);
             let selected = GoModelSpec::from_discovery(&item).map(|spec| spec.protocol);
-            assert_eq!(selected, *expected, "{item}");
+            assert_eq!(selected, case.expected, "{item}");
         }
     }
 

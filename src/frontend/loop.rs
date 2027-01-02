@@ -156,7 +156,6 @@ fn replay_check(
     core: &TerminalCore,
     current_host: &Option<Arc<Loaded>>,
     active_theme: &str,
-    geometry: TranscriptGeometry,
     initial_resume_pending: bool,
     initial_resume_error: bool,
     result: Option<&ResultOf<TranscriptReplay>>,
@@ -191,7 +190,7 @@ fn replay_check(
         host_ok: host_identity_matches(&capture.host, current_host),
         boundary_ok,
         theme_ok: active_theme == capture.theme,
-        geometry_ok: geometry == capture.geometry,
+        geometry_ok: capture_geometry(core) == capture.geometry,
         blocked: core.provider_modal_active(),
         mode_ok: match capture.kind {
             ReplayKind::Initial => initial_resume_pending && !initial_resume_error,
@@ -211,17 +210,13 @@ fn schedule_stale_retry(
     check: &ReplayCheck,
     now: Instant,
     initial_resume_pending: bool,
-    initial_resume_error: bool,
     theme_rebuild_pending: bool,
     initial_reflow_until: &mut Option<Instant>,
     replace_retry_immediate: &mut bool,
 ) {
     let retry = match capture.kind {
-        ReplayKind::Initial
-            if initial_resume_pending && !initial_resume_error && check.same_session =>
-        {
-            Some(StaleRetry::Initial)
-        }
+        ReplayKind::Initial if check.mode_ok && check.same_session => Some(StaleRetry::Initial),
+        // A replacement retry does not require paging to be done yet.
         ReplayKind::Replace if !initial_resume_pending => {
             let requires_rebuild = check.blocked
                 || !check.host_ok
@@ -231,7 +226,7 @@ fn schedule_stale_retry(
             (check.same_session && check.geometry_ok && requires_rebuild)
                 .then_some(StaleRetry::Replace)
         }
-        _ => None,
+        ReplayKind::Initial | ReplayKind::Replace => None,
     };
     match retry {
         Some(StaleRetry::Initial) => {
@@ -631,6 +626,10 @@ async fn finish_editor(editor_job: &mut Option<EditorJob>, sink: &mut impl Outpu
 
 /// [`run_terminal_with_theme`] with an explicit external editor, so tests
 /// can run a scripted one without changing the environment.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "input, sink, clock and editor are independent test seams alongside loop and theme settings"
+)]
 pub async fn run_terminal_with_editor<P, I, S>(
     port: Arc<P>,
     mut input: I,
@@ -1502,7 +1501,6 @@ where
                 &core,
                 &current_host,
                 theme.active(),
-                geometry,
                 initial_resume_pending,
                 initial_resume_error,
                 None,
@@ -1515,7 +1513,6 @@ where
                     &check,
                     now,
                     initial_resume_pending,
-                    initial_resume_error,
                     theme_rebuild_pending,
                     &mut initial_reflow_until,
                     &mut replace_retry_immediate,
@@ -1995,13 +1992,11 @@ where
             replay_future = None;
             if let Some(capture) = replay_capture.take() {
                 let current_host = port.ui_host();
-                let current_geometry = capture_geometry(&core);
                 let check = replay_check(
                     &capture,
                     &core,
                     &current_host,
                     theme.active(),
-                    current_geometry,
                     initial_resume_pending,
                     initial_resume_error,
                     Some(&result),
@@ -2133,7 +2128,6 @@ where
                         &check,
                         clock.now(),
                         initial_resume_pending,
-                        initial_resume_error,
                         theme_rebuild_pending,
                         &mut initial_reflow_until,
                         &mut replace_retry_immediate,

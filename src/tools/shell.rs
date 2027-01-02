@@ -1386,7 +1386,7 @@ mod tests {
                     );
                     Some(preview.clone())
                 }
-                _ => None,
+                crate::contracts::CallReport::Settled { .. } => None,
             })
             .collect();
         assert_eq!(streamed.concat(), "streamed");

@@ -1497,7 +1497,9 @@ fn classify_genai_kind(error: &genai::Error) -> ModelError {
         genai::Error::SerdeJson(_) | genai::Error::JsonValueExt(_) => {
             failed_code("malformed_stream", "provider stream data was malformed")
         }
-        _ => failed_code("genai_error", "provider call failed"),
+        genai::Error::InvalidJsonResponseElement { .. } => {
+            failed_code("genai_error", "provider call failed")
+        }
     }
 }
 
@@ -2028,6 +2030,7 @@ impl DirectModel for AnthropicGenaiModel {
 mod tests {
     use super::*;
     use crate::providers::openai::OpenAiDecoder;
+    use crate::providers::tests::PreviewCapture;
     use crate::providers::{Credential, ProviderDecoder, StaticCredentialSource};
     use std::sync::Mutex;
 
@@ -2053,21 +2056,8 @@ mod tests {
         anthropic_resolved()
     }
 
-    /// The neutral request both adapters must mean identically:
-    /// instruction, user turn, assistant text + tool call, tool
-    /// outcome, user follow-up.
-    fn collect() -> (Arc<Mutex<Vec<Preview>>>, Arc<dyn Fn(Preview) + Send + Sync>) {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let sink = {
-            let seen = Arc::clone(&seen);
-            Arc::new(move |preview| seen.lock().unwrap().push(preview))
-                as Arc<dyn Fn(Preview) + Send + Sync>
-        };
-        (seen, sink)
-    }
-
     fn run_events(events: Vec<ChatStreamEvent>) -> (SessionUpdate, Vec<Preview>) {
-        let (seen, emit) = collect();
+        let PreviewCapture { seen, emit } = PreviewCapture::new();
         let mut translator = AnthropicStreamTranslator::new(resolved());
         let mut update = SessionUpdate::Pending;
         for event in events {
@@ -2456,7 +2446,7 @@ mod tests {
     fn translator_interrupted_stream_is_transient_early_eof() {
         // Stream vanishes with neither End nor error: identified
         // interruption (retryable against the same address).
-        let (seen, emit) = collect();
+        let PreviewCapture { seen, emit } = PreviewCapture::new();
         let mut translator = AnthropicStreamTranslator::new(resolved());
         for event in load_fixture_events("tool_exchange")
             .into_iter()
@@ -2670,7 +2660,7 @@ mod tests {
 
     #[test]
     fn translator_terminal_is_cached() {
-        let (seen, emit) = collect();
+        let PreviewCapture { seen, emit } = PreviewCapture::new();
         let mut translator = AnthropicStreamTranslator::new(resolved());
         let first = translator.push(
             end_event(
@@ -2828,6 +2818,12 @@ mod tests {
                 },
                 Stop::Failed,
                 "stream_parse_error",
+                None,
+            ),
+            (
+                genai::Error::InvalidJsonResponseElement { info: "sk-secret" },
+                Stop::Failed,
+                "genai_error",
                 None,
             ),
         ];
@@ -3396,7 +3392,7 @@ mod tests {
         adapter: &AnthropicGenaiModel,
         request: Request,
     ) -> Result<Reply, ModelError> {
-        let (_, emit) = collect();
+        let emit = PreviewCapture::new().emit;
         adapter
             .attempt(Arc::new(request), CancelToken::new(), emit)
             .await
@@ -3593,7 +3589,7 @@ mod tests {
             };
             let server = fixture_server_with(header, vec![response]);
             let adapter = live(SONNET, &server.base_url);
-            let (seen, emit) = collect();
+            let PreviewCapture { seen, emit } = PreviewCapture::new();
             let request = turn_request(SONNET, ResolvedEffort::default(), vec![user("Hi")]);
             let error = adapter
                 .attempt(Arc::new(request), CancelToken::new(), emit)

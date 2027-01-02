@@ -414,8 +414,7 @@ impl MarkdownStream {
                 .find('\n')
                 .map_or(complete_end, |index| line_start + index + 1);
             let line_end = relative_end.min(source.len());
-            let line = &source[line_start..line_end];
-            self.process_line(source, line_start, line_end, line, width, out, stats);
+            self.process_line(source, line_start, line_end, width, out, stats);
             self.state.scanned = line_end;
         }
     }
@@ -425,11 +424,11 @@ impl MarkdownStream {
         source: &str,
         line_start: usize,
         line_end: usize,
-        line: &str,
         width: usize,
         out: &mut Vec<StyledLine>,
         stats: &mut WorkStats,
     ) {
+        let line = &source[line_start..line_end];
         let blank = line.trim().is_empty();
         let state = std::mem::replace(&mut self.state.block, BlockState::None);
         match state {

@@ -10,8 +10,8 @@ use mote::terminal::{InputEvent, SessionPort as _, TraceEntry, WriteKind};
 use mote::user_shell::{ShellCommand, ShellDone};
 
 use super::picker::{
-    finish_terminal, latest_live_contains, prompt_events, start_terminal, trace_contains,
-    typed_events, wait_for,
+    RunningTerminal, finish_terminal, latest_live_contains, prompt_events, start_terminal,
+    trace_contains, typed_events, wait_for,
 };
 use super::{Fixture, Gate, QueueModel, session_records, turn_ok, wait_idle, within};
 
@@ -129,7 +129,11 @@ async fn a_run_is_refused_during_a_turn_and_the_draft_is_kept() {
     model.reply_held("done", &open);
     let hl = fx.headless(model.clone(), None);
     within(hl.create("a")).await.unwrap();
-    let (input, trace, handle) = start_terminal(&hl);
+    let RunningTerminal {
+        input,
+        trace,
+        handle,
+    } = start_terminal(&hl);
     for event in prompt_events("hello") {
         input.push(event);
     }
@@ -163,7 +167,11 @@ async fn escape_stops_a_command_and_messages_wait_for_it() {
     let no_model = QueueModel::new();
     let hl = fx.headless(no_model.clone(), None);
     within(hl.create("a")).await.unwrap();
-    let (input, trace, handle) = start_terminal(&hl);
+    let RunningTerminal {
+        input,
+        trace,
+        handle,
+    } = start_terminal(&hl);
     for event in prompt_events("!printf '%s\\n' beg-un; sleep 30") {
         input.push(event);
     }
@@ -199,7 +207,11 @@ async fn a_pasted_command_needs_a_second_enter() {
     let no_model = QueueModel::new();
     let hl = fx.headless(no_model.clone(), None);
     within(hl.create("a")).await.unwrap();
-    let (input, trace, handle) = start_terminal(&hl);
+    let RunningTerminal {
+        input,
+        trace,
+        handle,
+    } = start_terminal(&hl);
     input.push(InputEvent::Paste("!touch pasted".to_string()));
     wait_for(|| latest_live_contains(&trace, "pasted text would run")).await;
     input.push(InputEvent::Enter);
@@ -217,7 +229,11 @@ async fn a_hidden_run_survives_a_redraw_and_a_space_sends_the_text() {
     model.reply("ok", vec![]);
     let hl = fx.headless(model.clone(), None);
     within(hl.create("a")).await.unwrap();
-    let (input, trace, handle) = start_terminal(&hl);
+    let RunningTerminal {
+        input,
+        trace,
+        handle,
+    } = start_terminal(&hl);
     for event in prompt_events("!!printf %s-%s se cret") {
         input.push(event);
     }

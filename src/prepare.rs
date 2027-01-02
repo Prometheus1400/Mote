@@ -462,6 +462,10 @@ impl Drop for GateGuard {
 impl ContextAdapter {
     /// Adapter over the host: the selected manager owner (if any) runs
     /// through `LuaContextManager` with this adapter's model info.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "this public constructor wires model identity, Lua roles and per-turn capabilities explicitly"
+    )]
     pub fn new(
         host: HostHandle,
         manager_owner: Option<String>,
@@ -494,6 +498,10 @@ impl ContextAdapter {
     }
 
     /// Adapter with an explicit manager (tests, or alternative wiring).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the explicit manager, optional prompt host, direct model and appender are independent injection seams"
+    )]
     pub fn with_manager(
         model: String,
         connection: String,
@@ -1338,13 +1346,18 @@ mod tests {
         }
     }
 
+    struct CompactionGate {
+        started: oneshot::Sender<()>,
+        release: oneshot::Receiver<()>,
+    }
+
     struct FakeManager {
         owner: String,
         guidances: Arc<Mutex<Vec<String>>>,
         budgets: Arc<Mutex<Vec<usize>>>,
         compact_calls: Arc<std::sync::atomic::AtomicUsize>,
         draft: Option<SummaryDraft>,
-        gate: Arc<Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>>,
+        gate: Arc<Mutex<Option<CompactionGate>>>,
     }
 
     impl FakeManager {
@@ -1385,17 +1398,23 @@ mod tests {
             let gate = self.gate.lock().unwrap().take();
             let draft = self.draft.clone();
             Box::pin(async move {
-                if let Some((started, wait)) = gate {
-                    let _ = started.send(());
-                    let _ = wait.await;
+                if let Some(gate) = gate {
+                    let _ = gate.started.send(());
+                    let _ = gate.release.await;
                 }
                 Ok(draft)
             })
         }
     }
 
+    struct PromptInvocation {
+        owner: String,
+        export: String,
+        args: Vec<JsonValue>,
+    }
+
     struct PromptHost {
-        seen: Arc<Mutex<Vec<(String, String, Vec<JsonValue>)>>>,
+        seen: Arc<Mutex<Vec<PromptInvocation>>>,
         fail_owners: Vec<String>,
     }
 
@@ -1403,10 +1422,11 @@ mod tests {
         fn invoke(&mut self, req: InvokeRequest) -> Pending<'static, ResultOf<JsonValue>> {
             let owner = req.owner.clone();
             let export = req.export.clone();
-            self.seen
-                .lock()
-                .unwrap()
-                .push((owner.clone(), export.clone(), req.args.clone()));
+            self.seen.lock().unwrap().push(PromptInvocation {
+                owner: owner.clone(),
+                export: export.clone(),
+                args: req.args.clone(),
+            });
             let fail = self.fail_owners.contains(&owner);
             Box::pin(async move {
                 if fail {
@@ -1649,12 +1669,19 @@ mod tests {
         );
         assert_eq!(*manager.budgets.lock().unwrap(), vec![700]);
         let seen = seen.lock().unwrap();
-        let exports: Vec<&str> = seen.iter().map(|(_, e, _)| e.as_str()).collect();
+        let exports: Vec<_> = seen
+            .iter()
+            .map(|call| (call.owner.as_str(), call.export.as_str()))
+            .collect();
         assert_eq!(
             exports,
-            vec!["prompt.contribute", "prompt.contribute#2", "prompt.build"]
+            [
+                ("bundled.project-guidance", "prompt.contribute"),
+                ("bundled.skill-guidance", "prompt.contribute#2"),
+                ("bundled.prompt", "prompt.build"),
+            ]
         );
-        let build_ctx = &seen[2].2[0];
+        let build_ctx = &seen[2].args[0];
         let expected = ModelInfo::new("scripted", "scripted-connection", limits(1000, 200, 20));
         assert_eq!(build_ctx["model"], expected.json());
         assert_eq!(build_ctx["contributions"].as_array().unwrap().len(), 2);
@@ -1769,7 +1796,10 @@ mod tests {
         });
         let (started_tx, started_rx) = oneshot::channel::<()>();
         let (release_tx, release_rx) = oneshot::channel::<()>();
-        *manager.gate.lock().unwrap() = Some((started_tx, release_rx));
+        *manager.gate.lock().unwrap() = Some(CompactionGate {
+            started: started_tx,
+            release: release_rx,
+        });
         let adapter = Arc::new(adapter(Arc::new(manager), None, None, Vec::new()));
         let view = StaticView::with(vec![record(1, Entry::User("a".into()))]);
         let first = {

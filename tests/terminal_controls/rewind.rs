@@ -4,8 +4,8 @@
 use mote::terminal::InputEvent;
 
 use super::picker::{
-    finish_terminal, latest_live_contains, prompt_events, start_terminal, trace_contains,
-    typed_events, wait_for,
+    RunningTerminal, finish_terminal, latest_live_contains, prompt_events, start_terminal,
+    trace_contains, typed_events, wait_for,
 };
 use super::{Fixture, QueueModel, session_records, turn_ok, within};
 
@@ -193,7 +193,11 @@ async fn an_unsaved_rewind_can_be_forked() {
 async fn a_double_escape_picks_a_prompt_and_puts_it_back_in_the_composer() {
     let (_fx, model, hl) = three_prompts().await;
     model.reply("new answer", vec![]);
-    let (input, trace, handle) = start_terminal(&hl);
+    let RunningTerminal {
+        input,
+        trace,
+        handle,
+    } = start_terminal(&hl);
     wait_for(|| trace_contains(&trace, "third answer")).await;
 
     // Anything between two Escapes starts the count again, although the

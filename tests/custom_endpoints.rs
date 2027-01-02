@@ -312,6 +312,11 @@ fn check(case: Case) {
 fn a_listed_effort_reaches_each_kind_of_endpoint_in_its_own_field() {
     /// What `--effort`, or no flag, adds to the request body.
     type Sent = (Option<&'static str>, Value);
+    struct EffortCase {
+        api: &'static str,
+        reply: fn() -> String,
+        sent: Vec<Sent>,
+    }
     let adaptive = |effort: &str| {
         json!({
             "thinking": {"type": "adaptive", "display": "summarized"},
@@ -319,21 +324,21 @@ fn a_listed_effort_reaches_each_kind_of_endpoint_in_its_own_field() {
         })
     };
     // A new session asks for medium, which maps up to high here.
-    let cases: [(&str, fn() -> String, Vec<Sent>); 3] = [
-        (
-            "openai-chat",
-            chat_reply,
-            vec![
+    let cases = [
+        EffortCase {
+            api: "openai-chat",
+            reply: chat_reply,
+            sent: vec![
                 (None, json!({"reasoning_effort": "high"})),
                 (Some("off"), json!({"reasoning_effort": "none"})),
                 (Some("low"), json!({"reasoning_effort": "low"})),
                 (Some("default"), json!({})),
             ],
-        ),
-        (
-            "openai-responses",
-            responses_reply,
-            vec![
+        },
+        EffortCase {
+            api: "openai-responses",
+            reply: responses_reply,
+            sent: vec![
                 (
                     None,
                     json!({"reasoning": {"effort": "high", "summary": "auto"}}),
@@ -341,20 +346,20 @@ fn a_listed_effort_reaches_each_kind_of_endpoint_in_its_own_field() {
                 (Some("off"), json!({"reasoning": {"effort": "none"}})),
                 (Some("default"), json!({})),
             ],
-        ),
-        (
-            "anthropic-messages",
-            anthropic_reply,
-            vec![
+        },
+        EffortCase {
+            api: "anthropic-messages",
+            reply: anthropic_reply,
+            sent: vec![
                 (None, adaptive("high")),
                 (Some("low"), adaptive("low")),
                 (Some("off"), json!({"thinking": {"type": "disabled"}})),
                 (Some("default"), json!({})),
             ],
-        ),
+        },
     ];
     std::thread::scope(|scope| {
-        for (api, reply, sent) in cases {
+        for EffortCase { api, reply, sent } in cases {
             for (effort, fields) in sent {
                 scope.spawn(move || {
                     let label = format!("{api} with effort {effort:?}");

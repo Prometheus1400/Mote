@@ -624,8 +624,7 @@ async fn run_inner(
                 cancel.clone(),
                 hooks,
                 &mut silent,
-                &step_span,
-                step,
+                &step_trace,
             ),
             cancel,
         )
@@ -678,8 +677,7 @@ async fn run_inner(
                             cancel.clone(),
                             hooks,
                             &mut silent,
-                            &step_span,
-                            step,
+                            &step_trace,
                         ),
                         cancel,
                     )
@@ -1104,9 +1102,10 @@ async fn attempt(
     cancel: CancelToken,
     hooks: &LoopHooks,
     silent: &mut u64,
-    step_span: &tracing::Span,
-    step: u64,
+    step_trace: &StepTrace,
 ) -> ResultOf<Reply> {
+    let step_span = &step_trace.span;
+    let step = step_trace.step;
     let mut failed = 0;
 
     loop {

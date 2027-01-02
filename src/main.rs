@@ -1336,16 +1336,16 @@ async fn run() -> anyhow::Result<()> {
         McpHub::new(files, cli.mcp_servers.clone(), CONNECT_TIMEOUT).with_browser(open_in_browser),
     );
     // Called only on the run path, never for `--help` or a login-only run.
-    let (mcp_notes, mcp_connecting) = if cli.frontend.headless() {
+    let mcp_startup = if cli.frontend.headless() {
         match start_mcp_servers(&hub, &directory).await {
-            Ok(notes) => (notes, None),
+            Ok(notes) => McpStartup::Settled(notes),
             Err(error) => {
                 runtime.close().await;
                 return Err(error);
             }
         }
     } else {
-        (Vec::new(), Some(hub.sync(&directory, false).await))
+        McpStartup::Connecting(hub.sync(&directory, false).await)
     };
     options.mcp_servers = hub.servers();
     let init = paths.resolve_init(cli.init.as_deref());
@@ -1398,8 +1398,7 @@ async fn run() -> anyhow::Result<()> {
         &headless,
         &cli,
         &planned,
-        &mcp_notes,
-        mcp_connecting,
+        mcp_startup,
         terminal_settings_root,
         cache,
         json_output,
@@ -1457,12 +1456,16 @@ fn diagnostic_line(diagnostic: &mote::extensions::host::Diagnostic) -> String {
     }
 }
 
+enum McpStartup {
+    Settled(Vec<String>),
+    Connecting(Pending<'static, Vec<String>>),
+}
+
 async fn open_and_run(
     headless: &Arc<PersistentHeadless>,
     cli: &Cli,
     planned: &PlannedSession,
-    mcp_notes: &[String],
-    mcp_connecting: Option<Pending<'static, Vec<String>>>,
+    mcp_startup: McpStartup,
     settings_root: PathBuf,
     cache: PathBuf,
     json_output: Option<std::fs::File>,
@@ -1481,6 +1484,10 @@ async fn open_and_run(
         .active_model_key()
         .map(|key| format!("provider {}", model_label(&key)))
         .unwrap_or_default();
+    let mcp_notes = match &mcp_startup {
+        McpStartup::Settled(notes) => notes.as_slice(),
+        McpStartup::Connecting(_) => &[],
+    };
     let startup_lines = startup_lines(
         &cli.frontend,
         missing.as_deref().map_or(Ok(active.as_str()), Err),
@@ -1489,26 +1496,23 @@ async fn open_and_run(
         mcp_notes,
         &headless.diagnostics(),
     );
-    if cli.frontend.headless() {
-        for line in &startup_lines {
-            eprintln!("{line}");
+    match mcp_startup {
+        McpStartup::Settled(_) => {
+            for line in &startup_lines {
+                eprintln!("{line}");
+            }
+            run_headless(headless, &cli.frontend, json_output).await
         }
-        return run_headless(headless, &cli.frontend, json_output).await;
+        McpStartup::Connecting(connecting) => {
+            run_terminal(headless, startup_lines, connecting, settings_root, cache).await
+        }
     }
-    run_terminal(
-        headless,
-        startup_lines,
-        mcp_connecting,
-        settings_root,
-        cache,
-    )
-    .await
 }
 
 async fn run_terminal(
     headless: &Arc<PersistentHeadless>,
     startup_lines: Vec<String>,
-    mcp_connecting: Option<Pending<'static, Vec<String>>>,
+    mcp_connecting: Pending<'static, Vec<String>>,
     settings_root: PathBuf,
     cache: PathBuf,
 ) -> anyhow::Result<()> {
@@ -1523,15 +1527,15 @@ async fn run_terminal(
             }
         }
     });
-    let failed_servers = mcp_connecting.map(|connecting| {
+    let failed_servers = tokio::spawn({
         let headless = Arc::clone(headless);
-        tokio::spawn(async move {
-            for note in connecting.await {
+        async move {
+            for note in mcp_connecting.await {
                 if let Some(host) = headless.ui_host() {
                     host.notice(note, NoticeLevel::Warning);
                 }
             }
-        })
+        }
     });
     let terminal = run_real_with_startup_lines_and_theme(
         Arc::clone(headless),
@@ -1551,9 +1555,7 @@ async fn run_terminal(
     // must not cut the shutdown short.
     signals.release(&[libc::SIGINT, libc::SIGTERM]);
     news.abort();
-    if let Some(task) = failed_servers {
-        task.abort();
-    }
+    failed_servers.abort();
     ended?;
     // The terminal is restored by now, so this stays on screen. It may
     // also be closed, which `println!` would not survive.

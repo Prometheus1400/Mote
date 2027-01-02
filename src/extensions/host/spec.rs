@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use mlua::{Function, Lua, Table, Value};
 
@@ -191,62 +190,6 @@ fn fresh_inline_owner(specs: &[Spec]) -> String {
     }
 }
 
-fn process_spec_value(
-    lua: &Lua,
-    value: &Value,
-    base_dir: &Path,
-    init_env: &Table,
-    bundled: &Arc<BTreeMap<String, String>>,
-    shared: &Shared,
-    specs: &mut Vec<Spec>,
-    depth: usize,
-    visited: &mut BTreeSet<String>,
-) {
-    if depth > 16 {
-        shared.diagnostic(None, "extension spec imports nested too deeply");
-        return;
-    }
-    let Value::Table(table) = value else {
-        // Empty or side-effect-only init/imports (registrations made
-        // directly, no spec list returned) are normal quiet defaults.
-        if matches!(value, Value::Nil | Value::Boolean(true)) {
-            return;
-        }
-        shared.diagnostic(
-            Some(INIT_OWNER),
-            format!(
-                "init.lua must return a list of specs, got {}",
-                value.type_name()
-            ),
-        );
-        return;
-    };
-    // A single spec table (with setup/import/name) is a one-entry list.
-    let single = table_string_field(table, "import").is_some()
-        || matches!(table.raw_get::<Value>("setup"), Ok(Value::Function(_)));
-    let entries: Vec<Value> = if single {
-        vec![Value::Table(table.clone())]
-    } else {
-        let mut indexed: Vec<(i64, Value)> = Vec::new();
-        for pair in table.pairs::<Value, Value>() {
-            match pair {
-                Ok((Value::Integer(n), entry)) => indexed.push((n, entry)),
-                Ok(_) => {}
-                Err(err) => {
-                    shared.diagnostic(Some(INIT_OWNER), err.to_string());
-                }
-            }
-        }
-        indexed.sort_by_key(|(n, _)| *n);
-        indexed.into_iter().map(|(_, entry)| entry).collect()
-    };
-    for entry in entries {
-        process_spec_entry(
-            lua, entry, base_dir, init_env, bundled, shared, specs, depth, visited,
-        );
-    }
-}
-
 /// What an entry of the plugin list can have, besides a module of its own.
 const ENTRY_FIELDS: [&str; 9] = [
     "name", "opts", "enabled", "plugins", "dir", "url", "branch", "tag", "commit",
@@ -281,103 +224,227 @@ fn entry_enabled(table: &Table, what: &str, known: Option<&[&str]>, shared: &Sha
     }
 }
 
-fn process_spec_entry(
-    lua: &Lua,
-    entry: Value,
-    base_dir: &Path,
-    init_env: &Table,
-    bundled: &Arc<BTreeMap<String, String>>,
-    shared: &Shared,
-    specs: &mut Vec<Spec>,
-    depth: usize,
-    visited: &mut BTreeSet<String>,
-) {
-    match entry {
-        Value::String(name) => {
-            let name = name
-                .to_str()
-                .map(|text| text.to_string())
-                .unwrap_or_default();
-            if plugins::is_shorthand(&name) {
-                let repo = shared.git_repo(&name, Pin::Default);
-                process_repo(lua, repo, None, true, None, shared, specs);
-                return;
-            }
-            upsert_named_spec(lua, specs, shared, &name, true, None, base_dir);
+/// One expansion of the init spec list, including its recursive imports.
+struct SpecResolver<'a> {
+    lua: &'a Lua,
+    init_env: &'a Table,
+    bundled: &'a BTreeMap<String, String>,
+    shared: &'a Shared,
+    specs: &'a mut Vec<Spec>,
+    visited: BTreeSet<String>,
+}
+
+impl SpecResolver<'_> {
+    fn process_value(&mut self, value: &Value, base_dir: &Path, depth: usize) {
+        let shared = self.shared;
+        if depth > 16 {
+            shared.diagnostic(None, "extension spec imports nested too deeply");
+            return;
         }
-        Value::Function(func) => {
-            let owner = fresh_inline_owner(specs);
-            let env = inline_env_for(lua, &func, init_env);
-            specs.push(Spec {
-                owner,
-                path: None,
-                source: None,
-                inline: Some((func, env)),
-                enabled: true,
-                opts: None,
-                needs: Vec::new(),
-            });
-        }
-        Value::Table(table) => {
-            if let Some(import) = table_string_field(&table, "import") {
-                process_import(
-                    lua, &import, base_dir, init_env, bundled, shared, specs, depth, visited,
-                );
+        let Value::Table(table) = value else {
+            // Empty or side-effect-only init/imports (registrations made
+            // directly, no spec list returned) are normal quiet defaults.
+            if matches!(value, Value::Nil | Value::Boolean(true)) {
                 return;
             }
-            let setup_fn = table.get::<Option<Function>>("setup").ok().flatten();
-            // With `setup` it is a module, which may hold more than Mote reads.
-            let known = setup_fn.is_none().then_some(&ENTRY_FIELDS[..]);
-            let enabled = entry_enabled(&table, "a plugin entry", known, shared);
-            let opts = table_opts(&table);
-            if let Some(repo) = repo_of_entry(&table, base_dir, shared) {
-                let list = table.get::<Option<Table>>("plugins").ok().flatten();
-                process_repo(lua, repo, list, enabled, opts, shared, specs);
-                return;
-            }
-            if let Some(func) = setup_fn {
-                let owner =
-                    table_string_field(&table, "name").unwrap_or_else(|| fresh_inline_owner(specs));
-                let env = inline_env_for(lua, &func, init_env);
-                if let Some(index) = spec_index(specs, &owner) {
-                    specs[index].enabled = enabled;
-                    add_opts(lua, shared, &mut specs[index], opts);
-                    specs[index].inline = Some((func, env));
-                } else {
-                    specs.push(Spec {
-                        owner,
-                        path: None,
-                        source: None,
-                        inline: Some((func, env)),
-                        enabled,
-                        opts,
-                        needs: Vec::new(),
-                    });
-                }
-                return;
-            }
-            let name =
-                table_string_field(&table, "name").or_else(|| match table.raw_get::<Value>(1) {
-                    Ok(Value::String(text)) => Some(
-                        text.to_str()
-                            .map(|text| text.to_string())
-                            .unwrap_or_default(),
-                    ),
-                    _ => None,
-                });
-            match name {
-                Some(name) => upsert_named_spec(lua, specs, shared, &name, enabled, opts, base_dir),
-                None => shared.diagnostic(
-                    Some(INIT_OWNER),
-                    "unrecognized extension spec entry in init.lua",
-                ),
-            }
-        }
-        other => {
             shared.diagnostic(
                 Some(INIT_OWNER),
-                format!("unrecognized extension spec entry ({})", other.type_name()),
+                format!(
+                    "init.lua must return a list of specs, got {}",
+                    value.type_name()
+                ),
             );
+            return;
+        };
+        // A single spec table (with setup/import/name) is a one-entry list.
+        let single = table_string_field(table, "import").is_some()
+            || matches!(table.raw_get::<Value>("setup"), Ok(Value::Function(_)));
+        let entries: Vec<Value> = if single {
+            vec![Value::Table(table.clone())]
+        } else {
+            let mut indexed: Vec<(i64, Value)> = Vec::new();
+            for pair in table.pairs::<Value, Value>() {
+                match pair {
+                    Ok((Value::Integer(n), entry)) => indexed.push((n, entry)),
+                    Ok(_) => {}
+                    Err(err) => {
+                        shared.diagnostic(Some(INIT_OWNER), err.to_string());
+                    }
+                }
+            }
+            indexed.sort_by_key(|(n, _)| *n);
+            indexed.into_iter().map(|(_, entry)| entry).collect()
+        };
+        for entry in entries {
+            self.process_entry(entry, base_dir, depth);
+        }
+    }
+
+    fn process_entry(&mut self, entry: Value, base_dir: &Path, depth: usize) {
+        let lua = self.lua;
+        let shared = self.shared;
+        let specs = &mut *self.specs;
+        match entry {
+            Value::String(name) => {
+                let name = name
+                    .to_str()
+                    .map(|text| text.to_string())
+                    .unwrap_or_default();
+                if plugins::is_shorthand(&name) {
+                    let repo = shared.git_repo(&name, Pin::Default);
+                    process_repo(lua, repo, None, true, None, shared, specs);
+                    return;
+                }
+                upsert_named_spec(lua, specs, shared, &name, true, None, base_dir);
+            }
+            Value::Function(func) => {
+                let owner = fresh_inline_owner(specs);
+                let env = inline_env_for(lua, &func, self.init_env);
+                specs.push(Spec {
+                    owner,
+                    path: None,
+                    source: None,
+                    inline: Some((func, env)),
+                    enabled: true,
+                    opts: None,
+                    needs: Vec::new(),
+                });
+            }
+            Value::Table(table) => {
+                if let Some(import) = table_string_field(&table, "import") {
+                    self.process_import(&import, base_dir, depth);
+                    return;
+                }
+                let setup_fn = table.get::<Option<Function>>("setup").ok().flatten();
+                // With `setup` it is a module, which may hold more than Mote reads.
+                let known = setup_fn.is_none().then_some(&ENTRY_FIELDS[..]);
+                let enabled = entry_enabled(&table, "a plugin entry", known, shared);
+                let opts = table_opts(&table);
+                if let Some(repo) = repo_of_entry(&table, base_dir, shared) {
+                    let list = table.get::<Option<Table>>("plugins").ok().flatten();
+                    process_repo(lua, repo, list, enabled, opts, shared, specs);
+                    return;
+                }
+                if let Some(func) = setup_fn {
+                    let owner = table_string_field(&table, "name")
+                        .unwrap_or_else(|| fresh_inline_owner(specs));
+                    let env = inline_env_for(lua, &func, self.init_env);
+                    if let Some(index) = spec_index(specs, &owner) {
+                        specs[index].enabled = enabled;
+                        add_opts(lua, shared, &mut specs[index], opts);
+                        specs[index].inline = Some((func, env));
+                    } else {
+                        specs.push(Spec {
+                            owner,
+                            path: None,
+                            source: None,
+                            inline: Some((func, env)),
+                            enabled,
+                            opts,
+                            needs: Vec::new(),
+                        });
+                    }
+                    return;
+                }
+                let name = table_string_field(&table, "name").or_else(|| {
+                    match table.raw_get::<Value>(1) {
+                        Ok(Value::String(text)) => Some(
+                            text.to_str()
+                                .map(|text| text.to_string())
+                                .unwrap_or_default(),
+                        ),
+                        _ => None,
+                    }
+                });
+                match name {
+                    Some(name) => {
+                        upsert_named_spec(lua, specs, shared, &name, enabled, opts, base_dir)
+                    }
+                    None => shared.diagnostic(
+                        Some(INIT_OWNER),
+                        "unrecognized extension spec entry in init.lua",
+                    ),
+                }
+            }
+            other => {
+                shared.diagnostic(
+                    Some(INIT_OWNER),
+                    format!("unrecognized extension spec entry ({})", other.type_name()),
+                );
+            }
+        }
+    }
+
+    fn process_import(&mut self, import: &str, base_dir: &Path, depth: usize) {
+        let (key, source, name, dir) = if let Some(text) = self.bundled.get(import) {
+            (
+                format!("bundled:{import}"),
+                text.clone(),
+                import.to_string(),
+                base_dir.to_path_buf(),
+            )
+        } else {
+            let candidate = absolute_path(&if Path::new(import).is_absolute() {
+                PathBuf::from(import)
+            } else {
+                base_dir.join(import)
+            });
+            // `{ import = "plugins" }` resolves `plugins.lua` when no
+            // exact file exists.
+            let read_exact = std::fs::read_to_string(&candidate);
+            let (candidate, text) = match read_exact {
+                Ok(text) => (candidate, text),
+                Err(err) => {
+                    let with_extension = candidate.with_extension("lua");
+                    let fallback = if with_extension != candidate {
+                        std::fs::read_to_string(&with_extension)
+                            .ok()
+                            .map(|text| (with_extension, text))
+                    } else {
+                        None
+                    };
+                    match fallback {
+                        Some(resolved) => resolved,
+                        None => {
+                            self.shared.diagnostic(
+                                Some(INIT_OWNER),
+                                format!("cannot import extension specs from '{import}': {err}"),
+                            );
+                            return;
+                        }
+                    }
+                }
+            };
+            let resolved = std::fs::canonicalize(&candidate).unwrap_or_else(|_| candidate.clone());
+            (
+                candidate.display().to_string(),
+                text,
+                format!("@{}", resolved.display()),
+                candidate
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| base_dir.to_path_buf()),
+            )
+        };
+        if !self.visited.insert(key) {
+            self.shared.diagnostic(
+                Some(INIT_OWNER),
+                format!("cyclic extension spec import '{import}' skipped"),
+            );
+            return;
+        }
+        match self
+            .lua
+            .load(&source)
+            .set_name(name)
+            .set_environment(self.init_env.clone())
+            .call::<Value>(())
+        {
+            Ok(value) => self.process_value(&value, &dir, depth + 1),
+            Err(err) => self.shared.diagnostic(
+                Some(INIT_OWNER),
+                format!("importing extension specs from '{import}' failed: {err}"),
+            ),
         }
     }
 }
@@ -627,116 +694,22 @@ pub(super) fn order_by_needs(specs: Vec<Spec>, shared: &Shared) -> Vec<Spec> {
         .collect()
 }
 
-fn process_import(
-    lua: &Lua,
-    import: &str,
-    base_dir: &Path,
-    init_env: &Table,
-    bundled: &Arc<BTreeMap<String, String>>,
-    shared: &Shared,
-    specs: &mut Vec<Spec>,
-    depth: usize,
-    visited: &mut BTreeSet<String>,
-) {
-    let (key, source, name, dir) = if let Some(text) = bundled.get(import) {
-        (
-            format!("bundled:{import}"),
-            text.clone(),
-            import.to_string(),
-            base_dir.to_path_buf(),
-        )
-    } else {
-        let candidate = absolute_path(&if Path::new(import).is_absolute() {
-            PathBuf::from(import)
-        } else {
-            base_dir.join(import)
-        });
-        // `{ import = "plugins" }` resolves `plugins.lua` when no
-        // exact file exists.
-        let read_exact = std::fs::read_to_string(&candidate);
-        let (candidate, text) = match read_exact {
-            Ok(text) => (candidate, text),
-            Err(err) => {
-                let with_extension = candidate.with_extension("lua");
-                let fallback = if with_extension != candidate {
-                    std::fs::read_to_string(&with_extension)
-                        .ok()
-                        .map(|text| (with_extension, text))
-                } else {
-                    None
-                };
-                match fallback {
-                    Some(resolved) => resolved,
-                    None => {
-                        shared.diagnostic(
-                            Some(INIT_OWNER),
-                            format!("cannot import extension specs from '{import}': {err}"),
-                        );
-                        return;
-                    }
-                }
-            }
-        };
-        let resolved = std::fs::canonicalize(&candidate).unwrap_or_else(|_| candidate.clone());
-        (
-            candidate.display().to_string(),
-            text,
-            format!("@{}", resolved.display()),
-            candidate
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| base_dir.to_path_buf()),
-        )
-    };
-    if !visited.insert(key) {
-        shared.diagnostic(
-            Some(INIT_OWNER),
-            format!("cyclic extension spec import '{import}' skipped"),
-        );
-        return;
-    }
-    match lua
-        .load(&source)
-        .set_name(name)
-        .set_environment(init_env.clone())
-        .call::<Value>(())
-    {
-        Ok(value) => process_spec_value(
-            lua,
-            &value,
-            &dir,
-            init_env,
-            bundled,
-            shared,
-            specs,
-            depth + 1,
-            visited,
-        ),
-        Err(err) => shared.diagnostic(
-            Some(INIT_OWNER),
-            format!("importing extension specs from '{import}' failed: {err}"),
-        ),
-    }
-}
-
 pub(super) fn expand_value(
     lua: &Lua,
     value: &Value,
     base_dir: &Path,
     init_env: &Table,
-    bundled: &Arc<BTreeMap<String, String>>,
+    bundled: &BTreeMap<String, String>,
     shared: &Shared,
     specs: &mut Vec<Spec>,
 ) {
-    process_spec_value(
+    SpecResolver {
         lua,
-        value,
-        base_dir,
         init_env,
         bundled,
         shared,
         specs,
-        0,
-        &mut BTreeSet::new(),
-    );
+        visited: BTreeSet::new(),
+    }
+    .process_value(value, base_dir, 0);
 }

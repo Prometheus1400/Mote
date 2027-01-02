@@ -361,14 +361,13 @@ async fn provider_startup_probe() {
     } else {
         Arc::new(FakeTokenRefresher::new())
     };
-    let env_fixture: Arc<dyn Fn(&str) -> Option<String> + Send + Sync> =
-        Arc::new(move |name: &str| {
-            if is_go && name == "OPENCODE_GO_API_KEY" {
-                Some(PROBE_GO_KEY.to_string())
-            } else {
-                None
-            }
-        });
+    let env_fixture = Arc::new(move |name: &str| {
+        if is_go && name == "OPENCODE_GO_API_KEY" {
+            Some(PROBE_GO_KEY.to_string())
+        } else {
+            None
+        }
+    });
     let transport = Arc::new(StrictTransport::new());
     let decoder = Arc::new(StrictDecoder::new());
     let anthropic_http: AnthropicHttpFactory = Arc::new(|_| {

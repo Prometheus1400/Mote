@@ -35,27 +35,29 @@ async fn look(name: &str) -> Arc<Loaded> {
     Arc::new(loaded)
 }
 
+struct BenchCall<'a> {
+    name: &'a str,
+    args: Value,
+    result: Option<(Status, &'a str)>,
+}
+
 /// The number of rows of one group.
-async fn draw(
-    loaded: &Loaded,
-    width: usize,
-    calls: &[(&str, Value, Option<(Status, &str)>)],
-) -> usize {
+async fn draw(loaded: &Loaded, width: usize, calls: &[BenchCall<'_>]) -> usize {
     let mut tracker = ToolGroupTracker::new(width);
     let mut made = Vec::new();
-    for (index, (name, args, _)) in calls.iter().enumerate() {
+    for (index, call) in calls.iter().enumerate() {
         let id = format!("c{index}");
         tracker.on_call(CallActivity {
             id: id.clone(),
-            name: name.to_string(),
+            name: call.name.to_string(),
             parent: None,
             state: CallState::Accepted,
             preview: None,
         });
         made.push(Call {
             id,
-            name: name.to_string(),
-            args: args.to_string(),
+            name: call.name.to_string(),
+            args: call.args.to_string(),
         });
     }
     tracker.feed_record(&Record {
@@ -71,8 +73,8 @@ async fn draw(
             metadata: None,
         }),
     });
-    for (index, (_, _, result)) in calls.iter().enumerate() {
-        if let Some((status, output)) = result {
+    for (index, call) in calls.iter().enumerate() {
+        if let Some((status, output)) = &call.result {
             tracker.feed_record(&Record {
                 pos: index as u64 + 2,
                 entry: Entry::Tool(Outcome::new(format!("c{index}"), status.clone(), *output)),
@@ -96,12 +98,10 @@ async fn cost_of_a_redraw() {
         let args = json!({"action": "start", "name": "web", "command": "npm run dev"});
         for tool in ["process", "unknown"] {
             let calls: Vec<_> = (0..10)
-                .map(|_| {
-                    (
-                        tool,
-                        args.clone(),
-                        Some((Status::Succeeded, output.as_str())),
-                    )
+                .map(|_| BenchCall {
+                    name: tool,
+                    args: args.clone(),
+                    result: Some((Status::Succeeded, output.as_str())),
                 })
                 .collect();
             let mut times = Vec::new();

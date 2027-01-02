@@ -9,7 +9,11 @@ use crate::terminal::frontend::session_port::SessionAppearance;
 /// The session that has been told. Nothing is said again until the context
 /// drops back under the mark.
 #[derive(Clone, Debug, Default)]
-pub(super) struct ContextNotice(Option<Option<SessionId>>);
+pub(super) enum ContextNotice {
+    #[default]
+    NotShown,
+    Shown(Option<SessionId>),
+}
 
 impl TerminalCore {
     /// Say once that the context passed [`FILLING_PERCENT`]. This waits until
@@ -28,13 +32,14 @@ impl TerminalCore {
             return Vec::new();
         };
         if percent < FILLING_PERCENT {
-            self.context_notice.0 = None;
+            self.context_notice = ContextNotice::NotShown;
             return Vec::new();
         }
-        if self.context_notice.0.as_ref() == Some(&self.session) {
+        if matches!(&self.context_notice, ContextNotice::Shown(session) if session == &self.session)
+        {
             return Vec::new();
         }
-        self.context_notice.0 = Some(self.session.clone());
+        self.context_notice = ContextNotice::Shown(self.session.clone());
         self.notice(Notice::mote(
             format!(
                 "context {percent}% full ({} of {}) · /compact shortens it, /new starts fresh",
@@ -101,6 +106,18 @@ mod tests {
         assert!(says(&mut core, Some(85_000), 100_000));
         // Another session is told for itself.
         core.on_attached(snapshot("b"));
+        assert!(says(&mut core, Some(85_000), 100_000));
+    }
+
+    #[test]
+    fn speaks_once_for_a_session_without_an_id() {
+        let mut core = TerminalCore::new(80, 24);
+        let mut anonymous = snapshot("a");
+        anonymous.session = None;
+        core.on_attached(anonymous);
+        assert!(says(&mut core, Some(80_000), 100_000));
+        assert!(!says(&mut core, Some(85_000), 100_000));
+        assert!(!says(&mut core, Some(79_999), 100_000));
         assert!(says(&mut core, Some(85_000), 100_000));
     }
 

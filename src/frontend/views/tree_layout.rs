@@ -18,6 +18,18 @@ pub(super) struct Interpreted {
     pub(super) selected: Option<String>,
 }
 
+struct LayoutBounds {
+    width: usize,
+    max_height: Option<usize>,
+}
+
+impl LayoutBounds {
+    fn rows_left(&self, out: &Interpreted) -> usize {
+        self.max_height
+            .map_or(usize::MAX, |cap| cap.saturating_sub(out.rows.len()))
+    }
+}
+
 fn action_name(value: &JsonValue) -> Option<String> {
     match value {
         JsonValue::String(text) => Some(text.clone()),
@@ -33,16 +45,11 @@ pub(super) fn interpret(
     max_height: Option<usize>,
 ) -> anyhow::Result<Interpreted> {
     let mut out = Interpreted::default();
-    walk(
-        tree,
-        None,
-        None,
-        false,
-        key,
-        width.max(1),
+    let bounds = LayoutBounds {
+        width: width.max(1),
         max_height,
-        &mut out,
-    )?;
+    };
+    walk(tree, None, None, false, key, &bounds, &mut out)?;
     out.targets.sort_by_key(|target| target.row);
     out.selected = out.selected.filter(|selected| {
         out.targets
@@ -52,25 +59,20 @@ pub(super) fn interpret(
     Ok(out)
 }
 
-fn row_capacity(max_height: Option<usize>, out: &Interpreted) -> usize {
-    max_height.map_or(usize::MAX, |cap| cap.saturating_sub(out.rows.len()))
-}
-
 fn emit_line(
     text: &str,
     styled: Option<StyledLine>,
-    width: usize,
-    max_height: Option<usize>,
+    bounds: &LayoutBounds,
     capture_label: bool,
     out: &mut Interpreted,
 ) {
-    let remaining = row_capacity(max_height, out);
+    let remaining = bounds.rows_left(out);
     if remaining == 0 {
         return;
     }
     match styled {
         Some(line) => {
-            for (index, row) in wrap_styled_line_capped(&line, width, remaining)
+            for (index, row) in wrap_styled_line_capped(&line, bounds.width, remaining)
                 .into_iter()
                 .enumerate()
             {
@@ -81,7 +83,7 @@ fn emit_line(
             }
         }
         None => {
-            for (index, row) in wrap_line_capped(text, width, remaining)
+            for (index, row) in wrap_line_capped(text, bounds.width, remaining)
                 .into_iter()
                 .enumerate()
             {
@@ -100,27 +102,19 @@ fn walk(
     parent_id: Option<&str>,
     has_target_ancestor: bool,
     key: &ViewKey,
-    width: usize,
-    max_height: Option<usize>,
+    bounds: &LayoutBounds,
     out: &mut Interpreted,
 ) -> anyhow::Result<()> {
     match value {
         JsonValue::Null | JsonValue::Bool(_) => {}
         JsonValue::Number(number) => {
-            if row_capacity(max_height, out) > 0 {
-                emit_line(
-                    &number.to_string(),
-                    None,
-                    width,
-                    max_height,
-                    has_target_ancestor,
-                    out,
-                );
+            if bounds.rows_left(out) > 0 {
+                emit_line(&number.to_string(), None, bounds, has_target_ancestor, out);
             }
         }
         JsonValue::String(text) => {
             for line in text.split('\n') {
-                emit_line(line, None, width, max_height, has_target_ancestor, out);
+                emit_line(line, None, bounds, has_target_ancestor, out);
             }
         }
         JsonValue::Array(items) => {
@@ -131,8 +125,7 @@ fn walk(
                     parent_id,
                     has_target_ancestor,
                     key,
-                    width,
-                    max_height,
+                    bounds,
                     out,
                 )?;
             }
@@ -151,10 +144,10 @@ fn walk(
             let start = out.rows.len();
 
             if let Some(spans) = list_field(object, "spans")? {
-                if row_capacity(max_height, out) > 0 {
+                if bounds.rows_left(out) > 0 {
                     let styled = finish_styled_line(object, parse_styled_line_spans(spans)?);
                     let label = styled.plain_text();
-                    emit_line(&label, Some(styled), width, max_height, capture_label, out);
+                    emit_line(&label, Some(styled), bounds, capture_label, out);
                     if let Some(id) = own_id
                         && out.rows.len() > start
                     {
@@ -174,10 +167,10 @@ fn walk(
             }
 
             if kind == "blank" {
-                emit_line("", None, width, max_height, capture_label, out);
+                emit_line("", None, bounds, capture_label, out);
             }
             if let Some(label) = object_str(object, "text")
-                && row_capacity(max_height, out) > 0
+                && bounds.rows_left(out) > 0
             {
                 let mut line = label.to_string();
                 if let Some(status) = object_str(object, "status")
@@ -188,7 +181,7 @@ fn walk(
                 }
                 let label_style = styled_label(object, &line);
                 for part in label.split('\n') {
-                    if row_capacity(max_height, out) == 0 {
+                    if bounds.rows_left(out) == 0 {
                         break;
                     }
                     let plain = if part == label { &line } else { part };
@@ -197,7 +190,7 @@ fn walk(
                     } else {
                         styled_label(object, part)
                     };
-                    emit_line(plain, styled, width, max_height, capture_label, out);
+                    emit_line(plain, styled, bounds, capture_label, out);
                 }
             }
             if let Some(lines) = list_field(object, "lines")? {
@@ -208,8 +201,7 @@ fn walk(
                         child_parent,
                         capture_label,
                         key,
-                        width,
-                        max_height,
+                        bounds,
                         out,
                     )?;
                 }
@@ -219,17 +211,10 @@ fn walk(
             {
                 match field_value {
                     JsonValue::String(text) => {
-                        emit_line(text, None, width, max_height, capture_label, out);
+                        emit_line(text, None, bounds, capture_label, out);
                     }
-                    JsonValue::Number(number) if row_capacity(max_height, out) > 0 => {
-                        emit_line(
-                            &number.to_string(),
-                            None,
-                            width,
-                            max_height,
-                            capture_label,
-                            out,
-                        );
+                    JsonValue::Number(number) if bounds.rows_left(out) > 0 => {
+                        emit_line(&number.to_string(), None, bounds, capture_label, out);
                     }
                     _ => {}
                 }

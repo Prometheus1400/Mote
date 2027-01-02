@@ -68,6 +68,10 @@ pub struct RuntimeDeps {
     pub discovery: Arc<dyn ModelDiscovery>,
     pub sign_out: Arc<dyn AccountSignOut>,
     pub refresher: Arc<dyn TokenRefresher>,
+    #[expect(
+        clippy::type_complexity,
+        reason = "the runtime accepts an environment lookup closure without exporting the catalog's internal alias"
+    )]
     pub env: Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
     pub client: ClientDeps,
     /// Endpoints from the user's `connections.json`.

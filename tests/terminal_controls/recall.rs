@@ -10,8 +10,8 @@ use mote::terminal::frontend::composer::KeyStroke;
 use mote::terminal::{InputEvent, SessionPort as _};
 
 use super::picker::{
-    finish_terminal, latest_live_contains, prompt_events, start_terminal, trace_contains,
-    typed_events, wait_for,
+    RunningTerminal, finish_terminal, latest_live_contains, prompt_events, start_terminal,
+    trace_contains, typed_events, wait_for,
 };
 use super::{Fixture, QueueModel, Resolver, jsonl, turn_ok, within};
 
@@ -77,7 +77,11 @@ async fn up_recalls_prompts_of_this_directory_after_a_restart() {
         let model = QueueModel::new();
         model.reply("answer", vec![]);
         let hl = open(&fx, store, &fx.work, model.clone()).await;
-        let (input, trace, handle) = start_terminal(&hl);
+        let RunningTerminal {
+            input,
+            trace,
+            handle,
+        } = start_terminal(&hl);
         let live = |needle: &'static str| latest_live_contains(&trace, needle);
 
         typed_events("half a draft")
@@ -143,7 +147,11 @@ async fn ctrl_r_searches_and_never_sends() {
 
     let model = QueueModel::new();
     let hl = open(&fx, "sqlite", &fx.work, model.clone()).await;
-    let (input, trace, handle) = start_terminal(&hl);
+    let RunningTerminal {
+        input,
+        trace,
+        handle,
+    } = start_terminal(&hl);
     let send = |events: Vec<InputEvent>| events.into_iter().for_each(|event| input.push(event));
     let live = |needle: &str| latest_live_contains(&trace, needle);
 
@@ -176,7 +184,11 @@ async fn commands_are_recalled_without_the_menu_taking_the_next_up() {
     let fx = Fixture::new();
     let no_model = QueueModel::new();
     let hl = open(&fx, "sqlite", &fx.work, no_model.clone()).await;
-    let (input, trace, handle) = start_terminal(&hl);
+    let RunningTerminal {
+        input,
+        trace,
+        handle,
+    } = start_terminal(&hl);
     let send = |events: Vec<InputEvent>| events.into_iter().for_each(|event| input.push(event));
     let live = |needle: &str| latest_live_contains(&trace, needle);
 
@@ -214,7 +226,11 @@ end }"#,
     let no_model = QueueModel::new();
     let hl = fx.headless(no_model.clone(), Some(init));
     within(hl.create("s1")).await.unwrap();
-    let (input, trace, handle) = start_terminal(&hl);
+    let RunningTerminal {
+        input,
+        trace,
+        handle,
+    } = start_terminal(&hl);
     let live = |needle: &str| latest_live_contains(&trace, needle);
 
     input.push(key("ctrl+r"));

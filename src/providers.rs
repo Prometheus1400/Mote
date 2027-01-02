@@ -1180,14 +1180,20 @@ mod tests {
             .with_credential("conn-1", Credential::api_key("conn-1", "sk-test-secret"))
     }
 
-    fn collect() -> (Arc<Mutex<Vec<Preview>>>, Arc<dyn Fn(Preview) + Send + Sync>) {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let sink = {
-            let seen = Arc::clone(&seen);
-            Arc::new(move |preview| seen.lock().unwrap().push(preview))
-                as Arc<dyn Fn(Preview) + Send + Sync>
-        };
-        (seen, sink)
+    pub(super) struct PreviewCapture {
+        pub(super) seen: Arc<Mutex<Vec<Preview>>>,
+        pub(super) emit: Arc<dyn Fn(Preview) + Send + Sync>,
+    }
+
+    impl PreviewCapture {
+        pub(super) fn new() -> Self {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let emit = {
+                let seen = Arc::clone(&seen);
+                Arc::new(move |preview| seen.lock().unwrap().push(preview))
+            };
+            Self { seen, emit }
+        }
     }
 
     #[tokio::test]
@@ -1201,7 +1207,10 @@ mod tests {
             &[b"ok\n"],
         ));
         let (client, _catalog) = make_client(transport.clone(), key_credentials());
-        let (_previews, emit) = collect();
+        let PreviewCapture {
+            seen: _previews,
+            emit,
+        } = PreviewCapture::new();
         let mut request = step_request();
         request.effort = crate::effort::ResolvedEffort {
             requested: crate::effort::EffortChoice::Level(crate::effort::EffortLevel::High),
@@ -1229,7 +1238,10 @@ mod tests {
             &[b"hel", b"lo\n"],
         ));
         let (client, catalog) = make_client(transport.clone(), key_credentials());
-        let (previews, emit) = collect();
+        let PreviewCapture {
+            seen: previews,
+            emit,
+        } = PreviewCapture::new();
 
         let reply = client
             .attempt(Arc::new(step_request()), CancelToken::new(), emit)
@@ -1302,7 +1314,7 @@ mod tests {
         request.effort.requested =
             crate::effort::EffortChoice::Level(crate::effort::EffortLevel::High);
         let expected = request.effort.clone();
-        let (_, emit) = collect();
+        let emit = PreviewCapture::new().emit;
         let reply = client
             .attempt(Arc::new(request), CancelToken::new(), emit)
             .await
@@ -1324,7 +1336,7 @@ mod tests {
             &[b"partial"],
         ));
         let (client, _) = make_client(transport.clone(), key_credentials());
-        let (_, emit) = collect();
+        let emit = PreviewCapture::new().emit;
 
         let error = client
             .attempt(Arc::new(step_request()), CancelToken::new(), emit)
@@ -1350,7 +1362,7 @@ mod tests {
                 &chunks,
             ));
             let (client, _) = make_client(transport.clone(), key_credentials());
-            let (_, emit) = collect();
+            let emit = PreviewCapture::new().emit;
             let cancel = CancelToken::new();
 
             let outcome = client
@@ -1387,7 +1399,10 @@ mod tests {
                 transport,
                 decoder,
             );
-            let (previews, emit) = collect();
+            let PreviewCapture {
+                seen: previews,
+                emit,
+            } = PreviewCapture::new();
 
             let error = client
                 .attempt(Arc::new(step_request()), cancel, emit)
@@ -1440,7 +1455,7 @@ mod tests {
             b"fake-request",
         ));
         let (client, _) = make_client(transport.clone(), key_credentials());
-        let (_, emit) = collect();
+        let emit = PreviewCapture::new().emit;
         let cancel = CancelToken::new();
 
         let client = Arc::new(client);
@@ -1488,7 +1503,7 @@ mod tests {
             },
         });
         let (client, _) = make_client(transport.clone(), key_credentials());
-        let (_, emit) = collect();
+        let emit = PreviewCapture::new().emit;
 
         let error = tokio::time::timeout(
             Duration::from_secs(10),
@@ -1518,7 +1533,7 @@ mod tests {
             },
         });
         let (client, _) = make_client(transport.clone(), key_credentials());
-        let (_, emit) = collect();
+        let emit = PreviewCapture::new().emit;
         let cancel = CancelToken::new();
 
         let client = Arc::new(client);
@@ -1564,7 +1579,7 @@ mod tests {
             },
         );
         let (client, _) = make_client(transport.clone(), credentials);
-        let (_, emit) = collect();
+        let emit = PreviewCapture::new().emit;
 
         let error = client
             .attempt(Arc::new(step_request()), CancelToken::new(), emit)
@@ -1590,7 +1605,7 @@ mod tests {
             &[b"usage_limit exceeded sk-secret-xyz"],
         ));
         let (client, _) = make_client(transport.clone(), key_credentials());
-        let (_, emit) = collect();
+        let emit = PreviewCapture::new().emit;
 
         let error = client
             .attempt(Arc::new(step_request()), CancelToken::new(), emit)
@@ -1625,7 +1640,7 @@ mod tests {
                 },
             });
             let (client, _) = make_client(transport.clone(), key_credentials());
-            let (_, emit) = collect();
+            let emit = PreviewCapture::new().emit;
             let error = client
                 .attempt(Arc::new(step_request()), CancelToken::new(), emit)
                 .await
@@ -1640,7 +1655,7 @@ mod tests {
     async fn unknown_address_fails_without_sending() {
         let transport = Arc::new(FixtureTransport::new());
         let (client, _) = make_client(transport.clone(), key_credentials());
-        let (_, emit) = collect();
+        let emit = PreviewCapture::new().emit;
 
         let mut wrong_connection = step_request();
         wrong_connection.connection = "conn-9".to_string();
@@ -1738,7 +1753,7 @@ mod tests {
             transport.clone(),
             Arc::new(FakeDecoder),
         );
-        let (_, emit) = collect();
+        let emit = PreviewCapture::new().emit;
 
         client
             .attempt(Arc::new(step_request()), CancelToken::new(), emit)
@@ -1768,7 +1783,7 @@ mod tests {
         // Unexpected request: fails the attempt and check().
         let transport = Arc::new(FixtureTransport::new());
         let (client, _) = make_client(transport.clone(), key_credentials());
-        let (_, emit) = collect();
+        let emit = PreviewCapture::new().emit;
         let error = client
             .attempt(Arc::new(step_request()), CancelToken::new(), emit)
             .await
@@ -1805,7 +1820,7 @@ mod tests {
             b"other-body",
         ));
         let (client, _) = make_client(transport.clone(), key_credentials());
-        let (_, emit) = collect();
+        let emit = PreviewCapture::new().emit;
         let error = client
             .attempt(Arc::new(step_request()), CancelToken::new(), emit)
             .await
@@ -1851,7 +1866,7 @@ mod tests {
             transport.clone(),
             Arc::new(FakeDecoder),
         );
-        let (_, emit) = collect();
+        let emit = PreviewCapture::new().emit;
         let mut req = step_request();
         req.model = "gpt-second".to_string();
         let reply = client
@@ -1888,7 +1903,7 @@ mod tests {
             transport.clone(),
             Arc::new(FakeDecoder),
         );
-        let (_, emit) = collect();
+        let emit = PreviewCapture::new().emit;
         let error = client
             .attempt(Arc::new(step_request()), CancelToken::new(), emit)
             .await
@@ -1918,7 +1933,7 @@ mod tests {
             transport.clone(),
             Arc::new(FakeDecoder),
         );
-        let (_, emit) = collect();
+        let emit = PreviewCapture::new().emit;
         let error = client
             .attempt(Arc::new(step_request()), CancelToken::new(), emit)
             .await
@@ -1960,7 +1975,7 @@ mod tests {
             transport.clone(),
             Arc::new(BadEncodeDecoder),
         );
-        let (_, emit) = collect();
+        let emit = PreviewCapture::new().emit;
         let error = client
             .attempt(Arc::new(step_request()), CancelToken::new(), emit)
             .await
