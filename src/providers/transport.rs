@@ -611,12 +611,8 @@ pub(crate) fn is_silence(error: &reqwest::Error) -> bool {
 /// Flatten a reqwest failure to a safe classification. The underlying
 /// error (which may embed URLs or hyper details) is never propagated:
 /// only a stable code and a generic message leave this module.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "The transport uses this directly in map_err to replace owned request and body errors with safe classifications"
-)]
-fn classify_http_error(error: reqwest::Error) -> TransportError {
-    if is_silence(&error) {
+fn classify_http_error(error: &reqwest::Error) -> TransportError {
+    if is_silence(error) {
         TransportError::transient(READ_TIMEOUT_CODE, "the server stopped responding")
     } else if error.is_timeout()
         || error.is_connect()
@@ -705,7 +701,7 @@ impl Transport for ReqwestTransport {
             let response = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Err(TransportError::Cancelled),
-                result = sending => result.map_err(classify_http_error)?,
+                result = sending => result.map_err(|error| classify_http_error(&error))?,
             };
             let status = response.status().as_u16();
             // Retain only nonsensitive diagnostic headers; values that
@@ -730,7 +726,7 @@ impl Transport for ReqwestTransport {
                 Box::pin(response.bytes_stream().map(|result| {
                     result
                         .map(|bytes| bytes.to_vec())
-                        .map_err(classify_http_error)
+                        .map_err(|error| classify_http_error(&error))
                 })),
                 cancel,
             );
@@ -793,14 +789,14 @@ mod tests {
 
         let silent = silent_server("");
         let error = client.get(format!("http://{silent}/")).send().await;
-        let error = classify_http_error(error.expect_err("no headers came"));
+        let error = classify_http_error(&error.expect_err("no headers came"));
         assert_eq!(code(error).as_deref(), Some(READ_TIMEOUT_CODE));
 
         let stalled =
             silent_server("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n2\r\nhi\r\n");
         let response = client.get(format!("http://{stalled}/")).send().await;
         let error = response.expect("headers came").bytes().await;
-        let error = classify_http_error(error.expect_err("the body stopped"));
+        let error = classify_http_error(&error.expect_err("the body stopped"));
         assert_eq!(code(error).as_deref(), Some(READ_TIMEOUT_CODE));
 
         // The TLS handshake is part of connecting, and is never answered.
@@ -815,7 +811,7 @@ mod tests {
             .await;
         let error = error.expect_err("no handshake came");
         assert!(error.is_timeout(), "{error:?}");
-        let error = classify_http_error(error);
+        let error = classify_http_error(&error);
         assert_eq!(code(error).as_deref(), Some("http_transient"));
     }
 

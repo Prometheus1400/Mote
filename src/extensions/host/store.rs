@@ -121,7 +121,10 @@ end"#,
                     async move {
                         let services = services_or_err(&c.shared, &lua)?;
                         let store = store_io(&services)?;
-                        let files = store.list(Path::new(&path)).await.map_err(fault_err)?;
+                        let files = store
+                            .list(Path::new(&path))
+                            .await
+                            .map_err(|fault| fault_err(&fault))?;
                         json_to_lua(&lua, &serde_json::to_value(&files).unwrap_or(json!([])))
                     }
                 })?,
@@ -136,7 +139,10 @@ end"#,
                     async move {
                         let services = services_or_err(&c.shared, &lua)?;
                         let store = store_io(&services)?;
-                        let handle = store.open(PathBuf::from(path)).await.map_err(fault_err)?;
+                        let handle = store
+                            .open(PathBuf::from(path))
+                            .await
+                            .map_err(|fault| fault_err(&fault))?;
                         Ok(Value::Integer(handle.0 as i64))
                     }
                 })?,
@@ -154,7 +160,7 @@ end"#,
                         let handle = store
                             .create_exclusive(Path::new(&path))
                             .await
-                            .map_err(fault_err)?;
+                            .map_err(|fault| fault_err(&fault))?;
                         Ok(Value::Integer(handle.0 as i64))
                     }
                 })?,
@@ -173,7 +179,7 @@ end"#,
                             let bytes = store
                                 .read_at(StoreHandle(handle), offset, len)
                                 .await
-                                .map_err(fault_err)?;
+                                .map_err(|fault| fault_err(&fault))?;
                             Ok(Value::String(lua.create_string(&bytes)?))
                         }
                     },
@@ -193,7 +199,7 @@ end"#,
                             let confirmed = store
                                 .append(StoreHandle(handle), expected, bytes.as_bytes().to_vec())
                                 .await
-                                .map_err(fault_err)?;
+                                .map_err(|fault| fault_err(&fault))?;
                             Ok(confirmed
                                 .map(|len| Value::Integer(len as i64))
                                 .unwrap_or(Value::Nil))
@@ -211,7 +217,10 @@ end"#,
                     async move {
                         let services = services_or_err(&c.shared, &lua)?;
                         let store = store_io(&services)?;
-                        let len = store.len(StoreHandle(handle)).await.map_err(fault_err)?;
+                        let len = store
+                            .len(StoreHandle(handle))
+                            .await
+                            .map_err(|fault| fault_err(&fault))?;
                         Ok(Value::Integer(len as i64))
                     }
                 })?,
@@ -226,7 +235,10 @@ end"#,
                     async move {
                         let services = services_or_err(&c.shared, &lua)?;
                         let store = store_io(&services)?;
-                        store.close(StoreHandle(handle)).await.map_err(fault_err)?;
+                        store
+                            .close(StoreHandle(handle))
+                            .await
+                            .map_err(|fault| fault_err(&fault))?;
                         Ok(Value::Boolean(true))
                     }
                 })?,

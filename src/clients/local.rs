@@ -1429,7 +1429,7 @@ impl LocalCore {
         let session = Arc::new(session::start_backend(
             backend as Arc<dyn SessionBackend>,
             id.to_string(),
-            opened,
+            &opened,
             Arc::clone(&self.cfg.observe),
             Some(crate::extensions::turn_events::hook(&loaded)),
         ));
@@ -2324,7 +2324,7 @@ impl LocalCore {
             after_assistant: Some(after_assistant),
             after_outcome: Some(after_outcome),
             completion_check,
-            reply_filter: crate::extensions::reply_filter::LuaReplyFilter::new(
+            reply_filter: crate::extensions::reply_filter::LuaReplyFilter::build(
                 loaded.host.clone(),
                 loaded.reply_filters(),
                 Arc::clone(&report),

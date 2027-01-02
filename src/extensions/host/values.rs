@@ -73,7 +73,7 @@ fn lua_to_json_depth(value: &Value, depth: usize) -> anyhow::Result<JsonValue> {
         Value::String(text) => text
             .to_str()
             .map(|text| JsonValue::String(text.to_string()))
-            .map_err(lua_error),
+            .map_err(|error| lua_error(&error)),
         Value::Table(table) => {
             if is_null_sentinel(table) {
                 Ok(JsonValue::Null)
@@ -91,7 +91,7 @@ fn lua_to_json_depth(value: &Value, depth: usize) -> anyhow::Result<JsonValue> {
 fn table_to_json(table: &Table, depth: usize) -> anyhow::Result<JsonValue> {
     let mut pairs: Vec<(Value, Value)> = Vec::new();
     for pair in table.pairs::<Value, Value>() {
-        pairs.push(pair.map_err(lua_error)?);
+        pairs.push(pair.map_err(|error| lua_error(&error))?);
     }
     let marked = is_marked_array(table);
     let array_like = marked
@@ -119,7 +119,7 @@ fn table_to_json(table: &Table, depth: usize) -> anyhow::Result<JsonValue> {
                 ),
                 other => anyhow::bail!(
                     "cannot convert to JSON: an array has the key {}",
-                    other.to_string().map_err(lua_error)?
+                    other.to_string().map_err(|error| lua_error(&error))?
                 ),
             }
         }
@@ -137,7 +137,10 @@ fn table_to_json(table: &Table, depth: usize) -> anyhow::Result<JsonValue> {
     let mut object = serde_json::Map::new();
     for (key, value) in pairs {
         let key = match &key {
-            Value::String(text) => text.to_str().map_err(lua_error)?.to_string(),
+            Value::String(text) => text
+                .to_str()
+                .map_err(|error| lua_error(&error))?
+                .to_string(),
             Value::Integer(n) => n.to_string(),
             Value::Number(n) => {
                 if n.fract() == 0.0 && *n <= i64::MAX as f64 && *n >= i64::MIN as f64 {
@@ -216,7 +219,7 @@ mod tests {
     }
 
     fn encoded(lua: &Lua, chunk: &str) -> anyhow::Result<String> {
-        let value: Value = lua.load(chunk).eval().map_err(lua_error)?;
+        let value: Value = lua.load(chunk).eval().map_err(|error| lua_error(&error))?;
         Ok(serde_json::to_string(&lua_to_json(&value)?)?)
     }
 

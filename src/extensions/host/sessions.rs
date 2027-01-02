@@ -42,18 +42,14 @@ fn failed(message: impl std::fmt::Display) -> mlua::Error {
     runtime_err(format!("mote.session: {message:#}"))
 }
 
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "Used directly with map_err to translate owned session faults into Lua failures"
-)]
-fn refused(fault: Fault) -> mlua::Error {
-    let text = match &fault {
+fn refused(fault: &Fault) -> mlua::Error {
+    let text = match fault {
         Fault::Busy => "a turn is already running".to_string(),
         Fault::StaleTurn => "no turn is running".to_string(),
         Fault::Invalid(message) => message.clone(),
         fault => fault.short_label(),
     };
-    fault_as(&fault, format!("mote.session: {text}"))
+    fault_as(fault, format!("mote.session: {text}"))
 }
 
 pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Result<()> {
@@ -127,12 +123,14 @@ async fn start(ctx: &Arc<PluginCtx>, lua: &Lua, spec: &Table) -> mlua::Result<Se
         directory,
     };
     let generation = ctx.generation_for(lua);
-    let program = (link.programs)(run).await.map_err(refused)?;
+    let program = (link.programs)(run)
+        .await
+        .map_err(|fault| refused(&fault))?;
 
     let (handle, host) = ctx.live_host().map_err(failed)?;
     let (current, retired) = host.generation_scope();
     if current != generation {
-        return Err(fault_err(Fault::Cancelled));
+        return Err(fault_err(&Fault::Cancelled));
     }
     let key = (
         ctx.owner.clone(),
@@ -261,7 +259,11 @@ impl mlua::UserData for SessionHandle {
         methods.add_async_method("prompt", |_, this, text: String| async move {
             let client = this.client.clone();
             drop(this);
-            match client.prompt(text.into()).await.map_err(refused)? {
+            match client
+                .prompt(text.into())
+                .await
+                .map_err(|fault| refused(&fault))?
+            {
                 ControlReply::Started(turn) => Ok(Some(turn)),
                 _ => Ok(None),
             }
@@ -269,24 +271,33 @@ impl mlua::UserData for SessionHandle {
         methods.add_async_method("follow_up", |_, this, text: String| async move {
             let client = this.client.clone();
             drop(this);
-            client.follow_up(text.into()).await.map_err(refused)?;
+            client
+                .follow_up(text.into())
+                .await
+                .map_err(|fault| refused(&fault))?;
             Ok(())
         });
         methods.add_async_method("steer", |_, this, text: String| async move {
             let client = this.client.clone();
             drop(this);
-            client.steer(text.into()).await.map_err(refused)?;
+            client
+                .steer(text.into())
+                .await
+                .map_err(|fault| refused(&fault))?;
             Ok(())
         });
         methods.add_async_method("interrupt", |_, this, ()| async move {
             let client = this.client.clone();
             drop(this);
-            client.interrupt().await.map_err(refused)
+            client.interrupt().await.map_err(|fault| refused(&fault))
         });
         methods.add_async_method("read", |lua, this, (first, last): (Pos, Pos)| async move {
             let client = this.client.clone();
             drop(this);
-            let records = client.read(first, last).await.map_err(refused)?;
+            let records = client
+                .read(first, last)
+                .await
+                .map_err(|fault| refused(&fault))?;
             json_to_lua(&lua, &json!(records))
         });
         methods.add_async_method("wait", |lua, this, timeout: Option<f64>| async move {
