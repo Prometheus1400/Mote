@@ -69,6 +69,11 @@ unused_result_ok = "warn"
 fallible_impl_from = "warn"
 debug_assert_with_mut_call = "warn"
 path_buf_push_overwrite = "warn"
+# Every `unsafe` block says why it is sound. An exception to a lint is an
+# `expect` with a reason, on the item that needs it.
+undocumented_unsafe_blocks = "warn"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
 
 [[test]]
 name = "agent"

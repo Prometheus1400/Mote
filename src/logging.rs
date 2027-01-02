@@ -1225,6 +1225,8 @@ mod tests {
             .unwrap();
         let _ = io::stdout().flush();
         let _ = io::stderr().flush();
+        // SAFETY: both files stay open across the calls, and `dup2` takes no
+        // pointers.
         unsafe {
             libc::dup2(stdout.as_raw_fd(), 1);
             libc::dup2(stderr.as_raw_fd(), 2);

@@ -7,50 +7,80 @@
 
 // Helpers, once for the whole suite. No suite uses all of each.
 #[path = "../support/anthropic.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod anthropic;
 #[path = "../support/fixture_provider.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod fixture_provider;
 #[path = "../support/jsonl.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod jsonl;
 #[path = "../support/listener.rs"]
 mod listener;
 #[path = "../support/mcp.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod mcp;
 #[path = "../support/plugin_session.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod plugin_session;
 #[path = "../support/prepare.rs"]
-#[allow(dead_code)]
 mod prepare;
 #[path = "../support/program.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod program;
 #[path = "../support/pty.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod pty;
 #[path = "../support/quote.rs"]
 mod quote;
 #[path = "../support/rex.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod rex;
 #[path = "../support/runner.rs"]
-#[allow(dead_code)]
 mod runner;
 #[path = "../support/scripted.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod scripted;
 #[path = "../support/seeded_store.rs"]
-#[allow(dead_code)]
 mod seeded_store;
 #[path = "../support/transport.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod transport;
 #[path = "../support/wait.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod wait;
 
 #[path = "../background_work.rs"]

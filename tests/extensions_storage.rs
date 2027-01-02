@@ -4,7 +4,11 @@
 //! saves are held/failed through a real Lua store plugin, and every
 //! wait is an explicit barrier with a deadlock guard — no sleeps.
 
-#[allow(dead_code, unused_imports)]
+#[expect(
+    dead_code,
+    unused_imports,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod support;
 
 use mote::headless::PreparedRoute;

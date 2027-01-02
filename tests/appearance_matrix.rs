@@ -30,7 +30,10 @@ use mote::terminal::{
     run_terminal_with_theme, tokens,
 };
 
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 #[path = "terminal_appearance/fixtures.rs"]
 mod fixtures;
 use fixtures::{SnapshotCell, snapshot_cells};

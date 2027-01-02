@@ -17,7 +17,7 @@ use mote::headless::ProviderActions;
 use mote::providers::auth::{
     AccountRecord, AccountSignOut, AccountSource, AuthFailure, ModelDiscovery, TokenRefresher,
 };
-use mote::providers::catalog::management::{CATALOG_CACHE_FILE, ModelKey};
+use mote::providers::catalog::management::{CATALOG_CACHE_FILE, ModelKey, SettingsError};
 use mote::providers::endpoints::Endpoints;
 use mote::providers::openai::OpenAiDecoder;
 use mote::providers::opencode_go::{
@@ -31,11 +31,29 @@ use tempfile::TempDir;
 use tokio::sync::watch;
 
 #[path = "../src/launcher.rs"]
+#[expect(dead_code, reason = "this suite uses part of the binary's launcher")]
 mod launcher;
 use launcher::runtime::{BrowserLogin, Runtime, RuntimeDeps};
 
 const CHATGPT: &str = "chatgpt";
 const API_KEY: &str = "api-key";
+
+/// A runtime whose settings, accounts and cache all live under `root`.
+fn open_at(
+    root: PathBuf,
+    conversation: String,
+    headless: bool,
+    deps: RuntimeDeps,
+) -> Result<Arc<Runtime>, SettingsError> {
+    Runtime::open_paths(
+        root.clone(),
+        root.clone(),
+        root,
+        conversation,
+        headless,
+        deps,
+    )
+}
 
 async fn within<F: std::future::Future>(future: F) -> Result<F::Output, ()> {
     tokio::time::timeout(Duration::from_secs(15), future)
@@ -333,7 +351,7 @@ fn open_runtime(
     transport: Arc<TestTransport>,
     env: Arc<Mutex<HashMap<String, String>>>,
 ) -> Arc<Runtime> {
-    Runtime::open(
+    open_at(
         store,
         conversation.to_string(),
         headless,
@@ -547,7 +565,7 @@ fn open_go_runtime_with_http(
     anthropic_http: launcher::runtime::AnthropicHttpFactory,
 ) -> Arc<Runtime> {
     let auth = FakeAuth::new(Vec::new());
-    Runtime::open(
+    open_at(
         root.join("store"),
         "ses_before_open".to_string(),
         false,
@@ -1101,7 +1119,7 @@ async fn routes_take_the_size_of_their_model_and_the_users_override() {
         )
         .unwrap();
         let transport = TestTransport::new();
-        let runtime = Runtime::open(
+        let runtime = open_at(
             root.path().join("store"),
             "sizes".to_string(),
             headless,
@@ -1153,7 +1171,7 @@ fn explicit_refresh_sees_changed_upstream_and_coalesces_concurrent_refresh() {
         let env = Arc::new(Mutex::new(HashMap::<String, String>::new()));
         let root = TempDir::new().unwrap();
         let store = root.path().join("store");
-        let runtime = Runtime::open(
+        let runtime = open_at(
             store,
             "conv-refresh".to_string(),
             true,
@@ -1258,7 +1276,7 @@ fn login_secret_masked_logout_env_warning_and_revoked_routes_fail_closed() {
         let env = Arc::new(Mutex::new(HashMap::<String, String>::new()));
         let root = TempDir::new().unwrap();
         let store = root.path().join("store");
-        let runtime = Runtime::open(
+        let runtime = open_at(
             store.clone(),
             "conv-login".to_string(),
             true,
@@ -1372,7 +1390,7 @@ fn logout_cancels_account_scope_and_keeps_other_account() {
         let transport = TestTransport::new();
         let env = Arc::new(Mutex::new(HashMap::<String, String>::new()));
         let root = TempDir::new().unwrap();
-        let runtime = Runtime::open(
+        let runtime = open_at(
             root.path().join("store"),
             "conv-accounts".to_string(),
             true,
@@ -1533,7 +1551,7 @@ fn targeted_logout_surfaces_sign_out_failure_without_claiming_success() {
 }
 
 #[test]
-fn launch_key_uses_explicit_route_then_saved_default_and_fails_closed_when_logged_out() {
+fn the_saved_default_survives_a_restart_and_a_logged_out_route_fails_closed() {
     block_on(async {
         let auth = FakeAuth::new(vec![AccountRecord::signed_in("acct-1")]);
         auth.set_discovery("acct-1", Ok(vec!["gpt-test".to_string()]));
@@ -1561,11 +1579,7 @@ fn launch_key_uses_explicit_route_then_saved_default_and_fails_closed_when_logge
         runtime.login(vec!["api-key".to_string()]).await.unwrap();
         runtime.submit_secret("sk-key".to_string()).await.unwrap();
         runtime.save_default(Some(&go_default)).unwrap();
-        assert_eq!(runtime.launch_key(None).unwrap(), Some(go_default.clone()));
-        assert_eq!(
-            runtime.launch_key(Some(explicit.clone())).unwrap(),
-            Some(explicit.clone())
-        );
+        assert_eq!(runtime.default_model().unwrap(), Some(go_default.clone()));
         let failure = runtime
             .logout(vec!["chatgpt".to_string(), "acct-1".to_string()])
             .await
@@ -1574,10 +1588,6 @@ fn launch_key_uses_explicit_route_then_saved_default_and_fails_closed_when_logge
         runtime.close().await;
 
         let restarted = make();
-        assert_eq!(
-            restarted.launch_key(None).unwrap(),
-            Some(go_default.clone())
-        );
         assert_eq!(restarted.default_model().unwrap(), Some(go_default));
         let error = restarted
             .prepare_route(&explicit)
@@ -1600,7 +1610,7 @@ fn merged_models_include_local_key_entries_and_all_go_models_only_with_key() {
         let transport = TestTransport::new();
         let env = Arc::new(Mutex::new(HashMap::<String, String>::new()));
         let root = TempDir::new().unwrap();
-        let runtime = Runtime::open(
+        let runtime = open_at(
             root.path().join("store"),
             "conv-merged".to_string(),
             true,
@@ -1663,7 +1673,7 @@ fn a_configured_endpoint_signs_in_answers_and_signs_out_like_a_built_in_one() {
             }"#,
         )
         .unwrap();
-        let runtime = Runtime::open(
+        let runtime = open_at(
             root.path().join("store"),
             "conv-endpoint".to_string(),
             true,
@@ -1756,7 +1766,7 @@ fn a_key_command_connection_ignores_stored_keys_and_needs_no_login() {
                 r#"{{"work": {{"api": "openai-chat", "base_url": "https://work.example/v1"{source}}}}}"#
             ))
             .unwrap();
-            Runtime::open(
+            open_at(
                 store.clone(),
                 "conv-key-command".to_string(),
                 true,
@@ -1856,7 +1866,7 @@ fn go_session_header_is_stable_across_restarts_and_unique_across_projects() {
         );
 
         let make = |conversation: String| {
-            Runtime::open(
+            open_at(
                 store.clone(),
                 conversation,
                 true,
@@ -1953,7 +1963,7 @@ fn fail_closed_errors_are_typed_and_never_dispatch_another_route() {
         let transport = TestTransport::new();
         let env = Arc::new(Mutex::new(HashMap::<String, String>::new()));
         let root = TempDir::new().unwrap();
-        let runtime = Runtime::open(
+        let runtime = open_at(
             root.path().join("store"),
             "conv-fail".to_string(),
             true,

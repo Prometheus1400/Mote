@@ -188,7 +188,10 @@ impl Drop for Scripted {
 
 impl QueueModel {
     /// Answers each queued reply in order and never blocks.
-    #[allow(clippy::new_ret_no_self)]
+    #[expect(
+        clippy::new_ret_no_self,
+        reason = "it returns the scripted session with its handles"
+    )]
     pub fn new() -> Scripted {
         Self::with_hold(Hold::None)
     }

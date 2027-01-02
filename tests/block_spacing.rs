@@ -203,7 +203,6 @@ struct Attempt {
     end: End,
 }
 
-#[allow(clippy::large_enum_variant)]
 enum End {
     Reply(Reply),
     Fail(Stop),

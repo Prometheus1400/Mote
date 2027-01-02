@@ -7,44 +7,52 @@
 
 // Helpers, once for the whole suite. No suite uses all of each.
 #[path = "../support/caret.rs"]
-#[allow(dead_code)]
 mod caret;
 #[path = "../support/color.rs"]
 mod color;
 #[path = "../support/escapes.rs"]
-#[allow(dead_code)]
 mod escapes;
 #[path = "../support/jsonl.rs"]
-#[allow(dead_code)]
 mod jsonl;
 #[path = "../support/measure.rs"]
-#[allow(dead_code)]
 mod measure;
 #[path = "../support/plugin_session.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod plugin_session;
 #[path = "../support/plugin_terminal.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod plugin_terminal;
 #[path = "../support/port.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod port;
 #[path = "../support/quote.rs"]
 mod quote;
 #[path = "../support/replay.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod replay;
 #[path = "../support/scripted.rs"]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "each suite uses its own part of the shared helpers"
+)]
 mod scripted;
 #[path = "../support/statuses.rs"]
-#[allow(dead_code)]
 mod statuses;
 #[path = "../support/wait.rs"]
-#[allow(dead_code)]
 mod wait;
 #[path = "../support/writer.rs"]
-#[allow(dead_code)]
 mod writer;
 
 #[path = "../action_conditions.rs"]

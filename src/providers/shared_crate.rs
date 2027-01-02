@@ -2057,8 +2057,14 @@ mod tests {
     // in production code); 6D integration tests include the same
     // file via #[path]. include! (not #[path] mod) because this
     // inline module's would-be directory does not exist on disk.
-    extern crate self as mote;
-    include!("../../tests/support/anthropic.rs");
+    #[expect(dead_code, reason = "the integration suites use the other fixtures")]
+    mod fixtures {
+        extern crate self as mote;
+        include!("../../tests/support/anthropic.rs");
+    }
+    use crate::contracts::{Limits, Status};
+    use fixtures::*;
+    use genai::chat::StreamChunk;
 
     const FRAGMENTED_CALLS_SSE: &str =
         include_str!("../../tests/data/responses/fragmented_calls.sse");

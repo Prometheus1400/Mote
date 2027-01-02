@@ -1840,6 +1840,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let pipe = dir.path().join("pipe");
         let c_pipe = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        // SAFETY: `c_pipe` is a NUL-terminated string that outlives the call.
         assert_eq!(unsafe { libc::mkfifo(c_pipe.as_ptr(), 0o600) }, 0);
         let tools = NativeTools::new(dir.path().to_path_buf());
         for (id, name, args) in [

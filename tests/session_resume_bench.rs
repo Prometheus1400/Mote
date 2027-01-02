@@ -1,6 +1,4 @@
 //! Ignored storage-only benchmark. See experiments/06-session-resume/README.md.
-#![allow(dead_code)]
-
 use std::{io::Write, path::Path, process::Command, sync::Arc, time::Instant};
 
 use mote::{

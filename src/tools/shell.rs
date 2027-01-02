@@ -1030,11 +1030,9 @@ impl Utf8Decoder {
                 }
                 Err(err) => {
                     let valid_up_to = err.valid_up_to();
-                    out.push_str(unsafe {
-                        // Prefix up to valid_up_to is valid UTF-8 by
-                        // the FromUtf8Error contract.
-                        std::str::from_utf8_unchecked(&rest[..valid_up_to])
-                    });
+                    // SAFETY: `from_utf8` found the bytes before `valid_up_to`
+                    // to be valid UTF-8.
+                    out.push_str(unsafe { std::str::from_utf8_unchecked(&rest[..valid_up_to]) });
                     match err.error_len() {
                         Some(len) => {
                             out.push('\u{fffd}');

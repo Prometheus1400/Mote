@@ -916,8 +916,9 @@ fn signal_actions() -> Vec<libc::sigaction> {
     STOP_SIGNALS
         .iter()
         .map(|&signal| {
-            // SAFETY: a null new action only reads the current disposition.
+            // SAFETY: `sigaction` is plain data, for which all zeroes is a value.
             let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+            // SAFETY: a null new action only reads the current one, into `action`.
             unsafe { libc::sigaction(signal, std::ptr::null(), &mut action) };
             action
         })

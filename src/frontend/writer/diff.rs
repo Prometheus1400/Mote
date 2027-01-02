@@ -45,7 +45,10 @@ pub(super) enum DrawCommand {
     ClearToEnd { x: u16, y: u16 },
 }
 
-#[allow(deprecated)]
+#[expect(
+    deprecated,
+    reason = "a widget may still set the deprecated `Cell::skip`"
+)]
 fn is_skip(cell: &Cell) -> bool {
     cell.diff_option == CellDiffOption::Skip
         || (cell.skip && cell.diff_option == CellDiffOption::None)
