@@ -733,16 +733,48 @@ pub struct Outcome {
     pub changed: bool,
 }
 
+/// What the words after `mote plugins` ask for, read before anything is touched.
+#[derive(Debug, PartialEq, Eq)]
+enum Action {
+    /// Only reads.
+    List,
+    Run(Operation),
+}
+
+/// A command that works on the checkouts.
+#[derive(Debug, PartialEq, Eq)]
+enum Operation {
+    Check,
+    Install,
+    Update { only: Option<String> },
+    Restore,
+    Clean,
+}
+
+impl Action {
+    /// The names are those of [`ACTIONS`]; only `update` takes a repository.
+    fn parse(words: &[&str]) -> anyhow::Result<Action> {
+        let operation = match words {
+            [] | ["list"] => return Ok(Action::List),
+            ["check"] => Operation::Check,
+            ["install"] => Operation::Install,
+            ["update"] => Operation::Update { only: None },
+            ["update", repo] => Operation::Update {
+                only: Some(repo.to_string()),
+            },
+            ["restore"] => Operation::Restore,
+            ["clean"] => Operation::Clean,
+            _ => anyhow::bail!("use list, check, install, update [REPO], restore or clean"),
+        };
+        Ok(Action::Run(operation))
+    }
+}
+
 /// Run `mote plugins ARGS` or `/plugins ARGS` for the repositories `init`
 /// names. An error means nothing was done.
 pub async fn command(args: &[String], init: &Path, paths: PluginPaths) -> anyhow::Result<Outcome> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (action, only) = match words.as_slice() {
-        [] => ("list", None),
-        ["update", repo] => ("update", Some(repo.to_string())),
-        [action] if ACTIONS.contains(action) => (*action, None),
-        _ => anyhow::bail!("use list, check, install, update [REPO], restore or clean"),
-    };
+    let action = Action::parse(&words)?;
     // An unreadable init would look like one that names nothing, and
     // `clean` would then delete every checkout.
     std::fs::read_to_string(init).with_context(|| format!("cannot read {}", init.display()))?;
@@ -752,40 +784,42 @@ pub async fn command(args: &[String], init: &Path, paths: PluginPaths) -> anyhow
         .map_err(|fault| {
             anyhow::anyhow!("cannot read plugins from {}: {fault:?}", init.display())
         })?;
-    if action == "list" {
-        let mut lines: Vec<String> = repos
-            .iter()
-            .map(|repo| format!("{}  {}", repo.name, repo.state()))
-            .collect();
-        if lines.is_empty() {
-            lines.push("init.lua names no plugin repositories".to_string());
+    let operation = match action {
+        Action::List => {
+            let mut lines: Vec<String> = repos
+                .iter()
+                .map(|repo| format!("{}  {}", repo.name, repo.state()))
+                .collect();
+            if lines.is_empty() {
+                lines.push("init.lua names no plugin repositories".to_string());
+            }
+            lines.extend(problems.iter().map(|p| format!("problem: {}", p.message)));
+            return Ok(Outcome {
+                text: lines.join("\n"),
+                failed: problems.len(),
+                changed: false,
+            });
         }
-        lines.extend(problems.iter().map(|p| format!("problem: {}", p.message)));
-        return Ok(Outcome {
-            text: lines.join("\n"),
-            failed: problems.len(),
-            changed: false,
-        });
-    }
-    if action == "clean" && !problems.is_empty() {
+        Action::Run(operation) => operation,
+    };
+    if operation == Operation::Clean && !problems.is_empty() {
         let lines: Vec<&str> = problems.iter().map(|p| p.message.as_str()).collect();
         anyhow::bail!(
             "init.lua has problems, so nothing was deleted:\n{}",
             lines.join("\n")
         );
     }
-    let action = action.to_string();
     let reports = tokio::task::spawn_blocking(move || {
         let manager = Manager {
             paths: &paths,
             repos: &repos,
         };
-        match action.as_str() {
-            "check" => manager.check(),
-            "install" => manager.install(),
-            "update" => manager.update(only.as_deref()),
-            "restore" => manager.restore(),
-            _ => manager.clean(),
+        match operation {
+            Operation::Check => manager.check(),
+            Operation::Install => manager.install(),
+            Operation::Update { only } => manager.update(only.as_deref()),
+            Operation::Restore => manager.restore(),
+            Operation::Clean => manager.clean(),
         }
     })
     .await??;
@@ -1880,5 +1914,60 @@ mod tests {
             assert!(Repo::git("a/b", Pin::Branch(pin.into()), Path::new("/data")).is_err());
         }
         assert!(Repo::git("a/b", Pin::Commit("main".into()), Path::new("/data")).is_err());
+    }
+
+    #[test]
+    fn every_listed_action_parses_and_the_usage_names_them() {
+        for name in ACTIONS {
+            assert!(Action::parse(&[name]).is_ok(), "{name}");
+        }
+        let usage = Action::parse(&["bogus"]).unwrap_err().to_string();
+        for name in ACTIONS {
+            assert!(usage.contains(name), "{name} is missing from {usage}");
+        }
+        assert_eq!(
+            Action::parse(&["update", "owner/repo"]).unwrap(),
+            Action::Run(Operation::Update {
+                only: Some("owner/repo".into())
+            })
+        );
+        assert_eq!(Action::parse(&[]).unwrap(), Action::List);
+        for words in [
+            &["bogus"][..],
+            &["update", "a", "b"],
+            &["clean", "extra-word"],
+            &["install", "extra-word"],
+            &["list", "extra-word"],
+        ] {
+            assert!(Action::parse(words).is_err(), "{words:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn refused_words_leave_an_unused_checkout_in_place() {
+        let fixture = Fixture::new();
+        let repos = [fixture.repo(Pin::Default)];
+        manager(&fixture, &repos).install().unwrap();
+        let root = repos[0].root.clone();
+        // The init names no repository, so the installed checkout is unused.
+        let init = fixture.dir.path().join("init.lua");
+        std::fs::write(&init, "return {}").unwrap();
+        for words in [
+            &["bogus"][..],
+            &["clean", "extra-word"],
+            &["install", "extra-word"],
+        ] {
+            let args: Vec<String> = words.iter().map(ToString::to_string).collect();
+            assert!(
+                command(&args, &init, fixture.paths.clone()).await.is_err(),
+                "{words:?}"
+            );
+            assert!(root.exists(), "{words:?} deleted the checkout");
+        }
+        // The same checkout is deleted by the plain word, so the refusals
+        // above are what kept it.
+        let clean = ["clean".to_string()];
+        command(&clean, &init, fixture.paths.clone()).await.unwrap();
+        assert!(!root.exists());
     }
 }
