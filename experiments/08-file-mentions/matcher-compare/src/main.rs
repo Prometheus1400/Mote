@@ -1,6 +1,6 @@
 //! Mote's matcher against `nucleo-matcher`, on a list of paths.
 
-#[path = "../../../../src/file_index/rank.rs"]
+#[path = "../../../../src/extensions/host/files/index/rank.rs"]
 #[allow(dead_code)]
 mod rank;
 use std::{sync::Arc, time::Instant};
@@ -39,23 +39,23 @@ fn main() {
         .collect();
     // Query, then the file a person typing it most plausibly wants.
     let cases = [
-        ("composer", "src/frontend/composer.rs"),
-        ("comp", "src/frontend/composer.rs"),
-        ("core", "src/frontend/core.rs"),
-        ("session", "src/session.rs"),
+        ("composer", "src/clients/tui/composer.rs"),
+        ("comp", "src/clients/tui/composer.rs"),
+        ("core", "src/clients/tui/core.rs"),
+        ("session", "src/session/mod.rs"),
         ("host", "src/extensions/host.rs"),
-        ("uirs", "src/frontend/ui.rs"),
-        ("sfc", "src/frontend/core.rs"),
-        ("agloop", "src/agent_loop.rs"),
-        ("cmpsr", "src/frontend/composer.rs"),
-        ("fe/comp", "src/frontend/composer.rs"),
+        ("uirs", "src/clients/tui/ui.rs"),
+        ("sctc", "src/clients/tui/core.rs"),
+        ("agturn", "src/agent/turn_loop.rs"),
+        ("cmpsr", "src/clients/tui/composer.rs"),
+        ("tui/comp", "src/clients/tui/composer.rs"),
         ("exthost", "src/extensions/host.rs"),
         ("readme", "README.md"),
         ("agents", "AGENTS.md"),
         ("motelua", "types/mote.lua"),
-        ("sqlst", "src/store.rs"),
+        ("strmod", "src/store/mod.rs"),
         ("ocgo", "src/providers/opencode_go.rs"),
-        ("fileidx", "src/file_index.rs"),
+        ("fileidx", "src/extensions/host/files/index.rs"),
         ("vimreadme", "plugins/vim/README.md"),
         ("tl/shl", "src/tools/shell.rs"),
         ("mcprs", "src/tools/mcp.rs"),
