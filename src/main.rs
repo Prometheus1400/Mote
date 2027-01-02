@@ -30,13 +30,12 @@ use mote::effort::EffortChoice;
 use mote::headless::{PersistentConfig, PersistentHeadless, ProviderActions};
 use mote::paths::AppPaths;
 use mote::providers::auth::{AuthFailure, SiwcBackend};
+use mote::providers::catalog::BuiltinConnection;
 use mote::providers::catalog::management::ModelKey;
-use mote::providers::catalog::{API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID};
 use mote::providers::endpoints::{CONNECTIONS_FILE, Endpoints};
 use mote::providers::openai::OpenAiDecoder;
-use mote::providers::opencode_go::CONNECTION_ID as OPENCODE_GO_CONNECTION_ID;
 use mote::providers::transport::{ReqwestTransport, http_client};
-use mote::providers::{ANTHROPIC_CONNECTION_ID, ProviderDecoder, Transport};
+use mote::providers::{ProviderDecoder, Transport};
 use mote::remote::client::Program;
 use mote::remote::{self, ServeError, Work};
 use mote::session_list::{SessionMatch, find_session};
@@ -58,30 +57,21 @@ mod launcher_tests;
 /// An explicit production provider route ([`Cli::connection`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ConnectionArg {
-    ApiKey,
-    ChatGpt,
-    Anthropic,
-    OpenCodeGo,
+    BuiltIn(BuiltinConnection),
     /// A name from `connections.json`, checked once the file is read.
     Configured(String),
 }
 
 impl ConnectionArg {
     fn parse(value: &str) -> ConnectionArg {
-        match value {
-            "api-key" => ConnectionArg::ApiKey,
-            "chatgpt" => ConnectionArg::ChatGpt,
-            "anthropic" => ConnectionArg::Anthropic,
-            "opencode-go" => ConnectionArg::OpenCodeGo,
-            other => ConnectionArg::Configured(other.to_string()),
+        match BuiltinConnection::from_id(value) {
+            Some(connection) => ConnectionArg::BuiltIn(connection),
+            None => ConnectionArg::Configured(value.to_string()),
         }
     }
     fn connection_id(&self) -> &str {
         match self {
-            ConnectionArg::ApiKey => API_KEY_CONNECTION_ID,
-            ConnectionArg::ChatGpt => CHATGPT_CONNECTION_ID,
-            ConnectionArg::Anthropic => ANTHROPIC_CONNECTION_ID,
-            ConnectionArg::OpenCodeGo => OPENCODE_GO_CONNECTION_ID,
+            ConnectionArg::BuiltIn(connection) => connection.id(),
             ConnectionArg::Configured(name) => name,
         }
     }
@@ -503,7 +493,7 @@ fn validate_cli(parsed: CliArgs) -> anyhow::Result<Cli> {
             anyhow::bail!("--login only supports chatgpt");
         }
         if let Some(connection) = &cli.connection
-            && *connection != ConnectionArg::ChatGpt
+            && *connection != ConnectionArg::BuiltIn(BuiltinConnection::ChatGpt)
         {
             anyhow::bail!(
                 "--login chatgpt cannot be combined with --connection {}",
@@ -515,7 +505,7 @@ fn validate_cli(parsed: CliArgs) -> anyhow::Result<Cli> {
         anyhow::bail!("--account needs a non-empty account id");
     }
     if cli.account.is_some()
-        && cli.connection != Some(ConnectionArg::ChatGpt)
+        && cli.connection != Some(ConnectionArg::BuiltIn(BuiltinConnection::ChatGpt))
         && cli.login.is_none()
     {
         anyhow::bail!("--account is only valid with --connection chatgpt");
@@ -1309,7 +1299,7 @@ async fn run() -> anyhow::Result<()> {
     }
     let explicit_key = match (&cli.connection, &cli.model) {
         (Some(connection), Some(model)) => {
-            let account = if *connection == ConnectionArg::ChatGpt {
+            let account = if *connection == ConnectionArg::BuiltIn(BuiltinConnection::ChatGpt) {
                 cli.account.clone().or_else(|| login_account.clone())
             } else {
                 None
@@ -1587,6 +1577,7 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mote::providers::ANTHROPIC_CONNECTION_ID;
 
     fn parse(args: &[&str]) -> anyhow::Result<Cli> {
         let cli = parse_cli_from(args.iter().map(|arg| arg.to_string()))?;
@@ -1909,25 +1900,72 @@ mod tests {
             "acct-1",
         ])
         .unwrap();
-        assert_eq!(cli.connection, Some(ConnectionArg::ChatGpt));
+        assert_eq!(
+            cli.connection,
+            Some(ConnectionArg::BuiltIn(BuiltinConnection::ChatGpt))
+        );
         assert_eq!(cli.model.as_deref(), Some("gpt-x"));
         assert_eq!(cli.account.as_deref(), Some("acct-1"));
 
         let cli = parse(&["--connection=api-key", "--model=gpt-y"]).unwrap();
-        assert_eq!(cli.connection, Some(ConnectionArg::ApiKey));
+        assert_eq!(
+            cli.connection,
+            Some(ConnectionArg::BuiltIn(BuiltinConnection::ApiKey))
+        );
         assert_eq!(cli.model.as_deref(), Some("gpt-y"));
 
         let cli = parse(&["--connection", "anthropic", "--model", "claude-x"]).unwrap();
-        assert_eq!(cli.connection, Some(ConnectionArg::Anthropic));
+        assert_eq!(
+            cli.connection,
+            Some(ConnectionArg::BuiltIn(BuiltinConnection::Anthropic))
+        );
         assert_eq!(cli.model.as_deref(), Some("claude-x"));
         assert_eq!(
-            ConnectionArg::Anthropic.connection_id(),
+            ConnectionArg::BuiltIn(BuiltinConnection::Anthropic).connection_id(),
             ANTHROPIC_CONNECTION_ID
         );
 
         let cli = parse(&["--login", "chatgpt"]).unwrap();
         assert_eq!(cli.login.as_deref(), Some("chatgpt"));
         assert_eq!(cli.connection, None);
+    }
+
+    #[test]
+    fn connection_spellings_are_built_in_only_when_canonical() {
+        for (spelling, built_in) in [
+            ("chatgpt", BuiltinConnection::ChatGpt),
+            ("api-key", BuiltinConnection::ApiKey),
+            ("anthropic", BuiltinConnection::Anthropic),
+            ("opencode-go", BuiltinConnection::OpenCodeGo),
+        ] {
+            let cli = parse(&["--connection", spelling, "--model", "m"]).unwrap();
+            assert_eq!(
+                cli.connection,
+                Some(ConnectionArg::BuiltIn(built_in)),
+                "{spelling}"
+            );
+        }
+        for spelling in [
+            "openai",
+            "openai-api-key",
+            "openai-chatgpt",
+            "claude",
+            "opencode",
+            "go",
+            "offline",
+            "api_key",
+            "opencode_go",
+            "CHATGPT",
+            "Claude",
+            "box",
+        ] {
+            let cli = parse(&["--connection", spelling, "--model", "m"]).unwrap();
+            assert_eq!(
+                cli.connection,
+                Some(ConnectionArg::Configured(spelling.to_string())),
+                "{spelling}"
+            );
+        }
     }
 
     #[test]
@@ -2113,6 +2151,7 @@ mod tests {
     }
     mod interactive_chatgpt {
         use super::super::*;
+        use mote::providers::catalog::CHATGPT_CONNECTION_ID;
         use std::future::Future;
         use std::sync::Mutex as StdMutex;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

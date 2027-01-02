@@ -28,7 +28,8 @@ use mote::providers::auth::{
 };
 use mote::providers::catalog::management::{ModelEntry, ModelKey, ProviderSettings, SettingsError};
 use mote::providers::catalog::{
-    API_KEY_CONNECTION_ID, CHATGPT_CONNECTION_ID, CatalogError, ConfiguredCatalog, OPENAI_PROVIDER,
+    API_KEY_CONNECTION_ID, BuiltinConnection, CHATGPT_CONNECTION_ID, CatalogError,
+    ConfiguredCatalog, OPENAI_PROVIDER,
 };
 use mote::providers::endpoints::{Endpoint, EndpointApi, EndpointDecoder, Endpoints};
 use mote::providers::key_command::KeyCommands;
@@ -616,7 +617,10 @@ impl RuntimeState {
 
     /// Connection names `/login` and `/logout` accept, for usage lines.
     fn sign_in_names(&self) -> String {
-        let mut names = vec!["chatgpt", "api-key", "anthropic", "opencode-go"];
+        let mut names: Vec<&str> = BuiltinConnection::ALL
+            .into_iter()
+            .map(BuiltinConnection::id)
+            .collect();
         names.extend(
             self.endpoints
                 .iter()
@@ -636,9 +640,11 @@ impl RuntimeState {
             Some(_) => Err(anyhow::anyhow!(
                 "{value} does not use a key; choose its model in /models"
             )),
-            None => normalize_provider(value).with_context(|| {
-                format!("unknown provider {value}; choose {}", self.sign_in_names())
-            }),
+            None => normalize_provider(value)
+                .map(|connection| connection.id().to_string())
+                .with_context(|| {
+                    format!("unknown provider {value}; choose {}", self.sign_in_names())
+                }),
         }
     }
 }
@@ -1046,7 +1052,7 @@ impl Runtime {
             return Err(error);
         }
         let endpoint = self.state.endpoints.get(&key.connection).cloned();
-        if endpoint.is_none() && !is_builtin(&key.connection) {
+        if endpoint.is_none() && BuiltinConnection::from_id(&key.connection).is_none() {
             return Err(self.state.key_error(
                 key,
                 Stop::Failed,
@@ -1188,7 +1194,8 @@ impl Runtime {
     /// from `connections.json`.
     #[allow(dead_code)]
     pub fn knows_connection(&self, connection: &str) -> bool {
-        is_builtin(connection) || self.state.endpoints.get(connection).is_some()
+        BuiltinConnection::from_id(connection).is_some()
+            || self.state.endpoints.get(connection).is_some()
     }
 
     /// Catalog holding exactly the chosen model, as its own default.
@@ -1637,25 +1644,15 @@ impl ModelDiscovery for RawDiscovery {
 }
 
 /// The built-in connection an accepted spelling names.
-fn normalize_provider(value: &str) -> Option<String> {
+fn normalize_provider(value: &str) -> Option<BuiltinConnection> {
     let connection = match value.to_ascii_lowercase().as_str() {
-        "chatgpt" | "openai-chatgpt" => CHATGPT_CONNECTION_ID,
-        "api-key" | "api_key" | "openai" | "openai-api-key" => API_KEY_CONNECTION_ID,
-        "anthropic" | "claude" => ANTHROPIC_CONNECTION_ID,
-        "opencode-go" | "opencode_go" | "opencode" | "go" => OPENCODE_GO_CONNECTION_ID,
+        "chatgpt" | "openai-chatgpt" => BuiltinConnection::ChatGpt,
+        "api-key" | "api_key" | "openai" | "openai-api-key" => BuiltinConnection::ApiKey,
+        "anthropic" | "claude" => BuiltinConnection::Anthropic,
+        "opencode-go" | "opencode_go" | "opencode" | "go" => BuiltinConnection::OpenCodeGo,
         _ => return None,
     };
-    Some(connection.to_string())
-}
-
-fn is_builtin(connection: &str) -> bool {
-    [
-        CHATGPT_CONNECTION_ID,
-        API_KEY_CONNECTION_ID,
-        ANTHROPIC_CONNECTION_ID,
-        OPENCODE_GO_CONNECTION_ID,
-    ]
-    .contains(&connection)
+    Some(connection)
 }
 
 impl Drop for Runtime {
@@ -1792,7 +1789,7 @@ impl ProviderActions for Runtime {
                     .has_access(endpoint)
                     .map_err(RuntimeState::setting_fault);
             }
-            if !is_builtin(&key.connection) {
+            if BuiltinConnection::from_id(&key.connection).is_none() {
                 // Preparing the route says that it is not configured.
                 return Ok(true);
             }
@@ -1896,5 +1893,32 @@ impl ProviderActions for Runtime {
 
     fn logout(&self, arguments: Vec<String>) -> Pending<'_, ResultOf<String>> {
         Box::pin(async move { self.logout_inner(arguments).await })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sign_in_spellings_name_one_built_in_connection() {
+        use BuiltinConnection::{Anthropic, ApiKey, ChatGpt, OpenCodeGo};
+        for (connection, spellings) in [
+            (Some(ChatGpt), &["chatgpt", "CHATGPT", "openai-chatgpt"][..]),
+            (
+                Some(ApiKey),
+                &["api-key", "api_key", "openai", "openai-api-key"],
+            ),
+            (Some(Anthropic), &["anthropic", "claude", "Claude"]),
+            (
+                Some(OpenCodeGo),
+                &["opencode-go", "opencode_go", "opencode", "go"],
+            ),
+            (None, &["offline", "box", ""]),
+        ] {
+            for spelling in spellings {
+                assert_eq!(normalize_provider(spelling), connection, "{spelling:?}");
+            }
+        }
     }
 }

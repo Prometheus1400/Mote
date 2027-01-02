@@ -32,6 +32,43 @@ pub const OPENAI_PROVIDER: &str = "openai";
 /// Alias name that always denotes the configured default entry.
 pub const DEFAULT_ALIAS: &str = "default";
 
+/// A connection Mote ships. Its id is the canonical spelling that the
+/// CLI, `/login` and `/logout` accept, and that `connections.json` may
+/// not take as a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuiltinConnection {
+    ChatGpt,
+    ApiKey,
+    Anthropic,
+    OpenCodeGo,
+}
+
+impl BuiltinConnection {
+    pub const ALL: [BuiltinConnection; 4] = [
+        BuiltinConnection::ChatGpt,
+        BuiltinConnection::ApiKey,
+        BuiltinConnection::Anthropic,
+        BuiltinConnection::OpenCodeGo,
+    ];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            BuiltinConnection::ChatGpt => CHATGPT_CONNECTION_ID,
+            BuiltinConnection::ApiKey => API_KEY_CONNECTION_ID,
+            BuiltinConnection::Anthropic => super::ANTHROPIC_CONNECTION_ID,
+            BuiltinConnection::OpenCodeGo => OPENCODE_GO_CONNECTION_ID,
+        }
+    }
+
+    /// The built-in connection with this canonical id. Exact and
+    /// case-sensitive: other spellings are not built-in ids.
+    pub fn from_id(id: &str) -> Option<BuiltinConnection> {
+        Self::ALL
+            .into_iter()
+            .find(|connection| connection.id() == id)
+    }
+}
+
 /// One configured model on one connection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelConfig {
