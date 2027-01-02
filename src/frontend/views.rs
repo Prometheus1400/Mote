@@ -61,10 +61,11 @@ use super::composer::{
 };
 use super::link::Link;
 use super::native;
-use super::render::wrap_line;
+use super::render::wrap_line_capped;
 use super::spacing::DEFAULT_GAP;
 use super::styled::{
     Alignment, Attributes, Padding, Span, StyledLine, Token, tokens, wrap_styled_line,
+    wrap_styled_line_capped,
 };
 use super::tool_presentation::{
     GroupRows, PresentationLimits, ToolChild, ToolDetailLevel, ToolKind, ToolPresentation,
@@ -1082,23 +1083,12 @@ impl ToolGroupTracker {
 // Tree interpretation
 // ---------------------------------------------------------------------
 
-#[derive(Clone)]
-struct RawTarget {
-    target_id: String,
-    action: Option<String>,
-    label: String,
-    parent_id: Option<String>,
-}
-
-struct LogicalLine {
-    text: String,
-    styled: Option<StyledLine>,
-    targets: Vec<RawTarget>,
-}
-
 #[derive(Default)]
 struct Interpreted {
-    lines: Vec<LogicalLine>,
+    rows: Vec<String>,
+    styled_rows: Vec<StyledLine>,
+    labels: Vec<Option<String>>,
+    targets: Vec<PointerTarget>,
     selected: Option<String>,
 }
 
@@ -1249,23 +1239,29 @@ fn list_field<'a>(
     }
 }
 
-/// The row that `spans` makes, or nothing without them.
-fn styled_line_from_object(
+/// Parse styled-row spans, or return `None` when the object has no spans.
+fn parse_styled_line_spans(
     object: &serde_json::Map<String, JsonValue>,
-) -> anyhow::Result<Option<StyledLine>> {
+) -> anyhow::Result<Option<Vec<Span>>> {
     let Some(spans) = list_field(object, "spans")? else {
         return Ok(None);
     };
-    let spans = (spans.iter().enumerate())
+    spans
+        .iter()
+        .enumerate()
         .map(|(index, span)| parse_span(span, format_args!("styled line span {index}")))
-        .collect::<anyhow::Result<Vec<Span>>>()?;
+        .collect::<anyhow::Result<Vec<_>>>()
+        .map(Some)
+}
+
+fn finish_styled_line(object: &serde_json::Map<String, JsonValue>, spans: Vec<Span>) -> StyledLine {
     let mut line = StyledLine::new(spans)
         .with_alignment(parse_alignment(object_str(object, "alignment")))
         .with_padding(parse_padding(object));
     if let Some(background) = object_str(object, "background") {
         line.background = Some(Token::new(background));
     }
-    Ok(Some(line))
+    line
 }
 
 fn styled_label(object: &serde_json::Map<String, JsonValue>, text: &str) -> Option<StyledLine> {
@@ -1332,20 +1328,101 @@ fn failure_row(key: &ViewKey, fault: &Fault, width: usize) -> StyledLine {
     StyledLine::new(vec![Span::new(text, Token::new(tokens::ERROR))])
 }
 
-fn interpret(tree: &JsonValue) -> anyhow::Result<Interpreted> {
+fn interpret(
+    tree: &JsonValue,
+    key: &ViewKey,
+    width: usize,
+    max_height: Option<usize>,
+) -> anyhow::Result<Interpreted> {
     let mut out = Interpreted::default();
-    walk(tree, None, None, &mut out)?;
+    walk(
+        tree,
+        None,
+        None,
+        false,
+        key,
+        width.max(1),
+        max_height,
+        &mut out,
+    )?;
+    out.targets.sort_by_key(|target| target.row);
+    out.selected = out.selected.filter(|selected| {
+        out.targets
+            .iter()
+            .any(|target| &target.target_id == selected)
+    });
     Ok(out)
 }
 
+fn row_capacity(max_height: Option<usize>, out: &Interpreted) -> usize {
+    max_height.map_or(usize::MAX, |cap| cap.saturating_sub(out.rows.len()))
+}
+
+fn emit_line(
+    text: &str,
+    styled: Option<StyledLine>,
+    width: usize,
+    max_height: Option<usize>,
+    capture_label: bool,
+    out: &mut Interpreted,
+) {
+    let remaining = row_capacity(max_height, out);
+    if remaining == 0 {
+        return;
+    }
+    match styled {
+        Some(line) => {
+            for (index, row) in wrap_styled_line_capped(&line, width, remaining)
+                .into_iter()
+                .enumerate()
+            {
+                out.rows.push(row.plain_text());
+                out.styled_rows.push(row);
+                out.labels
+                    .push((index == 0 && capture_label).then(|| text.to_string()));
+            }
+        }
+        None => {
+            for (index, row) in wrap_line_capped(text, width, remaining)
+                .into_iter()
+                .enumerate()
+            {
+                out.styled_rows.push(StyledLine::plain(row.clone()));
+                out.rows.push(row);
+                out.labels
+                    .push((index == 0 && capture_label).then(|| text.to_string()));
+            }
+        }
+    }
+}
+
+/// Parsed UI rows and their complete measured size. `lines` contains only
+/// materialized rows when a bounded parse is requested.
+pub(crate) struct ParsedUiLines {
+    pub lines: Vec<StyledLine>,
+    pub total_lines: usize,
+    pub text_bytes: usize,
+}
+
 /// Parse a UI hook's structured return value into typed [`StyledLine`]s.
-/// Malformed data is reported so
-/// the bridge can emit a diagnostic and show a readable fallback instead of
-/// silently dropping part of the interface.
+/// Malformed data is reported so the bridge can emit a diagnostic and show a
+/// readable fallback instead of silently dropping part of the interface.
 pub fn parse_ui_lines(value: &JsonValue) -> anyhow::Result<Vec<StyledLine>> {
-    let mut lines = Vec::new();
-    collect_style_lines(value, &mut lines)?;
-    Ok(lines)
+    Ok(parse_ui_lines_bounded(value, usize::MAX, usize::MAX)?.lines)
+}
+
+pub(crate) fn parse_ui_lines_bounded(
+    value: &JsonValue,
+    max_lines: usize,
+    max_bytes: usize,
+) -> anyhow::Result<ParsedUiLines> {
+    let mut parsed = ParsedUiLines {
+        lines: Vec::new(),
+        total_lines: 0,
+        text_bytes: 0,
+    };
+    collect_style_lines(value, &mut parsed, max_lines, max_bytes)?;
+    Ok(parsed)
 }
 
 /// Parse a public helper's span list input: a span object, styled line
@@ -1434,41 +1511,70 @@ pub(crate) fn parse_diff_row_formats(
     Ok(parsed)
 }
 
-fn collect_style_lines(value: &JsonValue, out: &mut Vec<StyledLine>) -> anyhow::Result<()> {
+fn push_style_line(
+    parsed: &mut ParsedUiLines,
+    text_bytes: usize,
+    max_lines: usize,
+    max_bytes: usize,
+    make: impl FnOnce() -> StyledLine,
+) {
+    parsed.total_lines = parsed.total_lines.saturating_add(1);
+    parsed.text_bytes = parsed.text_bytes.saturating_add(text_bytes);
+    if parsed.total_lines <= max_lines && parsed.text_bytes <= max_bytes {
+        parsed.lines.push(make());
+    }
+}
+
+fn collect_style_lines(
+    value: &JsonValue,
+    parsed: &mut ParsedUiLines,
+    max_lines: usize,
+    max_bytes: usize,
+) -> anyhow::Result<()> {
     match value {
         JsonValue::Null => Err(anyhow::anyhow!("ui component returned nil")),
         JsonValue::Bool(_) => Err(anyhow::anyhow!("ui component returned a boolean")),
         JsonValue::Number(number) => {
-            out.push(StyledLine::plain(number.to_string()));
+            let text = number.to_string();
+            push_style_line(parsed, text.len(), max_lines, max_bytes, || {
+                StyledLine::plain(text)
+            });
             Ok(())
         }
         JsonValue::String(text) => {
             for line in text.split('\n') {
-                out.push(StyledLine::plain(line));
+                push_style_line(parsed, line.len(), max_lines, max_bytes, || {
+                    StyledLine::plain(line)
+                });
             }
             Ok(())
         }
         JsonValue::Array(items) => {
             for item in items {
-                collect_style_lines(item, out)?;
+                collect_style_lines(item, parsed, max_lines, max_bytes)?;
             }
             Ok(())
         }
         JsonValue::Object(object) => {
             known_fields(object, "a row", &NODE_FIELDS)?;
-            if let Some(line) = styled_line_from_object(object)? {
-                out.push(line);
+            if let Some(spans) = parse_styled_line_spans(object)? {
+                let text_bytes = spans.iter().map(|span| span.text.len()).sum();
+                push_style_line(parsed, text_bytes, max_lines, max_bytes, || {
+                    finish_styled_line(object, spans)
+                });
                 return Ok(());
             }
             if let Some(lines) = list_field(object, "lines")? {
                 for line in lines {
-                    collect_style_lines(line, out)?;
+                    collect_style_lines(line, parsed, max_lines, max_bytes)?;
                 }
                 return Ok(());
             }
             let kind = object_str(object, "type").unwrap_or_default();
             if kind == "blank" {
-                out.push(StyledLine::plain(String::new()));
+                push_style_line(parsed, 0, max_lines, max_bytes, || {
+                    StyledLine::plain(String::new())
+                });
                 return Ok(());
             }
             if let Some(label) = object_str(object, "text") {
@@ -1479,18 +1585,14 @@ fn collect_style_lines(value: &JsonValue, out: &mut Vec<StyledLine>) -> anyhow::
                     text.push_str("  ");
                     text.push_str(status);
                 }
-                let styled = styled_label(object, &text);
                 for part in text.split('\n') {
-                    let line = if part == text {
-                        styled.clone()
-                    } else {
-                        styled_label(object, part)
-                    };
-                    out.push(line.unwrap_or_else(|| StyledLine::plain(part)));
+                    push_style_line(parsed, part.len(), max_lines, max_bytes, || {
+                        styled_label(object, part).unwrap_or_else(|| StyledLine::plain(part))
+                    });
                 }
                 return Ok(());
             }
-            if object.is_empty() || (kind == "empty") {
+            if object.is_empty() || kind == "empty" {
                 return Ok(());
             }
             Err(anyhow::anyhow!(
@@ -1504,27 +1606,43 @@ fn walk(
     value: &JsonValue,
     inherited_action: Option<String>,
     parent_id: Option<&str>,
+    has_target_ancestor: bool,
+    key: &ViewKey,
+    width: usize,
+    max_height: Option<usize>,
     out: &mut Interpreted,
 ) -> anyhow::Result<()> {
     match value {
         JsonValue::Null | JsonValue::Bool(_) => {}
-        JsonValue::Number(number) => out.lines.push(LogicalLine {
-            text: number.to_string(),
-            styled: None,
-            targets: Vec::new(),
-        }),
+        JsonValue::Number(number) => {
+            if row_capacity(max_height, out) > 0 {
+                emit_line(
+                    &number.to_string(),
+                    None,
+                    width,
+                    max_height,
+                    has_target_ancestor,
+                    out,
+                );
+            }
+        }
         JsonValue::String(text) => {
             for line in text.split('\n') {
-                out.lines.push(LogicalLine {
-                    text: line.to_string(),
-                    styled: None,
-                    targets: Vec::new(),
-                });
+                emit_line(line, None, width, max_height, has_target_ancestor, out);
             }
         }
         JsonValue::Array(items) => {
             for item in items {
-                walk(item, inherited_action.clone(), parent_id, out)?;
+                walk(
+                    item,
+                    inherited_action.clone(),
+                    parent_id,
+                    has_target_ancestor,
+                    key,
+                    width,
+                    max_height,
+                    out,
+                )?;
             }
         }
         JsonValue::Object(object) => {
@@ -1536,35 +1654,37 @@ fn walk(
             let own_action = object.get("action").and_then(action_name);
             let action_ctx = own_action.clone().or_else(|| inherited_action.clone());
             let child_parent = own_id.as_deref().or(parent_id);
+            let capture_label = has_target_ancestor || own_id.is_some();
             let kind = object_str(object, "type").unwrap_or_default();
-            let start = out.lines.len();
+            let start = out.rows.len();
 
-            if let Some(styled) = styled_line_from_object(object)? {
-                out.lines.push(LogicalLine {
-                    text: styled.plain_text(),
-                    styled: Some(styled),
-                    targets: Vec::new(),
-                });
-                if let Some(id) = own_id {
-                    let label = out.lines[start].text.clone();
-                    out.lines[start].targets.push(RawTarget {
-                        target_id: id,
-                        action: own_action.or(action_ctx),
-                        label,
-                        parent_id: parent_id.map(str::to_string),
-                    });
+            if let Some(spans) = parse_styled_line_spans(object)? {
+                if row_capacity(max_height, out) > 0 {
+                    let styled = finish_styled_line(object, spans);
+                    let label = styled.plain_text();
+                    emit_line(&label, Some(styled), width, max_height, capture_label, out);
+                    if let Some(id) = own_id
+                        && out.rows.len() > start
+                    {
+                        out.targets.push(PointerTarget {
+                            view: key.clone(),
+                            target_id: id,
+                            action: own_action.or(action_ctx),
+                            row: start,
+                            label,
+                            parent_id: parent_id.map(str::to_string),
+                        });
+                    }
                 }
                 return Ok(());
             }
 
             if kind == "blank" {
-                out.lines.push(LogicalLine {
-                    text: String::new(),
-                    styled: None,
-                    targets: Vec::new(),
-                });
+                emit_line("", None, width, max_height, capture_label, out);
             }
-            if let Some(label) = object_str(object, "text") {
+            if let Some(label) = object_str(object, "text")
+                && row_capacity(max_height, out) > 0
+            {
                 let mut line = label.to_string();
                 if let Some(status) = object_str(object, "status")
                     && !line.contains(status)
@@ -1574,121 +1694,67 @@ fn walk(
                 }
                 let label_style = styled_label(object, &line);
                 for part in label.split('\n') {
+                    if row_capacity(max_height, out) == 0 {
+                        break;
+                    }
+                    let plain = if part == label { &line } else { part };
                     let styled = if part == label {
                         label_style.clone()
                     } else {
                         styled_label(object, part)
                     };
-                    out.lines.push(LogicalLine {
-                        text: if part == label {
-                            line.clone()
-                        } else {
-                            part.to_string()
-                        },
-                        styled,
-                        targets: Vec::new(),
-                    });
+                    emit_line(plain, styled, width, max_height, capture_label, out);
                 }
             }
             if let Some(lines) = list_field(object, "lines")? {
                 for item in lines {
-                    walk(item, action_ctx.clone(), child_parent, out)?;
+                    walk(
+                        item,
+                        action_ctx.clone(),
+                        child_parent,
+                        capture_label,
+                        key,
+                        width,
+                        max_height,
+                        out,
+                    )?;
                 }
             }
-            if out.lines.len() == start
+            if out.rows.len() == start
                 && let Some(field_value) = object.get("value")
             {
-                let text = match field_value {
-                    JsonValue::String(text) => Some(text.clone()),
-                    JsonValue::Number(number) => Some(number.to_string()),
-                    _ => None,
-                };
-                if let Some(text) = text {
-                    out.lines.push(LogicalLine {
-                        text,
-                        styled: None,
-                        targets: Vec::new(),
-                    });
+                match field_value {
+                    JsonValue::String(text) => {
+                        emit_line(text, None, width, max_height, capture_label, out);
+                    }
+                    JsonValue::Number(number) if row_capacity(max_height, out) > 0 => {
+                        emit_line(
+                            &number.to_string(),
+                            None,
+                            width,
+                            max_height,
+                            capture_label,
+                            out,
+                        );
+                    }
+                    _ => {}
                 }
             }
             if let Some(id) = own_id
-                && out.lines.len() > start
+                && out.rows.len() > start
             {
-                let label = out.lines[start].text.clone();
-                out.lines[start].targets.push(RawTarget {
+                out.targets.push(PointerTarget {
+                    view: key.clone(),
                     target_id: id,
                     action: own_action.or(action_ctx),
-                    label,
+                    row: start,
+                    label: out.labels[start].clone().unwrap_or_default(),
                     parent_id: parent_id.map(str::to_string),
                 });
             }
         }
     }
     Ok(())
-}
-
-/// Wrap + clip interpreted lines into displayed rows and targets.
-fn lay_out(
-    key: &ViewKey,
-    interpreted: Interpreted,
-    width: usize,
-    max_height: Option<usize>,
-) -> (
-    Vec<String>,
-    Vec<StyledLine>,
-    Vec<PointerTarget>,
-    Option<String>,
-) {
-    let width = width.max(1);
-    let mut rows: Vec<String> = Vec::new();
-    let mut styled_rows: Vec<StyledLine> = Vec::new();
-    let mut targets: Vec<PointerTarget> = Vec::new();
-    for line in &interpreted.lines {
-        let row = rows.len();
-        let (wrapped, styled): (Vec<String>, Vec<StyledLine>) = match &line.styled {
-            Some(styled) => {
-                let wrapped = wrap_styled_line(styled, width);
-                let plain: Vec<String> = wrapped.iter().map(StyledLine::plain_text).collect();
-                (plain, wrapped)
-            }
-            None => {
-                let wrapped = wrap_line(&line.text, width);
-                let styled = wrapped
-                    .iter()
-                    .map(|text| StyledLine::plain(text.clone()))
-                    .collect();
-                (wrapped, styled)
-            }
-        };
-        for (index, (wrapped, styled)) in wrapped.into_iter().zip(styled).enumerate() {
-            if let Some(cap) = max_height
-                && rows.len() >= cap
-            {
-                break;
-            }
-            if index == 0 {
-                for target in &line.targets {
-                    targets.push(PointerTarget {
-                        view: key.clone(),
-                        target_id: target.target_id.clone(),
-                        action: target.action.clone(),
-                        row,
-                        label: target.label.clone(),
-                        parent_id: target.parent_id.clone(),
-                    });
-                }
-            }
-            rows.push(wrapped);
-            styled_rows.push(styled);
-        }
-        if max_height.is_some_and(|cap| rows.len() >= cap) {
-            break;
-        }
-    }
-    let selected = interpreted
-        .selected
-        .filter(|selected| targets.iter().any(|t| &t.target_id == selected));
-    (rows, styled_rows, targets, selected)
 }
 
 // ---------------------------------------------------------------------
@@ -2084,102 +2150,109 @@ impl ViewManager {
             let own = (key.owner == NATIVE_OWNER)
                 .then(|| input.native.iter().find(|(id, _)| *id == key.view_id))
                 .flatten();
-            let (mut rows, mut styled_rows, targets, selected, revision) = if let Some((_, own)) =
-                own
-            {
-                let own = own.iter().take(max_height.unwrap_or(usize::MAX));
-                let own: Vec<StyledLine> = own.cloned().collect();
-                let plain = own.iter().map(StyledLine::plain_text).collect();
-                (plain, own, Vec::new(), None, None)
-            } else if reuse {
-                let entry = self.cache.get(&key).unwrap();
-                frame.reused.push(key.clone());
-                (
-                    entry.rows.clone(),
-                    entry.styled_rows.clone(),
-                    entry.targets.clone(),
-                    entry.selected.clone(),
-                    Some(entry.snapshot.revision),
-                )
-            } else {
-                let mut arg = json!({
-                    "width": input.width.max(1),
-                    "height": max_height.unwrap_or(0),
-                    "theme": input.theme,
-                    "now_ms": input.now_ms,
-                    "focused": focused,
-                    "owner": key.owner,
-                    "view": key.view_id,
-                    "data": data,
-                });
-                if let Some(shown) = &input.shown {
-                    arg["shown"] = shown.clone();
-                }
-                let drawn = loaded
-                    .refresh_view(&key.owner, &key.view_id, vec![arg], None)
-                    .await
-                    .and_then(|snapshot| {
-                        let interpreted = interpret(&snapshot.tree)
-                            .map_err(|error| Fault::extension(&key.owner, format!("{error:#}")))?;
-                        Ok((snapshot, interpreted))
+            let (mut rows, mut styled_rows, targets, selected, revision) =
+                if let Some((_, own)) = own {
+                    let own = own.iter().take(max_height.unwrap_or(usize::MAX));
+                    let own: Vec<StyledLine> = own.cloned().collect();
+                    let plain = own.iter().map(StyledLine::plain_text).collect();
+                    (plain, own, Vec::new(), None, None)
+                } else if reuse {
+                    let entry = self.cache.get(&key).unwrap();
+                    frame.reused.push(key.clone());
+                    (
+                        entry.rows.clone(),
+                        entry.styled_rows.clone(),
+                        entry.targets.clone(),
+                        entry.selected.clone(),
+                        Some(entry.snapshot.revision),
+                    )
+                } else {
+                    let mut arg = json!({
+                        "width": input.width.max(1),
+                        "height": max_height.unwrap_or(0),
+                        "theme": input.theme,
+                        "now_ms": input.now_ms,
+                        "focused": focused,
+                        "owner": key.owner,
+                        "view": key.view_id,
+                        "data": data,
                     });
-                match drawn {
-                    Ok((snapshot, interpreted)) => {
-                        frame.rendered.push(key.clone());
-                        let (rows, styled_rows, targets, selected) =
-                            lay_out(&key, interpreted, input.width.max(1), max_height);
-                        self.cache.insert(
-                            key.clone(),
-                            CacheEntry {
-                                key: cache_key,
-                                snapshot: snapshot.clone(),
-                                rows: rows.clone(),
-                                styled_rows: styled_rows.clone(),
-                                targets: targets.clone(),
-                                selected: selected.clone(),
-                            },
-                        );
-                        (
-                            rows,
-                            styled_rows,
-                            targets,
-                            selected,
-                            Some(snapshot.revision),
-                        )
+                    if let Some(shown) = &input.shown {
+                        arg["shown"] = shown.clone();
                     }
-                    Err(fault) => {
-                        if !matches!(fault, Fault::Cancelled) {
-                            frame
-                                .warnings
-                                .push(format!("view {key} failed to render: {fault:?}"));
+                    let drawn = loaded
+                        .refresh_view(&key.owner, &key.view_id, vec![arg], None)
+                        .await
+                        .and_then(|snapshot| {
+                            let interpreted =
+                                interpret(&snapshot.tree, &key, input.width.max(1), max_height)
+                                    .map_err(|error| {
+                                        Fault::extension(&key.owner, format!("{error:#}"))
+                                    })?;
+                            Ok((snapshot, interpreted))
+                        });
+                    match drawn {
+                        Ok((snapshot, interpreted)) => {
+                            frame.rendered.push(key.clone());
+                            let Interpreted {
+                                rows,
+                                styled_rows,
+                                targets,
+                                selected,
+                                ..
+                            } = interpreted;
+                            self.cache.insert(
+                                key.clone(),
+                                CacheEntry {
+                                    key: cache_key,
+                                    snapshot: snapshot.clone(),
+                                    rows: rows.clone(),
+                                    styled_rows: styled_rows.clone(),
+                                    targets: targets.clone(),
+                                    selected: selected.clone(),
+                                },
+                            );
+                            (
+                                rows,
+                                styled_rows,
+                                targets,
+                                selected,
+                                Some(snapshot.revision),
+                            )
                         }
-                        match self.cache.get(&key) {
-                            // It was stopped, by a reload for example.
-                            Some(entry) if matches!(fault, Fault::Cancelled) => {
-                                frame.reused.push(key.clone());
-                                (
-                                    entry.rows.clone(),
-                                    entry.styled_rows.clone(),
-                                    entry.targets.clone(),
-                                    entry.selected.clone(),
-                                    Some(entry.snapshot.revision),
-                                )
+                        Err(fault) => {
+                            if !matches!(fault, Fault::Cancelled) {
+                                frame
+                                    .warnings
+                                    .push(format!("view {key} failed to render: {fault:?}"));
                             }
-                            _ => {
-                                self.cache.remove(&key);
-                                // A row in its place says so until it draws
-                                // again. The composer stays usable.
-                                let failed = match Place::of(&registration.area) {
-                                    Place::InPlace => Vec::new(),
-                                    _ => vec![failure_row(&key, &fault, input.width)],
-                                };
-                                let plain = failed.iter().map(StyledLine::plain_text).collect();
-                                (plain, failed, Vec::new(), None, None)
+                            match self.cache.get(&key) {
+                                // It was stopped, by a reload for example.
+                                Some(entry) if matches!(fault, Fault::Cancelled) => {
+                                    frame.reused.push(key.clone());
+                                    (
+                                        entry.rows.clone(),
+                                        entry.styled_rows.clone(),
+                                        entry.targets.clone(),
+                                        entry.selected.clone(),
+                                        Some(entry.snapshot.revision),
+                                    )
+                                }
+                                _ => {
+                                    self.cache.remove(&key);
+                                    // A row in its place says so until it draws
+                                    // again. The composer stays usable.
+                                    let failed = match Place::of(&registration.area) {
+                                        Place::InPlace => Vec::new(),
+                                        _ => vec![failure_row(&key, &fault, input.width)],
+                                    };
+                                    let plain = failed.iter().map(StyledLine::plain_text).collect();
+                                    (plain, failed, Vec::new(), None, None)
+                                }
                             }
                         }
                     }
-                }
-            };
+                };
             let place = Place::of(&registration.area);
             let first = frame
                 .views
@@ -2583,6 +2656,35 @@ mod tests {
         ViewFrameInput::new(width)
     }
 
+    #[test]
+    fn bounded_ui_rows_keep_exact_totals_without_materializing_overflow() {
+        let rows = json!(["first", {"spans": [{"text": "second", "token": "accent"}]}, "third"]);
+        let parsed = parse_ui_lines_bounded(&rows, 1, 100).unwrap();
+        assert_eq!(parsed.total_lines, 3);
+        assert_eq!(parsed.text_bytes, 16);
+        assert_eq!(parsed.lines.len(), 1);
+        assert_eq!(parsed.lines[0].plain_text(), "first");
+
+        let parsed = parse_ui_lines_bounded(&json!(["aa", "bb"]), 10, 3).unwrap();
+        assert_eq!(parsed.total_lines, 2);
+        assert_eq!(parsed.text_bytes, 4);
+        assert_eq!(parsed.lines.len(), 1);
+    }
+
+    #[test]
+    fn bounded_ui_rows_still_report_invalid_data_after_overflow() {
+        let value = json!(["first", "second", {"spans": [{"token": "accent"}]}]);
+        let error = match parse_ui_lines_bounded(&value, 1, 100) {
+            Ok(_) => panic!("invalid row after overflow should fail validation"),
+            Err(error) => error,
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("styled line span 0 needs text or a string")
+        );
+    }
+
     const TWO_WIDGETS: &str = r#"return { setup = function()
         local chart_renders, spin_renders = 0, 0
         mote.ui.register_view({ id = "chart", area = "main", focusable = true,
@@ -2794,13 +2896,76 @@ mod tests {
     end }"#;
 
     #[test]
+    fn bounded_view_interpretation_skips_hidden_rows_but_validates_them() {
+        let mut items = vec![json!({"id": "visible", "text": "shown"})];
+        items.extend((0..10_000).map(|index| json!({"text": format!("hidden {index}")})));
+        let tree = json!({"selected": "visible", "lines": items});
+        let interpreted = interpret(&tree, &key("test", "view"), 80, Some(1)).unwrap();
+        assert_eq!(interpreted.rows, ["shown"]);
+        assert_eq!(interpreted.styled_rows.len(), 1, "constructed rows");
+        assert_eq!(interpreted.targets.len(), 1);
+        assert_eq!(interpreted.targets[0].target_id, "visible");
+        assert_eq!(interpreted.selected.as_deref(), Some("visible"));
+
+        let hidden_selection = json!({
+            "selected": "hidden-0",
+            "lines": [{"id": "visible", "text": "shown"}, {"id": "hidden-0", "text": "hidden"}]
+        });
+        let interpreted = interpret(&hidden_selection, &key("test", "view"), 80, Some(1)).unwrap();
+        assert_eq!(interpreted.targets.len(), 1);
+        assert_eq!(interpreted.selected, None);
+
+        let malformed = json!(["shown", {"unknown": true}]);
+        assert!(interpret(&malformed, &key("test", "view"), 80, Some(1)).is_err());
+    }
+
+    #[test]
+    fn bounded_view_interpretation_caps_plain_and_styled_wrapping() {
+        let plain = "x".repeat(100_000);
+        let plain_tree = json!({"id": "plain", "text": plain});
+        let plain_rows = interpret(&plain_tree, &key("test", "view"), 4, Some(2)).unwrap();
+        assert_eq!(plain_rows.rows.len(), 2, "constructed plain rows");
+        assert_eq!(plain_rows.targets[0].row, 0);
+
+        let styled_tree =
+            json!({"id": "styled", "spans": [{"text": "y".repeat(100_000), "token": "accent"}]});
+        let styled_rows = interpret(&styled_tree, &key("test", "view"), 4, Some(2)).unwrap();
+        assert_eq!(styled_rows.rows.len(), 2, "constructed styled rows");
+        assert_eq!(styled_rows.styled_rows.len(), 2, "materialized styled rows");
+        assert_eq!(styled_rows.targets[0].row, 0);
+    }
+
+    #[test]
+    fn ancestor_targets_attach_after_descendants_to_their_first_displayed_row() {
+        let tree = json!({
+            "id": "parent", "action": "open", "selected": "parent",
+            "lines": [{"id": "child", "text": "child", "action": "choose"}]
+        });
+        let interpreted = interpret(&tree, &key("test", "view"), 2, Some(1)).unwrap();
+        assert_eq!(
+            interpreted
+                .targets
+                .iter()
+                .map(|target| target.target_id.as_str())
+                .collect::<Vec<_>>(),
+            ["child", "parent"]
+        );
+        assert_eq!(interpreted.targets[0].action.as_deref(), Some("choose"));
+        assert_eq!(interpreted.targets[1].action.as_deref(), Some("open"));
+        assert_eq!(interpreted.targets[0].label, "child");
+        assert_eq!(interpreted.targets[1].label, "child");
+        assert_eq!(interpreted.selected.as_deref(), Some("parent"));
+    }
+
+    #[test]
     fn a_row_runs_only_what_its_action_field_names() {
         let row = |field: &str| {
             let tree = json!({ field: "inspect", "lines": [{ "id": "a", "text": "A" }] });
-            let lines = interpret(&tree)?.lines;
-            let targets = lines.iter().flat_map(|line| line.targets.iter());
+            let interpreted = interpret(&tree, &key("test", "view"), 80, None)?;
             anyhow::Ok(
-                targets
+                interpreted
+                    .targets
+                    .iter()
                     .map(|target| target.action.clone())
                     .collect::<Vec<_>>(),
             )

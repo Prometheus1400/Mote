@@ -279,7 +279,7 @@ Ctrl+R searches the same prompts in the list picker. Enter puts one in the compo
 
 ## Views from plugins
 
-A view is a function that returns [a description of what to show](../decisions/0049-declarative-extension-views.md). Rust lays it out, clips it and caches it.
+A view is a function that returns [a description of what to show](../decisions/0049-declarative-extension-views.md). Rust validates the whole description, but builds and caches only the rows and click targets within the view's height. Wrapped lines stop producing rows when they fill the remaining height. Invalid content beyond that cutoff still fails the view.
 
 ```lua
 local prices = {}
