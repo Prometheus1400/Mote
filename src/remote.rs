@@ -698,15 +698,15 @@ mod tests {
             _: Pos,
             _: usize,
         ) -> Pending<'_, ResultOf<Page>> {
-            unimplemented!()
+            unreachable!("`serve` does not call this")
         }
 
         fn invoke(&self, _: &str, _: Vec<String>) -> Pending<'_, ResultOf<InvokeOutcome>> {
-            unimplemented!()
+            unreachable!("`serve` does not call this")
         }
 
         fn command_definitions(&self) -> Pending<'_, ResultOf<Vec<CommandDefinition>>> {
-            unimplemented!()
+            unreachable!("`serve` does not call this")
         }
 
         fn complete_argument(
@@ -715,7 +715,7 @@ mod tests {
             _: &str,
             _: Vec<String>,
         ) -> Pending<'_, ResultOf<Vec<String>>> {
-            unimplemented!()
+            unreachable!("`serve` does not call this")
         }
 
         fn ui_command(
@@ -724,23 +724,23 @@ mod tests {
             _: Vec<String>,
             _: String,
         ) -> Pending<'_, ResultOf<Option<String>>> {
-            unimplemented!()
+            unreachable!("`serve` does not call this")
         }
 
         fn steer(&self, _: TurnId, _: UserText) -> Pending<'_, ResultOf<ControlReply>> {
-            unimplemented!()
+            unreachable!("`serve` does not call this")
         }
 
         fn followup(&self, _: UserText) -> Pending<'_, ResultOf<ControlReply>> {
-            unimplemented!()
+            unreachable!("`serve` does not call this")
         }
 
         fn interrupt(&self, _: TurnId) -> Pending<'_, ResultOf<ControlReply>> {
-            unimplemented!()
+            unreachable!("`serve` does not call this")
         }
 
         fn resume_followups(&self) -> Pending<'_, ResultOf<()>> {
-            unimplemented!()
+            unreachable!("`serve` does not call this")
         }
     }
 
