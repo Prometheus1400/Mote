@@ -5,20 +5,12 @@ local VERBS = {
 	start = { "Starting", "Started", "Could not start" },
 	stop = { "Stopping", "Stopped", "Could not stop" },
 	output = { "Reading output of", "Read output of", "Could not read output of" },
-	watch = { "Setting watch on", "Watching", "Could not watch" },
+	update = { "Updating watches on", "Updated watches on", "Could not update watches on" },
 	write = { "Writing to", "Wrote to", "Could not write to" },
 	list = { "Listing", "Listed", "Could not list" },
 }
 
 local function one_line(text) return (tostring(text or ""):gsub("%s+", " "):match("^%s*(.-)%s*$")) end
-
-local function quoted(texts)
-	local out = {}
-	for index, text in ipairs(type(texts) == "table" and texts or {}) do
-		out[index] = ("%q"):format(one_line(text))
-	end
-	return table.concat(out, ", ")
-end
 
 ---@param call MoteDescribeCall
 ---@return MoteToolDescription?
@@ -41,17 +33,18 @@ return function(call)
 	if args.action == "start" then
 		if out.subject == "" then out.subject = command:match("^%S+") or "" end
 		if command ~= out.subject then out.detail = command end
-	elseif args.action == "watch" then
-		out.detail = quoted(args.watch)
+	elseif args.action == "update" then
+		out.detail = args.watches and args.watches.mode
 	elseif args.action == "write" then
 		out.detail = args.text and ("%q"):format(one_line(args.text)) or "end of input"
 	elseif args.action == "output" and args.containing then
-		out.detail = "containing " .. quoted({ args.containing })
+		out.detail = ("containing %q"):format(one_line(args.containing))
 	end
 	-- The row already says what the first line of a good result does.
 	if call.status == "success" then
 		if args.action == "start" and output:find("): succeeded", 1, true) then out.verb = "Ran" end
-		out.body = output:match("\nOutput:\n(.*)$") or false
+		local marker = args.action == "update" and "\n(.*)$" or "\nOutput:\n(.*)$"
+		out.body = output:match(marker) or false
 	end
 	return out
 end

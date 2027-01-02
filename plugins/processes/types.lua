@@ -54,13 +54,26 @@
 ---@field line? MoteProcessesLine|false `false` offers no footer item
 ---@field picker? MoteProcessesPicker
 
+---@alias MoteProcessAttention "turn"|"context"|"ignore"
+
+---@class MoteProcessWatch
+---@field pattern string literal by default; maximum 512 bytes
+---@field mode? "literal"|"regex"
+---@field stream? "stdout"|"stderr"|"both" defaults to both
+---@field ['repeat']? boolean keep watching after the first match
+---@field on? MoteProcessAttention defaults to turn
+
+---@class MoteProcessNotifications
+---@field log_matches? MoteProcessWatch[]
+---@field exit? MoteProcessAttention ignore still records failures as context
+
 ---@class MoteProcessStart
 ---@field command string
 ---@field name? string
 ---@field cwd? string
 ---@field env? table<string, string>
 ---@field input? boolean
----@field watch? string[]
+---@field notify? MoteProcessNotifications
 
 ---Exports: `mote.extensions.get("mote.processes", "list")`. An `id` may also be
 ---a name.

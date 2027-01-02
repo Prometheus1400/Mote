@@ -12,7 +12,7 @@ test("the agent is told when a process prints or ends", function()
 		action = "start",
 		name = "web",
 		input = true,
-		watch = { "ready" },
+		notify = { log_matches = { { pattern = "ready" } } },
 		command = ("echo booting; %s; printf '\\033[32mready\\033[0m on 80\\n'; read line; %s; echo got $line; exit 4"):format(
 			until_made("ready"),
 			until_made("end")
@@ -146,7 +146,7 @@ test("the user sees a short heading and the output, and the agent the whole text
 	s:call("process", {
 		action = "start",
 		name = "web",
-		watch = { "ready" },
+		notify = { log_matches = { { pattern = "ready" } } },
 		command = ("%s; echo ready on 80; %s; echo port in use; exit 4"):format(until_made("ready"), until_made("end")),
 	})
 	s:expect_answers(1)
@@ -161,4 +161,101 @@ test("the user sees a short heading and the output, and the agent the whole text
 	local told = s:message("exit code 4")
 	has(told, "Process web (p1) failed with exit code 4 after ")
 	has(told, ".\nLast output:\nready on 80")
+end)
+
+test("output is a snapshot even while a process is held", function()
+	local s = start("{ grace_ms = 0 }")
+	s:call("process", { action = "start", command = until_made("end") })
+	local text, status = s:call("process", { action = "output", id = "p1" })
+	eq(status, "succeeded")
+	has(text, "No output yet.")
+	has(text, "Use watches instead of polling.")
+	text, status = s:call("process", { action = "output", id = "p1", wait_seconds = 60 })
+	eq(status, "failed")
+	has(text, "wait_seconds is only for start")
+end)
+
+test("regex watches filter streams and repeat; literal watches fire once", function()
+	local s = start("{ grace_ms = 0 }")
+	local ready = [[^(ready|listening) on \d+$]]
+	local text, status = s:call("process", {
+		action = "start",
+		name = "web",
+		command = ("%s; echo ready on 80; echo '[boot]' >&2; echo ready on 81 >&2; %s; echo '[boot]' >&2; echo listening on 82 >&2; %s"):format(
+			until_made("first"),
+			until_made("second"),
+			until_made("end")
+		),
+		notify = {
+			log_matches = {
+				{ pattern = ready, mode = "regex", stream = "stderr", ["repeat"] = true },
+				{ pattern = "[boot]", on = "context" },
+			},
+		},
+	})
+	eq(status, "succeeded", text)
+	s:expect_answers(1)
+	s:write_file("first", "")
+	lacks(s:message("ready on 81"), "ready on 80")
+	s:idle()
+	s:expect_answers(1)
+	s:write_file("second", "")
+	has(s:message("listening on 82"), "Process web (p1) printed")
+	local boot = 0
+	for _, message in ipairs(s:messages()) do
+		if message:find('"[boot]": [boot]', 1, true) then boot = boot + 1 end
+	end
+	eq(boot, 1)
+end)
+
+test("update appends, removes, replaces, and clears watches atomically", function()
+	local s = start("{ grace_ms = 0 }")
+	s:call("process", {
+		action = "start",
+		command = until_made("end"),
+		notify = { log_matches = { { pattern = "first" } } },
+	})
+	local function update(mode, items)
+		return s:call("process", { action = "update", id = "p1", watches = { mode = mode, items = items } })
+	end
+	local text, status = update("append", { { pattern = "second" } })
+	eq(status, "succeeded", text)
+	has(text, "2 active watches")
+	text, status = update("replace", { { pattern = "replacement" }, { pattern = "(", mode = "regex" } })
+	eq(status, "failed")
+	has(text:lower(), "regex")
+	text, status = update("remove", { { pattern = "first" } })
+	eq(status, "succeeded", text)
+	has(text, "1 active watches")
+	has(text, '"second"')
+	lacks(text, '"first"')
+	text, status = update("replace", { { pattern = "third" } })
+	eq(status, "succeeded", text)
+	has(text, '"third"')
+	lacks(text, '"second"')
+	text, status = update("clear")
+	eq(status, "succeeded", text)
+	has(text, "0 active watches")
+end)
+
+test("per-process attention can silence success and queue failure without waking", function()
+	local s = start("{ grace_ms = 0 }")
+	for _, job in ipairs({ { "good", 0 }, { "bad", 4 } }) do
+		local name, code = job[1], job[2]
+		local text, status = s:call("process", {
+			action = "start",
+			name = name,
+			command = ("%s; echo ignore-this; exit %d"):format(until_made("end"), code),
+			notify = { exit = "ignore", log_matches = { { pattern = "ignore-this", on = "ignore" } } },
+		})
+		eq(status, "succeeded", text)
+	end
+	s:write_file("end", "")
+	repeat
+		local text = s:call("process", { action = "list" })
+	until not text:find("running", 1, true)
+	s:turn("next")
+	local messages = s:messages()
+	eq(#messages, 1)
+	has(messages[1], "bad (p2) failed with exit code 4")
 end)

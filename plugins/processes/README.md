@@ -12,6 +12,31 @@ Commands that keep running beside the conversation: servers, watchers, long buil
 
 Mote stops every process on `/reload`, when you change session and when it exits. That includes a `--headless` run, which exits after its turn.
 
+## Use the process tool
+
+Start the process with a watch already set if you need to know when it's ready. Move on or end your turn; don't sleep or poll. `output` only reads logs already captured. The start call has a brief grace period to catch immediate failures.
+
+```text
+{
+  "action": "start",
+  "name": "web",
+  "command": "npm run dev",
+  "notify": {
+    "exit": "turn",
+    "log_matches": [
+      { "pattern": "ready|listening", "mode": "regex", "stream": "stdout" },
+      { "pattern": "ERROR", "stream": "stderr", "repeat": true, "on": "context" }
+    ]
+  }
+}
+```
+
+Watches match new output only and are removed after the first hit unless `repeat` is true. They match both streams and use literal substring matching by default. `regex` uses Rust regex syntax, which supports alternation and character classes but not lookaround or backreferences.
+
+To change watches without restarting, call `update` with the process `id` and a `watches` object. Set `mode` to `append` or `replace` and pass `items` in the same format as `log_matches`. Use `remove` with `{ "pattern": "..." }` items to remove all watches with those exact patterns, or `clear` with no items.
+
+`on` (per watch) and `exit` (per process) accept `turn` to bring the agent back, `context` to queue a message without waking it, and `ignore` to suppress the message. Watches and normal exits default to `turn`. An ignored failure is still queued as context; a start that fails during the grace period reports the failure in its tool result.
+
 ## Options
 
 These are the defaults. Give only what you want to change.
