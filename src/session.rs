@@ -701,7 +701,8 @@ impl Session {
             return Ok(Vec::new());
         }
         let view = self.view(through);
-        let mut resolved: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // The IDs of the results after the group. Each call takes one.
+        let mut results: Vec<String> = Vec::new();
         let mut missing: Vec<crate::contracts::Call> = Vec::new();
         let mut end = through;
         // Scan backwards only until the newest call-group or the first
@@ -714,13 +715,19 @@ impl Session {
             for record in records.iter().rev() {
                 match &record.entry {
                     Entry::Tool(outcome) => {
-                        resolved.insert(outcome.id.clone());
+                        results.push(outcome.id.clone());
                     }
                     Entry::Assistant(reply) if !reply.calls.is_empty() => {
                         missing = reply
                             .calls
                             .iter()
-                            .filter(|call| !resolved.contains(&call.id))
+                            .filter(|call| match results.iter().position(|id| *id == call.id) {
+                                Some(taken) => {
+                                    results.swap_remove(taken);
+                                    false
+                                }
+                                None => true,
+                            })
                             .cloned()
                             .collect();
                         break 'scan;
