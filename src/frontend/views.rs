@@ -1015,7 +1015,7 @@ impl ToolGroupTracker {
         match self.open.take() {
             Some(group) if !group.calls.is_empty() => {
                 let rows = group.rows(self.width);
-                self.release(group);
+                self.release(&group);
                 rows
             }
             _ => Vec::new(),
@@ -1028,7 +1028,7 @@ impl ToolGroupTracker {
             Some(group) if !group.calls.is_empty() => {
                 let rows = cached
                     .unwrap_or_else(|| group.styled_rows(self.width, self.gap, self.expanded));
-                self.release(group);
+                self.release(&group);
                 rows
             }
             _ => Vec::new(),
@@ -1052,12 +1052,12 @@ impl ToolGroupTracker {
                 self.expanded,
             )
             .await;
-        self.release(group);
+        self.release(&group);
         rows
     }
 
-    /// Drop a group whose rows are returned, and the headers cached for it.
-    fn release(&mut self, group: OpenGroup) {
+    /// Discard the cached headers for a group whose rows are returned.
+    fn release(&mut self, group: &OpenGroup) {
         self.style_cache
             .discard_calls(group.calls.iter().map(|call| call.id.as_str()));
     }
@@ -3864,7 +3864,7 @@ mod tests {
         }
     }
 
-    fn named_call(id: &str, name: &str, args: serde_json::Value) -> Call {
+    fn named_call(id: &str, name: &str, args: &serde_json::Value) -> Call {
         Call {
             id: id.into(),
             name: name.into(),
@@ -3876,8 +3876,8 @@ mod tests {
     fn accepted_calls_show_waiting_rows_in_order_and_settle_in_place() {
         let mut tracker = ToolGroupTracker::new(80);
         assert!(tracker.feed_record(&accepted(vec![
-            named_call("a", "read", json!({"path": "one.rs"})),
-            named_call("b", "read", json!({"path": "two.rs"})),
+            named_call("a", "read", &json!({"path": "one.rs"})),
+            named_call("b", "read", &json!({"path": "two.rs"})),
         ])));
         let rows = tracker.live_rows();
         assert_eq!(rows.len(), 2, "{rows:?}");
@@ -3935,7 +3935,7 @@ mod tests {
             assert!(tracker.feed_record(&accepted(vec![named_call(
                 &id,
                 "read",
-                json!({"path": "a.rs"}),
+                &json!({"path": "a.rs"}),
             )])));
             assert!(tracker.feed_record(&Record {
                 pos: 2,
@@ -3964,7 +3964,8 @@ mod tests {
     #[test]
     fn a_call_id_used_again_gets_its_own_waiting_row() {
         let mut tracker = ToolGroupTracker::new(80);
-        let read = |path: &str| accepted(vec![named_call("call_1", "read", json!({"path": path}))]);
+        let read =
+            |path: &str| accepted(vec![named_call("call_1", "read", &json!({"path": path}))]);
         let done = Record {
             pos: 2,
             entry: Entry::Tool(Outcome::new("call_1", Status::Succeeded, "body")),

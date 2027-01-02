@@ -258,7 +258,7 @@ end"#,
             })?;
         table.raw_set("io", io_table)?;
         table.raw_set("encode_record", encode_record_fn)?;
-        table.raw_set("decode_record", decode_record_fn.clone())?;
+        table.raw_set("decode_record", decode_record_fn)?;
         table.raw_set("record_metadata", record_metadata_fn.clone())?;
         table.raw_set("fork_check", fork_check_fn)?;
         let helpers = lua.create_table()?;

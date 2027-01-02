@@ -2850,7 +2850,7 @@ mod tests {
     use crate::extensions::host;
     use serde_json::json;
 
-    fn recorded_call(id: &str, name: &str, args: serde_json::Value) -> Call {
+    fn recorded_call(id: &str, name: &str, args: &serde_json::Value) -> Call {
         Call {
             id: id.to_string(),
             name: name.to_string(),
@@ -2909,9 +2909,9 @@ mod tests {
                     recorded_call(
                         "completed-call",
                         "read",
-                        json!({"path": "before-notice.rs"}),
+                        &json!({"path": "before-notice.rs"}),
                     ),
-                    recorded_call("pending-call", "read", json!({"path": "after-notice.rs"})),
+                    recorded_call("pending-call", "read", &json!({"path": "after-notice.rs"})),
                 ],
             ),
             outcome_record(2, "completed-call", "completed-result"),
@@ -3044,7 +3044,7 @@ mod tests {
         .await
         .unwrap();
         let tool = ToolPresentation::from_recorded(
-            &recorded_call("read", "read", json!({"path":"src/main.rs"})),
+            &recorded_call("read", "read", &json!({"path":"src/main.rs"})),
             None,
         );
 
@@ -3068,8 +3068,8 @@ mod tests {
             assistant_calls(
                 1,
                 vec![
-                    recorded_call("a", "read", json!({"path": "one.rs"})),
-                    recorded_call("b", "shell", json!({"command": "make check"})),
+                    recorded_call("a", "read", &json!({"path": "one.rs"})),
+                    recorded_call("b", "shell", &json!({"command": "make check"})),
                 ],
             ),
             outcome_record(2, "a", "first"),
@@ -3112,8 +3112,12 @@ mod tests {
             assistant_calls(
                 1,
                 vec![
-                    recorded_call("completed-call", "read", json!({"path": "before-user.rs"})),
-                    recorded_call("unresolved-call", "shell", json!({"command": "make check"})),
+                    recorded_call("completed-call", "read", &json!({"path": "before-user.rs"})),
+                    recorded_call(
+                        "unresolved-call",
+                        "shell",
+                        &json!({"command": "make check"}),
+                    ),
                 ],
             ),
             outcome_record(2, "completed-call", "completed-result"),

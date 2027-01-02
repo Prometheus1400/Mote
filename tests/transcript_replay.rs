@@ -135,16 +135,16 @@ fn script_acceptance_turn(model: &QueueModel) {
     model.reply(
         "",
         vec![
-            scripted_call("read-1", "read", json!({"path": "README.md"})),
+            scripted_call("read-1", "read", &json!({"path": "README.md"})),
             scripted_call(
                 "edit-1",
                 "edit",
-                json!({"path": "note.txt", "old": "teh", "new": "the"}),
+                &json!({"path": "note.txt", "old": "teh", "new": "the"}),
             ),
             scripted_call(
                 "write-1",
                 "write",
-                json!({
+                &json!({
                     "path": "out/draft.txt",
                     "content": "written draft\nbright second line\n",
                 }),
@@ -152,7 +152,7 @@ fn script_acceptance_turn(model: &QueueModel) {
             scripted_call(
                 "codemode-1",
                 "codemode",
-                json!({
+                &json!({
                     "code": "const ok = await tools.read({path:'README.md'}); \
                 const missing = await tools.read({path:'nested-missing.txt'}); \
                 return 'ok=' + ok.status + '; missing=' + missing.status;",
@@ -161,7 +161,7 @@ fn script_acceptance_turn(model: &QueueModel) {
             scripted_call(
                 "read-failed",
                 "read",
-                json!({"path": "top-level-missing.txt"}),
+                &json!({"path": "top-level-missing.txt"}),
             ),
         ],
     );
@@ -191,7 +191,7 @@ fn tool_entry<'a>(records: &'a [Value], id: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no recorded tool entry {id}"))
 }
 
-fn scripted_call(id: &str, name: &str, args: Value) -> Call {
+fn scripted_call(id: &str, name: &str, args: &Value) -> Call {
     Call {
         id: id.to_string(),
         name: name.to_string(),
@@ -512,27 +512,27 @@ fn script_spacing_turn(model: &QueueModel) {
     model.reply(
         &format!("{LEAD_PROSE_ONE}\n\n{LEAD_PROSE_TWO}"),
         vec![
-            scripted_call("read-1", "read", json!({"path": "README.md"})),
+            scripted_call("read-1", "read", &json!({"path": "README.md"})),
             scripted_call(
                 "edit-1",
                 "edit",
-                json!({"path": "note.txt", "old": "teh", "new": "the"}),
+                &json!({"path": "note.txt", "old": "teh", "new": "the"}),
             ),
             scripted_call(
                 "write-1",
                 "write",
-                json!({"path": "out/draft.txt", "content": "written draft\n"}),
+                &json!({"path": "out/draft.txt", "content": "written draft\n"}),
             ),
-            scripted_call("shell-1", "shell", json!({"command": "echo shell-marker"})),
+            scripted_call("shell-1", "shell", &json!({"command": "echo shell-marker"})),
             scripted_call(
                 "codemode-1",
                 "codemode",
-                json!({"code": "return 'code-marker';"}),
+                &json!({"code": "return 'code-marker';"}),
             ),
             scripted_call(
                 "read-failed",
                 "read",
-                json!({"path": "top-level-missing.txt"}),
+                &json!({"path": "top-level-missing.txt"}),
             ),
         ],
     );
@@ -708,12 +708,12 @@ async fn live_held_group_spacing_and_composer_gap_at_both_widths() {
     model.reply(
         LEAD_PROSE_ONE,
         vec![
-            scripted_call("read-1", "read", json!({"path": "README.md"})),
-            scripted_call("shell-1", "shell", json!({"command": "echo shell-marker"})),
+            scripted_call("read-1", "read", &json!({"path": "README.md"})),
+            scripted_call("shell-1", "shell", &json!({"command": "echo shell-marker"})),
             scripted_call(
                 "codemode-1",
                 "codemode",
-                json!({"code": "return 'code-marker';"}),
+                &json!({"code": "return 'code-marker';"}),
             ),
         ],
     );

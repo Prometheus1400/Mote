@@ -576,18 +576,18 @@ pub const BUNDLED_OWNER: &str = "bundled.store";
 /// (debug: disk so idle reload sees edits; release: embedded only —
 /// the previous always-disk read violated decision 0057).
 pub fn bundled() -> Vec<(String, String)> {
-    bundled_with(crate::extensions::assets::BundledSources::default_mode())
+    bundled_with(&crate::extensions::assets::BundledSources::default_mode())
 }
 
 /// [`bundled`] over an explicit source set (tests: temporary tree).
-pub fn bundled_with(sources: crate::extensions::assets::BundledSources) -> Vec<(String, String)> {
+pub fn bundled_with(sources: &crate::extensions::assets::BundledSources) -> Vec<(String, String)> {
     sources.specs_for(&[BUNDLED_OWNER])
 }
 
 /// [`bundled`] with the disk mode rooted at `root` (a `bundled/`
 /// shaped temporary tree in tests).
 pub fn bundled_with_root(root: &std::path::Path) -> Vec<(String, String)> {
-    bundled_with(crate::extensions::assets::BundledSources::with_disk_root(
+    bundled_with(&crate::extensions::assets::BundledSources::with_disk_root(
         root.to_path_buf(),
     ))
 }

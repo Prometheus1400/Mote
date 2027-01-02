@@ -1180,13 +1180,13 @@ mod matrix_tests {
             .collect()
     }
 
-    fn tool(id: &str, name: &str, args: &str, outcome: Option<Outcome>) -> ToolPresentation {
+    fn tool(id: &str, name: &str, args: &str, outcome: Option<&Outcome>) -> ToolPresentation {
         let call = Call {
             id: id.into(),
             name: name.into(),
             args: args.into(),
         };
-        ToolPresentation::from_recorded(&call, outcome.as_ref())
+        ToolPresentation::from_recorded(&call, outcome)
     }
 
     fn done(id: &str, status: Status, content: &str) -> Option<Outcome> {
@@ -1220,7 +1220,7 @@ mod matrix_tests {
                     "c1",
                     "read",
                     r#"{"path":"src/client.rs","offset":1,"limit":80}"#,
-                    done("c1", Status::Succeeded, "a\nb"),
+                    done("c1", Status::Succeeded, "a\nb").as_ref(),
                 )],
             ),
             (
@@ -1234,7 +1234,8 @@ mod matrix_tests {
                         "c2",
                         Status::Succeeded,
                         "a\nb\nc\nd\ne\nf\ng\nexit status: 0",
-                    ),
+                    )
+                    .as_ref(),
                 )],
             ),
             (
@@ -1244,7 +1245,7 @@ mod matrix_tests {
                     "c3",
                     "shell",
                     r#"{"command":"deploy env=staging"}"#,
-                    done("c3", Status::Failed, "connection refused\nexit status: 7"),
+                    done("c3", Status::Failed, "connection refused\nexit status: 7").as_ref(),
                 )],
             ),
             (
@@ -1254,7 +1255,7 @@ mod matrix_tests {
                     "c4",
                     "edit",
                     r#"{"path":"src/client.rs","old":"    Duration::from_secs(1)","new":"    Duration::from_secs(1 << n.min(5))"}"#,
-                    done("c4", Status::Succeeded, "ok"),
+                    done("c4", Status::Succeeded, "ok").as_ref(),
                 )],
             ),
             (
@@ -1264,7 +1265,7 @@ mod matrix_tests {
                     "c5",
                     "write",
                     r#"{"path":"notes.md","content":"alpha\nbeta"}"#,
-                    done("c5", Status::Succeeded, "wrote 10 bytes"),
+                    done("c5", Status::Succeeded, "wrote 10 bytes").as_ref(),
                 )],
             ),
             (
@@ -1274,7 +1275,7 @@ mod matrix_tests {
                     "c6",
                     "deploy_plan",
                     r#"{"query":"retry","path":"src","nested":{"deep":[1,2,{"x":"y z"}]}}"#,
-                    done("c6", Status::Succeeded, "planned\nsteps"),
+                    done("c6", Status::Succeeded, "planned\nsteps").as_ref(),
                 )],
             ),
             (
@@ -1288,7 +1289,8 @@ mod matrix_tests {
                         "c7",
                         Status::Succeeded,
                         "hit one\nhit two\nhit three\nhit four\nhit five",
-                    ),
+                    )
+                    .as_ref(),
                 )],
             ),
             (
@@ -1303,7 +1305,7 @@ mod matrix_tests {
                     "c9",
                     "read",
                     r#"{"path":"b.txt"}"#,
-                    done("c9", Status::Cancelled, "skipped"),
+                    done("c9", Status::Cancelled, "skipped").as_ref(),
                 )],
             ),
             (
@@ -1313,13 +1315,13 @@ mod matrix_tests {
                     "c10",
                     "write",
                     r#"{"path":"a.txt","content":"x"}"#,
-                    done("c10", Status::Rejected, "not allowed"),
+                    done("c10", Status::Rejected, "not allowed").as_ref(),
                 )],
             ),
             (
                 "nested children",
                 "•",
-                vec![tool("n1", "fanout", "{}", nested_outcome())],
+                vec![tool("n1", "fanout", "{}", nested_outcome().as_ref())],
             ),
             (
                 "100 KB output",
@@ -1328,7 +1330,7 @@ mod matrix_tests {
                     "c11",
                     "shell",
                     r#"{"command":"seq 2000"}"#,
-                    done("c11", Status::Succeeded, &long_output()),
+                    done("c11", Status::Succeeded, &long_output()).as_ref(),
                 )],
             ),
             (
@@ -1342,7 +1344,8 @@ mod matrix_tests {
                         "c12",
                         Status::Succeeded,
                         "\u{1b}[31mred\u{1b}[0m file\n\u{1b}]0;title\u{7}\u{1b}[2Kdone\tline",
-                    ),
+                    )
+                    .as_ref(),
                 )],
             ),
         ]
@@ -1455,7 +1458,7 @@ mod matrix_tests {
             "t1",
             "ticket",
             r#"{"title":"the queue drops a message","body":"one\ntwo"}"#,
-            done("t1", Status::Succeeded, "filed"),
+            done("t1", Status::Succeeded, "filed").as_ref(),
         );
         let collapsed = render_tool_group(std::slice::from_ref(&call), &HashMap::new(), 40, false);
         assert_eq!(
@@ -1482,7 +1485,7 @@ mod matrix_tests {
             "r9",
             "read",
             r#"{"path":"src/a.rs"}"#,
-            done("r9", Status::Succeeded, "alpha\nbeta"),
+            done("r9", Status::Succeeded, "alpha\nbeta").as_ref(),
         );
         let collapsed = render_tool_group(std::slice::from_ref(&read), &HashMap::new(), 80, false);
         assert_eq!(
@@ -1529,19 +1532,19 @@ mod matrix_tests {
             "r1",
             "read",
             r#"{"path":"src/client.rs","offset":1,"limit":80}"#,
-            done("r1", Status::Succeeded, "one\ntwo"),
+            done("r1", Status::Succeeded, "one\ntwo").as_ref(),
         );
         let search = tool(
             "s1",
             "search",
             r#"{"query":"retry","path":"src"}"#,
-            done("s1", Status::Succeeded, "3 hits"),
+            done("s1", Status::Succeeded, "3 hits").as_ref(),
         );
         let edit = tool(
             "e1",
             "edit",
             r#"{"path":"src/client.rs","old":"    Duration::from_secs(1)","new":"    Duration::from_secs(1 << n.min(5))"}"#,
-            done("e1", Status::Succeeded, "ok"),
+            done("e1", Status::Succeeded, "ok").as_ref(),
         );
         let mut shell_output = String::new();
         for index in 1..=12 {
@@ -1554,13 +1557,13 @@ mod matrix_tests {
             "h1",
             "shell",
             r#"{"command":"cargo test retry"}"#,
-            done("h1", Status::Succeeded, &shell_output),
+            done("h1", Status::Succeeded, &shell_output).as_ref(),
         );
         let deploy = tool(
             "d1",
             "shell",
             r#"{"command":"deploy env=staging"}"#,
-            done("d1", Status::Failed, "connection refused\nexit status: 1"),
+            done("d1", Status::Failed, "connection refused\nexit status: 1").as_ref(),
         );
         let elapsed: HashMap<String, u64> = [("h1".to_string(), 2_400), ("d1".to_string(), 1_100)]
             .into_iter()

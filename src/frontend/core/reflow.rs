@@ -736,7 +736,7 @@ async fn render_segment(
     };
     let render_records: &[Record] = filtered_records.as_deref().unwrap_or(records);
 
-    let saved_notices = persisted_notices(records, snapshot.boundary.session.clone());
+    let saved_notices = persisted_notices(records, snapshot.boundary.session.as_ref());
     let first_pos = records.first().map(|record| record.pos);
     let last_pos = records.last().map(|record| record.pos);
     let in_segment = |at: Pos| {
@@ -1267,7 +1267,7 @@ async fn notice_overrides(
 /// sits where it was posted.
 pub(super) fn persisted_notices(
     records: &[Record],
-    session: Option<crate::contracts::SessionId>,
+    session: Option<&crate::contracts::SessionId>,
 ) -> Vec<ReplayNotice> {
     records
         .iter()
@@ -1299,7 +1299,7 @@ pub(super) fn persisted_notices(
                 .and_then(|above| above.as_bool())
                 .unwrap_or(false);
             Some(ReplayNotice {
-                session: session.clone(),
+                session: session.cloned(),
                 after: record.pos,
                 order: record.pos,
                 text,

@@ -1764,6 +1764,10 @@ impl TerminalCore {
     }
 
     /// Text that was not sent stays with the session it was written in.
+    #[expect(
+        clippy::ref_option,
+        reason = "The draft map needs a borrow of its exact optional key for removal without cloning the session ID"
+    )]
     fn swap_draft(&mut self, next: &Option<SessionId>) {
         self.collecting = None;
         self.reset_completion();
@@ -1816,7 +1820,7 @@ impl TerminalCore {
             self.swap_draft(&snapshot.session);
         }
         self.session = snapshot.session;
-        self.restore_batch(&snapshot.ended_undelivered);
+        self.restore_batch(snapshot.ended_undelivered.as_ref());
         self.effort = snapshot.effort;
         if switched {
             // `/history` depth lasts until the session changes. Display
@@ -2112,17 +2116,17 @@ impl TerminalCore {
     /// position and trailing summary rows from the loaded presentation.
     pub fn on_page_styled(
         &mut self,
-        token: PageToken,
+        token: &PageToken,
         result: ResultOf<Page>,
         rows: Option<Vec<(Pos, Vec<StyledLine>)>>,
         tail: Option<Vec<StyledLine>>,
     ) -> Vec<Effect> {
         match &token.purpose {
-            PagePurpose::CatchUp => self.on_catchup_page(&token, result, rows, tail),
+            PagePurpose::CatchUp => self.on_catchup_page(token, result, rows, tail),
         }
     }
 
-    pub fn on_page(&mut self, token: PageToken, result: ResultOf<Page>) -> Vec<Effect> {
+    pub fn on_page(&mut self, token: &PageToken, result: ResultOf<Page>) -> Vec<Effect> {
         self.on_page_styled(token, result, None, None)
     }
 
@@ -2162,7 +2166,7 @@ impl TerminalCore {
         for record in page.records {
             if record.pos > self.printed_here() {
                 let rendered = pre_rendered.remove(&record.pos);
-                effects.extend(self.print_record_styled(record, RecordOrigin::History, rendered));
+                effects.extend(self.print_record_styled(&record, RecordOrigin::History, rendered));
             }
         }
         let cursor = match page.next {
@@ -2286,7 +2290,7 @@ impl TerminalCore {
                     effects.push(Effect::Fatal(fault));
                     effects
                 } else {
-                    self.restore_batch(&undelivered);
+                    self.restore_batch(undelivered.as_ref());
                     match fault_report(&fault) {
                         Some(report) => self.on_turn_ended(
                             "incomplete reply",
@@ -2311,7 +2315,7 @@ impl TerminalCore {
                 turn,
                 through,
                 undelivered,
-            } => self.on_interrupted(turn, through, undelivered),
+            } => self.on_interrupted(turn, through, undelivered.as_ref()),
         }
     }
 
@@ -2336,10 +2340,10 @@ impl TerminalCore {
         &mut self,
         _turn: TurnId,
         through: Pos,
-        undelivered: Option<Undelivered>,
+        undelivered: Option<&Undelivered>,
     ) -> Vec<Effect> {
         self.bound = self.bound.max(through);
-        self.restore_batch(&undelivered);
+        self.restore_batch(undelivered);
         self.on_turn_ended(
             "interrupted",
             Notice::mote("interrupted", NoticeLevel::Info),
@@ -2367,7 +2371,7 @@ impl TerminalCore {
     /// Restore one undelivered batch, at most once: the live event and a later
     /// snapshot both carry it, and a batch from a reopened session with the same
     /// turn number is a different batch.
-    fn restore_batch(&mut self, batch: &Option<Undelivered>) {
+    fn restore_batch(&mut self, batch: Option<&Undelivered>) {
         let Some(batch) = batch else { return };
         // Sessions of other processes count their batches themselves.
         let id = (self.session.clone(), batch.id);
@@ -2419,12 +2423,13 @@ impl TerminalCore {
         if record.pos == self.printed_here() + 1 {
             let rendered = self.buffered_rendered.remove(&record.pos);
             let mut effects = self.print_record_styled(
-                record,
+                &record,
                 RecordOrigin::Live {
                     tracker_owned: self.tracker_active,
                 },
                 rendered,
             );
+            drop(record);
             effects.extend(self.flush_buffered());
             if !effects.is_empty() {
                 effects.push(self.live());
@@ -2456,7 +2461,7 @@ impl TerminalCore {
                 Some((record, tracker_owned)) => {
                     let rendered = self.buffered_rendered.remove(&next_pos);
                     effects.extend(self.print_record_styled(
-                        record,
+                        &record,
                         RecordOrigin::Live { tracker_owned },
                         rendered,
                     ));
@@ -2478,7 +2483,7 @@ impl TerminalCore {
     /// effect, if the record produces lines not already printed.
     fn print_record_styled(
         &mut self,
-        record: Record,
+        record: &Record,
         origin: RecordOrigin,
         pre_rendered: Option<Vec<StyledLine>>,
     ) -> Vec<Effect> {
@@ -2533,7 +2538,7 @@ impl TerminalCore {
                 }
                 _ => false,
             };
-        if let Some(rows) = self.print_shell_record(&record, live_accepted) {
+        if let Some(rows) = self.print_shell_record(record, live_accepted) {
             return vec![self.emit_block(BlockKind::Shell, rows)];
         }
         let width = self.width();
@@ -2565,7 +2570,7 @@ impl TerminalCore {
         }
         if let Some(lines) = pre_rendered.filter(|_| !streamed_suffix) {
             if !lines.is_empty() {
-                effects.push(self.emit_block(record_block_kind(&record), lines));
+                effects.push(self.emit_block(record_block_kind(record), lines));
             }
         } else {
             match &record.entry {
@@ -2635,10 +2640,10 @@ impl TerminalCore {
                         // this outcome; printing the record too would
                         // duplicate it.
                         Entry::Tool(_) if tracker_owned => Vec::new(),
-                        _ => render_record_styled_with_style(&record, width, &style, &prefixes),
+                        _ => render_record_styled_with_style(record, width, &style, &prefixes),
                     };
                     if !lines.is_empty() {
-                        effects.push(self.emit_block(record_block_kind(&record), lines));
+                        effects.push(self.emit_block(record_block_kind(record), lines));
                     }
                 }
             }

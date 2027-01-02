@@ -402,7 +402,7 @@ fn a_scenario_that_stops_halfway_leaves_no_process_behind() {
 /// Let the model run a command that takes a minute. Returns its process.
 fn run_command(root: &Path, provider: &FixtureProvider, mote: &Program) -> i32 {
     let command = "echo $$ > ../pid.new; mv ../pid.new ../pid; exec sleep 60";
-    provider.call("shell", json!({"command": command}));
+    provider.call("shell", &json!({"command": command}));
     mote.send("run it");
     let pid = root.join("pid");
     mote.until("ran the command", |_| pid.exists());

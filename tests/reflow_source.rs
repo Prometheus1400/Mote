@@ -50,10 +50,7 @@ end }}"#
 
 async fn load_counting_host() -> Arc<Loaded> {
     let mut specs = bundled_ui();
-    specs.push((
-        "test.reflow-counting".to_string(),
-        counting_plugin("HOOK").to_string(),
-    ));
+    specs.push(("test.reflow-counting".to_string(), counting_plugin("HOOK")));
     Arc::new(
         mote::extensions::host::load_with_home(None, specs, None)
             .await
@@ -286,7 +283,7 @@ async fn fresh_rows(port: Arc<ReplayPort>, snap: Snapshot, width: u16) -> Vec<St
                 )
                 .await
                 .expect("scripted page");
-            effects.extend(core.on_page(token, Ok(page)));
+            effects.extend(core.on_page(&token, Ok(page)));
         }
         while let Some(commit) = core.take_styled_commit() {
             rows.extend(commit);

@@ -42,7 +42,7 @@ async fn within<F: Future>(future: F) -> F::Output {
         .expect("deadlock guard expired")
 }
 
-fn call(id: &str, name: &str, args: Value) -> mote::contracts::Call {
+fn call(id: &str, name: &str, args: &Value) -> mote::contracts::Call {
     mote::contracts::Call {
         id: id.to_string(),
         name: name.to_string(),
@@ -295,7 +295,7 @@ async fn codemode_children_attach_model_gets_single_parent_frontend_gets_childre
         vec![call(
             "c1",
             "codemode",
-            json!({ "code": "const ok = await tools.read({path:'README.md'}); \
+            &json!({ "code": "const ok = await tools.read({path:'README.md'}); \
 const denied = await tools.read({path:'secret.txt'}); \
 return 'ok=' + ok.status + ':' + ok.content.includes('alpha-readme') \
 + '; denied=' + denied.status + ':' + denied.content;" }),
@@ -423,7 +423,10 @@ end }"#,
     );
     let init = fx.write("plugins/init.lua", r#"return { "./watch.lua" }"#);
     let model = QueueModel::new();
-    model.reply("", vec![call("c1", "read", json!({ "path": "README.md" }))]);
+    model.reply(
+        "",
+        vec![call("c1", "read", &json!({ "path": "README.md" }))],
+    );
     model.reply("done", vec![]);
 
     let hl = fx.headless(model.clone(), Some(init), ToolOptions::default());
@@ -464,9 +467,9 @@ async fn held_write_completes_before_next_direct_call() {
             call(
                 "c1",
                 "codemode",
-                json!({ "code": "tools.write({path:'held.txt', content:'held-content'}); return 'script-done';" }),
+                &json!({ "code": "tools.write({path:'held.txt', content:'held-content'}); return 'script-done';" }),
             ),
-            call("c2", "read", json!({ "path": "held.txt" })),
+            call("c2", "read", &json!({ "path": "held.txt" })),
         ],
     );
     model.reply("done", vec![]);
@@ -517,9 +520,9 @@ async fn gated_unawaited_mcp_write_holds_following_direct_call_until_release() {
             call(
                 "c1",
                 "codemode",
-                json!({ "code": "tools.srv__edit({path:'remote.txt'}); return 'script-done';" }),
+                &json!({ "code": "tools.srv__edit({path:'remote.txt'}); return 'script-done';" }),
             ),
-            call("c2", "srv__get_issue", json!({ "id": 9 })),
+            call("c2", "srv__get_issue", &json!({ "id": 9 })),
         ],
     );
     model.reply("done", vec![]);
@@ -590,7 +593,7 @@ async fn script_failure_still_attaches_settled_children() {
         vec![call(
             "c1",
             "codemode",
-            json!({ "code": "const r = await tools.read({path:'README.md'}); throw new Error('boom');" }),
+            &json!({ "code": "const r = await tools.read({path:'README.md'}); throw new Error('boom');" }),
         )],
     );
     model.reply("recovered", vec![]);
@@ -629,7 +632,7 @@ async fn long_script_output_is_saved_and_sent_without_its_middle() {
     let (fx, _init) = guard_fixture();
     let model = QueueModel::new();
     let code = "output('START'); output('m'.repeat(200000)); return 'END';";
-    model.reply("", vec![call("c1", "codemode", json!({ "code": code }))]);
+    model.reply("", vec![call("c1", "codemode", &json!({ "code": code }))]);
     model.reply("done", vec![]);
 
     let hl = fx.headless(model.clone(), None, ToolOptions::default());
@@ -663,7 +666,7 @@ end }"#,
     let init = fx.write("plugins/init.lua", r#"return { "./heard.lua" }"#);
     let model = QueueModel::new();
     let code = "await tools.write({path:'a.txt', content:'x'}); throw new Error('boom');";
-    model.reply("", vec![call("c1", "codemode", json!({ "code": code }))]);
+    model.reply("", vec![call("c1", "codemode", &json!({ "code": code }))]);
     model.reply("recovered", vec![]);
 
     let hl = fx.headless(model.clone(), Some(init), ToolOptions::default());
@@ -703,7 +706,7 @@ async fn indirect_recursion_through_lua_rejected_and_attached() {
         vec![call(
             "c1",
             "codemode",
-            json!({ "code": "const r = await tools.review({}); return r.status + ':' + r.content;" }),
+            &json!({ "code": "const r = await tools.review({}); return r.status + ':' + r.content;" }),
         )],
     );
     model.reply("done", vec![]);
@@ -755,11 +758,11 @@ async fn unknown_tools_rejected_without_children() {
     model.reply(
         "",
         vec![
-            call("c1", "nope_missing", json!({})),
+            call("c1", "nope_missing", &json!({})),
             call(
                 "c2",
                 "codemode",
-                json!({ "code": "return typeof tools.nope_missing;" }),
+                &json!({ "code": "return typeof tools.nope_missing;" }),
             ),
         ],
     );
@@ -837,11 +840,11 @@ async fn mcp_direct_and_js_calls_use_qualified_names_with_child_ids() {
     model.reply(
         "",
         vec![
-            call("c1", "srv__get_issue", json!({ "id": 7 })),
+            call("c1", "srv__get_issue", &json!({ "id": 7 })),
             call(
                 "c2",
                 "codemode",
-                json!({ "code": "const r = await tools.srv__get_issue({id: 3}); return r.status + ':' + r.content;" }),
+                &json!({ "code": "const r = await tools.srv__get_issue({id: 3}); return r.status + ':' + r.content;" }),
             ),
         ],
     );
@@ -903,11 +906,11 @@ end }"#,
     model.reply(
         "",
         vec![
-            call("c1", "srv__get_issue", json!({ "id": 7 })),
+            call("c1", "srv__get_issue", &json!({ "id": 7 })),
             call(
                 "c2",
                 "codemode",
-                json!({ "code": "return typeof tools.srv__get_issue;" }),
+                &json!({ "code": "return typeof tools.srv__get_issue;" }),
             ),
         ],
     );
@@ -950,7 +953,7 @@ async fn mcp_tools_are_found_and_called_from_scripts() {
     }))
     .await;
     let model = QueueModel::new();
-    let script = |id: &str, code: &str| vec![call(id, "codemode", json!({ "code": code }))];
+    let script = |id: &str, code: &str| vec![call(id, "codemode", &json!({ "code": code }))];
     model.reply(
         "",
         script(
@@ -1032,7 +1035,7 @@ async fn cancelled_direct_mcp_call_keeps_its_own_unknown_outcome() {
     };
     let (options, handle, fake_task) = within(mcp_options(config)).await;
     let model = QueueModel::new();
-    model.reply("", vec![call("c1", "srv__get_issue", json!({ "id": 7 }))]);
+    model.reply("", vec![call("c1", "srv__get_issue", &json!({ "id": 7 }))]);
 
     let hl = fx.headless(model.clone(), None, options);
     within(hl.create("s1")).await.unwrap();
@@ -1093,7 +1096,7 @@ async fn cancelled_workflow_mcp_call_keeps_its_own_unknown_outcome() {
     };
     let (options, handle, fake_task) = within(mcp_options(config)).await;
     let model = QueueModel::new();
-    model.reply("", vec![call("w1", "workflow", json!({}))]);
+    model.reply("", vec![call("w1", "workflow", &json!({}))]);
 
     let hl = fx.headless(model.clone(), Some(init), options);
     within(hl.create("s1")).await.unwrap();
@@ -1158,7 +1161,7 @@ async fn cancellation_gated_child_leaves_parent_unresolved() {
         vec![call(
             "c1",
             "codemode",
-            json!({ "code": "const r = await tools.srv__get_issue({id: 7}); return 'got:' + r.status;" }),
+            &json!({ "code": "const r = await tools.srv__get_issue({id: 7}); return 'got:' + r.status;" }),
         )],
     );
 
@@ -1225,7 +1228,7 @@ async fn cancelled_script_names_the_calls_that_finished() {
         vec![call(
             "c1",
             "codemode",
-            json!({ "code": "await tools.read({path:'README.md'}); for (;;) {}" }),
+            &json!({ "code": "await tools.read({path:'README.md'}); for (;;) {}" }),
         )],
     );
 

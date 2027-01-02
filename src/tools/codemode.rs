@@ -58,7 +58,6 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rquickjs::function::Opt;
 use rquickjs::{
     CatchResultExt, CaughtError, Ctx, Exception, Function, Object, Promise, Type, Value as JsValue,
 };
@@ -666,9 +665,9 @@ fn stringify_value<'js>(ctx: &Ctx<'js>, value: &JsValue<'js>) -> anyhow::Result<
     }
 }
 
-fn record_output_value<'js>(outputs: Arc<Mutex<Output>>, ctx: Ctx<'js>, args: Opt<JsValue<'js>>) {
-    if let Some(value) = &args.0
-        && let Some(text) = value_to_output_text(&ctx, value)
+fn record_output_value<'js>(outputs: &Mutex<Output>, ctx: &Ctx<'js>, value: Option<&JsValue<'js>>) {
+    if let Some(value) = value
+        && let Some(text) = value_to_output_text(ctx, value)
     {
         outputs.lock().unwrap().line(&text);
     }
@@ -684,9 +683,9 @@ struct Catalog {
 fn describe_call<'js>(
     catalog: &Catalog,
     ctx: Ctx<'js>,
-    name: String,
+    name: &str,
 ) -> Result<JsValue<'js>, rquickjs::Error> {
-    match discovery::describe(&catalog.tools, &catalog.namespaces, &name) {
+    match discovery::describe(&catalog.tools, &catalog.namespaces, name) {
         Some(described) => ctx.json_parse(described.to_string()),
         None => Ok(JsValue::new_undefined(ctx)),
     }
@@ -695,28 +694,27 @@ fn describe_call<'js>(
 /// `search(query, {namespace?, limit?})`.
 fn search_call<'js>(
     catalog: &Catalog,
-    ctx: Ctx<'js>,
-    query: String,
-    options: Opt<JsValue<'js>>,
+    ctx: &Ctx<'js>,
+    query: &str,
+    options: Option<&JsValue<'js>>,
 ) -> Result<JsValue<'js>, rquickjs::Error> {
-    let throw =
-        |ctx: &Ctx<'js>, error: anyhow::Error| Exception::throw_message(ctx, &format!("{error:#}"));
-    let options = match &options.0 {
-        Some(value) => stringify_value(&ctx, value).map_err(|error| throw(&ctx, error))?,
+    let throw = |error: anyhow::Error| Exception::throw_message(ctx, &format!("{error:#}"));
+    let options = match options {
+        Some(value) => stringify_value(ctx, value).map_err(throw)?,
         None => "null".to_string(),
     };
     let found = search_options(&options).and_then(|(namespace, limit)| {
         discovery::search(
             &catalog.tools,
             &catalog.namespaces,
-            &query,
+            query,
             namespace.as_deref(),
             limit,
         )
     });
     match found {
         Ok(found) => ctx.json_parse(found.to_string()),
-        Err(error) => Err(throw(&ctx, error)),
+        Err(error) => Err(throw(error)),
     }
 }
 

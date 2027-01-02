@@ -139,7 +139,10 @@ async fn held_save_blocks_confirmation_and_rejects_lifecycle() {
     let init = custom_store_init(&fx, Some(2), None);
 
     let model = QueueModel::new();
-    model.reply("", vec![call("c1", "read", json!({ "path": "README.md" }))]);
+    model.reply(
+        "",
+        vec![call("c1", "read", &json!({ "path": "README.md" }))],
+    );
     model.reply("held-then-done", vec![]);
     model.reply("afterwards", vec![]);
 
@@ -189,7 +192,7 @@ async fn closing_while_a_reply_is_being_saved_runs_no_call() {
     let init = custom_store_init(&fx, Some(2), None);
     let model = QueueModel::new();
     let edit = json!({ "path": "README.md", "old": "alpha", "new": "omega" });
-    model.reply("", vec![call("c1", "edit", edit)]);
+    model.reply("", vec![call("c1", "edit", &edit)]);
 
     let events = events_log();
     let (hl, _r) = fx.headless(model.clone(), Some(init), big_limits(), events.clone());
@@ -241,12 +244,12 @@ async fn failed_save_stops_dispatch_and_shuts_down_cleanly() {
             call(
                 "c1",
                 "edit",
-                json!({ "path": "README.md", "old": "alpha", "new": "omega" }),
+                &json!({ "path": "README.md", "old": "alpha", "new": "omega" }),
             ),
             call(
                 "c2",
                 "edit",
-                json!({ "path": "README.md", "old": "readme", "new": "changed" }),
+                &json!({ "path": "README.md", "old": "readme", "new": "changed" }),
             ),
         ],
     );

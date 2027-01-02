@@ -39,7 +39,7 @@ async fn load_ui(plugin: Option<(&str, &str)>) -> Arc<Loaded> {
     )
 }
 
-fn call(id: &str, name: &str, args: Value) -> Call {
+fn call(id: &str, name: &str, args: &Value) -> Call {
     Call {
         id: id.into(),
         name: name.into(),
@@ -109,7 +109,7 @@ end }"##;
 #[tokio::test]
 async fn decoration_uses_one_header_callback_regardless_of_hook_source() {
     let loaded = load_ui(Some(("test.quiet-tools", COUNTING_DECORATED_TOOLS))).await;
-    let read = call("read-1", "read", json!({"path": "src/main.rs"}));
+    let read = call("read-1", "read", &json!({"path": "src/main.rs"}));
     let result = outcome("read-1", Status::Succeeded, "alpha\nbeta\n");
     let records = turn_records(&read, &result);
 
@@ -150,7 +150,7 @@ end }"#;
 #[tokio::test]
 async fn undecorated_header_leaves_full_detail_rows_unchanged() {
     let loaded = load_ui(Some(("test.plain-tools", PLAIN_TOOLS))).await;
-    let read = call("read-1", "read", json!({"path": "src/main.rs"}));
+    let read = call("read-1", "read", &json!({"path": "src/main.rs"}));
     let result = outcome("read-1", Status::Succeeded, "alpha\nbeta\n");
     let records = turn_records(&read, &result);
     let rows = full_rows(&loaded, &records, 80).await;
@@ -184,7 +184,7 @@ end }"##;
 #[tokio::test]
 async fn inset_reserves_width_and_stays_safe_when_narrow_or_colorless() {
     let loaded = load_ui(Some(("test.short-decorated", DECORATED_SHORT_HEADER))).await;
-    let read = call("read-1", "read", json!({"path": "src/main.rs"}));
+    let read = call("read-1", "read", &json!({"path": "src/main.rs"}));
     let result = outcome("read-1", Status::Succeeded, "aaaa bbbb cccc dddd\n");
     let records = turn_records(&read, &result);
 
@@ -229,7 +229,7 @@ end }"##;
 #[tokio::test]
 async fn high_padding_is_clamped_and_collapsed_without_hiding_glyphs_when_narrow() {
     let loaded = load_ui(Some(("test.high-padding", HIGH_PADDING_TOOLS))).await;
-    let read = call("read-1", "read", json!({"path": "src/main.rs"}));
+    let read = call("read-1", "read", &json!({"path": "src/main.rs"}));
     let result = outcome("read-1", Status::Succeeded, "BODY\n");
     let records = turn_records(&read, &result);
 

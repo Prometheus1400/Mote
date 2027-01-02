@@ -296,10 +296,13 @@ fn usage(input: u64, output: u64) -> Value {
 }
 
 fn completed(resp: &str, output: Value, usage: Value) -> Value {
-    json!({
+    let mut response = json!({
         "id": resp, "object": "response", "status": "completed", "model": MODEL_ID,
-        "output": output, "usage": usage,
-    })
+        "output": null, "usage": null,
+    });
+    response["output"] = output;
+    response["usage"] = usage;
+    response
 }
 
 /// Fragmented function-call completion for one or more calls.
@@ -528,8 +531,8 @@ fn kind_sequence(records: &[Record]) -> Vec<&'static str> {
         .collect()
 }
 
-fn expect_sse(conn: &str, body: String) -> Expect {
-    Expect::new(conn, RESPONSES_ROUTE, ScriptedResponse::sse(&body))
+fn expect_sse(conn: &str, body: &str) -> Expect {
+    Expect::new(conn, RESPONSES_ROUTE, ScriptedResponse::sse(body))
 }
 
 fn model_fault(result: &Result<(), Fault>) -> mote::contracts::ModelError {
@@ -555,7 +558,7 @@ async fn same_task_via_both_accounts() {
 
         fx.transport.expect(expect_sse(
             conn,
-            call_sse(
+            &call_sse(
                 "resp_write",
                 &[("fc_w", "call_write_1", "write", &write_args)],
                 usage(20, 15),
@@ -563,7 +566,7 @@ async fn same_task_via_both_accounts() {
         ));
         fx.transport.expect(expect_sse(
             conn,
-            call_sse(
+            &call_sse(
                 "resp_shell",
                 &[("fc_s", "call_shell_1", "shell", &shell_args)],
                 usage(10, 5),
@@ -571,7 +574,7 @@ async fn same_task_via_both_accounts() {
         ));
         fx.transport.expect(expect_sse(
             conn,
-            text_sse("resp_text", EXPLANATION, usage(30, 12)),
+            &text_sse("resp_text", EXPLANATION, usage(30, 12)),
         ));
 
         let hl = fx.headless(alias, None);
@@ -769,7 +772,7 @@ async fn disconnect_after_preview_retries_same_bytes_once() {
     ));
     fx.transport.expect(expect_sse(
         API_KEY_CONNECTION_ID,
-        call_sse(
+        &call_sse(
             "resp_write",
             &[("fc_w", "call_write_1", "write", &write_args)],
             usage(20, 15),
@@ -777,7 +780,7 @@ async fn disconnect_after_preview_retries_same_bytes_once() {
     ));
     fx.transport.expect(expect_sse(
         API_KEY_CONNECTION_ID,
-        call_sse(
+        &call_sse(
             "resp_shell",
             &[("fc_s", "call_shell_1", "shell", &shell_args)],
             usage(10, 5),
@@ -785,7 +788,7 @@ async fn disconnect_after_preview_retries_same_bytes_once() {
     ));
     fx.transport.expect(expect_sse(
         API_KEY_CONNECTION_ID,
-        text_sse("resp_text", EXPLANATION, usage(30, 12)),
+        &text_sse("resp_text", EXPLANATION, usage(30, 12)),
     ));
 
     let hl = fx.headless(KEY_ALIAS, None);
@@ -837,7 +840,7 @@ async fn malformed_second_item_rejects_whole_completion() {
     let write_args = json!({"path": GREETING_PATH, "content": GREETING_CONTENT}).to_string();
     fx.transport.expect(expect_sse(
         API_KEY_CONNECTION_ID,
-        malformed_second_sse("resp_bad", &write_args),
+        &malformed_second_sse("resp_bad", &write_args),
     ));
 
     let hl = fx.headless(KEY_ALIAS, None);
@@ -888,7 +891,7 @@ async fn truncation_and_context_overflow_are_specific_and_dispatch_nothing() {
     ] {
         let fx = Harness::new();
         fx.transport
-            .expect(expect_sse(API_KEY_CONNECTION_ID, stream));
+            .expect(expect_sse(API_KEY_CONNECTION_ID, &stream));
 
         let hl = fx.headless(KEY_ALIAS, None);
         within(hl.create("s1")).await.unwrap();
@@ -925,7 +928,7 @@ async fn subscription_limit_after_preview_never_falls_back() {
     fx.write_file(GREETING_PATH, GREETING_CONTENT);
     fx.transport.expect(expect_sse(
         CHATGPT_CONNECTION_ID,
-        preview_then_failed_sse(
+        &preview_then_failed_sse(
             "resp_limit",
             "subscription_sharing_usage_limit_exceeded",
             "plan limit reached sk-limit-secret-must-not-leak",
@@ -1058,7 +1061,7 @@ end }"#,
 
     fx.transport.expect(expect_sse(
         API_KEY_CONNECTION_ID,
-        text_sse("resp_direct", "Direct summary text.", usage(11, 7)),
+        &text_sse("resp_direct", "Direct summary text.", usage(11, 7)),
     ));
 
     let hl = fx.headless(KEY_ALIAS, Some(init));

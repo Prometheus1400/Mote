@@ -107,7 +107,7 @@ fn feed_tracked_call(
     }
 }
 
-fn call(id: &str, name: &str, args: Value) -> Call {
+fn call(id: &str, name: &str, args: &Value) -> Call {
     Call {
         id: id.to_string(),
         name: name.to_string(),
@@ -178,9 +178,7 @@ fn maps_recorded_outcome_statuses_and_leaves_unrecorded_calls_running() {
             name: "read".to_string(),
             args: r#"{"path":"src/main.rs"}"#.to_string(),
         };
-        let outcome = status
-            .clone()
-            .map(|status| Outcome::new("call-1", status, "one line\n"));
+        let outcome = status.map(|status| Outcome::new("call-1", status, "one line\n"));
         let tool = presentation(&call, outcome.as_ref());
         assert_eq!(tool.state, expected);
         assert_eq!(tool.state.style_status(), style_status);
@@ -973,8 +971,8 @@ fn pairing_uses_call_ids_not_group_order_and_reports_orphan_outcomes() {
                 replay: None,
                 text: String::new(),
                 calls: vec![
-                    call("b", "read", json!({"path":"b.rs"})),
-                    call("a", "read", json!({"path":"a.rs"})),
+                    call("b", "read", &json!({"path":"b.rs"})),
+                    call("a", "read", &json!({"path":"a.rs"})),
                 ],
                 usage: None,
                 metadata: None,
@@ -990,7 +988,7 @@ fn pairing_uses_call_ids_not_group_order_and_reports_orphan_outcomes() {
                 effort: None,
                 replay: None,
                 text: String::new(),
-                calls: vec![call("c", "shell", json!({"command":"pwd"}))],
+                calls: vec![call("c", "shell", &json!({"command":"pwd"}))],
                 usage: None,
                 metadata: None,
             }),
@@ -1143,7 +1141,7 @@ fn adapted_line_number_width_uses_digits_or_one() {
 async fn tools_hook_headers_cache_until_call_context_changes_or_host_switches() {
     let loaded = load_counting_tools("one").await;
     let mut tracker = ToolGroupTracker::new(80);
-    let read = call("cache-1", "read", json!({"path": "a.rs"}));
+    let read = call("cache-1", "read", &json!({"path": "a.rs"}));
     tracker.on_call(activity("cache-1", "read", None, CallState::Accepted));
     assert!(tracker.feed_record(&assistant_record(1, vec![read])));
 
@@ -1176,7 +1174,11 @@ async fn tools_hook_headers_cache_until_call_context_changes_or_host_switches() 
     let committed = tracker.on_turn_end_styled_loaded(&loaded).await;
     assert_eq!(committed[0].plain_text(), "one:3 read success");
 
-    let write = call("cache-1", "write", json!({"path": "b.rs", "content": "hi"}));
+    let write = call(
+        "cache-1",
+        "write",
+        &json!({"path": "b.rs", "content": "hi"}),
+    );
     let write_outcome = outcome("cache-1", Status::Succeeded, "Wrote b.rs.");
     feed_tracked_call(&mut tracker, 3, &write, Some(&write_outcome));
     assert_eq!(
@@ -1187,7 +1189,7 @@ async fn tools_hook_headers_cache_until_call_context_changes_or_host_switches() 
     let fresh = load_counting_tools("one").await;
     let other = load_counting_tools("two").await;
     let mut cross_host = ToolGroupTracker::new(80);
-    let active_read = call("host-call", "read", json!({"path": "host.rs"}));
+    let active_read = call("host-call", "read", &json!({"path": "host.rs"}));
     cross_host.on_call(activity("host-call", "read", None, CallState::Accepted));
     assert!(cross_host.feed_record(&assistant_record(1, vec![active_read])));
     assert_eq!(
@@ -1214,7 +1216,7 @@ async fn invalid_tools_hook_falls_back_once_until_the_call_context_changes() {
     )))
     .await;
     let mut tracker = ToolGroupTracker::new(80);
-    let read = call("broken-1", "read", json!({"path": "src/a.rs"}));
+    let read = call("broken-1", "read", &json!({"path": "src/a.rs"}));
     tracker.on_call(activity("broken-1", "read", None, CallState::Accepted));
     assert!(tracker.feed_record(&assistant_record(1, vec![read])));
 
@@ -1266,7 +1268,7 @@ async fn switching_to_a_host_without_ui_hooks_clears_cached_styled_headers() {
             .expect("plain host load"),
     );
     let mut tracker = ToolGroupTracker::new(80);
-    let read = call("plain-1", "read", json!({"path": "src/a.rs"}));
+    let read = call("plain-1", "read", &json!({"path": "src/a.rs"}));
     tracker.on_call(activity("plain-1", "read", None, CallState::Accepted));
     assert!(tracker.feed_record(&assistant_record(1, vec![read])));
 
@@ -1293,29 +1295,29 @@ async fn expanded_history_keeps_full_recorded_details_children_and_orphan_outcom
         assistant_record(
             2,
             vec![
-                call("history-read", "read", json!({"path": "one.rs"})),
+                call("history-read", "read", &json!({"path": "one.rs"})),
                 call(
                     "history-edit",
                     "edit",
-                    json!({"path": "one.rs", "old": "old\n", "new": "new\n"}),
+                    &json!({"path": "one.rs", "old": "old\n", "new": "new\n"}),
                 ),
                 call(
                     "history-write",
                     "write",
-                    json!({"path": "new.txt", "content": "written body\n"}),
+                    &json!({"path": "new.txt", "content": "written body\n"}),
                 ),
-                call("history-code", "codemode", json!({"code": "return 1"})),
+                call("history-code", "codemode", &json!({"code": "return 1"})),
                 call(
                     "history-mcp",
                     "server__tool",
-                    json!({"query": "recorded mcp argument"}),
+                    &json!({"query": "recorded mcp argument"}),
                 ),
                 call(
                     "history-generic",
                     "custom",
-                    json!({"payload": "recorded generic argument"}),
+                    &json!({"payload": "recorded generic argument"}),
                 ),
-                call("history-shell", "shell", json!({"command": "print big"})),
+                call("history-shell", "shell", &json!({"command": "print big"})),
             ],
         ),
         record(
@@ -1383,7 +1385,7 @@ async fn expanded_history_keeps_full_recorded_details_children_and_orphan_outcom
         record(11, Entry::User("second turn".into())),
         assistant_record(
             12,
-            vec![call("history-read", "read", json!({"path": "two.rs"}))],
+            vec![call("history-read", "read", &json!({"path": "two.rs"}))],
         ),
         record(
             13,
@@ -1475,7 +1477,7 @@ async fn ui_bridge_forwarders_and_host_switch_reset_keep_active_tool_groups() {
     let mut bridge = UiBridge::new();
     bridge.sync_host(Some(one.clone()), &mut core);
 
-    let active = call("bridge-call", "read", json!({"path": "src/a.rs"}));
+    let active = call("bridge-call", "read", &json!({"path": "src/a.rs"}));
     bridge.on_tool_call(activity("bridge-call", "read", None, CallState::Accepted));
     assert!(bridge.feed_tool_record(&assistant_record(1, vec![active])));
     let rows = bridge.drain_tool_live_rows_styled(&one).await;
@@ -1512,7 +1514,7 @@ async fn expanded_history_pairs_inside_page_and_keeps_boundary_split_readable() 
                 calls: vec![call(
                     "split-call",
                     "edit",
-                    json!({"path":"src/split.rs","old":"before","new":"after"}),
+                    &json!({"path":"src/split.rs","old":"before","new":"after"}),
                 )],
                 usage: None,
                 metadata: None,
@@ -1586,7 +1588,11 @@ async fn expanded_history_pairs_outcome_on_later_record_and_keeps_mixed_prose() 
                 effort: None,
                 replay: None,
                 text: "first prose paragraph".into(),
-                calls: vec![call("paired-later", "read", json!({"path":"src/later.rs"}))],
+                calls: vec![call(
+                    "paired-later",
+                    "read",
+                    &json!({"path":"src/later.rs"}),
+                )],
                 usage: None,
                 metadata: None,
             }),
@@ -1654,7 +1660,7 @@ async fn expanded_history_keeps_orphan_position_and_resets_same_id_across_turns(
                 effort: None,
                 replay: None,
                 text: String::new(),
-                calls: vec![call("shared-id", "read", json!({"path":"first.rs"}))],
+                calls: vec![call("shared-id", "read", &json!({"path":"first.rs"}))],
                 usage: None,
                 metadata: None,
             }),
@@ -1676,7 +1682,7 @@ async fn expanded_history_keeps_orphan_position_and_resets_same_id_across_turns(
                 effort: None,
                 replay: None,
                 text: String::new(),
-                calls: vec![call("shared-id", "read", json!({"path":"second.rs"}))],
+                calls: vec![call("shared-id", "read", &json!({"path":"second.rs"}))],
                 usage: None,
                 metadata: None,
             }),
@@ -1745,7 +1751,7 @@ async fn catchup_summaries_hold_call_args_across_page_boundary_at_outcome() {
                 calls: vec![call(
                     "cross-page",
                     "write",
-                    json!({"path":"cross.rs","content":"new file body\n"}),
+                    &json!({"path":"cross.rs","content":"new file body\n"}),
                 )],
                 usage: None,
                 metadata: None,
@@ -1835,7 +1841,7 @@ async fn catchup_flushes_unresolved_calls_at_turn_boundary_or_finish() {
                 calls: vec![call(
                     "unresolved-boundary",
                     "shell",
-                    json!({"command":"make check"}),
+                    &json!({"command":"make check"}),
                 )],
                 usage: None,
                 metadata: None,
@@ -1866,7 +1872,7 @@ async fn catchup_flushes_unresolved_calls_at_turn_boundary_or_finish() {
             effort: None,
             replay: None,
             text: String::new(),
-            calls: vec![call("unresolved-end", "read", json!({"path":"tail.rs"}))],
+            calls: vec![call("unresolved-end", "read", &json!({"path":"tail.rs"}))],
             usage: None,
             metadata: None,
         }),
@@ -1905,7 +1911,7 @@ async fn catchup_discards_summary_headers_after_each_outcome() {
             effort: None,
             replay: None,
             text: String::new(),
-            calls: vec![call("catch-call", "write", json!({"path":"cap.rs"}))],
+            calls: vec![call("catch-call", "write", &json!({"path":"cap.rs"}))],
             usage: None,
             metadata: None,
         }),
@@ -1951,7 +1957,7 @@ async fn live_ui_bridge_forwards_group_outcome_interruption_and_commits_once() {
     let mut bridge = UiBridge::new();
     bridge.sync_host(Some(loaded.clone()), &mut core);
 
-    let read = call("live-read", "read", json!({"path":"src/live.rs"}));
+    let read = call("live-read", "read", &json!({"path":"src/live.rs"}));
     bridge.on_tool_call(activity("live-read", "read", None, CallState::Accepted));
     assert!(bridge.feed_tool_record(&assistant_record(1, vec![read])));
     bridge.refresh_tool_style(&loaded).await;
@@ -1974,7 +1980,7 @@ async fn live_ui_bridge_forwards_group_outcome_interruption_and_commits_once() {
     let succeeded_text: Vec<String> = succeeded.iter().map(|line| line.plain_text()).collect();
     assert_eq!(succeeded_text, vec!["live:2 read success", "live body"]);
 
-    let shell = call("live-shell", "shell", json!({"command":"cargo test"}));
+    let shell = call("live-shell", "shell", &json!({"command":"cargo test"}));
     bridge.on_tool_call(activity("live-shell", "shell", None, CallState::Accepted));
     assert!(bridge.feed_tool_record(&assistant_record(3, vec![shell])));
     bridge.refresh_tool_style(&loaded).await;

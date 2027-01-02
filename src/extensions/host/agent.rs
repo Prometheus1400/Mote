@@ -17,10 +17,7 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                 Ok(())
             }
         };
-        table.raw_set(
-            "register_check",
-            lua.create_function(make_check(c.clone()))?,
-        )?;
+        table.raw_set("register_check", lua.create_function(make_check(c))?)?;
     }
     {
         let c = ctx.clone();

@@ -194,7 +194,7 @@ impl Fixture {
     }
 }
 
-fn call(id: &str, name: &str, args: serde_json::Value) -> Call {
+fn call(id: &str, name: &str, args: &serde_json::Value) -> Call {
     Call {
         id: id.to_string(),
         name: name.to_string(),
@@ -215,11 +215,11 @@ async fn adjacent_calls_render_as_one_group_live_then_committed() {
         metadata: None,
         text: String::new(),
         calls: vec![
-            call("call-alpha", "read", json!({"path": "alpha.txt"})),
+            call("call-alpha", "read", &json!({"path": "alpha.txt"})),
             call(
                 "call-edit",
                 "edit",
-                json!({"path": "beta.txt", "old": "recieve", "new": "receive"}),
+                &json!({"path": "beta.txt", "old": "recieve", "new": "receive"}),
             ),
         ],
     };

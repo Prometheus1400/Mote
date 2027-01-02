@@ -538,7 +538,7 @@ fn process_repo(
             for entry in list.sequence_values::<Value>() {
                 match entry {
                     Ok(Value::String(name)) => {
-                        wanted.push((name.to_string_lossy().to_string(), true, None));
+                        wanted.push((name.to_string_lossy(), true, None));
                     }
                     Ok(Value::Table(entry)) => {
                         let name = table_string_field(&entry, "name")
@@ -560,12 +560,9 @@ fn process_repo(
             }
         }
         None if manifest.plugins.len() == 1 => {
-            wanted.extend(
-                manifest
-                    .plugins
-                    .keys()
-                    .map(|name| (name.clone(), true, opts.clone())),
-            );
+            if let Some(name) = manifest.plugins.keys().next() {
+                wanted.push((name.clone(), true, opts));
+            }
         }
         None => {
             return report(format!(

@@ -533,7 +533,7 @@ impl Program {
         }
     }
 
-    fn request(&mut self, request: Value) {
+    fn request(&mut self, request: &Value) {
         writeln!(self.child.stdin.as_mut().unwrap(), "{request}").unwrap();
     }
 
@@ -588,8 +588,8 @@ fn stdout_carries_only_json_whatever_plugins_print() {
 #[test]
 fn a_terminated_program_saves_and_reports_the_interrupted_turn() {
     let mut program = Program::start(true, &[]);
-    program.request(json!({ "do": "attach" }));
-    program.request(json!({ "do": "prompt", "text": "wait" }));
+    program.request(&json!({ "do": "attach" }));
+    program.request(&json!({ "do": "prompt", "text": "wait" }));
     let mut lines = BufReader::new(program.child.stdout.take().unwrap())
         .lines()
         .map(parsed);
@@ -763,8 +763,8 @@ async fn a_failed_turn_is_reported_before_the_output_it_lost() {
 #[test]
 fn a_program_nobody_listens_to_stops_in_the_middle_of_a_turn() {
     let mut program = Program::start(true, &[]);
-    program.request(json!({ "do": "attach" }));
-    program.request(json!({ "do": "prompt", "text": "wait" }));
+    program.request(&json!({ "do": "attach" }));
+    program.request(&json!({ "do": "prompt", "text": "wait" }));
     let mut lines = BufReader::new(program.child.stdout.take().unwrap())
         .lines()
         .map(parsed);

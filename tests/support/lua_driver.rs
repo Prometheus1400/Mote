@@ -447,7 +447,7 @@ impl UserData for LuaSession {
             let calls = answer
                 .calls
                 .into_iter()
-                .map(|(name, args)| this.session.new_call(&name, args));
+                .map(|(name, args)| this.session.new_call(&name, &args));
             let mut attempt = match answer.fail.as_deref() {
                 // A provider that counts also says which model answered.
                 None => Attempt::reply(Reply {
@@ -528,7 +528,7 @@ impl UserData for LuaSession {
             },
         );
         methods.add_method("expect_call", |lua, this, (name, args): (String, Value)| {
-            Ok(this.session.expect_call(&name, json(lua, args)?))
+            Ok(this.session.expect_call(&name, &json(lua, args)?))
         });
         // A reply with several calls, each `{ name, args }`.
         methods.add_method("expect_calls", |lua, this, calls: Vec<Table>| {
@@ -536,7 +536,7 @@ impl UserData for LuaSession {
                 .into_iter()
                 .map(|call| {
                     let (name, args): (String, Value) = (call.get(1)?, call.get(2)?);
-                    Ok(this.session.new_call(&name, json(lua, args)?))
+                    Ok(this.session.new_call(&name, &json(lua, args)?))
                 })
                 .collect::<mlua::Result<Vec<_>>>()?;
             this.session.model.reply("", calls);

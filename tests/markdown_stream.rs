@@ -398,7 +398,7 @@ fn truncation_and_changed_prefix_after_commit_freeze_without_reprinting() {
 fn changed_unicode_prefix_cannot_create_an_interior_byte_offset() {
     let style = MarkdownStyle::default();
     let old = format!("{}\n\n{}", "a".repeat(300), "c".repeat(300));
-    let mut stream = MarkdownStream::new(style.clone());
+    let mut stream = MarkdownStream::new(style);
     let first = stream.update(&old, 40);
     assert!(!first.committed.is_empty());
     let scanned = old.find(&"c".repeat(300)).expect("tail start");
@@ -559,7 +559,7 @@ fn semantic_styles_flow_through_inline_tokens_and_live_theme_changes() {
             .any(|span| { span.token == Token::new(tokens::MARKDOWN_HEADING) })
     );
 
-    let mut themed = style.clone();
+    let mut themed = style;
     themed.body =
         TextStyle::new(Token::new("custom.live.body")).with_attributes(Attributes::underline());
     stream.set_style(themed);

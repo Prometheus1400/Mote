@@ -346,8 +346,8 @@ fn is_dead(connected: &Connected) -> bool {
     connected.is_closed() || connected.peer().is_transport_closed()
 }
 
-fn map_service_error(server: &str, operation: &str, error: ServiceError) -> Fault {
-    match &error {
+fn map_service_error(server: &str, operation: &str, error: &ServiceError) -> Fault {
+    match error {
         ServiceError::ResponseDecode { .. } => Fault::Invalid(format!(
             "mcp server {server:?} returned malformed {operation} response: {error}"
         )),
@@ -660,7 +660,7 @@ impl NativeMcpClient {
             Ok(Ok(merged)) => merged.items,
             Ok(Err(error)) => {
                 self.evict_if_closed(&server.name).await;
-                return Err(map_service_error(&server.name, "tools/list", error));
+                return Err(map_service_error(&server.name, "tools/list", &error));
             }
             Err(_) => {
                 return Err(Fault::Invalid(format!(
@@ -788,7 +788,7 @@ impl NativeMcpClient {
                 return Err(map_service_error(
                     &server.name,
                     &format!("tools/call {:?}", reference.original_name),
-                    error,
+                    &error,
                 )
                 .into());
             }
@@ -848,7 +848,7 @@ impl NativeMcpClient {
                 return Err(map_service_error(
                     &server.name,
                     &format!("tools/call {:?}", reference.original_name),
-                    error,
+                    &error,
                 )
                 .into());
             }

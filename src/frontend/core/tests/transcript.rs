@@ -11,7 +11,7 @@ fn stable_blocks_commit_once_and_acceptance_finishes_once() {
         cursor: 1,
     };
     let _ = core.on_page(
-        token,
+        &token,
         Ok(Page {
             records: vec![user(1, "q")],
             next: None,
@@ -295,7 +295,7 @@ fn held_catchup_preview_waits_and_completed_does_not_invalidate_page() {
     // The in-flight page (through = 2) is still valid even though
     // the live bound advanced to 3.
     let effects = core.on_page(
-        token,
+        &token,
         Ok(Page {
             records: vec![user(1, "q"), assistant(2, "hist")],
             next: None,
@@ -616,7 +616,7 @@ fn overflow_after_final_accepted_idle_snapshot_catchup_prints_only_suffix() {
         other => panic!("expected catch-up page, got {other:?}"),
     };
     let effects = core.on_page(
-        token,
+        &token,
         Ok(Page {
             records: vec![user(1, "question")],
             next: None,
@@ -651,7 +651,7 @@ fn overflow_after_final_accepted_idle_snapshot_catchup_prints_only_suffix() {
         None => panic!("expected catch-up page after idle reattach"),
     };
     let effects = core.on_page(
-        token,
+        &token,
         Ok(Page {
             records: vec![
                 user(2, "another"),
@@ -714,7 +714,7 @@ fn retained_prefix_with_summary_rows_prints_only_streaming_suffix() {
         other => panic!("expected catch-up page, got {other:?}"),
     };
     let effects = core.on_page(
-        token,
+        &token,
         Ok(Page {
             records: vec![user(1, "question")],
             next: None,
@@ -766,7 +766,7 @@ fn retained_prefix_with_summary_rows_prints_only_streaming_suffix() {
         "open tail".to_string(),
     ]);
     let effects = core.on_page_styled(
-        token,
+        &token,
         Ok(Page {
             records: vec![record],
             next: None,
@@ -821,7 +821,7 @@ fn retained_prefix_survives_snapshot_with_newer_live_preview() {
         other => panic!("expected catch-up page, got {other:?}"),
     };
     let effects = core.on_page(
-        token,
+        &token,
         Ok(Page {
             records: vec![user(1, "question")],
             next: None,
@@ -863,7 +863,7 @@ fn retained_prefix_survives_snapshot_with_newer_live_preview() {
         None => panic!("expected catch-up page"),
     };
     let effects = core.on_page(
-        token,
+        &token,
         Ok(Page {
             records: vec![assistant(2, "turn five\n\nopen tail"), user(3, "follow-up")],
             next: None,

@@ -95,7 +95,7 @@ fn marker(kind: Kind, index: usize) -> String {
     }
 }
 
-fn scripted_call(id: &str, name: &str, args: serde_json::Value) -> Call {
+fn scripted_call(id: &str, name: &str, args: &serde_json::Value) -> Call {
     Call {
         id: id.to_string(),
         name: name.to_string(),
@@ -162,7 +162,7 @@ fn script_pair(first: Kind, second: Kind) -> Vec<Turn> {
                 vec![scripted_call(
                     &format!("c{index}"),
                     "read",
-                    json!({"path": format!("{}.md", marker(kind, index))}),
+                    &json!({"path": format!("{}.md", marker(kind, index))}),
                 )],
             )),
             Kind::ToolFail => turn.replies.push(reply(
@@ -170,7 +170,7 @@ fn script_pair(first: Kind, second: Kind) -> Vec<Turn> {
                 vec![scripted_call(
                     &format!("c{index}"),
                     "read",
-                    json!({"path": format!("{}.txt", marker(kind, index))}),
+                    &json!({"path": format!("{}.txt", marker(kind, index))}),
                 )],
             )),
             Kind::ToolUnknown => turn.replies.push(reply(
@@ -178,7 +178,7 @@ fn script_pair(first: Kind, second: Kind) -> Vec<Turn> {
                 vec![scripted_call(
                     &format!("c{index}"),
                     &marker(kind, index),
-                    json!({}),
+                    &json!({}),
                 )],
             )),
             Kind::User => unreachable!("user blocks are handled above"),
@@ -564,7 +564,7 @@ struct Failure {
     detail: String,
 }
 
-fn assert_no_failures(failures: Vec<Failure>) {
+fn assert_no_failures(failures: &[Failure]) {
     assert!(
         failures.is_empty(),
         "{} failing cases:\n{}",
@@ -779,7 +779,7 @@ async fn run_matrix(name: &str, expanded: bool) {
             }));
         }
     }
-    assert_no_failures(failures);
+    assert_no_failures(&failures);
 }
 
 #[tokio::test]
@@ -1019,7 +1019,7 @@ async fn play(
         scripted_call(
             id,
             "read",
-            json!({"path": format!("{}.md", marker(Kind::ToolOk, 1))}),
+            &json!({"path": format!("{}.md", marker(Kind::ToolOk, 1))}),
         )
     };
     let gate = Arc::new(Notify::new());
@@ -1273,7 +1273,7 @@ async fn live_rows_are_spaced_like_the_transcript_with_any_look() {
         let hl = fx.headless(Arc::clone(&model), init);
         within(hl.create("s1")).await.unwrap();
         let gates: [Arc<Notify>; 2] = Default::default();
-        let read = scripted_call("c1", "read", json!({"path": "README1.md"}));
+        let read = scripted_call("c1", "read", &json!({"path": "README1.md"}));
         model.push(Attempt {
             previews: vec![
                 Preview::Text(INTRO.to_string()),

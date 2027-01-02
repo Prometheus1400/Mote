@@ -30,10 +30,10 @@ impl LayoutBounds {
     }
 }
 
-fn action_name(value: &JsonValue) -> Option<String> {
+fn action_name(value: &JsonValue) -> Option<&str> {
     match value {
-        JsonValue::String(text) => Some(text.clone()),
-        JsonValue::Object(object) => object_str(object, "name").map(str::to_string),
+        JsonValue::String(text) => Some(text),
+        JsonValue::Object(object) => object_str(object, "name"),
         _ => None,
     }
 }
@@ -98,7 +98,7 @@ fn emit_line(
 
 fn walk(
     value: &JsonValue,
-    inherited_action: Option<String>,
+    inherited_action: Option<&str>,
     parent_id: Option<&str>,
     has_target_ancestor: bool,
     key: &ViewKey,
@@ -121,7 +121,7 @@ fn walk(
             for item in items {
                 walk(
                     item,
-                    inherited_action.clone(),
+                    inherited_action,
                     parent_id,
                     has_target_ancestor,
                     key,
@@ -136,8 +136,10 @@ fn walk(
                 out.selected = object_str(object, "selected").map(str::to_string);
             }
             let own_id = object_str(object, "id").map(str::to_string);
-            let own_action = object.get("action").and_then(action_name);
-            let action_ctx = own_action.clone().or_else(|| inherited_action.clone());
+            let action_ctx = object
+                .get("action")
+                .and_then(action_name)
+                .or(inherited_action);
             let child_parent = own_id.as_deref().or(parent_id);
             let capture_label = has_target_ancestor || own_id.is_some();
             let kind = object_str(object, "type").unwrap_or_default();
@@ -154,7 +156,7 @@ fn walk(
                         out.targets.push(PointerTarget {
                             view: key.clone(),
                             target_id: id,
-                            action: own_action.or(action_ctx),
+                            action: action_ctx.map(str::to_string),
                             row: start,
                             label,
                             parent_id: parent_id.map(str::to_string),
@@ -197,7 +199,7 @@ fn walk(
                 for item in lines {
                     walk(
                         item,
-                        action_ctx.clone(),
+                        action_ctx,
                         child_parent,
                         capture_label,
                         key,
@@ -225,7 +227,7 @@ fn walk(
                 out.targets.push(PointerTarget {
                     view: key.clone(),
                     target_id: id,
-                    action: own_action.or(action_ctx),
+                    action: action_ctx.map(str::to_string),
                     row: start,
                     label: out.labels[start].clone().unwrap_or_default(),
                     parent_id: parent_id.map(str::to_string),

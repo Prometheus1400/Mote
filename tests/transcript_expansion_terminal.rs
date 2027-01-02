@@ -77,7 +77,7 @@ impl Fixture {
     }
 }
 
-fn scripted_call(id: &str, name: &str, args: Value) -> Call {
+fn scripted_call(id: &str, name: &str, args: &Value) -> Call {
     Call {
         id: id.to_string(),
         name: name.to_string(),
@@ -93,7 +93,7 @@ fn script_shell_turn(model: &QueueModel) {
         vec![scripted_call(
             "shell-1",
             "shell",
-            json!({ "command": command }),
+            &json!({ "command": command }),
         )],
     );
     model.reply("final answer after the shell", vec![]);
@@ -157,8 +157,7 @@ struct Running {
 
 impl Running {
     fn start(headless: &Arc<PersistentHeadless>) -> Running {
-        let manual = Arc::new(ManualClock::new());
-        let clock: Arc<dyn Clock> = manual.clone();
+        let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
         let sink = CaptureSink::new(clock.clone());
         let trace = sink.trace_handle();
         let pointer_capture = sink.pointer_capture_handle();

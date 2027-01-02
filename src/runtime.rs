@@ -859,7 +859,7 @@ mod tests {
             _cancel: CancelToken,
             emit: Arc<dyn Fn(Preview) + Send + Sync>,
         ) -> Pending<'_, Result<Reply, ModelError>> {
-            self.requests.lock().unwrap().push(req.clone());
+            self.requests.lock().unwrap().push(req);
             emit(Preview::Text("preview".into()));
             let next = self
                 .replies
@@ -1090,7 +1090,7 @@ mod tests {
             }
             let host = self.host.lock().unwrap().clone();
             let generation = req.generation;
-            let cancel = req.cancel.clone();
+            let cancel = req.cancel;
             Box::pin(async move {
                 let host = host.expect("host installed");
                 let inner = InvokeRequest::new(
@@ -1358,7 +1358,7 @@ mod tests {
 
         impl VmOwner for RecordingOwner {
             fn invoke(&mut self, req: InvokeRequest) -> Pending<'static, ResultOf<JsonValue>> {
-                let owner = req.owner.clone();
+                let owner = req.owner;
                 tracing::info!(marker = "owner_sync", owner = %owner);
                 Box::pin(async move {
                     tokio::task::yield_now().await;

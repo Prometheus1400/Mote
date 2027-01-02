@@ -58,6 +58,10 @@ pub(super) fn fault_as(fault: &Fault, message: String) -> mlua::Error {
     })
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Used directly with map_err to translate owned Rust faults into Lua failures"
+)]
 pub(super) fn fault_err(fault: Fault) -> mlua::Error {
     fault_as(&fault, text(&fault))
 }

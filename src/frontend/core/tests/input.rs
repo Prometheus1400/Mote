@@ -312,7 +312,7 @@ fn a_shell_command_inside_a_large_paste_never_runs() {
     let pasted = format!("!echo hidden\n{}", pasted_log());
     let mut core = TerminalCore::new(60, 12);
     let _ = core.on_attached(idle_snapshot(0));
-    collapse_paste(&mut core, &pasted.clone());
+    collapse_paste(&mut core, &pasted);
     let effects = core.on_input(InputEvent::Enter);
     assert!(
         effects.contains(&Effect::Prompt(pasted.into())),
@@ -339,10 +339,10 @@ fn a_paste_is_never_a_command_but_can_be_its_argument() {
     let command = format!("/help\n{}", pasted_log());
     let mut core = TerminalCore::new(60, 12);
     let _ = core.on_attached(idle_snapshot(0));
-    collapse_paste(&mut core, &command.clone());
+    collapse_paste(&mut core, &command);
     let effects = core.on_input(InputEvent::Enter);
     assert!(
-        effects.contains(&Effect::Prompt(command.clone().into())),
+        effects.contains(&Effect::Prompt(command.into())),
         "{effects:?}"
     );
 

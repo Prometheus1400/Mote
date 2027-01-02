@@ -1373,7 +1373,9 @@ mod tests {
     }
 
     fn delta(delta: Value) -> Value {
-        json!({"id": "c", "choices": [{"index": 0, "delta": delta}]})
+        let mut event = json!({"id": "c", "choices": [{"index": 0, "delta": null}]});
+        event["choices"][0]["delta"] = delta;
+        event
     }
 
     fn finish(reason: &str) -> Value {

@@ -149,7 +149,7 @@ async fn turn_ok(headless: &PersistentHeadless, text: &str) {
         .unwrap_or_else(|fault| panic!("turn {text:?} failed: {fault:?}"));
 }
 
-fn scripted_call(id: &str, name: &str, args: Value) -> Call {
+fn scripted_call(id: &str, name: &str, args: &Value) -> Call {
     Call {
         id: id.to_string(),
         name: name.to_string(),
@@ -387,7 +387,7 @@ async fn real_reload_rebuilds_past_and_future_rows_without_replaying_work() {
         vec![scripted_call(
             "edit-1",
             "edit",
-            json!({"path": "note.txt", "old": "old", "new": "new"}),
+            &json!({"path": "note.txt", "old": "old", "new": "new"}),
         )],
     );
     model.reply("First turn done", vec![]);
@@ -493,7 +493,7 @@ async fn broken_hook_falls_back_only_that_surface_and_reports_its_owner() {
         vec![scripted_call(
             "read-1",
             "read",
-            json!({"path": "readme.md"}),
+            &json!({"path": "readme.md"}),
         )],
     );
     model.reply("Read body ready", vec![]);
@@ -668,7 +668,13 @@ async fn resize_rebuild_keeps_rows_despite_large_hidden_tool_outputs() {
     std::fs::write(fx.work.join("big.txt"), big).unwrap();
     let model = QueueModel::new();
     let calls: Vec<Call> = (0..300)
-        .map(|index| scripted_call(&format!("read-{index}"), "read", json!({"path": "big.txt"})))
+        .map(|index| {
+            scripted_call(
+                &format!("read-{index}"),
+                "read",
+                &json!({"path": "big.txt"}),
+            )
+        })
         .collect();
     model.reply("", calls);
     model.reply("FINAL-DONE-MARKER", vec![]);

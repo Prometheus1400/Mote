@@ -609,7 +609,7 @@ impl StyledBlock {
             } else {
                 Vec::new()
             };
-            out.push(make_row(fitted, line.background.clone()));
+            out.push(make_row(fitted, line.background));
             if let (Some(rule), true) = (&self.separator, index < last) {
                 let fitted = if content_width > 0 {
                     fit_spans(&rule_line(rule, content_width), content_width)

@@ -53,7 +53,7 @@ const TURNS: &str = r#"{ name = "test.turns", setup = function()
 end }"#;
 
 /// What a user's `init.lua` returns, in Lua source.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct Plugins<'a> {
     /// Entries of this repository.
     pub first_party: &'a str,

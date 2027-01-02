@@ -129,7 +129,7 @@ fn start_logger(
     let worker_stop = Arc::clone(&stop);
     let worker = thread::Builder::new()
         .name("mote-log".into())
-        .spawn(move || worker_loop(rx, worker_stop, done_tx, dir))
+        .spawn(move || worker_loop(&rx, &worker_stop, &done_tx, &dir))
         .ok();
     let subscriber = build_subscriber(MakeSink(sink), parse_filter(spec));
     let logging = Logging {
@@ -439,20 +439,20 @@ fn finish_record(mut bytes: Vec<u8>, truncated: bool) -> Vec<u8> {
     bytes
 }
 
-fn worker_loop(rx: Receiver<Vec<u8>>, stop: Arc<AtomicBool>, done: SyncSender<()>, dir: PathBuf) {
+fn worker_loop(rx: &Receiver<Vec<u8>>, stop: &AtomicBool, done: &SyncSender<()>, dir: &Path) {
     const BATCH: usize = QUEUE_CAPACITY;
     loop {
         let first = match rx.recv_timeout(WORKER_IDLE) {
             Ok(record) => record,
             Err(RecvTimeoutError::Timeout) => {
                 if stop.load(Ordering::Acquire) {
-                    flush_queued(&rx, &dir, BATCH);
+                    flush_queued(rx, dir, BATCH);
                     break;
                 }
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => {
-                flush_queued(&rx, &dir, BATCH);
+                flush_queued(rx, dir, BATCH);
                 break;
             }
         };
@@ -464,9 +464,9 @@ fn worker_loop(rx: Receiver<Vec<u8>>, stop: Arc<AtomicBool>, done: SyncSender<()
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
         }
-        let _ = write_batch(&dir, &batch);
+        let _ = write_batch(dir, &batch);
         if stop.load(Ordering::Acquire) {
-            flush_queued(&rx, &dir, BATCH);
+            flush_queued(rx, dir, BATCH);
             break;
         }
     }
@@ -901,7 +901,7 @@ mod tests {
             "bytes {}",
             bytes.len()
         );
-        let text = String::from_utf8(bytes.clone()).expect("valid UTF-8 log");
+        let text = String::from_utf8(bytes).expect("valid UTF-8 log");
         assert!(text.contains("...[truncated]\n"), "{text:?}");
         assert!(text.ends_with('\n'));
         assert!(text.contains("small"), "{text}");
@@ -1035,7 +1035,7 @@ mod tests {
         ensure_log_dir(&log_dir).unwrap();
         let lock = open_lock(&log_dir).unwrap();
         lock.try_lock().unwrap();
-        let (subscriber, logging) = start_logger(log_dir.clone(), Some("mote=warn"));
+        let (subscriber, logging) = start_logger(log_dir, Some("mote=warn"));
         let start = Instant::now();
         tracing::subscriber::with_default(subscriber, || {
             for index in 0..(QUEUE_CAPACITY * 8) {

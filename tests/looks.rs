@@ -155,7 +155,7 @@ fn write_plugin(directory: &Path) -> PathBuf {
 
 // -- model and session -----------------------------------------------------
 
-fn call(id: &str, name: &str, args: serde_json::Value) -> Call {
+fn call(id: &str, name: &str, args: &serde_json::Value) -> Call {
     Call {
         id: id.to_string(),
         name: name.to_string(),
@@ -391,7 +391,7 @@ async fn an_idle_switch_redraws_every_surface_and_nil_restores_the_native_look()
     let hl = fixture.open(&[plugin]).await;
     fixture
         .model
-        .reply("", vec![call("r1", "read", json!({ "path": "notes.md" }))]);
+        .reply("", vec![call("r1", "read", &json!({ "path": "notes.md" }))]);
     fixture.model.reply("FIRSTREPLY", Vec::new());
     let terminal = Terminal::start(&hl);
     within(turn(&hl, "hello there")).await.unwrap().unwrap();
@@ -489,7 +489,7 @@ async fn a_switch_during_an_open_tool_call_keeps_the_call() {
         vec![call(
             "s1",
             "shell",
-            json!({ "command": "touch started; while [ ! -f go ]; do sleep 0.02; done; echo done" }),
+            &json!({ "command": "touch started; while [ ! -f go ]; do sleep 0.02; done; echo done" }),
         )],
     );
     fixture.model.reply("AFTERTOOL", Vec::new());
@@ -532,7 +532,7 @@ async fn a_tool_that_sets_a_look_redraws_without_any_input() {
     let hl = fixture.open(&[plugin]).await;
     fixture
         .model
-        .reply("", vec![call("t1", "restyle", json!({}))]);
+        .reply("", vec![call("t1", "restyle", &json!({}))]);
     fixture.model.reply("RESTYLED", Vec::new());
     let terminal = Terminal::start(&hl);
     // Attach before the turn: a terminal that attaches while the tool runs
@@ -704,7 +704,7 @@ async fn look_switch_cost() {
             vec![call(
                 &format!("r{index}"),
                 "read",
-                json!({ "path": "notes.md" }),
+                &json!({ "path": "notes.md" }),
             )],
         );
         fixture.model.reply(&format!(

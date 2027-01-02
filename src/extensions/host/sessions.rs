@@ -42,6 +42,10 @@ fn failed(message: impl std::fmt::Display) -> mlua::Error {
     runtime_err(format!("mote.session: {message:#}"))
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Used directly with map_err to translate owned session faults into Lua failures"
+)]
 fn refused(fault: Fault) -> mlua::Error {
     let text = match &fault {
         Fault::Busy => "a turn is already running".to_string(),

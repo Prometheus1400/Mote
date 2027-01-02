@@ -972,7 +972,9 @@ mod tests {
     }
 
     fn write(path: &Path, servers: Value) {
-        std::fs::write(path, json!({"mcpServers": servers}).to_string()).unwrap();
+        let mut config = json!({"mcpServers": null});
+        config["mcpServers"] = servers;
+        std::fs::write(path, config.to_string()).unwrap();
     }
 
     /// Read the files and wait for every server, for what the user is told.

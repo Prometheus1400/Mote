@@ -611,6 +611,10 @@ pub(crate) fn is_silence(error: &reqwest::Error) -> bool {
 /// Flatten a reqwest failure to a safe classification. The underlying
 /// error (which may embed URLs or hyper details) is never propagated:
 /// only a stable code and a generic message leave this module.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "The transport uses this directly in map_err to replace owned request and body errors with safe classifications"
+)]
 fn classify_http_error(error: reqwest::Error) -> TransportError {
     if is_silence(&error) {
         TransportError::transient(READ_TIMEOUT_CODE, "the server stopped responding")

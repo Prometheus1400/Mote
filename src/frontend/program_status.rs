@@ -127,7 +127,7 @@ impl StatusWriter {
     }
 
     /// Leave the last report in the terminal after the program has ended.
-    pub(crate) fn keep(&mut self) {
+    pub(crate) fn keep(&self) {
         self.record.0.store(false, Ordering::SeqCst);
     }
 }
@@ -461,8 +461,8 @@ mod tests {
             self.tracker.status(&self.core, None)
         }
 
-        fn input(&mut self, input: InputEvent) -> ProgramStatus {
-            self.tracker.on_input(&input);
+        fn input(&mut self, input: &InputEvent) -> ProgramStatus {
+            self.tracker.on_input(input);
             self.status()
         }
 
@@ -527,9 +527,9 @@ mod tests {
                 width: 50,
                 height: 20,
             };
-            assert_eq!(at.input(resize), Done);
-            assert_eq!(at.input(InputEvent::Tick), Done);
-            assert_eq!(at.input(act), Idle);
+            assert_eq!(at.input(&resize), Done);
+            assert_eq!(at.input(&InputEvent::Tick), Done);
+            assert_eq!(at.input(&act), Idle);
         }
     }
 

@@ -69,8 +69,8 @@ fn deepseek_chat_body(
     super::chat_completions::no_web_search(req)?;
     let model = resolved.model_id.clone();
     let tools = encode_tools(&req.tools)?;
-    let native = req.effort.native.clone();
-    let history = encode_messages(&req.input, resolved, fills_reasoning(&native));
+    let native = &req.effort.native;
+    let history = encode_messages(&req.input, resolved, fills_reasoning(native));
     let thinking = thinking_for(native, !tools.is_empty(), &history)?;
 
     let mut body = Map::new();
@@ -145,7 +145,7 @@ fn fills_reasoning(native: &NativeEffort) -> bool {
 ///   replay were already filled with `""`, so the effort is never dropped.
 /// * `Budget(_)` is not a DeepSeek control and is rejected.
 fn thinking_for(
-    native: NativeEffort,
+    native: &NativeEffort,
     tool_bearing: bool,
     history: &EncodedHistory,
 ) -> Result<Option<Thinking>, ModelError> {
@@ -169,7 +169,7 @@ fn thinking_for(
         })),
         NativeEffort::Level(level) => Ok(Some(Thinking {
             body: json!({ "type": "enabled" }),
-            reasoning_effort: Some(deepseek_effort(level)),
+            reasoning_effort: Some(deepseek_effort(*level)),
         })),
         NativeEffort::Budget(_) => Err(ModelError::with_code(
             Stop::Failed,
@@ -2399,8 +2399,8 @@ mod tests {
                 "file body",
             ))),
         ];
-        let body = encode_with(native(NativeEffort::Omitted), input.clone(), tools.clone())
-            .expect("encode");
+        let body =
+            encode_with(native(NativeEffort::Omitted), input.clone(), tools).expect("encode");
         assert!(body.get("thinking").is_none(), "provider default when safe");
         let messages = body["messages"].as_array().expect("messages");
         assert_eq!(messages[1]["reasoning_content"], json!("Greeting."));
@@ -2449,7 +2449,7 @@ mod tests {
             ),
         ];
         for previous in foreign {
-            let input = vec![user("read a.txt"), previous.clone()];
+            let input = vec![user("read a.txt"), previous];
 
             // Thinking enabled: the turn is filled with "", never with foreign content.
             let body = encode_with(effort_for(EffortLevel::High), input.clone(), tools.clone())

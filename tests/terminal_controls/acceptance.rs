@@ -44,7 +44,7 @@ const EDIT_OUTCOME: &str = "Replaced 1 occurrence in README.md.";
 // Shared scripted-scenario helpers.
 // ---------------------------------------------------------------------------
 
-fn scripted_call(id: &str, name: &str, args: Value) -> Call {
+fn scripted_call(id: &str, name: &str, args: &Value) -> Call {
     Call {
         id: id.to_string(),
         name: name.to_string(),
@@ -57,14 +57,14 @@ fn scripted_call(id: &str, name: &str, args: Value) -> Call {
 fn script_readme(model: &QueueModel) {
     model.reply(
         "",
-        vec![scripted_call("c1", "read", json!({ "path": "README.md" }))],
+        vec![scripted_call("c1", "read", &json!({ "path": "README.md" }))],
     );
     model.reply(
         "",
         vec![scripted_call(
             "c2",
             "edit",
-            json!({ "path": "README.md", "old": "teh", "new": "the" }),
+            &json!({ "path": "README.md", "old": "teh", "new": "the" }),
         )],
     );
     model.reply("Explained: 'teh' now reads 'the'.", vec![]);
@@ -744,14 +744,14 @@ async fn terminal_interrupt_resumes_without_replay_and_ticks_commit_nothing() {
     let model = QueueModel::new();
     model.reply(
         "",
-        vec![scripted_call("c1", "read", json!({ "path": "README.md" }))],
+        vec![scripted_call("c1", "read", &json!({ "path": "README.md" }))],
     );
     model.reply(
         "",
         vec![scripted_call(
             "c2",
             "edit",
-            json!({ "path": "README.md", "old": "teh", "new": "the" }),
+            &json!({ "path": "README.md", "old": "teh", "new": "the" }),
         )],
     );
     // The explanation attempt parks behind the gate: the turn is
@@ -1334,7 +1334,7 @@ fn overflow_reattach_discards_stale_catchup_and_prints_only_unseen() {
     let initial_token = first_page(&effects);
     assert_eq!(initial_token.purpose, PagePurpose::CatchUp);
     let effects = core.on_page(
-        initial_token.clone(),
+        &initial_token,
         Ok(Page {
             records: vec![
                 user_record(1, "one"),
@@ -1365,7 +1365,7 @@ fn overflow_reattach_discards_stale_catchup_and_prints_only_unseen() {
     // A late reply to the pre-overflow page (stale boundary) is
     // discarded whole — applied or not, it can never double-print.
     let effects = core.on_page(
-        initial_token,
+        &initial_token,
         Ok(Page {
             records: vec![user_record(1, "one"), user_record(2, "two")],
             next: None,
@@ -1374,7 +1374,7 @@ fn overflow_reattach_discards_stale_catchup_and_prints_only_unseen() {
     assert!(effects.is_empty(), "stale catch-up page discarded");
 
     let effects = core.on_page(
-        resume_token,
+        &resume_token,
         Ok(Page {
             records: vec![user_record(4, "four"), user_record(5, "five")],
             next: None,

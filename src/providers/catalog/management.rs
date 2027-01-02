@@ -323,11 +323,11 @@ impl ProviderSettings {
         siwc::store::PrivateFiles::open(&data_root).map_err(|error| {
             store_failure(
                 "data root is not a private directory",
-                classify_siwc(&error),
+                &classify_siwc(&error),
             )
         })?;
         let credentials = PrivateApiKeyStore::open(&data_root.join(CREDENTIAL_DIR))
-            .map_err(|failure| store_failure("credential store could not be opened", failure))?;
+            .map_err(|failure| store_failure("credential store could not be opened", &failure))?;
         let settings = load_settings(&config_root.join(SETTINGS_FILE))?;
         let cache = load_cache(&cache_root.join(CATALOG_CACHE_FILE))?;
         sync_go_catalog(&endpoints, &cache);
@@ -502,7 +502,7 @@ impl ProviderSettings {
         self.inner
             .credentials
             .get(connection_id)
-            .map_err(|failure| store_failure("credential could not be read", failure))
+            .map_err(|failure| store_failure("credential could not be read", &failure))
     }
 
     pub fn save_key(&self, connection_id: &str, key: &str) -> Result<(), SettingsError> {
@@ -521,7 +521,7 @@ impl ProviderSettings {
         self.inner
             .credentials
             .save(connection_id, key)
-            .map_err(|failure| store_failure("credential could not be saved", failure))?;
+            .map_err(|failure| store_failure("credential could not be saved", &failure))?;
         if connection_id == OPENCODE_GO_CONNECTION_ID {
             bump_generation(&mut state);
             state
@@ -553,7 +553,7 @@ impl ProviderSettings {
             self.inner
                 .credentials
                 .remove(connection_id)
-                .map_err(|failure| store_failure("credential could not be removed", failure))?;
+                .map_err(|failure| store_failure("credential could not be removed", &failure))?;
             let mut state = lock_state(&self.inner);
             let result = invalidate_logout_scope(
                 &self.inner.config_root,
@@ -910,7 +910,7 @@ fn bump_generation(state: &mut SettingsState) {
     state.refresh.in_flight = None;
 }
 
-fn store_failure(message: &str, failure: AuthFailure) -> SettingsError {
+fn store_failure(message: &str, failure: &AuthFailure) -> SettingsError {
     SettingsError::Store(format!("{message} ({})", failure.code))
 }
 
@@ -1397,7 +1397,7 @@ mod tests {
         );
         assert_eq!(reopened.default_model(), Some(key.clone()));
         assert_eq!(reopened.models(), settings.models());
-        assert_eq!(reopened.preferred(), vec![other.clone(), key.clone()]);
+        assert_eq!(reopened.preferred(), vec![other, key]);
         assert_eq!(
             reopened.key(OPENCODE_GO_CONNECTION_ID).unwrap().as_deref(),
             Some("sk-secret-restart")
@@ -2029,6 +2029,6 @@ mod tests {
             settings.save_preferred(std::slice::from_ref(&key_b)),
             Err(SettingsError::Io(_))
         ));
-        assert_eq!(settings.preferred(), vec![key_a.clone()]);
+        assert_eq!(settings.preferred(), vec![key_a]);
     }
 }

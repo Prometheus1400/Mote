@@ -346,7 +346,7 @@ fn install_text_bindings(lua: &Lua, table: &Table) -> mlua::Result<()> {
                 let rows = crate::terminal::frontend::views::parse_diff_row_formats(&json)
                     .map_err(runtime_err)?;
                 let width = ui_width(width, 0);
-                let (final_closes, tab_width, style) = ui_diff_style_options(&options)?;
+                let (final_closes, tab_width, style) = ui_diff_style_options(options.as_ref())?;
                 let formatted = crate::terminal::frontend::styled::format_diff_rows_styled(
                     &rows,
                     width,
@@ -577,10 +577,7 @@ pub(super) fn install(lua: &Lua, mote: &Table, ctx: &Arc<PluginCtx>) -> mlua::Re
                 Ok(())
             }
         };
-        table.raw_set(
-            "register_editor",
-            lua.create_function(make_editor(c.clone()))?,
-        )?;
+        table.raw_set("register_editor", lua.create_function(make_editor(c))?)?;
     }
     {
         let c = ctx.clone();

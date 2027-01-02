@@ -876,7 +876,9 @@ impl UiBridge {
         }
         input.native = core.native_views();
         input.hidden = loaded.hidden_views();
-        let views_warning = self.refresh_ui_views(&loaded, core, active).await;
+        let views_warning = self
+            .refresh_ui_views(&loaded, core.width(), core.height(), active)
+            .await;
         input.placements = self
             .placements
             .as_ref()
@@ -983,7 +985,8 @@ impl UiBridge {
     async fn refresh_ui_views(
         &mut self,
         loaded: &Loaded,
-        core: &mut TerminalCore,
+        width: usize,
+        height: usize,
         active: bool,
     ) -> Option<String> {
         let Some(component) = loaded.ui_component(crate::extensions::host::UiSurface::Layout)
@@ -1013,8 +1016,8 @@ impl UiBridge {
         let mut arg = json!({
             "views": views,
             "active": active,
-            "width": core.width(),
-            "height": core.height(),
+            "width": width,
+            "height": height,
             "theme": self.theme,
         });
         let key = json!([arg, loaded.ui_revision()]);
@@ -1043,52 +1046,58 @@ impl UiBridge {
     /// Let the `shown` hook draw the row that names another session on screen.
     /// Like a notifier it returns rows, nil for the native row or false for
     /// none, and it is asked again only when what it was told has changed.
-    async fn refresh_ui_shown(
-        &mut self,
-        loaded: &Loaded,
-        core: &mut TerminalCore,
-    ) -> Option<String> {
-        let component = core
+    fn refresh_ui_shown<'a>(
+        &'a mut self,
+        loaded: &'a Loaded,
+        core: &TerminalCore,
+    ) -> impl Future<Output = Option<String>> + use<'a> {
+        let width = core.width();
+        let request = core
             .shown()
-            .zip(loaded.ui_component(crate::extensions::host::UiSurface::Shown));
-        let Some((shown, component)) = component else {
-            self.shown_rows = None;
-            return None;
-        };
-        let mut arg = json!({
-            "title": shown.title,
-            "detail": shown.detail,
-            "token": shown.token().as_str(),
-            "active": core.active_turn().is_some(),
-            "phase": phase_label(core.phase(), core.active_turn().is_some()),
-            "width": core.width(),
-            "theme": self.theme,
-        });
-        let key = json!([arg, loaded.ui_revision()]);
-        if matches!(&self.shown_rows, Some((asked, _)) if *asked == key) {
-            return None;
+            .zip(loaded.ui_component(crate::extensions::host::UiSurface::Shown))
+            .map(|(shown, component)| {
+                let arg = json!({
+                    "title": shown.title,
+                    "detail": shown.detail,
+                    "token": shown.token().as_str(),
+                    "active": core.active_turn().is_some(),
+                    "phase": phase_label(core.phase(), core.active_turn().is_some()),
+                    "width": width,
+                    "theme": self.theme,
+                });
+                (component, arg)
+            });
+        async move {
+            let Some((component, mut arg)) = request else {
+                self.shown_rows = None;
+                return None;
+            };
+            let key = json!([arg, loaded.ui_revision()]);
+            if matches!(&self.shown_rows, Some((asked, _)) if *asked == key) {
+                return None;
+            }
+            arg["surface"] = json!("shown");
+            let owner = component.owner().map(str::to_string);
+            let answer = loaded.invoke_ui_component(&component, vec![arg], None);
+            let drawn = match answer.await {
+                Ok(JsonValue::Null) => Ok(None),
+                Ok(JsonValue::Bool(false)) => Ok(Some(Vec::new())),
+                Ok(value) => super::views::parse_ui_lines(&value)
+                    .map(|rows| {
+                        let clip = |row| clip_footer_line(row, width);
+                        Some(rows.into_iter().map(clip).collect())
+                    })
+                    .context("ui.shown callback returned invalid data"),
+                Err(Fault::Cancelled) => return None,
+                Err(fault) => Err(anyhow::anyhow!("ui.shown callback failed: {fault:?}")),
+            };
+            let (rows, problem) = match drawn {
+                Ok(rows) => (rows, None),
+                Err(problem) => (None, Some(problem)),
+            };
+            self.shown_rows = Some((key, rows));
+            self.note_ui_error(loaded, owner.as_deref(), format!("{:#}", problem?))
         }
-        arg["surface"] = json!("shown");
-        let owner = component.owner().map(str::to_string);
-        let answer = loaded.invoke_ui_component(&component, vec![arg], None);
-        let drawn = match answer.await {
-            Ok(JsonValue::Null) => Ok(None),
-            Ok(JsonValue::Bool(false)) => Ok(Some(Vec::new())),
-            Ok(value) => super::views::parse_ui_lines(&value)
-                .map(|rows| {
-                    let clip = |row| clip_footer_line(row, core.width());
-                    Some(rows.into_iter().map(clip).collect())
-                })
-                .context("ui.shown callback returned invalid data"),
-            Err(Fault::Cancelled) => return None,
-            Err(fault) => Err(anyhow::anyhow!("ui.shown callback failed: {fault:?}")),
-        };
-        let (rows, problem) = match drawn {
-            Ok(rows) => (rows, None),
-            Err(problem) => (None, Some(problem)),
-        };
-        self.shown_rows = Some((key, rows));
-        self.note_ui_error(loaded, owner.as_deref(), format!("{:#}", problem?))
     }
 
     /// Invoke the public `startup` hook while the view is live, and after it
@@ -1292,7 +1301,7 @@ impl UiBridge {
     /// rows are recomputed here (pure Rust) rather than trusting
     /// the frame splice, so they are correct even between view
     /// refreshes.
-    fn sync_above_rows(&mut self, core: &mut TerminalCore) {
+    fn sync_above_rows(&self, core: &mut TerminalCore) {
         let mut rows = core.live_startup_rows();
         let tool_rows = self.views.tool_live_rows_styled();
         core.set_above_composer_tool_rows(tool_rows.len());
@@ -1996,7 +2005,7 @@ mod tests {
             },
             ..StatusDisplay::default()
         };
-        let wide = render_status_frame(&footer.clone(), &display, 80);
+        let wide = render_status_frame(&footer, &display, 80);
         assert_eq!(wide.len(), 1, "one footer row");
         let text = wide[0].plain_text();
         assert!(
@@ -2012,7 +2021,7 @@ mod tests {
             "{text:?}"
         );
 
-        let narrow = render_status_frame(&footer.clone(), &display, 30);
+        let narrow = render_status_frame(&footer, &display, 30);
         assert_eq!(narrow.len(), 1, "narrow footer stays one row");
         let narrow_text = narrow[0].plain_text();
         assert!(
@@ -2024,7 +2033,7 @@ mod tests {
             "right side survives: {narrow_text:?}"
         );
 
-        let blank = render_status_frame(&footer.clone(), &StatusDisplay::default(), 80);
+        let blank = render_status_frame(&footer, &StatusDisplay::default(), 80);
         assert!(blank.is_empty(), "nothing known, nothing drawn");
     }
 
