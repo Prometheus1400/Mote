@@ -328,4 +328,6 @@ With `area = "composer"` a view is drawn in place of the composer while it has r
 
 Give list rows stable keys. Mote passes the selected key to the action, so a row that moves while you press Enter still gets the right action, and one that has gone gets none.
 
+Mote validates styled spans even in rows that do not fit. It reads their text from the callback result and builds owned spans only for view rows with space left or tool rows within both output limits.
+
 If a view throws, Mote warns once, and a row in the view's place names it and the error until it draws again. A view in place of the composer gives that back instead. Nothing that was hidden comes back. Tool results are kept separately, so they are still readable without the plugin.

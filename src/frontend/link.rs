@@ -34,12 +34,8 @@ impl Link {
         self.0.hash(&mut id);
         write!(out, "\x1b]8;id={:016x};{}\x1b\\", id.finish(), self.0)
     }
-}
 
-impl TryFrom<String> for Link {
-    type Error = anyhow::Error;
-
-    fn try_from(url: String) -> anyhow::Result<Link> {
+    pub(super) fn validate(url: &str) -> anyhow::Result<()> {
         anyhow::ensure!(
             url.len() <= MAX_BYTES,
             "a url can be at most {MAX_BYTES} bytes"
@@ -57,6 +53,15 @@ impl TryFrom<String> for Link {
             leads_somewhere,
             "a url must start with http://, https:// or mailto:"
         );
+        Ok(())
+    }
+}
+
+impl TryFrom<String> for Link {
+    type Error = anyhow::Error;
+
+    fn try_from(url: String) -> anyhow::Result<Link> {
+        Self::validate(&url)?;
         Ok(Link(url.into()))
     }
 }

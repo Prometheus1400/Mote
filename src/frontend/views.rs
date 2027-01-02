@@ -1147,9 +1147,12 @@ fn parse_attributes(value: &JsonValue) -> Attributes {
 }
 
 /// `what` names the span in an error.
-fn parse_span(value: &JsonValue, what: impl std::fmt::Display) -> anyhow::Result<Span> {
+fn validate_span(
+    value: &JsonValue,
+    what: impl std::fmt::Display,
+) -> anyhow::Result<(&str, Option<&serde_json::Map<String, JsonValue>>)> {
     match value {
-        JsonValue::String(text) => Ok(Span::plain(text.clone())),
+        JsonValue::String(text) => Ok((text, None)),
         JsonValue::Object(object) => {
             let known = [
                 "text",
@@ -1167,26 +1170,36 @@ fn parse_span(value: &JsonValue, what: impl std::fmt::Display) -> anyhow::Result
             known_fields(object, &what, &known)?;
             let text = object_str(object, "text")
                 .with_context(|| format!("{what} needs text or a string"))?;
-            let token = object_str(object, "token")
-                .map(Token::new)
-                .unwrap_or_default();
-            let mut span = Span::new(text, token).with_attributes(parse_attributes(value));
-            if let Some(background) = object_str(object, "background") {
-                span.background = Some(Token::new(background));
-            }
             match object.get("url") {
                 None | Some(JsonValue::Null) => {}
                 Some(JsonValue::String(url)) => {
-                    let link = Link::try_from(url.clone())
-                        .with_context(|| format!("{what} has a bad url"))?;
-                    span.url = Some(link);
+                    Link::validate(url).with_context(|| format!("{what} has a bad url"))?;
                 }
                 Some(_) => anyhow::bail!("{what} needs url to be a string"),
             }
-            Ok(span)
+            Ok((text, Some(object)))
         }
         _ => anyhow::bail!("{what} needs text or a string"),
     }
+}
+
+fn parse_span(value: &JsonValue, what: impl std::fmt::Display) -> anyhow::Result<Span> {
+    let (text, object) = validate_span(value, &what)?;
+    let Some(object) = object else {
+        return Ok(Span::plain(text.to_string()));
+    };
+    let token = object_str(object, "token")
+        .map(Token::new)
+        .unwrap_or_default();
+    let mut span = Span::new(text, token).with_attributes(parse_attributes(value));
+    if let Some(background) = object_str(object, "background") {
+        span.background = Some(Token::new(background));
+    }
+    if let Some(JsonValue::String(url)) = object.get("url") {
+        span.url =
+            Some(Link::try_from(url.clone()).with_context(|| format!("{what} has a bad url"))?);
+    }
+    Ok(span)
 }
 
 fn parse_alignment(value: Option<&str>) -> Alignment {
@@ -1223,19 +1236,24 @@ fn list_field<'a>(
     }
 }
 
-/// Parse styled-row spans, or return `None` when the object has no spans.
-fn parse_styled_line_spans(
-    object: &serde_json::Map<String, JsonValue>,
-) -> anyhow::Result<Option<Vec<Span>>> {
-    let Some(spans) = list_field(object, "spans")? else {
-        return Ok(None);
-    };
+/// Validate styled-row spans and count their text bytes without materializing them.
+fn validate_styled_line_spans(spans: &[JsonValue]) -> anyhow::Result<usize> {
+    let mut text_bytes = 0;
+    for (index, span) in spans.iter().enumerate() {
+        text_bytes += validate_span(span, format_args!("styled line span {index}"))?
+            .0
+            .len();
+    }
+    Ok(text_bytes)
+}
+
+/// Parse styled-row spans.
+fn parse_styled_line_spans(spans: &[JsonValue]) -> anyhow::Result<Vec<Span>> {
     spans
         .iter()
         .enumerate()
         .map(|(index, span)| parse_span(span, format_args!("styled line span {index}")))
-        .collect::<anyhow::Result<Vec<_>>>()
-        .map(Some)
+        .collect()
 }
 
 fn finish_styled_line(object: &serde_json::Map<String, JsonValue>, spans: Vec<Span>) -> StyledLine {
@@ -1427,6 +1445,17 @@ pub(crate) fn parse_diff_row_formats(
     Ok(parsed)
 }
 
+fn count_style_line(
+    parsed: &mut ParsedUiLines,
+    text_bytes: usize,
+    max_lines: usize,
+    max_bytes: usize,
+) -> bool {
+    parsed.total_lines = parsed.total_lines.saturating_add(1);
+    parsed.text_bytes = parsed.text_bytes.saturating_add(text_bytes);
+    parsed.total_lines <= max_lines && parsed.text_bytes <= max_bytes
+}
+
 fn push_style_line(
     parsed: &mut ParsedUiLines,
     text_bytes: usize,
@@ -1434,9 +1463,7 @@ fn push_style_line(
     max_bytes: usize,
     make: impl FnOnce() -> StyledLine,
 ) {
-    parsed.total_lines = parsed.total_lines.saturating_add(1);
-    parsed.text_bytes = parsed.text_bytes.saturating_add(text_bytes);
-    if parsed.total_lines <= max_lines && parsed.text_bytes <= max_bytes {
+    if count_style_line(parsed, text_bytes, max_lines, max_bytes) {
         parsed.lines.push(make());
     }
 }
@@ -1473,11 +1500,13 @@ fn collect_style_lines(
         }
         JsonValue::Object(object) => {
             known_fields(object, "a row", &NODE_FIELDS)?;
-            if let Some(spans) = parse_styled_line_spans(object)? {
-                let text_bytes = spans.iter().map(|span| span.text.len()).sum();
-                push_style_line(parsed, text_bytes, max_lines, max_bytes, || {
-                    finish_styled_line(object, spans)
-                });
+            if let Some(spans) = list_field(object, "spans")? {
+                let text_bytes = validate_styled_line_spans(spans)?;
+                if count_style_line(parsed, text_bytes, max_lines, max_bytes) {
+                    parsed
+                        .lines
+                        .push(finish_styled_line(object, parse_styled_line_spans(spans)?));
+                }
                 return Ok(());
             }
             if let Some(lines) = list_field(object, "lines")? {
@@ -2418,7 +2447,7 @@ mod tests {
     }
 
     #[test]
-    fn bounded_ui_rows_keep_exact_totals_without_materializing_overflow() {
+    fn bounded_ui_rows_keep_exact_totals_when_over_budget() {
         let rows = json!(["first", {"spans": [{"text": "second", "token": "accent"}]}, "third"]);
         let parsed = parse_ui_lines_bounded(&rows, 1, 100).unwrap();
         assert_eq!(parsed.total_lines, 3);
@@ -2444,6 +2473,71 @@ mod tests {
                 .to_string()
                 .contains("styled line span 0 needs text or a string")
         );
+    }
+
+    #[test]
+    fn bounded_styled_rows_validate_and_apply_both_budgets() {
+        let value = json!([
+            {"spans": [{"text": "oversized", "url": "not-a-link"}]},
+        ]);
+        let error = match parse_ui_lines_bounded(&value, 0, 0) {
+            Ok(_) => panic!("invalid URL should fail validation"),
+            Err(error) => error,
+        };
+        assert!(
+            format!("{error:#}").contains("styled line span 0 has a bad url"),
+            "unexpected validation error: {error:#}"
+        );
+
+        let value = json!({"spans": [{"text": "x", "unknown": true}, {"text": "y", "url": "bad"}]});
+        let error = match parse_ui_lines_bounded(&value, 0, 0) {
+            Ok(_) => panic!("invalid spans should fail"),
+            Err(error) => error,
+        };
+        assert!(format!("{error:#}").contains("styled line span 0"));
+        assert!(format!("{error:#}").contains("unknown"));
+
+        let empty_spans = json!({"spans": [], "text": "ignored"});
+        let parsed = parse_ui_lines_bounded(&empty_spans, 1, 1).unwrap();
+        assert_eq!((parsed.total_lines, parsed.text_bytes), (1, 0));
+        assert!(parsed.lines[0].spans.is_empty());
+
+        let value = json!({"spans": [{"text": "a", "url": "https://example.test"}]});
+        let parsed = parse_ui_lines_bounded(&value, 1, 1).unwrap();
+        assert_eq!((parsed.total_lines, parsed.text_bytes), (1, 1));
+        assert_eq!(parsed.lines[0].spans[0].text, "a");
+        assert_eq!(
+            parsed.lines[0].spans[0].url.as_ref().unwrap().as_str(),
+            "https://example.test"
+        );
+
+        let parsed = parse_ui_lines_bounded(&value, 0, 1).unwrap();
+        assert_eq!((parsed.total_lines, parsed.text_bytes), (1, 1));
+        assert!(parsed.lines.is_empty());
+
+        let parsed = parse_ui_lines_bounded(&value, 1, 0).unwrap();
+        assert_eq!((parsed.total_lines, parsed.text_bytes), (1, 1));
+        assert!(parsed.lines.is_empty());
+    }
+
+    #[test]
+    fn hidden_styled_tree_rows_still_validate_and_are_omitted() {
+        let key = key("test", "view");
+        let invalid = json!({"id": "hidden", "spans": [{"text": "x", "url": "bad"}]});
+        let error = match tree_layout::interpret(&invalid, &key, 20, Some(0)) {
+            Ok(_) => panic!("hidden invalid URL should fail validation"),
+            Err(error) => error,
+        };
+        assert!(format!("{error:#}").contains("styled line span 0 has a bad url"));
+
+        let hidden = json!({"id": "hidden", "spans": [{"text": "x"}]});
+        let interpreted = tree_layout::interpret(&hidden, &key, 20, Some(0)).unwrap();
+        assert!(interpreted.rows.is_empty());
+        assert!(interpreted.targets.is_empty());
+
+        let empty_spans = json!({"spans": [], "text": "ignored"});
+        let interpreted = tree_layout::interpret(&empty_spans, &key, 20, None).unwrap();
+        assert_eq!(interpreted.rows, [""]);
     }
 
     const TWO_WIDGETS: &str = r#"return { setup = function()
