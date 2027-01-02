@@ -29,6 +29,7 @@ mod connect;
 mod rewind;
 
 use connect::Unconnected;
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
@@ -2620,43 +2621,40 @@ impl HeadlessCore {
     /// Models of connected connections, each once: the preferred ones, then
     /// the rest. The one in use is always there.
     async fn usable_models(&self) -> ResultOf<Vec<UsableModel>> {
-        let mut keys: Vec<(String, String)> = Vec::new();
+        let (mut preferred, mut known) = (Vec::new(), Vec::new());
         if let Ok(actions) = self.require_provider_actions() {
             let entries = actions.list_models(false).await?;
-            let known: Vec<ModelKey> = (entries.into_iter())
+            known = (entries.into_iter())
                 .filter(|entry| entry.available)
                 .map(|entry| entry.key)
                 .collect();
-            let mut preferred = actions.preferred()?;
-            preferred.retain(|key| known.contains(key));
-            let ordered = preferred.into_iter().chain(known);
-            keys.extend(ordered.map(|key| (key.connection, key.model)));
+            preferred = actions.preferred()?;
         }
         let address = {
             let state = self.state.lock().unwrap();
-            let route = state.route.as_ref();
-            route.map(|route| {
-                (
-                    route.address.connection.clone(),
-                    route.address.model.clone(),
-                )
-            })
+            state.route.as_ref().map(|route| route.address.clone())
         };
-        if let Some(address) = address.as_ref().filter(|address| !keys.contains(address)) {
-            keys.insert(0, address.clone());
+        let current = (address.as_ref()).map(|it| (it.connection.as_str(), it.model.as_str()));
+
+        // A preferred choice counts only while its own account offers it.
+        let offered: HashSet<&ModelKey> = known.iter().collect();
+        let preferred = preferred.iter().filter(|key| offered.contains(key));
+        let mut models: Vec<(&str, &str)> = (preferred.chain(&known))
+            .map(|key| (key.connection.as_str(), key.model.as_str()))
+            .collect();
+        if let Some(current) = current.filter(|current| !models.contains(current)) {
+            models.insert(0, current);
         }
         // Two accounts of one connection offer the same models.
-        let mut usable: Vec<UsableModel> = Vec::new();
-        for (connection, model) in keys {
-            if !(usable.iter()).any(|one| one.connection == connection && one.model == model) {
-                usable.push(UsableModel {
-                    current: address.as_ref() == Some(&(connection.clone(), model.clone())),
-                    connection,
-                    model,
-                });
-            }
-        }
-        Ok(usable)
+        let mut listed = HashSet::new();
+        models.retain(|model| listed.insert(*model));
+        Ok((models.into_iter())
+            .map(|model| UsableModel {
+                current: current == Some(model),
+                connection: model.0.to_string(),
+                model: model.1.to_string(),
+            })
+            .collect())
     }
 
     /// The command line of a session another program drives. Unless `run` says

@@ -332,11 +332,59 @@ impl GoModelDiscovery for CancellableGoDiscovery {
     }
 }
 
-#[derive(Clone, Debug)]
-struct LogoutMark {
-    connection: String,
-    account: Option<String>,
-    sequence: u64,
+/// When routes were last signed out. A route is prepared at a snapshot and
+/// stays good until a later sign-out covers it, so only the latest sign-out
+/// of each connection and account is kept.
+#[derive(Debug, Default)]
+struct Revocations {
+    /// The number of sign-outs so far.
+    latest: u64,
+    connections: HashMap<String, SignOuts>,
+}
+
+/// The latest sign-outs of one connection, by their number. 0 is never.
+#[derive(Debug, Default)]
+struct SignOuts {
+    /// Of the whole connection.
+    whole: u64,
+    /// Of the whole connection or of any one account, which is what covers a
+    /// route that names no account.
+    any: u64,
+    accounts: HashMap<String, u64>,
+}
+
+impl Revocations {
+    fn snapshot(&self) -> u64 {
+        self.latest
+    }
+
+    /// Record a sign-out of `account`, or of every account when `None`.
+    fn record(&mut self, connection: &str, account: Option<&str>) {
+        self.latest += 1;
+        let sign_outs = self.connections.entry(connection.to_string()).or_default();
+        sign_outs.any = self.latest;
+        match account {
+            Some(account) => {
+                sign_outs.accounts.insert(account.to_string(), self.latest);
+            }
+            None => sign_outs.whole = self.latest,
+        }
+    }
+
+    fn revoked_since(&self, key: &ModelKey, snapshot: u64) -> bool {
+        self.connections
+            .get(&key.connection)
+            .is_some_and(|sign_outs| {
+                let last = match &key.account {
+                    Some(account) => {
+                        let own = sign_outs.accounts.get(account).copied().unwrap_or(0);
+                        sign_outs.whole.max(own)
+                    }
+                    None => sign_outs.any,
+                };
+                last > snapshot
+            })
+    }
 }
 
 struct RuntimeState {
@@ -352,8 +400,7 @@ struct RuntimeState {
     conversation: Arc<RwLock<String>>,
     anthropic_http: AnthropicHttpFactory,
     browser: Arc<dyn BrowserLogin>,
-    logout_seq: AtomicU64,
-    logout_marks: Mutex<Vec<LogoutMark>>,
+    revocations: Mutex<Revocations>,
     remembered: Mutex<Vec<ModelKey>>,
     pending_secret: Mutex<Option<String>>,
     login_inflight: AtomicBool,
@@ -385,18 +432,10 @@ impl RuntimeState {
     }
 
     fn revoked_since(&self, key: &ModelKey, snapshot: u64) -> bool {
-        let marks = self.logout_marks.lock().unwrap();
-        marks.iter().any(|mark| {
-            mark.sequence > snapshot
-                && mark.connection == key.connection
-                && match &mark.account {
-                    Some(account) => match &key.account {
-                        Some(key_account) => key_account == account,
-                        None => true,
-                    },
-                    None => true,
-                }
-        })
+        self.revocations
+            .lock()
+            .unwrap()
+            .revoked_since(key, snapshot)
     }
 
     fn revocation_error(&self, key: &ModelKey, snapshot: u64) -> Option<ModelError> {
@@ -961,8 +1000,7 @@ impl Runtime {
             conversation: Arc::new(RwLock::new(conversation)),
             anthropic_http: deps.anthropic_http,
             browser: deps.browser,
-            logout_seq: AtomicU64::new(0),
-            logout_marks: Mutex::new(Vec::new()),
+            revocations: Mutex::default(),
             remembered: Mutex::new(Vec::new()),
             pending_secret: Mutex::new(None),
             login_inflight: AtomicBool::new(false),
@@ -1364,33 +1402,17 @@ impl Runtime {
             .logout(&provider, logout_account)
             .await
             .map_err(RuntimeState::setting_fault)?;
-        let sequence = self.state.logout_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        self.state.logout_marks.lock().unwrap().push(LogoutMark {
-            connection: outcome.connection.clone(),
-            account: outcome.account.clone(),
-            sequence,
-        });
         let cancelled: Vec<_> = {
-            let mut guard = self.tasks.lock().unwrap();
-            let mut keep = Vec::new();
-            let mut cancelled = Vec::new();
-            for (key, task) in guard.drain(..) {
-                let matches = key.connection == outcome.connection
-                    && match &outcome.account {
-                        Some(account) => match &key.account {
-                            Some(key_account) => key_account == account,
-                            None => true,
-                        },
-                        None => true,
-                    };
-                if matches {
-                    cancelled.push(task);
-                } else {
-                    keep.push((key, task));
-                }
-            }
-            *guard = keep;
-            cancelled
+            // Held until the tasks are taken, so that they are the ones this
+            // sign-out covers.
+            let mut revocations = self.state.revocations.lock().unwrap();
+            let before = revocations.snapshot();
+            revocations.record(&outcome.connection, outcome.account.as_deref());
+            let mut tasks = self.tasks.lock().unwrap();
+            tasks
+                .extract_if(.., |(key, _)| revocations.revoked_since(key, before))
+                .map(|(_, task)| task)
+                .collect()
         };
         for task in cancelled {
             task.shutdown().await;
@@ -1755,7 +1777,7 @@ impl ProviderActions for Runtime {
             );
             let span = trace.span.clone();
             let result = async {
-                let snapshot = self.state.logout_seq.load(Ordering::SeqCst);
+                let snapshot = self.state.revocations.lock().unwrap().snapshot();
                 if key.connection == CHATGPT_CONNECTION_ID {
                     self.prepare_chatgpt_route(&key, snapshot).await
                 } else {
@@ -1899,6 +1921,45 @@ impl ProviderActions for Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sign_out_covers_routes_prepared_before_it() {
+        let key = |connection: &str, account: Option<&str>| {
+            ModelKey::new(connection, account.map(str::to_string), "m")
+        };
+        let [ann, bob, unnamed, other] = [
+            key("chatgpt", Some("ann")),
+            key("chatgpt", Some("bob")),
+            key("chatgpt", None),
+            key("api-key", None),
+        ];
+        let keys = [&ann, &bob, &unnamed, &other];
+        let mut revocations = Revocations::default();
+        let revoked = |revocations: &Revocations, snapshot| {
+            keys.map(|key| revocations.revoked_since(key, snapshot))
+        };
+        let first = revocations.snapshot();
+        assert_eq!(revoked(&revocations, first), [false; 4]);
+
+        // One account also takes a route that names none, and no other account.
+        revocations.record("chatgpt", Some("ann"));
+        assert_eq!(revoked(&revocations, first), [true, false, true, false]);
+        let second = revocations.snapshot();
+        assert_eq!(revoked(&revocations, second), [false; 4]);
+
+        // The whole connection takes every account of it.
+        revocations.record("chatgpt", None);
+        assert_eq!(revoked(&revocations, second), [true, true, true, false]);
+        let third = revocations.snapshot();
+        assert_eq!(revoked(&revocations, third), [false; 4]);
+
+        // A later sign-out of one account does not forget the earlier ones.
+        revocations.record("chatgpt", Some("bob"));
+        assert_eq!(revoked(&revocations, second), [true, true, true, false]);
+        assert_eq!(revoked(&revocations, third), [false, true, true, false]);
+        assert_eq!(revocations.connections.len(), 1);
+        assert_eq!(revocations.connections["chatgpt"].accounts.len(), 2);
+    }
 
     #[test]
     fn sign_in_spellings_name_one_built_in_connection() {

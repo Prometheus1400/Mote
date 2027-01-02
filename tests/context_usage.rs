@@ -285,7 +285,17 @@ impl ProviderActions for Switch {
             account_label: None,
             available: true,
         };
-        let entries = vec![entry("api-key", "small"), entry("box", "unlisted")];
+        // One model that two accounts of a connection offer.
+        let account = |name: &str| ModelEntry {
+            key: ModelKey::new("chatgpt", Some(name.to_string()), "twice"),
+            ..entry("chatgpt", "twice")
+        };
+        let entries = vec![
+            entry("api-key", "small"),
+            entry("box", "unlisted"),
+            account("a"),
+            account("b"),
+        ];
         Box::pin(async move { Ok(entries) })
     }
     fn prepare_route(&self, _key: &ModelKey) -> Pending<'_, ResultOf<PreparedRoute>> {
@@ -313,7 +323,13 @@ impl ProviderActions for Switch {
         Ok(None)
     }
     fn preferred(&self) -> ResultOf<Vec<ModelKey>> {
-        Ok(vec![ModelKey::new("box", None, "unlisted")])
+        // The first two are preferred but not offered: one model is gone, and
+        // the other is offered, but not by that account.
+        Ok(vec![
+            ModelKey::new("chatgpt", Some("c".to_string()), "twice"),
+            ModelKey::new("box", None, "gone"),
+            ModelKey::new("box", None, "unlisted"),
+        ])
     }
     fn save_default(&self, _key: Option<&ModelKey>) -> ResultOf<()> {
         Ok(())
@@ -382,13 +398,13 @@ async fn a_plugin_can_list_the_models_that_model_offers() {
     end";
     runner.run(list).await;
     let before = runner.out().await["models"].clone();
-    // The one in use is there although nothing lists it, and preferred ones
-    // come before the others.
-    assert_eq!(before.as_array().unwrap().len(), 3, "{before}");
+    // The one in use is there although nothing lists it, preferred ones come
+    // before the others, and each model is there once.
+    assert_eq!(before.as_array().unwrap().len(), 4, "{before}");
     assert!(before[0].as_str().unwrap().ends_with(" now"), "{before}");
     assert_eq!(
-        (&before[1], &before[2]),
-        (&"box/unlisted".into(), &"api-key/small".into())
+        before.as_array().unwrap()[1..],
+        ["box/unlisted", "api-key/small", "chatgpt/twice"]
     );
 
     within(SessionPort::provider_model(
@@ -400,6 +416,6 @@ async fn a_plugin_can_list_the_models_that_model_offers() {
     runner.run(list).await;
     assert_eq!(
         runner.out().await["models"],
-        serde_json::json!(["box/unlisted", "api-key/small now"])
+        serde_json::json!(["box/unlisted", "api-key/small now", "chatgpt/twice"])
     );
 }
