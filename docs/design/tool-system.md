@@ -104,7 +104,7 @@ if (a.status !== 'succeeded' || b.status !== 'succeeded') return [a.status, b.st
 return a.content === b.content;
 ```
 
-A blocked or failed call returns its status and does not throw. A script that does throw, or runs out of memory, is a failed call: its result has the error, then what `output` had recorded. When the script returns, Mote [waits for every call it started](../decisions/0073-tool-exposure-and-children.md), even ones it did not await. A script cannot start another script, directly or through a tool.
+A blocked or failed call returns its status and does not throw. So does a call that crashes without a result: it returns as unresolved, with an empty `id`, and the script goes on. A script that does throw, or runs out of memory, is a failed call: its result has the error, then what `output` had recorded. When the script returns, Mote [waits for every call it started](../decisions/0073-tool-exposure-and-children.md), even ones it did not await. A script cannot start another script, directly or through a tool.
 
 ## MCP servers
 
