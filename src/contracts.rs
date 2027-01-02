@@ -148,6 +148,36 @@ impl Fault {
             Fault::NoModel(_) => "no_model",
         }
     }
+
+    /// Short human label for a fault, used in status and markers.
+    pub fn short_label(&self) -> String {
+        match self {
+            Fault::Busy => "busy".to_string(),
+            Fault::StaleTurn => "stale turn".to_string(),
+            Fault::Cancelled => "interrupted".to_string(),
+            Fault::Invalid(message) => format!("invalid: {message}"),
+            Fault::Extension { owner, message } => format!("extension {owner}: {message}"),
+            Fault::Read(message) => format!("read failed: {message}"),
+            Fault::Save(message) => format!("save failed: {message}"),
+            Fault::Model(error) => {
+                let label = match error.stop {
+                    Stop::Transient => "model: transient failure".to_string(),
+                    Stop::Failed => "model: failed".to_string(),
+                    Stop::Truncated => "model: truncated response".to_string(),
+                    Stop::ContextOverflow => "model: context overflow".to_string(),
+                    Stop::Cancelled => "interrupted".to_string(),
+                    Stop::Limit => "model: usage limit reached".to_string(),
+                    Stop::AuthDenied => "model: credential denied".to_string(),
+                };
+                match &error.code {
+                    Some(code) => format!("{label} ({code})"),
+                    None => label,
+                }
+            }
+            Fault::Budget => "budget exhausted".to_string(),
+            Fault::NoModel(reason) => reason.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -3507,6 +3537,75 @@ mod tests {
             serde_json::from_value(serde_json::to_value(Entry::Assistant(reply.clone())).unwrap())
                 .unwrap();
         assert_eq!(entry, Entry::Assistant(reply));
+    }
+
+    #[test]
+    fn fault_categories_and_short_labels_cover_every_variant() {
+        let faults = [
+            (Fault::Busy, "busy", "busy"),
+            (Fault::StaleTurn, "stale_turn", "stale turn"),
+            (Fault::Cancelled, "cancelled", "interrupted"),
+            (
+                Fault::Invalid("bad input".into()),
+                "invalid",
+                "invalid: bad input",
+            ),
+            (
+                Fault::Extension {
+                    owner: "plugin".into(),
+                    message: "failed".into(),
+                },
+                "extension",
+                "extension plugin: failed",
+            ),
+            (
+                Fault::Read("missing".into()),
+                "read",
+                "read failed: missing",
+            ),
+            (Fault::Save("disk".into()), "save", "save failed: disk"),
+            (
+                Fault::Model(ModelError::new(Stop::Transient)),
+                "model",
+                "model: transient failure",
+            ),
+            (Fault::Budget, "budget", "budget exhausted"),
+            (
+                Fault::NoModel("connect a model".into()),
+                "no_model",
+                "connect a model",
+            ),
+        ];
+        for (fault, category, label) in faults {
+            assert_eq!(fault.category(), category);
+            assert_eq!(fault.short_label(), label);
+        }
+    }
+
+    #[test]
+    fn model_short_labels_cover_stop_reasons_and_sanitized_codes() {
+        for (stop, label) in [
+            (Stop::Transient, "model: transient failure"),
+            (Stop::Failed, "model: failed"),
+            (Stop::Truncated, "model: truncated response"),
+            (Stop::ContextOverflow, "model: context overflow"),
+            (Stop::Cancelled, "interrupted"),
+            (Stop::Limit, "model: usage limit reached"),
+            (Stop::AuthDenied, "model: credential denied"),
+        ] {
+            assert_eq!(Fault::Model(ModelError::new(stop)).short_label(), label);
+        }
+
+        let model = Fault::Model(ModelError::with_code(
+            Stop::Limit,
+            "usage_limit",
+            "quota\u{1b}[31m exhausted",
+        ));
+        assert_eq!(
+            model.short_label(),
+            "model: usage limit reached (usage_limit)"
+        );
+        assert!(!model.short_label().contains('\u{1b}'));
     }
 
     #[test]

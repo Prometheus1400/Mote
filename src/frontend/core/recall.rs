@@ -1,13 +1,12 @@
 //! Reading saved prompts for Up and Down, and the Ctrl+R search over them.
 
 use super::{Effect, NoticeLevel, TerminalCore};
-use crate::contracts::ResultOf;
+use crate::contracts::{Fault, ResultOf};
 use crate::prompt_history::SavedPrompt;
 use crate::session_list::{age, now_ms};
 use crate::terminal::frontend::input::{InputEvent, PROMPT_SEARCH_KEY};
 use crate::terminal::frontend::list_picker::{ListPicker, ListRow};
 use crate::terminal::frontend::recall::{Load, Source};
-use crate::terminal::frontend::render::fault_label;
 
 /// Characters of a prompt that are shown and searched.
 const TITLE_MAX_CHARS: usize = 2000;
@@ -40,7 +39,7 @@ impl TerminalCore {
         if !self.composer.prompts().is_current(load) {
             return Vec::new();
         }
-        let failure = reply.as_ref().err().map(fault_label);
+        let failure = reply.as_ref().err().map(Fault::short_label);
         self.composer.saved_prompts_loaded(load, reply.ok());
         if let Some(reason) = failure {
             self.post_notice(

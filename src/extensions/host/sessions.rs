@@ -15,7 +15,6 @@ use super::{
 };
 use crate::contracts::{ControlReply, Fault, LiveEvent, Pending, Pos, ResultOf};
 use crate::remote::client::{self, Client, Ending, Outcome, Program, Told, TurnEnd};
-use crate::terminal::frontend::render::fault_label;
 use crate::terminal::frontend::shown::{Shown, ShownAs};
 use crate::terminal::frontend::styled::SemanticToken;
 
@@ -48,7 +47,7 @@ fn refused(fault: Fault) -> mlua::Error {
         Fault::Busy => "a turn is already running".to_string(),
         Fault::StaleTurn => "no turn is running".to_string(),
         Fault::Invalid(message) => message.clone(),
-        fault => fault_label(fault),
+        fault => fault.short_label(),
     };
     fault_as(&fault, format!("mote.session: {text}"))
 }
@@ -188,7 +187,7 @@ fn told_json(told: Told) -> JsonValue {
         Told::Event(event) => {
             let mut value = json!(event);
             if let LiveEvent::Failed { fault, .. } = &event {
-                value["error"] = json!(fault_label(fault));
+                value["error"] = json!(fault.short_label());
             }
             value
         }

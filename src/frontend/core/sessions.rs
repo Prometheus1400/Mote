@@ -8,7 +8,6 @@ use crate::contracts::{Fault, ResultOf, SessionId};
 use crate::session_list::{SessionMatch, SessionRow, age, find_session};
 use crate::terminal::frontend::input::InputEvent;
 use crate::terminal::frontend::list_picker::{ListPicker, ListRow};
-use crate::terminal::frontend::render::fault_label;
 
 /// The open session list or `/rewind` list.
 #[derive(Clone, Debug)]
@@ -91,7 +90,7 @@ impl TerminalCore {
             Fault::Invalid(reason) if queued.as_ref() == Some(&reason) => {
                 self.post_notice(reason, NoticeLevel::Warning);
             }
-            fault => self.post_notice(fault_label(&fault), NoticeLevel::Error),
+            fault => self.post_notice(fault.short_label(), NoticeLevel::Error),
         }
     }
 
@@ -107,7 +106,7 @@ impl TerminalCore {
     ) -> Vec<Effect> {
         let rows = match reply {
             Ok(rows) => rows,
-            Err(fault) => return self.session_command_failed(fault_label(&fault)),
+            Err(fault) => return self.session_command_failed(fault.short_label()),
         };
         if let Some(query) = &query {
             match find_session(&rows, query) {
@@ -182,7 +181,7 @@ impl TerminalCore {
                 self.submitted_text = None;
                 (true, vec![self.live()])
             }
-            Err(fault) => (false, self.session_command_failed(fault_label(&fault))),
+            Err(fault) => (false, self.session_command_failed(fault.short_label())),
         };
         if switched || reopened {
             effects.push(Effect::Attach);
@@ -197,7 +196,7 @@ impl TerminalCore {
                 self.submitted_text = None;
                 self.with_notice(text, NoticeLevel::Info)
             }
-            Err(fault) => self.session_command_failed(fault_label(&fault)),
+            Err(fault) => self.session_command_failed(fault.short_label()),
         }
     }
 

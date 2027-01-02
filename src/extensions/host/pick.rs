@@ -145,7 +145,7 @@ impl Loaded {
             let rows = match given {
                 Ok(rows) => parse_rows(rows).map_err(|error| format!("{error:#}")),
                 Err(Fault::Cancelled) => return,
-                Err(fault) => Err(crate::terminal::frontend::render::fault_label(&fault)),
+                Err(fault) => Err(fault.short_label()),
             };
             if let Err(message) = &rows {
                 loaded.report_diagnostic(Some(&owner), format!("mote.ui.pick: {message}"));

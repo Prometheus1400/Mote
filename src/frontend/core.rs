@@ -60,9 +60,8 @@ use crate::terminal::frontend::recall::Load;
 use crate::terminal::frontend::render::markdown::{self, MarkdownStream, MarkdownStyle};
 use crate::terminal::frontend::render::report::fault_report;
 use crate::terminal::frontend::render::{
-    MessagePrefixes, apply_message_prefix, fault_label, message_body_width,
-    render_assistant_markdown, render_call_rows, render_record_styled_with_style, render_thinking,
-    thinking_prefix, wrap_line,
+    MessagePrefixes, apply_message_prefix, message_body_width, render_assistant_markdown,
+    render_call_rows, render_record_styled_with_style, render_thinking, thinking_prefix, wrap_line,
 };
 use crate::terminal::frontend::session_port::SessionPort;
 use crate::terminal::frontend::shown::ShownAs;
@@ -2144,7 +2143,7 @@ impl TerminalCore {
             Ok(page) => page,
             Err(fault) => {
                 self.post_notice(
-                    format!("history read failed: {}", fault_label(&fault)),
+                    format!("history read failed: {}", fault.short_label()),
                     NoticeLevel::Error,
                 );
                 self.paging_done = true;
@@ -2278,9 +2277,9 @@ impl TerminalCore {
                     // the turn ended, keep the unsent steering in the
                     // transcript (the composer is about to go away),
                     // then exit with the error.
-                    let label = fault_label(&fault);
+                    let label = fault.short_label();
                     let mut effects =
-                        self.on_turn_ended(&label, Notice::mote(&label, NoticeLevel::Error));
+                        self.on_turn_ended(&label, Notice::mote(label.clone(), NoticeLevel::Error));
                     if let Some(batch) = &undelivered {
                         effects.push(self.unsent_block(&batch.texts));
                     }
@@ -2294,8 +2293,11 @@ impl TerminalCore {
                             Notice::mote(report.block(), NoticeLevel::Error),
                         ),
                         None => {
-                            let label = fault_label(&fault);
-                            self.on_turn_ended(&label, Notice::mote(&label, NoticeLevel::Error))
+                            let label = fault.short_label();
+                            self.on_turn_ended(
+                                &label,
+                                Notice::mote(label.clone(), NoticeLevel::Error),
+                            )
                         }
                     }
                 }
@@ -3366,10 +3368,10 @@ impl TerminalCore {
             Err(fault) => {
                 if query.is_some() {
                     self.restore_submitted_draft();
-                    self.post_notice(fault_label(&fault), NoticeLevel::Error);
+                    self.post_notice(fault.short_label(), NoticeLevel::Error);
                 } else if self.picker.is_some() {
                     self.post_notice(
-                        format!("model refresh failed: {}", fault_label(&fault)),
+                        format!("model refresh failed: {}", fault.short_label()),
                         NoticeLevel::Error,
                     );
                 }
@@ -3390,7 +3392,7 @@ impl TerminalCore {
             }
             Err(fault) => {
                 self.restore_submitted_draft();
-                self.post_notice(fault_label(&fault), NoticeLevel::Error);
+                self.post_notice(fault.short_label(), NoticeLevel::Error);
             }
         }
         // A model switch can change the route's effort capability.
@@ -3402,7 +3404,7 @@ impl TerminalCore {
     pub fn on_effort_command(&mut self, reply: ResultOf<String>) -> Vec<Effect> {
         match reply {
             Ok(text) => self.post_notice(text, NoticeLevel::Info),
-            Err(fault) => self.post_notice(fault_label(&fault), NoticeLevel::Error),
+            Err(fault) => self.post_notice(fault.short_label(), NoticeLevel::Error),
         }
         vec![Effect::EffortRefresh, self.live()]
     }
@@ -3486,7 +3488,7 @@ impl TerminalCore {
                 if restore_submitted {
                     self.restore_submitted_draft();
                 }
-                self.post_notice(fault_label(&fault), NoticeLevel::Error);
+                self.post_notice(fault.short_label(), NoticeLevel::Error);
             }
         }
         vec![self.live()]
@@ -3502,7 +3504,7 @@ impl TerminalCore {
 
     pub fn on_provider_cancel_secret(&mut self, reply: ResultOf<()>) -> Vec<Effect> {
         if let Err(fault) = reply {
-            self.post_notice(fault_label(&fault), NoticeLevel::Error);
+            self.post_notice(fault.short_label(), NoticeLevel::Error);
         }
         vec![self.live()]
     }
@@ -3515,7 +3517,7 @@ impl TerminalCore {
             }
             Err(fault) => {
                 self.restore_submitted_draft();
-                self.post_notice(fault_label(&fault), NoticeLevel::Error);
+                self.post_notice(fault.short_label(), NoticeLevel::Error);
             }
         }
         vec![self.live()]
@@ -3886,7 +3888,7 @@ impl TerminalCore {
                 if let Fault::NoModel(reason) = &fault {
                     return self.held_for_model(reason);
                 }
-                self.post_notice(fault_label(&fault), NoticeLevel::Error);
+                self.post_notice(fault.short_label(), NoticeLevel::Error);
                 vec![self.live()]
             }
         }
@@ -3920,7 +3922,7 @@ impl TerminalCore {
     pub fn on_followup_reply(&mut self, reply: ResultOf<()>, action: &str) -> Vec<Effect> {
         match reply {
             Ok(()) => self.post_notice(format!("follow-ups {action}"), NoticeLevel::Info),
-            Err(fault) => self.post_notice(fault_label(&fault), NoticeLevel::Error),
+            Err(fault) => self.post_notice(fault.short_label(), NoticeLevel::Error),
         }
         vec![self.live()]
     }
@@ -3942,7 +3944,7 @@ impl TerminalCore {
                     NoticeLevel::Info,
                 );
             }
-            Err(fault) => self.post_notice(fault_label(&fault), NoticeLevel::Error),
+            Err(fault) => self.post_notice(fault.short_label(), NoticeLevel::Error),
         }
         vec![self.live()]
     }
@@ -4029,7 +4031,7 @@ impl TerminalCore {
             // says it once.
             Err(fault) => {
                 if !self.definitions_failed {
-                    self.post_notice(fault_label(&fault), NoticeLevel::Error);
+                    self.post_notice(fault.short_label(), NoticeLevel::Error);
                 }
                 self.definitions_failed = true;
             }
@@ -4054,7 +4056,7 @@ impl TerminalCore {
                 if let Some(text) = self.submitted_text.take() {
                     self.restore_before_draft(&text);
                 }
-                self.post_notice(fault_label(&fault), NoticeLevel::Error);
+                self.post_notice(fault.short_label(), NoticeLevel::Error);
             }
         }
         vec![self.live()]
@@ -4075,7 +4077,7 @@ impl TerminalCore {
                 vec![self.live()]
             }
             Err(fault) => {
-                self.post_notice(fault_label(&fault), NoticeLevel::Error);
+                self.post_notice(fault.short_label(), NoticeLevel::Error);
                 vec![self.live()]
             }
         }

@@ -7,7 +7,6 @@ use serde_json::{Value as JsonValue, json};
 
 use super::{PluginCtx, json_to_lua, runtime_err};
 use crate::contracts::{Pending, ResultOf};
-use crate::terminal::frontend::render::fault_label;
 
 /// A model of a connected connection. Accounts never reach Lua.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,7 +33,7 @@ pub(super) fn install(lua: &Lua, model: &Table, ctx: &Arc<PluginCtx>) -> mlua::R
                 let link = c.shared.session_link.lock().unwrap().clone();
                 let link = link.ok_or_else(|| failed("no session is open"))?;
                 let models = (link.models)().await;
-                let models = models.map_err(|fault| failed(fault_label(&fault)))?;
+                let models = models.map_err(|fault| failed(fault.short_label()))?;
                 let rows = models.into_iter().map(|one| {
                     json!({
                         "connection": one.connection,

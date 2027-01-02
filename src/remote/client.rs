@@ -24,7 +24,6 @@ use crate::contracts::{
 };
 use crate::contracts::{InvokeOutcome, SessionId, UserText};
 use crate::extensions::process::{self, Exit, Hears, Process, Spec};
-use crate::terminal::frontend::render::fault_label;
 use crate::terminal::frontend::session_port::{
     Attached, LiveSource, SessionAppearance, SessionPort,
 };
@@ -163,7 +162,7 @@ impl State {
             LiveEvent::Completed { turn, .. } => self.turn_ended(*turn, Outcome::Completed),
             LiveEvent::Interrupted { turn, .. } => self.turn_ended(*turn, Outcome::Interrupted),
             LiveEvent::Failed { turn, fault, .. } => {
-                self.turn_ended(*turn, Outcome::Failed(fault_label(fault)));
+                self.turn_ended(*turn, Outcome::Failed(fault.short_label()));
             }
             LiveEvent::PendingInput { pending_input } => self.pending(pending_input),
             _ => {}

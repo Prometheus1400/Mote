@@ -1,6 +1,6 @@
 //! The searchable server list and the actions on a selected server.
 
-use super::{Effect, NoticeLevel, TerminalCore, fault_label};
+use super::{Effect, NoticeLevel, TerminalCore};
 use crate::contracts::ResultOf;
 use crate::terminal::frontend::input::InputEvent;
 use crate::terminal::frontend::list_picker::{ListPicker, ListRow};
@@ -253,7 +253,7 @@ impl TerminalCore {
         overview: ResultOf<Overview>,
     ) -> Vec<Effect> {
         if let Err(fault) = action {
-            self.post_notice(fault_label(&fault), NoticeLevel::Error);
+            self.post_notice(fault.short_label(), NoticeLevel::Error);
         }
         if let Some(picker) = self.mcp_picker.as_mut().filter(|picker| picker.id == id) {
             picker.busy = false;
@@ -261,7 +261,7 @@ impl TerminalCore {
                 Ok(overview) => picker.show_overview(overview),
                 Err(fault) => {
                     self.mcp_picker = None;
-                    self.post_notice(fault_label(&fault), NoticeLevel::Error);
+                    self.post_notice(fault.short_label(), NoticeLevel::Error);
                 }
             }
         }

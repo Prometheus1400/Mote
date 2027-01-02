@@ -7,7 +7,7 @@ use crate::terminal::frontend::shell_view;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::contracts::{CallActivity, Entry, Fault, Record, UserText};
+use crate::contracts::{CallActivity, Entry, Record, UserText};
 use crate::terminal::frontend::styled::{
     Padding, Span, StyledLine, Token, tokens, wrap_styled_line,
 };
@@ -766,36 +766,6 @@ pub fn render_call_styled(call: &CallActivity) -> StyledLine {
 /// The live call header followed by its child calls, in the native look.
 pub fn render_call_rows(call: &CallActivity) -> Vec<StyledLine> {
     super::native::call_header_rows(&activity_presentation(call), usize::MAX)
-}
-
-/// Short human label for a fault, used in status and markers.
-pub fn fault_label(fault: &Fault) -> String {
-    match fault {
-        Fault::Busy => "busy".to_string(),
-        Fault::StaleTurn => "stale turn".to_string(),
-        Fault::Cancelled => "interrupted".to_string(),
-        Fault::Invalid(message) => format!("invalid: {message}"),
-        Fault::Extension { owner, message } => format!("extension {owner}: {message}"),
-        Fault::Read(message) => format!("read failed: {message}"),
-        Fault::Save(message) => format!("save failed: {message}"),
-        Fault::Model(error) => {
-            let label = match error.stop {
-                crate::contracts::Stop::Transient => "model: transient failure".to_string(),
-                crate::contracts::Stop::Failed => "model: failed".to_string(),
-                crate::contracts::Stop::Truncated => "model: truncated response".to_string(),
-                crate::contracts::Stop::ContextOverflow => "model: context overflow".to_string(),
-                crate::contracts::Stop::Cancelled => "interrupted".to_string(),
-                crate::contracts::Stop::Limit => "model: usage limit reached".to_string(),
-                crate::contracts::Stop::AuthDenied => "model: credential denied".to_string(),
-            };
-            match &error.code {
-                Some(code) => format!("{label} ({code})"),
-                None => label,
-            }
-        }
-        Fault::Budget => "budget exhausted".to_string(),
-        Fault::NoModel(reason) => reason.clone(),
-    }
 }
 
 #[cfg(test)]

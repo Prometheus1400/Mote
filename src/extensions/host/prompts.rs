@@ -9,7 +9,6 @@ use serde_json::{Value as JsonValue, json};
 use super::{PluginCtx, json_to_lua, runtime_err};
 use crate::contracts::{Pending, ResultOf};
 use crate::prompt_history::{PromptScope, SavedPrompt};
-use crate::terminal::frontend::render::fault_label;
 
 pub type ReadPrompts =
     Arc<dyn Fn(PromptScope) -> Pending<'static, ResultOf<Vec<SavedPrompt>>> + Send + Sync>;
@@ -41,7 +40,7 @@ pub(super) fn install(lua: &Lua, history: &Table, ctx: &Arc<PluginCtx>) -> mlua:
                 let link = c.shared.session_link.lock().unwrap().clone();
                 let link = link.ok_or_else(|| failed("no session is open"))?;
                 let read = (link.prompts)(scope).await;
-                let prompts = read.map_err(|fault| failed(fault_label(&fault)))?;
+                let prompts = read.map_err(|fault| failed(fault.short_label()))?;
                 let rows: Vec<JsonValue> = prompts
                     .into_iter()
                     .map(|prompt| {

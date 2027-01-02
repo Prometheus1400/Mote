@@ -20,7 +20,6 @@ use crate::rewind::{RewindTarget, Rewound};
 use crate::sanitize::sanitize_text;
 use crate::session_list::SessionRow;
 use crate::terminal::frontend::picker::{ProviderActionReply, ProviderOverview};
-use crate::terminal::frontend::render::fault_label;
 use crate::terminal::frontend::session_port::{Attached, SessionAppearance, SessionPort};
 use crate::terminal::frontend::styled::{self, Attributes, SemanticToken, Span, StyledLine, Token};
 use crate::tools::mcp::hub::{Action as McpAction, Overview as McpOverview, Review as McpReview};
@@ -114,7 +113,7 @@ impl Shown {
         }
         let why = match fault {
             Fault::Invalid(message) => message.clone(),
-            fault => fault_label(fault),
+            fault => fault.short_label(),
         };
         format!("{title} cannot be shown: {why}")
     }

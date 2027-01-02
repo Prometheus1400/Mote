@@ -71,7 +71,6 @@ use crate::session_list::{
 };
 use crate::store::{FileByteStore, LuaSessionBackend, UnsavedSession};
 use crate::terminal::frontend::picker::{ProviderActionReply, ProviderOverview, model_label};
-use crate::terminal::frontend::render::fault_label;
 use crate::tools::mcp::hub::{
     Action as McpAction, McpHub, Overview as McpOverview, Reply as McpReply, Review as McpReview,
 };
@@ -1731,9 +1730,9 @@ impl HeadlessCore {
             Ok(_) => fault,
             Err(again) => Fault::Invalid(format!(
                 "{}; opening {} again also failed: {}",
-                fault_label(&fault),
+                fault.short_label(),
                 previous.id,
-                fault_label(&again)
+                again.short_label()
             )),
         }
     }
