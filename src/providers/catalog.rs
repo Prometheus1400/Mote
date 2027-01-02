@@ -186,17 +186,21 @@ impl ConfiguredCatalog {
         Ok(())
     }
 
-    /// Register a connection together with its models.
+    /// Register a connection together with its models. All or nothing:
+    /// on error the catalog is unchanged, so the same config can be
+    /// corrected and registered again. Returns the first error.
     pub fn add_connection_config(&mut self, config: ConnectionConfig) -> Result<(), CatalogError> {
-        self.add_connection(&config.connection_id, config.kind, config.provider)?;
+        let mut staged = self.clone();
+        staged.add_connection(&config.connection_id, config.kind, config.provider)?;
         for model in config.models {
-            self.add_model(
+            staged.add_model(
                 &config.connection_id,
                 model.alias,
                 model.model_id,
                 model.limits,
             )?;
         }
+        *self = staged;
         Ok(())
     }
 
@@ -677,5 +681,81 @@ mod tests {
             Err(Fault::Model(ref e)) if e.code.as_deref() == Some("no_default_model")
         ));
         assert!(model_resolve(&catalog, Some("only")).is_ok());
+    }
+
+    #[test]
+    fn rejected_connection_config_registers_nothing() {
+        let mut catalog = catalog();
+        let aliases_before: Vec<String> = catalog.aliases().iter().map(|a| a.to_string()).collect();
+        let entries_before = catalog.entries().to_vec();
+        let default_before = catalog.default_alias().map(str::to_string);
+
+        // Two models of one config share a model id.
+        let same_model_twice = ConnectionConfig::new(
+            "extra",
+            ConnectionKind::ApiKey,
+            OPENAI_PROVIDER,
+            vec![
+                ModelConfig::new("extra-fast", "gpt-extra", limits()),
+                ModelConfig::new("extra-deep", "gpt-extra", limits()),
+            ],
+        );
+        assert_eq!(
+            catalog.add_connection_config(same_model_twice),
+            Err(CatalogError::DuplicateModel {
+                connection_id: "extra".to_string(),
+                model_id: "gpt-extra".to_string(),
+            })
+        );
+
+        // The last model reuses an alias that already exists.
+        let duplicate_alias_last = ConnectionConfig::new(
+            "extra",
+            ConnectionKind::ApiKey,
+            OPENAI_PROVIDER,
+            vec![
+                ModelConfig::new("extra-fast", "gpt-extra", limits()),
+                ModelConfig::new("chat-fast", "gpt-other", limits()),
+            ],
+        );
+        assert_eq!(
+            catalog.add_connection_config(duplicate_alias_last),
+            Err(CatalogError::DuplicateAlias {
+                alias: "chat-fast".to_string()
+            })
+        );
+
+        assert_eq!(
+            catalog
+                .aliases()
+                .iter()
+                .map(|a| a.to_string())
+                .collect::<Vec<_>>(),
+            aliases_before
+        );
+        assert_eq!(catalog.entries(), entries_before.as_slice());
+        assert_eq!(catalog.default_alias().map(str::to_string), default_before);
+
+        // A corrected retry for the same connection id succeeds, in order.
+        let corrected = ConnectionConfig::new(
+            "extra",
+            ConnectionKind::ApiKey,
+            OPENAI_PROVIDER,
+            vec![
+                ModelConfig::new("extra-fast", "gpt-extra", limits()),
+                ModelConfig::new("extra-deep", "gpt-extra-deep", limits()),
+            ],
+        );
+        catalog.add_connection_config(corrected).unwrap();
+        assert_eq!(
+            catalog.aliases(),
+            vec![
+                "chat-fast",
+                "chat-deep",
+                "api-fast",
+                "extra-fast",
+                "extra-deep"
+            ]
+        );
     }
 }
