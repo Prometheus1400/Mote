@@ -12,6 +12,59 @@ Commands that keep running beside the conversation: servers, watchers, long buil
 
 Mote stops every process on `/reload`, when you change session and when it exits. That includes a `--headless` run, which exits after its turn.
 
+## Use the process tool
+
+Use `process` for servers, watchers and commands likely to take more than about 30 seconds, including full test suites, clean builds and CI checks. Use `shell` for quick commands whose output you need now. A slow command belongs in `process` even when it will exit on its own; its exit notification brings the agent back.
+
+When the agent has the `process` tool, Mote adds these rules to its prompt: choose `process` over `shell` for slow commands, end the turn instead of polling, watch for lines when something must happen before exit, and use `update` to fix noisy watches without restarting. The tool's schema keeps the mechanics, and these examples show the usual workflows.
+
+Start with a watch already set if you need to know when a server is ready. Move on or end your turn; don't sleep or poll. `output` only reads logs already captured and accepts `containing` to search them. The start call has a brief grace period to catch immediate failures.
+
+```text
+{
+  "action": "start",
+  "name": "web",
+  "command": "npm run dev",
+  "notify": {
+    "exit": "turn",
+    "log_matches": [
+      { "pattern": "ready|listening", "mode": "regex", "stream": "stdout" },
+      { "pattern": "ERROR", "stream": "stderr", "repeat": true, "on": "context" }
+    ]
+  }
+}
+```
+
+Watches match new output only and are removed after the first hit unless `repeat` is true. They match both streams and use literal substring matching by default. `regex` uses Rust regex syntax, which supports alternation and character classes but not lookaround or backreferences.
+
+For a slow one-shot command, the exit notification is usually enough:
+
+```text
+{ "action": "start", "name": "tests", "command": "cargo test --locked" }
+```
+
+For recurring failures, wake on the errors and keep progress quiet until the next turn:
+
+```text
+{
+  "action": "start",
+  "name": "tests-watch",
+  "command": "cargo test --locked --watch",
+  "notify": {
+    "log_matches": [
+      { "pattern": "^test .* FAILED$", "mode": "regex", "stream": "stdout", "repeat": true },
+      { "pattern": "Compiling ", "stream": "stderr", "repeat": true, "on": "context" }
+    ]
+  }
+}
+```
+
+Watches see new output only, so set them before starting the command when the line could print immediately.
+
+To change watches without restarting, call `update` with the process `id` and a `watches` object. Set `mode` to `append` or `replace` and pass `items` in the same format as `log_matches`. Use `remove` with `{ "pattern": "..." }` items to remove all watches with those exact patterns, or `clear` with no items.
+
+`on` (per watch) and `exit` (per process) accept `turn` to bring the agent back, `context` to queue a message without waking it, and `ignore` to suppress the message. Watches and normal exits default to `turn`. An ignored failure is still queued as context; a start that fails during the grace period reports the failure in its tool result.
+
 ## Options
 
 These are the defaults. Give only what you want to change.

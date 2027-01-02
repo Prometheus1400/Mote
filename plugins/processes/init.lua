@@ -96,25 +96,73 @@ local function leaves_background(command)
 	return bare:find("&", 1, true) ~= nil and not bare:find("[%s;]wait[%s;]")
 end
 
+local MAX_WATCHES = 32
+local function attention(description)
+	return { type = "string", enum = { "turn", "context", "ignore" }, description = description }
+end
+local WATCH_FIELDS = {
+	pattern = {
+		type = "string",
+		minLength = 1,
+		maxLength = 512,
+		description = "Text to find on one output line; use a stable substring",
+	},
+	mode = { type = "string", enum = { "literal", "regex" }, description = "Defaults to literal" },
+	stream = { type = "string", enum = { "both", "stdout", "stderr" }, description = "Defaults to both" },
+	["repeat"] = { type = "boolean", description = "Keep matching after the first hit; defaults to false" },
+	on = attention(
+		"Match notification: turn wakes the agent, context queues a message without waking it, ignore suppresses it; defaults to turn"
+	),
+}
+
+local function watch_items(fields, required, description)
+	return {
+		type = "array",
+		description = description,
+		maxItems = MAX_WATCHES,
+		items = { type = "object", properties = fields, required = required, additionalProperties = false },
+	}
+end
+
 local SCHEMA = {
 	type = "object",
 	properties = {
-		action = { type = "string", enum = { "start", "list", "output", "watch", "write", "stop" } },
+		action = { type = "string", enum = { "start", "list", "output", "update", "write", "stop" } },
 		command = { type = "string", description = "start: the shell command" },
 		name = { type = "string", description = "start: a short name, such as web-dev" },
 		cwd = { type = "string", description = "start: folder to run in; default the session's" },
 		input = { type = "boolean", description = "start: keep standard input open for `write`" },
-		id = { type = "string", description = "Which process, for output, watch, write and stop" },
-		watch = {
-			type = "array",
-			items = { type = "string" },
-			description = "start, watch: exact texts to wait for. You get a message the first time a line contains one. `watch` replaces the current ones",
+		id = { type = "string", description = "Which process, for output, update, write and stop" },
+		notify = {
+			type = "object",
+			description = "start: turn wakes the agent, context queues a message without waking it, ignore suppresses it",
+			properties = {
+				log_matches = watch_items(
+					WATCH_FIELDS,
+					{ "pattern" },
+					'start: new output lines to notify on; set before the line can print. Example: { "pattern": "Listening on", "stream": "stdout" }'
+				),
+				exit = attention(
+					"Exit notification: turn wakes the agent, context queues a message without waking it, ignore suppresses it; defaults to turn"
+				),
+			},
+			additionalProperties = false,
+		},
+		watches = {
+			type = "object",
+			description = "update: change watches on a running process. Remove by exact pattern or clear all",
+			properties = {
+				mode = { type = "string", enum = { "append", "replace", "remove", "clear" } },
+				items = watch_items(WATCH_FIELDS, { "pattern" }),
+			},
+			required = { "mode" },
+			additionalProperties = false,
 		},
 		wait_seconds = {
 			type = "integer",
 			minimum = 0,
 			maximum = 600,
-			description = "start, output: wait this long for a watched text or the end. Only when you cannot go on without it",
+			description = "start only: override the brief startup grace period; prefer notifications",
 		},
 		lines = { type = "integer", minimum = 1, maximum = 500, description = "output: how many of the last lines" },
 		containing = { type = "string", description = "output: only lines with this exact text" },
@@ -125,9 +173,60 @@ local SCHEMA = {
 	additionalProperties = false,
 }
 
-local ABOUT = "Run commands beside the conversation, such as servers, watchers and long builds or tests. "
-	.. "`start` returns at once. You get a message when the process ends or prints a text in `watch`, so end your turn or "
-	.. "go on with other work instead of asking for `output` again and again. Processes stop when Mote reloads or exits."
+local ABOUT = "Start, list, stop, inspect output, write to stdin, and update watches for slow or long-running commands "
+	.. "such as servers, watchers, builds and tests. Processes stop when Mote reloads or exits."
+
+local PROCESS_GUIDANCE = [[
+Choose `shell` for quick commands whose result you need now. If a command is likely to take more than about 30 seconds, use `process` start even if it exits on its own, such as a full test suite, clean build or CI check. Give it a short, specific name.
+For a slow one-shot command, the exit notification is usually enough. After start, do not sleep, poll or hold the turn: continue other work or end the turn, and a notification brings you back.
+For servers, watchers or an earlier signal, set `notify.log_matches` in start before the line can print. Prefer a stable literal substring and name the stream to cut noise; use regex only when needed. Watches see new output only. Use repeat for recurring errors or progress and on `context` for queued messages that need no immediate reaction. Fix noisy watches with update instead of restarting.
+`output` reads a snapshot of output already logged; use containing to search it.]]
+
+local function pattern_of(spec)
+	if type(spec.pattern) ~= "string" or #spec.pattern == 0 or #spec.pattern > 512 then
+		error("a watch needs a pattern of 1 to 512 bytes", 0)
+	end
+	return spec.pattern
+end
+
+local function update_watches(current, mode, specs)
+	local out = {}
+	if mode == "clear" then
+		if #specs > 0 then error("clearing watches takes no items", 0) end
+		return out
+	end
+	if mode == "remove" then
+		if #specs == 0 then error("removing watches needs at least one pattern", 0) end
+		local remove = {}
+		for _, spec in ipairs(specs) do
+			local pattern = pattern_of(spec)
+			if spec.mode or spec.stream or spec["repeat"] ~= nil or spec.on then
+				error("removing watches takes only patterns", 0)
+			end
+			remove[pattern] = true
+		end
+		for _, watch in ipairs(current) do
+			if not remove[watch.pattern] then out[#out + 1] = watch end
+		end
+		return out
+	end
+	if mode == "append" then out = { table.unpack(current) } end
+	if #out + #specs > MAX_WATCHES then error("a process can have at most " .. MAX_WATCHES .. " watches", 0) end
+	for _, spec in ipairs(specs) do
+		local pattern = pattern_of(spec)
+		local match = spec.mode == "regex" and mote.regex.compile(pattern)
+			or function(text) return text:find(pattern, 1, true) ~= nil end
+		out[#out + 1] = {
+			pattern = pattern,
+			mode = spec.mode or "literal",
+			match = match,
+			stream = spec.stream or "both",
+			repeat_matches = spec["repeat"],
+			on = spec.on or "turn",
+		}
+	end
+	return out
+end
 
 return {
 	setup = function(given)
@@ -172,8 +271,9 @@ return {
 		end
 
 		-- Tell the agent, unless `opts.notify` says otherwise.
-		local function tell(item, event, text, display)
-			local wake = event.kind ~= "stopped"
+		local function tell(item, event, text, display, attention)
+			if attention == "ignore" then return end
+			local wake = attention == "turn" or (attention == nil and event.kind ~= "stopped")
 			if opts.notify then
 				local answer = opts.notify(describe(item), event)
 				if answer == false then return end
@@ -197,29 +297,63 @@ return {
 		end
 
 		local function on_lines(item, lines)
-			local found, texts, printed = {}, {}, {}
+			if #item.watches == 0 then return end
+			local groups = {}
 			for _, line in ipairs(lines) do
 				local text = visible(line.text)
-				for index = #item.watch, 1, -1 do
-					if text:find(item.watch[index], 1, true) then
-						found[#found + 1] = ("%q: %s"):format(item.watch[index], text:sub(1, 500))
-						texts[#texts + 1] = ("%q"):format(item.watch[index])
-						if printed[#printed] ~= text then printed[#printed + 1] = text end
-						table.remove(item.watch, index)
+				local next_index = 1
+				for _, watch in ipairs(item.watches) do
+					local hit = (watch.stream == "both" or watch.stream == line.stream) and watch.match(text)
+					if hit and watch.on ~= "ignore" then
+						local group = groups[watch.on] or { hits = {}, patterns = {}, lines = {}, skipped = 0 }
+						groups[watch.on] = group
+						if #group.hits < 10 then
+							local pattern = ("%q"):format(watch.pattern)
+							local preview = #text > 500 and text:sub(1, utf8.offset(text, 0, 501) - 1) or text
+							group.hits[#group.hits + 1] = pattern .. ": " .. preview
+							if not group.patterns[pattern] then
+								group.patterns[pattern] = true
+								group.patterns[#group.patterns + 1] = pattern
+							end
+							if group.lines[#group.lines] ~= preview then group.lines[#group.lines + 1] = preview end
+						else
+							group.skipped = group.skipped + 1
+						end
+					end
+					if not hit or watch.repeat_matches then
+						item.watches[next_index] = watch
+						next_index = next_index + 1
+					end
+				end
+				for index = #item.watches, next_index, -1 do
+					item.watches[index] = nil
+				end
+			end
+			for _, attention in ipairs({ "context", "turn" }) do
+				local group = groups[attention]
+				if group then
+					if group.skipped > 0 then
+						local more = ("%d more matches in this batch"):format(group.skipped)
+						group.hits[#group.hits + 1] = more
+						group.lines[#group.lines + 1] = more
+					end
+					local text = table.concat(group.hits, "\n")
+					if item.waiting and attention == "turn" and not item.matched then
+						item.matched = text
+					else
+						tell(
+							item,
+							{ kind = "matched", text = text },
+							("Process %s printed\n%s"):format(label(item), text),
+							{
+								title = ("Process %s printed %s"):format(item.name, table.concat(group.patterns, ", ")),
+								body = table.concat(group.lines, "\n"),
+							},
+							attention
+						)
 					end
 				end
 			end
-			if #found == 0 then return end
-			local text = table.concat(found, "\n")
-			-- A call that is waiting reports this itself.
-			if item.waiting then
-				item.matched = text
-				return
-			end
-			tell(item, { kind = "matched", text = text }, ("Process %s printed\n%s"):format(label(item), text), {
-				title = ("Process %s printed %s"):format(item.name, table.concat(texts, ", ")),
-				body = table.concat(printed, "\n"),
-			})
 		end
 
 		local function finish(item, exit)
@@ -253,7 +387,7 @@ return {
 				body = kind == "stopped" and ""
 					or table.concat(last_lines(item.handle:output(), opts.tail_lines), "\n"),
 				tail = true,
-			})
+			}, kind == "failed" and item.exit_attention == "ignore" and "context" or item.exit_attention)
 		end
 
 		local function on_exit(item, exit)
@@ -293,15 +427,6 @@ return {
 			return matched
 		end
 
-		local function watch_list(texts)
-			local out = {}
-			for _, text in ipairs(texts or {}) do
-				if text == "" then error("a watched text must not be empty", 0) end
-				out[#out + 1] = text
-			end
-			return out
-		end
-
 		local function start(spec)
 			if type(spec) ~= "table" or type(spec.command) ~= "string" or trim(spec.command) == "" then
 				error("start needs a command", 0)
@@ -313,13 +438,15 @@ return {
 			if running >= opts.max_running then
 				error(("%d processes are running, which is the limit; stop one first"):format(running), 0)
 			end
+			local notify = spec.notify or {}
 			local item = {
 				id = "p" .. next_id,
 				name = spec.name and trim(spec.name) ~= "" and trim(spec.name) or trim(spec.command):match("^%S+"),
 				command = spec.command,
 				cwd = spec.cwd,
 				started = os.time(),
-				watch = watch_list(spec.watch),
+				watches = update_watches({}, "replace", notify.log_matches or {}),
+				exit_attention = notify.exit,
 			}
 			item.handle = mote.process.spawn({
 				command = spec.command,
@@ -366,10 +493,13 @@ return {
 			return table.concat(lines, "\n")
 		end
 
-		local function report(item, matched, wanted, containing)
+		local function report(item, matched, wanted, containing, snapshot)
 			local lines = last_lines(item.handle:output(), wanted, containing)
 			local out = { ("Process %s: %s, pid %d."):format(label(item), status(item), item.handle.pid) }
 			if matched then out[#out + 1] = "It printed " .. matched end
+			if snapshot and not item.exit then
+				out[#out + 1] = "Process is still running. Use watches instead of polling."
+			end
 			if #lines > 0 then
 				out[#out + 1] = "Output:\n" .. table.concat(lines, "\n")
 			else
@@ -390,14 +520,25 @@ return {
 			end,
 			output = function(args)
 				local item = find(args.id)
-				local matched = args.wait_seconds and wait(item, args.wait_seconds * 1000)
-				return report(item, matched, args.lines or opts.output_lines, args.containing)
+				return report(item, nil, args.lines or opts.output_lines, args.containing, true)
 			end,
-			watch = function(args)
+			update = function(args)
 				local item = find(args.id)
 				if item.exit then error(("process %s has ended"):format(label(item)), 0) end
-				item.watch = watch_list(args.watch)
-				return ("Watching process %s for %d texts."):format(label(item), #item.watch)
+				local update = args.watches
+				if not update then error("update needs watches", 0) end
+				item.watches = update_watches(item.watches, update.mode, update.items or {})
+				local summary = { ("Process %s: %d active watches."):format(label(item), #item.watches) }
+				for _, watch in ipairs(item.watches) do
+					summary[#summary + 1] = ("%q · %s · %s · %s · %s"):format(
+						watch.pattern,
+						watch.mode,
+						watch.stream,
+						watch.repeat_matches and "repeat" or "once",
+						watch.on
+					)
+				end
+				return table.concat(summary, "\n")
 			end,
 			write = function(args)
 				local item = find(args.id)
@@ -422,9 +563,17 @@ return {
 				local args = call.args or {}
 				local run = actions[args.action]
 				if not run then error("no such action", 0) end
+				if args.wait_seconds ~= nil and args.action ~= "start" then
+					error("wait_seconds is only for start", 0)
+				end
 				return run(args)
 			end,
 		})
+
+		mote.prompt.register_contributor(
+			function() return PROCESS_GUIDANCE end,
+			{ section = "Processes", tool = "process" }
+		)
 
 		if opts.block_background then
 			mote.tools.register_check("shell", function(ctx)
