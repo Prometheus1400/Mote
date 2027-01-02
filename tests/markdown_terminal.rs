@@ -149,7 +149,7 @@ end)
     .unwrap();
     let host = load_probe_host(&init).await;
     assert_eq!(
-        host.ui_component("markdown")
+        host.ui_component(host::UiSurface::Markdown)
             .and_then(|component| component.owner().map(str::to_string))
             .as_deref(),
         Some("init")

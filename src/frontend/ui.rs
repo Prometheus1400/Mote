@@ -188,39 +188,34 @@ pub enum StatusField {
 }
 
 impl StatusField {
+    /// Canonical wire spellings. The default footer order is intentionally
+    /// configured separately by `StatusPresentation::default`.
+    pub const NAMES: [(&'static str, StatusField); 12] = [
+        ("cwd", StatusField::Cwd),
+        ("branch", StatusField::Branch),
+        ("provider", StatusField::Provider),
+        ("model", StatusField::Model),
+        ("context", StatusField::Context),
+        ("elapsed", StatusField::Elapsed),
+        ("queued", StatusField::Queued),
+        ("phase", StatusField::Phase),
+        ("effort", StatusField::Effort),
+        ("effort_requested", StatusField::EffortRequested),
+        ("effort_effective", StatusField::EffortEffective),
+        ("effort_next", StatusField::EffortNext),
+    ];
+
     pub fn as_str(self) -> &'static str {
-        match self {
-            StatusField::Cwd => "cwd",
-            StatusField::Branch => "branch",
-            StatusField::Provider => "provider",
-            StatusField::Model => "model",
-            StatusField::Context => "context",
-            StatusField::Elapsed => "elapsed",
-            StatusField::Queued => "queued",
-            StatusField::Phase => "phase",
-            StatusField::Effort => "effort",
-            StatusField::EffortRequested => "effort_requested",
-            StatusField::EffortEffective => "effort_effective",
-            StatusField::EffortNext => "effort_next",
-        }
+        Self::NAMES
+            .iter()
+            .find_map(|(name, field)| (*field == self).then_some(*name))
+            .expect("every status field has a wire name")
     }
 
     pub fn parse(value: &str) -> Option<StatusField> {
-        Some(match value {
-            "cwd" => StatusField::Cwd,
-            "branch" => StatusField::Branch,
-            "provider" => StatusField::Provider,
-            "model" => StatusField::Model,
-            "context" => StatusField::Context,
-            "elapsed" => StatusField::Elapsed,
-            "queued" => StatusField::Queued,
-            "phase" => StatusField::Phase,
-            "effort" => StatusField::Effort,
-            "effort_requested" => StatusField::EffortRequested,
-            "effort_effective" => StatusField::EffortEffective,
-            "effort_next" => StatusField::EffortNext,
-            _ => return None,
-        })
+        Self::NAMES
+            .iter()
+            .find_map(|(name, field)| (*name == value).then_some(*field))
     }
 
     fn default_token(self) -> SemanticToken {
@@ -744,7 +739,7 @@ pub(super) async fn render_notice(
     replay: bool,
     now_ms: u64,
 ) -> NoticeRender {
-    let Some(component) = loaded.ui_component("notice") else {
+    let Some(component) = loaded.ui_component(crate::extensions::host::UiSurface::Notice) else {
         return NoticeRender::native();
     };
     let level = record.level.as_str();
@@ -1260,7 +1255,11 @@ impl UiBridge {
             }
         }
         self.take_host_requests(&loaded, core);
-        core.set_notifier_active(loaded.ui_component("notice").is_some());
+        core.set_notifier_active(
+            loaded
+                .ui_component(crate::extensions::host::UiSurface::Notice)
+                .is_some(),
+        );
         let ui_input_changed = match &self.ui_status {
             Some((revision, _)) => *revision != loaded.ui_revision(),
             None => true,
@@ -1447,7 +1446,8 @@ impl UiBridge {
         core: &mut TerminalCore,
         active: bool,
     ) -> Option<String> {
-        let Some(component) = loaded.ui_component("layout") else {
+        let Some(component) = loaded.ui_component(crate::extensions::host::UiSurface::Layout)
+        else {
             self.placements = None;
             return None;
         };
@@ -1508,7 +1508,9 @@ impl UiBridge {
         loaded: &Loaded,
         core: &mut TerminalCore,
     ) -> Option<String> {
-        let component = core.shown().zip(loaded.ui_component("shown"));
+        let component = core
+            .shown()
+            .zip(loaded.ui_component(crate::extensions::host::UiSurface::Shown));
         let Some((shown, component)) = component else {
             self.shown_rows = None;
             return None;
@@ -1564,7 +1566,7 @@ impl UiBridge {
             return None;
         }
         let (width, height) = (core.width(), core.height());
-        let component = loaded.ui_component("startup");
+        let component = loaded.ui_component(crate::extensions::host::UiSurface::Startup);
         let Some(component) = component else {
             core.set_startup_rows(Vec::new());
             self.ui_startup_key = None;
@@ -1636,7 +1638,10 @@ impl UiBridge {
             self.ui_status_key = None;
         }
         if self.ui_status.as_ref().map(|(cached, _)| *cached) != Some(revision) {
-            self.ui_status = Some((revision, loaded.ui_component("status")));
+            self.ui_status = Some((
+                revision,
+                loaded.ui_component(crate::extensions::host::UiSurface::Status),
+            ));
             self.status_output = None;
         }
         let component = self
@@ -2533,5 +2538,40 @@ mod tests {
             .map(|line| line.plain_text())
             .collect();
         assert!(!blank.contains("effort"), "{blank}");
+    }
+
+    #[test]
+    fn status_field_wire_names_round_trip_without_changing_default_order() {
+        use super::{StatusField, StatusPresentation};
+
+        for (name, field) in StatusField::NAMES {
+            assert_eq!(field.as_str(), name);
+            assert_eq!(StatusField::parse(name), Some(field));
+        }
+        assert_eq!(StatusField::parse("custom"), None);
+        let default = StatusPresentation::default();
+        assert_eq!(
+            default
+                .left
+                .iter()
+                .map(|item| item.field)
+                .collect::<Vec<_>>(),
+            [StatusField::Cwd, StatusField::Branch]
+        );
+        assert_eq!(
+            default
+                .right
+                .iter()
+                .map(|item| item.field)
+                .collect::<Vec<_>>(),
+            [
+                StatusField::Provider,
+                StatusField::Model,
+                StatusField::Effort,
+                StatusField::Context,
+                StatusField::Elapsed,
+                StatusField::Queued,
+            ]
+        );
     }
 }

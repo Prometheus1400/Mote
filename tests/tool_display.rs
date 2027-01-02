@@ -249,7 +249,7 @@ async fn invalid_display_hints_report_an_error_naming_the_field() {
     ))
     .await;
     let component = loaded
-        .ui_component("tool_group")
+        .ui_component(host::UiSurface::ToolGroup)
         .expect("plugin tool_group hook");
     let value = loaded
         .invoke_ui_component(

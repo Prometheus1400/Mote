@@ -22,7 +22,13 @@ const UI_OWNERS: [&str; 3] = [
     "bundled.theme.terminal",
 ];
 
-const SURFACES: [&str; 5] = ["composer", "messages", "tools", "status", "picker"];
+const SURFACES: [host::UiSurface; 5] = [
+    host::UiSurface::Composer,
+    host::UiSurface::Messages,
+    host::UiSurface::Tools,
+    host::UiSurface::Status,
+    host::UiSurface::Picker,
+];
 
 const LOOK: (&str, &str) = ("look.lua", include_str!("fixtures/look.lua"));
 
@@ -120,10 +126,10 @@ fn diagnostics_text(loaded: &Loaded) -> String {
         .join("\n")
 }
 
-async fn surface_value(loaded: &Loaded, surface: &str, arg: Value) -> Value {
+async fn surface_value(loaded: &Loaded, surface: host::UiSurface, arg: Value) -> Value {
     let component = loaded
         .ui_component(surface)
-        .unwrap_or_else(|| panic!("{surface} hook registered"));
+        .unwrap_or_else(|| panic!("{} hook registered", surface));
     loaded
         .invoke_ui_component(&component, vec![arg], None)
         .await
@@ -260,19 +266,25 @@ async fn plugins_compose_in_spec_order_and_same_owner_last_wins() {
     ])
     .await;
     assert_eq!(
-        loaded.ui_component("status").unwrap().owner(),
+        loaded
+            .ui_component(host::UiSurface::Status)
+            .unwrap()
+            .owner(),
         Some("./last.lua")
     );
     assert_eq!(
-        loaded.ui_component("tools").unwrap().owner(),
+        loaded.ui_component(host::UiSurface::Tools).unwrap().owner(),
         Some("./last.lua")
     );
     assert_eq!(
-        loaded.ui_component("messages").unwrap().owner(),
+        loaded
+            .ui_component(host::UiSurface::Messages)
+            .unwrap()
+            .owner(),
         Some("./first.lua")
     );
     assert_eq!(
-        parse_ui_lines(&surface_value(&loaded, "tools", json!({})).await)
+        parse_ui_lines(&surface_value(&loaded, host::UiSurface::Tools, json!({})).await)
             .unwrap()
             .last()
             .unwrap()
@@ -281,7 +293,7 @@ async fn plugins_compose_in_spec_order_and_same_owner_last_wins() {
         "the same owner's last registration wins"
     );
     assert_eq!(
-        parse_ui_lines(&surface_value(&loaded, "messages", json!({})).await)
+        parse_ui_lines(&surface_value(&loaded, host::UiSurface::Messages, json!({})).await)
             .unwrap()
             .last()
             .unwrap()
@@ -289,7 +301,10 @@ async fn plugins_compose_in_spec_order_and_same_owner_last_wins() {
         "first messages"
     );
     assert_eq!(
-        loaded.ui_component("picker").unwrap().owner(),
+        loaded
+            .ui_component(host::UiSurface::Picker)
+            .unwrap()
+            .owner(),
         Some("./look.lua")
     );
 
@@ -335,18 +350,32 @@ end)
     )
     .await;
     assert_eq!(loaded.selected_theme().as_deref(), Some("terminal"));
-    assert_eq!(loaded.ui_component("picker").unwrap().owner(), Some("init"));
-    assert_eq!(loaded.ui_component("status").unwrap().owner(), Some("init"));
     assert_eq!(
-        loaded.ui_component("tools").unwrap().owner(),
+        loaded
+            .ui_component(host::UiSurface::Picker)
+            .unwrap()
+            .owner(),
+        Some("init")
+    );
+    assert_eq!(
+        loaded
+            .ui_component(host::UiSurface::Status)
+            .unwrap()
+            .owner(),
+        Some("init")
+    );
+    assert_eq!(
+        loaded.ui_component(host::UiSurface::Tools).unwrap().owner(),
         Some("./late.lua")
     );
     assert_eq!(
-        parse_ui_lines(&surface_value(&loaded, "picker", json!({})).await).unwrap()[0].plain_text(),
+        parse_ui_lines(&surface_value(&loaded, host::UiSurface::Picker, json!({})).await).unwrap()
+            [0]
+        .plain_text(),
         "init picker"
     );
     assert_eq!(
-        parse_ui_lines(&surface_value(&loaded, "tools", json!({})).await)
+        parse_ui_lines(&surface_value(&loaded, host::UiSurface::Tools, json!({})).await)
             .unwrap()
             .last()
             .unwrap()
@@ -428,7 +457,10 @@ async fn failed_plugin_setup_discards_its_ui_hooks_and_reports_owner() {
     ])
     .await;
     assert_eq!(
-        loaded.ui_component("status").unwrap().owner(),
+        loaded
+            .ui_component(host::UiSurface::Status)
+            .unwrap()
+            .owner(),
         Some("./good.lua")
     );
     assert!(!loaded.theme_definitions().contains_key("transient-theme"));
@@ -750,7 +782,9 @@ async fn public_ui_hooks_accept_callbacks_and_static_tables() {
         "api.lua",
         r#"return { setup = function()
             assert(type(mote.ui) == "table", "mote.ui table")
-            for _, name in ipairs({"composer", "messages", "tools", "status", "picker", "markdown"}) do
+            for _, name in ipairs({"composer", "messages", "agent_message", "tools", "tool_group",
+                                   "startup", "status", "picker", "markdown", "transcript",
+                                   "notice", "shown", "layout"}) do
                 assert(type(mote.ui["register_" .. name]) == "function", "mote.ui.register_" .. name)
             end
             mote.ui.register_markdown(function(_ctx) return "markdown from callback" end)
@@ -764,21 +798,61 @@ async fn public_ui_hooks_accept_callbacks_and_static_tables() {
         diagnostics_text(&loaded)
     );
     assert_eq!(
-        loaded.ui_component("markdown").unwrap().owner(),
+        loaded
+            .ui_component(host::UiSurface::Markdown)
+            .unwrap()
+            .owner(),
         Some("./api.lua")
     );
     assert_eq!(
-        parse_ui_lines(&surface_value(&loaded, "markdown", json!({})).await).unwrap()[0]
+        parse_ui_lines(&surface_value(&loaded, host::UiSurface::Markdown, json!({})).await)
+            .unwrap()[0]
             .plain_text(),
         "markdown from callback"
     );
     assert_eq!(
-        loaded.ui_component("composer").unwrap().owner(),
+        loaded
+            .ui_component(host::UiSurface::Composer)
+            .unwrap()
+            .owner(),
         Some("./api.lua")
     );
     assert_eq!(
-        surface_value(&loaded, "composer", json!({})).await,
+        surface_value(&loaded, host::UiSurface::Composer, json!({})).await,
         json!({ "prompt": "custom-prompt" })
+    );
+}
+
+#[tokio::test]
+async fn fixed_surfaces_round_trip_while_tool_names_and_view_areas_stay_open() {
+    for surface in host::UiSurface::ALL {
+        assert_eq!(host::UiSurface::parse(surface.as_str()), Some(surface));
+        assert_eq!(
+            format!("register_{}", surface.as_str()),
+            format!("register_{}", surface)
+        );
+    }
+    assert_eq!(host::UiSurface::parse("custom-detail"), None);
+
+    let loaded = load_ui(&[(
+        "open-names.lua",
+        r#"return { setup = function()
+            mote.ui.register_tool_detail("custom/tool", function() return "detail" end)
+            mote.ui.register_view({ id = "raw-area", area = "custom/plugin-area", render = function() return "view" end })
+        end }"#,
+    )])
+    .await;
+    let details = loaded.tool_detail_components("custom/tool");
+    assert_eq!(details.len(), 1);
+    assert_eq!(details[0].owner(), Some("./open-names.lua"));
+    assert_eq!(loaded.tool_detail_components("custom").len(), 0);
+    assert_eq!(
+        loaded
+            .view_registrations()
+            .iter()
+            .find(|view| view.view_id == "raw-area")
+            .map(|view| view.area.as_str()),
+        Some("custom/plugin-area")
     );
 }
 

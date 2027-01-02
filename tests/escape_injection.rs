@@ -18,7 +18,7 @@ async fn the_hooks_of_a_look_cannot_be_used_to_control_the_terminal() {
     let loaded = host::load_with_home(None, vec![("fixture.look".into(), look)], None)
         .await
         .unwrap();
-    assert!(loaded.ui_component("tool_group").is_some());
+    assert!(loaded.ui_component(host::UiSurface::ToolGroup).is_some());
     check_every_field("fixture", &loaded, &[]).await;
 }
 

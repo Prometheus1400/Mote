@@ -19,7 +19,7 @@ use mote::contracts::{
     Message, ModelError, Outcome, Preview, ProviderMetadata, Record, Reply, Request, Source,
     Status, Stop, ToolPreview,
 };
-use mote::extensions::host::{Diagnostic, Loaded};
+use mote::extensions::host::{Diagnostic, Loaded, UiSurface};
 use mote::retry::RetryPolicy;
 use mote::terminal::frontend::composer::KeyStroke;
 use mote::terminal::frontend::render::MessagePrefixes;
@@ -888,7 +888,10 @@ impl UserData for LuaSession {
             "hook",
             |lua, this, (surface, args): (String, Variadic<Value>)| async move {
                 let host = this.host()?;
-                let Some(component) = host.ui_component(&surface) else {
+                let Some(surface) = UiSurface::parse(&surface) else {
+                    return Ok(Value::Nil);
+                };
+                let Some(component) = host.ui_component(surface) else {
                     return Ok(Value::Nil);
                 };
                 let args = args
@@ -938,7 +941,10 @@ impl UserData for LuaSession {
             "draw",
             |lua, this, (surface, args): (String, Variadic<Value>)| async move {
                 let host = this.host()?;
-                let Some(component) = host.ui_component(&surface) else {
+                let Some(surface) = UiSurface::parse(&surface) else {
+                    return Ok((None, None));
+                };
+                let Some(component) = host.ui_component(surface) else {
                     return Ok((None, None));
                 };
                 let args = args
