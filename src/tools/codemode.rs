@@ -703,7 +703,8 @@ async fn run_on_blocking_thread(
         }
     }
 
-    let outputs = outputs.lock().unwrap().clone();
+    // The script has settled and runs no more jobs, so nothing writes here again.
+    let outputs = std::mem::take(&mut *outputs.lock().unwrap());
 
     // Teardown: drop the globals holding the tool/output closures
     // (which capture Ctx clones) and sweep unreachable cycles
