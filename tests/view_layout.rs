@@ -254,8 +254,11 @@ async fn a_view_below_the_composer_is_above_the_footer_and_takes_clicks() {
     assert_eq!(at("job 3"), at("job 1") + 2);
     assert!(at("job 3") < at("the footer"), "{rows:?}");
 
-    let row = at("job 2") as u16;
-    screen.bridge.note_drawn(Some((0, 0, rows.len())));
+    let origin = 7;
+    let row = (at("job 2") + origin) as u16;
+    screen
+        .bridge
+        .note_drawn(Some((origin as u16, 0, rows.len())));
     let press = InputEvent::Pointer(PointerInput {
         column: 1,
         row,
