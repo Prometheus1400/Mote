@@ -363,7 +363,7 @@ pub fn capability(provider: &str, protocol: &str, model: &str) -> EffortSupport 
         (
             "openai",
             OPENAI_RESPONSES_API_KEY | OPENAI_RESPONSES_CHATGPT,
-            "gpt-6.1-sol" | "gpt-6.3-astra",
+            "gpt-6.1-sol" | "gpt-6.2-sol" | "gpt-6.3-astra",
         ) => &[
             EffortLevel::Low,
             EffortLevel::Medium,
