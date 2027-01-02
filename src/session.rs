@@ -1337,8 +1337,7 @@ struct InboxState {
     /// turn, plus their tracked descendant ids at acceptance.
     /// Reports parented by any of these arrive too late to attach
     /// (the parent is already saved) and are dropped, so a late
-    /// child cannot leak into a later step or turn — including
-    /// when the report sink is reused. Cleared with the turn,
+    /// child cannot leak into a later step or turn. Cleared with the turn,
     /// except that a fresh accepted top-level call removes its
     /// own id (ids may be reused across steps; descendant ids
     /// are Rust-assigned monotonic and stay recorded).

@@ -1210,6 +1210,7 @@ async fn tool_drop_before_dispatch_vs_dispatched_without_cancellation() {
             cancel: CancelToken::new(),
             parent: None,
             scope: Default::default(),
+            report: None,
         },
     );
     drop(idle);
@@ -1225,6 +1226,7 @@ async fn tool_drop_before_dispatch_vs_dispatched_without_cancellation() {
             cancel,
             parent: None,
             scope: Default::default(),
+            report: None,
         },
     );
     drop(cancelled);
@@ -1238,6 +1240,7 @@ async fn tool_drop_before_dispatch_vs_dispatched_without_cancellation() {
             cancel: CancelToken::new(),
             parent: None,
             scope: Default::default(),
+            report: None,
         },
     );
     let waker = futures_util::task::noop_waker();
@@ -1367,6 +1370,113 @@ async fn concurrent_sessions_keep_spans_and_saves_under_their_own_origin() {
     assert_ne!(tool_a.parent, tool_b.parent);
     cap.assert_no_text("prompt a");
     cap.assert_no_text("prompt b");
+}
+
+/// Native tools whose `hold` waits to be released, and says when it starts.
+struct HoldingTools {
+    entered: mpsc::UnboundedSender<()>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl Tools for HoldingTools {
+    fn definitions(&self) -> Vec<Definition> {
+        ["hold", "echo"]
+            .map(|name| Definition::new(name, r#"{"type":"object"}"#))
+            .to_vec()
+    }
+
+    fn run(&self, call: Call) -> Pending<'_, Outcome> {
+        Box::pin(async move {
+            if call.name == "hold" {
+                self.entered.send(()).unwrap();
+                self.release.notified().await;
+            }
+            Outcome::new(call.id, Status::Succeeded, "ok")
+        })
+    }
+}
+
+/// A model that says when it is asked, and never answers.
+struct SilentModel(mpsc::UnboundedSender<()>);
+
+impl Model for SilentModel {
+    fn attempt(
+        &self,
+        _req: Arc<Request>,
+        _cancel: CancelToken,
+        _emit: Arc<dyn Fn(Preview) + Send + Sync>,
+    ) -> Pending<'_, Result<Reply, ModelError>> {
+        self.0.send(()).unwrap();
+        Box::pin(std::future::pending())
+    }
+}
+
+/// A run hears of the calls made for it, also when another run shares the
+/// router, starts while its script is between calls, and is then dropped.
+#[tokio::test]
+async fn nested_calls_are_reported_to_the_turn_that_dispatched_them() {
+    let backend = TestBackend::immediate();
+    let session_a = open_session("session-a", Arc::clone(&backend));
+    let session_b = open_session("session-b", TestBackend::immediate());
+    let (entered_tx, mut entered) = mpsc::unbounded_channel();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let tools: Arc<dyn Tools> = checked_tools(Arc::new(HoldingTools {
+        entered: entered_tx,
+        release: Arc::clone(&release),
+    }));
+    let script = Call {
+        id: "script".to_string(),
+        name: "codemode".to_string(),
+        args: serde_json::json!({ "code": "await tools.hold({}); await tools.echo({});" })
+            .to_string(),
+    };
+    let model_a = ScriptModel::new(vec![
+        Script::Reply(reply("", vec![script])),
+        Script::Reply(reply("done", Vec::new())),
+    ]);
+    let (_, through_a, turn_a) = session_a.submit("a".to_string().into()).await.unwrap();
+    let (_, through_b, turn_b) = session_b.submit("b".to_string().into()).await.unwrap();
+
+    let run_a = tokio::spawn(run_with(
+        turn_a,
+        through_a,
+        model_a,
+        Arc::clone(&tools),
+        LoopHooks::new(FakePrepare::new("conn-a", "model-a")),
+    ));
+    entered.recv().await.unwrap();
+    let (asked_tx, mut asked) = mpsc::unbounded_channel();
+    let run_b = tokio::spawn(run_with(
+        turn_b,
+        through_b,
+        Arc::new(SilentModel(asked_tx)),
+        Arc::clone(&tools),
+        LoopHooks::new(FakePrepare::new("conn-b", "model-b")),
+    ));
+    asked.recv().await.unwrap();
+    run_b.abort();
+    assert!(run_b.await.unwrap_err().is_cancelled());
+    release.notify_one();
+    run_a.await.unwrap().unwrap();
+
+    session_a.shutdown().await.unwrap();
+    session_b.shutdown().await.unwrap();
+    let children: Vec<String> = backend
+        .state
+        .lock()
+        .unwrap()
+        .records
+        .iter()
+        .find_map(|record| match &record.entry {
+            mote::contracts::Entry::Tool(outcome) => Some(outcome),
+            _ => None,
+        })
+        .expect("the script's outcome is saved")
+        .children
+        .iter()
+        .map(|child| child.name.clone())
+        .collect();
+    assert_eq!(children, ["hold", "echo"]);
 }
 
 #[tokio::test(flavor = "current_thread")]

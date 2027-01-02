@@ -402,6 +402,58 @@ return 'ok=' + ok.status + ':' + ok.content.includes('alpha-readme') \
     within(hl2.shutdown()).await;
 }
 
+/// Calls a plugin makes for a turn outside any tool call show in that turn.
+#[tokio::test]
+async fn calls_from_listeners_and_completion_checks_are_listed_in_the_turn() {
+    let fx = Fixture::new();
+    fx.write("work/README.md", ALPHA);
+    fx.write("work/notes.txt", "n\n");
+    fx.write(
+        "plugins/watch.lua",
+        r#"local listened, checked = false, false
+return { setup = function()
+    mote.on("tool_result_accepted", function()
+        if listened then return end
+        listened = true
+        mote.tools.call("read", { path = "notes.txt" })
+    end)
+    mote.agent.register_check("review", function()
+        if checked then return nil end
+        checked = true
+        mote.tools.call("read", { path = "README.md" })
+        return nil
+    end)
+end }"#,
+    );
+    let init = fx.write("plugins/init.lua", r#"return { "./watch.lua" }"#);
+    let model = QueueModel::new();
+    model.reply("", vec![call("c1", "read", json!({ "path": "README.md" }))]);
+    model.reply("done", vec![]);
+
+    let hl = fx.headless(model.clone(), Some(init), ToolOptions::default());
+    within(hl.create("s1")).await.unwrap();
+    let mut attached = hl.attach().await.unwrap();
+    turn_ok(&hl, "read it").await;
+    let events = drain_live(&mut attached).await;
+    drop(attached);
+
+    let plugin_calls: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            LiveEvent::Call { call, .. }
+                if call.id.starts_with("./watch.lua:")
+                    && call.state == mote::contracts::CallState::Settled =>
+            {
+                Some(call.id.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(plugin_calls.len(), 2, "{plugin_calls:?}");
+    model.check_exhausted();
+    within(hl.shutdown()).await;
+}
+
 // ---------------------------------------------------------------------------
 // 2. Unawaited held write: the script settles only after the child,
 //    and the next direct call (sequential dispatch) sees the file.

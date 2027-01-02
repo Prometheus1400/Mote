@@ -27,8 +27,8 @@
 //!   `InsideCodeMode`-scoped context, so `codemode` itself is never
 //!   listed or bound inside, direct or through Lua (Decision
 //!   0039), and each child keeps its own id, reports, outcome and
-//!   the shared cancellation token. Child reports flow through the
-//!   router's report sink independently of the JS promise.
+//!   the shared cancellation token. Child reports go to the parent's
+//!   reporter independently of the JS promise.
 //! - No host capabilities are ambient: a fresh runtime exposes only
 //!   `tools`, `search`, `describe` and `output` over the standard JS
 //!   intrinsics (no `fetch`, `process`, filesystem, or module loading).
@@ -941,15 +941,6 @@ mod tests {
             .unwrap_or_default()
     }
 
-    fn capture_reports(tools: &Arc<dyn Tools>) -> Arc<Mutex<Vec<CallReport>>> {
-        let reports = Arc::new(Mutex::new(Vec::new()));
-        let sink_reports = Arc::clone(&reports);
-        tools.set_report_sink(Some(Arc::new(move |report| {
-            sink_reports.lock().unwrap().push(report);
-        })));
-        reports
-    }
-
     fn settled_reports(
         reports: &Arc<Mutex<Vec<CallReport>>>,
     ) -> Vec<(String, Status, Option<String>)> {
@@ -968,6 +959,17 @@ mod tests {
 
     fn test_ctx(token: CancelToken) -> ToolContext {
         ToolContext::new("c1", 0, token, None, ToolScope::OutsideCodeMode)
+    }
+
+    /// A context as `test_ctx` makes it, and the reports of the calls in it.
+    fn reporting_ctx(token: CancelToken) -> (ToolContext, Arc<Mutex<Vec<CallReport>>>) {
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&reports);
+        let ctx = ToolContext {
+            report: Some(Arc::new(move |report| kept.lock().unwrap().push(report))),
+            ..test_ctx(token)
+        };
+        (ctx, reports)
     }
 
     fn test_call(code: &str) -> Call {
@@ -998,10 +1000,11 @@ mod tests {
     }
 
     async fn run_codemode(tools: Arc<dyn Tools>, token: CancelToken, code: &str) -> Outcome {
-        let engine = QuickJsEngine;
-        let ctx = test_ctx(token);
-        let call = test_call(code);
-        execute(&engine, tools, &ctx, &call).await
+        run_codemode_in(tools, &test_ctx(token), code).await
+    }
+
+    async fn run_codemode_in(tools: Arc<dyn Tools>, ctx: &ToolContext, code: &str) -> Outcome {
+        execute(&QuickJsEngine, tools, ctx, &test_call(code)).await
     }
 
     /// Spawn a codemode run, setting `settled` once the parent
@@ -1010,12 +1013,12 @@ mod tests {
     /// parent cannot settle, by construction.
     fn spawn_codemode(
         tools: Arc<dyn Tools>,
-        token: CancelToken,
+        ctx: ToolContext,
         code: String,
         settled: Arc<AtomicBool>,
     ) -> tokio::task::JoinHandle<Outcome> {
         tokio::spawn(async move {
-            let outcome = run_codemode(tools, token, &code).await;
+            let outcome = run_codemode_in(tools, &ctx, &code).await;
             settled.store(true, Ordering::SeqCst);
             outcome
         })
@@ -1125,11 +1128,11 @@ mod tests {
             release_b_tx.clone(),
             finished_b_tx,
         ));
-        let reports = capture_reports(&tools);
+        let (ctx, reports) = reporting_ctx(CancelToken::new());
         let settled = Arc::new(AtomicBool::new(false));
         let task = spawn_codemode(
             tools,
-            CancelToken::new(),
+            ctx,
             "const [a, b] = await Promise.all([tools.read({path:'a'}), tools.read({path:'b'})]); \
              return [a.id, b.id, a.status, b.status, a.content, b.content].join('|');"
                 .to_string(),
@@ -1194,11 +1197,11 @@ mod tests {
         let (started_tx, mut started_rx) = watch::channel(0usize);
         let (release_tx, _release_rx) = watch::channel(false);
         let (tools, _dispatched) = fake_tools(gated_handler(started_tx, release_tx.clone(), false));
-        let reports = capture_reports(&tools);
+        let (ctx, reports) = reporting_ctx(CancelToken::new());
         let settled = Arc::new(AtomicBool::new(false));
         let task = spawn_codemode(
             tools,
-            CancelToken::new(),
+            ctx,
             "tools.write({path:'out'}); return 'done';".to_string(),
             Arc::clone(&settled),
         );
@@ -1256,11 +1259,11 @@ mod tests {
         let (started_tx, mut started_rx) = watch::channel(0usize);
         let (release_tx, _release_rx) = watch::channel(false);
         let (tools, _dispatched) = fake_tools(gated_handler(started_tx, release_tx.clone(), false));
-        let reports = capture_reports(&tools);
+        let (ctx, reports) = reporting_ctx(CancelToken::new());
         let settled = Arc::new(AtomicBool::new(false));
         let task = spawn_codemode(
             tools,
-            CancelToken::new(),
+            ctx,
             "tools.read({path:'x'}); throw new Error('boom');".to_string(),
             Arc::clone(&settled),
         );
@@ -1291,11 +1294,11 @@ mod tests {
         let (started_tx, mut started_rx) = watch::channel(0usize);
         let (release_tx, _release_rx) = watch::channel(false);
         let (tools, _dispatched) = fake_tools(gated_handler(started_tx, release_tx, true));
-        let reports = capture_reports(&tools);
         let token = CancelToken::new();
+        let (ctx, reports) = reporting_ctx(token.clone());
         let task = spawn_codemode(
             tools,
-            token.clone(),
+            ctx,
             "await tools.read({path:'x'}); return 'unreachable';".to_string(),
             Arc::new(AtomicBool::new(false)),
         );
@@ -1332,7 +1335,7 @@ mod tests {
         let token = CancelToken::new();
         let task = spawn_codemode(
             tools,
-            token.clone(),
+            test_ctx(token.clone()),
             "await tools.read({path:'spin'}); while (true) {}".to_string(),
             Arc::new(AtomicBool::new(false)),
         );
@@ -1374,7 +1377,7 @@ mod tests {
         let (tools, _dispatched) = fake_tools(handler);
         let task = spawn_codemode(
             tools,
-            CancelToken::new(),
+            test_ctx(CancelToken::new()),
             "tools.write({path:'out'}); return 'done';".to_string(),
             Arc::new(AtomicBool::new(false)),
         );
@@ -1434,10 +1437,10 @@ mod tests {
         // serializer expand exponentially; native stringify
         // rejects immediately and nothing is admitted.
         let (tools, dispatched) = fake_tools(immediate_handler());
-        let reports = capture_reports(&tools);
-        let outcome = run_codemode(
+        let (ctx, reports) = reporting_ctx(CancelToken::new());
+        let outcome = run_codemode_in(
             tools,
-            CancelToken::new(),
+            &ctx,
             "const o = {path:'x'}; o.a = o; o.b = o; \
              try { await tools.read(o); return 'admitted'; } \
              catch (e) { return 'rejected:' + e; }",

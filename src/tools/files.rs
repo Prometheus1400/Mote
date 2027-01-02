@@ -13,11 +13,8 @@ use crate::contracts::{
 };
 use crate::images::{self, ImageStore};
 
-type ReportSink = Arc<dyn Fn(CallReport) + Send + Sync>;
-
 pub struct NativeTools {
     root: PathBuf,
-    report_sink: Arc<Mutex<Option<ReportSink>>>,
     /// Where `read` keeps the images it returns.
     images: Option<ImageStore>,
     files: Arc<FileLock>,
@@ -62,7 +59,6 @@ impl NativeTools {
     pub fn new(root: PathBuf) -> NativeTools {
         NativeTools {
             root,
-            report_sink: Arc::new(Mutex::new(None)),
             images: None,
             files: Arc::default(),
         }
@@ -254,15 +250,14 @@ impl Tools for NativeTools {
             generation: 0,
             cancel: crate::contracts::CancelToken::new(),
             parent: None,
+            report: None,
         };
         self.run_ctx(call, ctx)
     }
 
     fn run_ctx(&self, call: Call, ctx: ToolContext) -> Pending<'_, Outcome> {
-        let report_sink = self.report_sink.lock().unwrap().clone();
         let tools = NativeTools {
             root: self.root.clone(),
-            report_sink: Arc::clone(&self.report_sink),
             images: self.images.clone(),
             files: Arc::clone(&self.files),
         };
@@ -276,7 +271,7 @@ impl Tools for NativeTools {
                 // id/name/parent, so reports stay correctly labelled
                 // even when dispatches overlap or this future is
                 // dropped (no shared "current call" state).
-                let sink: Option<StreamSink> = report_sink.map(|report| {
+                let sink: Option<StreamSink> = ctx.report.clone().map(|report| {
                     let id = ctx.call_id.clone();
                     let name = call.name.clone();
                     let parent = ctx.parent.clone();
@@ -308,10 +303,6 @@ impl Tools for NativeTools {
                 Err(err) => failed(&id, format!("tool task failed: {err}")),
             }
         })
-    }
-
-    fn set_report_sink(&self, sink: Option<ReportSink>) {
-        *self.report_sink.lock().unwrap() = sink;
     }
 }
 
@@ -883,6 +874,7 @@ mod tests {
             generation: 0,
             cancel: cancel.clone(),
             parent: None,
+            report: None,
         };
         for (id, name, args) in [
             (
@@ -1335,6 +1327,7 @@ mod tests {
                 generation: 0,
                 cancel: cancel.clone(),
                 parent: None,
+                report: None,
             };
             let mut change = tools.run_ctx(call("c1", name, args.clone()), ctx);
             tokio::time::timeout(DEADLOCK, async {

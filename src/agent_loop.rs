@@ -9,7 +9,7 @@ use tracing::field::Empty;
 use crate::contracts::{
     ActiveTurn, Call, CancelToken, EffortBoundary, Entry, Fault, Feedback, Model, ModelError, Next,
     Outcome, Pending, Phase, Pos, Prepare, Preview, READ_TIMEOUT_CODE, Record, Reply, Request,
-    ResultOf, RetryWait, Status, StepEnd, Stop, Tools, Usage,
+    ResultOf, RetryWait, Status, StepEnd, Stop, ToolContext, Tools, Usage, turn_reporter,
 };
 use crate::retry::{RetryPolicy, jitter_sample};
 
@@ -418,8 +418,7 @@ pub async fn run_with(
     hooks: LoopHooks,
 ) -> ResultOf<()> {
     // One token for the whole run: the turn's cancellation signal,
-    // linked into every dispatched tool context. Nested tool reports
-    // flow to this turn for the duration of the run.
+    // linked into every dispatched tool context.
     let cancel = turn.cancel_token();
     let parent = turn.trace_span();
     let loop_span = if parent.is_none() {
@@ -439,14 +438,9 @@ pub async fn run_with(
         )
     };
     let started = Instant::now();
-    let sink_turn = Arc::clone(&turn);
-    tools.set_report_sink(Some(Arc::new(move |report| {
-        sink_turn.report_call(report);
-    })));
     let result = run_inner(&turn, through, &model, &tools, &hooks, &cancel, &loop_span)
         .instrument(loop_span.clone())
         .await;
-    tools.set_report_sink(None);
     let elapsed_ms = started.elapsed().as_millis() as u64;
     let (outcome, category, stop, http_status) = match &result {
         Ok(()) => ("ok", "", "", None),
@@ -912,7 +906,10 @@ async fn run_calls<'a>(
         // their context. Cancellation during dispatch signals the
         // pending operation; it gets the grace to settle with its
         // real outcome, after which remaining calls are skipped.
-        let ctx = tools.context_for(&call.id, cancel.clone());
+        let ctx = ToolContext {
+            report: Some(turn_reporter(Arc::clone(turn))),
+            ..tools.context_for(&call.id, cancel.clone())
+        };
         let started = Instant::now();
         let mut dispatched: Pending<'a, Outcome> = Box::pin(
             step_span
@@ -2378,6 +2375,7 @@ mod tests {
                     generation: 0,
                     cancel: CancelToken::new(),
                     parent: None,
+                    report: None,
                 },
             )
         }
@@ -2965,6 +2963,7 @@ mod tests {
                     generation: 0,
                     cancel: CancelToken::new(),
                     parent: None,
+                    report: None,
                 },
             )
         }

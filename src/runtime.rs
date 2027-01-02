@@ -97,6 +97,9 @@ pub struct HostServices {
     /// each nested call's context from this; top-level invokes leave it
     /// unset.
     pub tool_context: Option<crate::contracts::ToolContext>,
+    /// Where the tool calls of a callback report when it is not inside a tool
+    /// call. Set for callbacks that belong to a turn.
+    pub report: Option<crate::contracts::CallReporter>,
 }
 
 impl HostServices {
@@ -116,6 +119,7 @@ impl HostServices {
             estimator,
             store_io: None,
             tool_context: None,
+            report: None,
         }
     }
 }
